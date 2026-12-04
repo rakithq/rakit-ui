@@ -74,7 +74,9 @@ the library (for example `ui`).
 5. Test code and test support code can use more of the standard library, for
    example `printf`. A test host allocator can use `malloc`.
 6. A function that does not throw is `noexcept`. With exceptions off, this is
-   each function of the core.
+   each function of the core. The `extern "C"` functions of the C API are the
+   exception: the public C header declares them without `noexcept`, and a C++
+   definition must have the same exception specification as its declaration.
 
 ## 4. Errors
 
