@@ -7,9 +7,11 @@
 # (libabigail) on each shared library, limited to the public headers.
 #
 # Exit status: 0 if the only changes are additions, 1 if any other change is
-# found (a removed or changed function, a changed struct), 2 on a usage or
-# tool error. Set RAKIT_ABI_ALLOW_BREAK=1 to report a breaking change without
-# failing, for a planned break.
+# found (a removed or changed function, a changed struct, a removed library),
+# 2 on a usage or tool error. Set RAKIT_ABI_ALLOW_BREAK=1 to report a breaking
+# change without failing, for a planned break. A planned break still fails
+# when the version in the public header does not change as
+# docs/c-api-rules.md, rule 8, needs.
 #
 # Needs: git, cmake, ninja, a C++ compiler, abidiff. Linux only.
 set -eu
@@ -41,6 +43,14 @@ build_and_install() { # source_dir install_dir
         { cat "$work/configure-$(basename "$2").log" >&2; return 1; }
     cmake --build "$work/build-$(basename "$2")" >/dev/null
     cmake --install "$work/build-$(basename "$2")" >/dev/null
+}
+
+# Prints the version of the public header in an include directory as
+# "MAJOR MINOR".
+header_version() { # include_dir
+    awk '$1 == "#define" && $2 ~ /_VERSION_MAJOR$/ { major = $3 }
+         $1 == "#define" && $2 ~ /_VERSION_MINOR$/ { minor = $3 }
+         END { print major, minor }' "$1"/*.h
 }
 
 if ! git -C "$root" worktree add --detach "$work/base" "$base_ref" >/dev/null 2>&1; then
@@ -94,8 +104,27 @@ for lib in $libs; do
     fi
 done
 
+for lib in $(cd "$work/old" && find . -name 'lib*.so' | sort); do
+    if [ ! -e "$work/new/$lib" ]; then
+        echo "abi-check: BREAKING ABI change: $lib was removed or renamed" >&2
+        status=1
+    fi
+done
+
 if [ $status -ne 0 ] && [ "${RAKIT_ABI_ALLOW_BREAK:-0}" = "1" ]; then
-    echo "abi-check: breaking change allowed (RAKIT_ABI_ALLOW_BREAK=1)"
-    status=0
+    # A break needs a new major version or, before 1.0, a new minor version.
+    old_version=$(header_version "$work/old/include")
+    new_version=$(header_version "$work/new/include")
+    old_major=${old_version% *} old_minor=${old_version#* }
+    new_major=${new_version% *} new_minor=${new_version#* }
+    if [ "$new_major" != "$old_major" ] ||
+        { [ "$new_major" = "0" ] && [ "$new_minor" != "$old_minor" ]; }; then
+        echo "abi-check: breaking change allowed (RAKIT_ABI_ALLOW_BREAK=1)," \
+            "version $old_major.$old_minor -> $new_major.$new_minor"
+        status=0
+    else
+        echo "abi-check: a breaking change needs a new major version (before 1.0," \
+            "a new minor version), but the version is still $new_major.$new_minor" >&2
+    fi
 fi
 exit $status

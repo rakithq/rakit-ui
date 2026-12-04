@@ -107,7 +107,9 @@ Rakit UI) and `RKXX_` is its macro prefix.
 1. CI builds the shared library at the base commit and at the new commit and
    compares them with `abidiff`. An addition (a new function, a new constant)
    passes. Any other change (a removed or changed function, a changed struct
-   or type) fails.
+   or type, a removed or renamed library) fails.
 2. To make a planned break, mark a commit as breaking the Conventional Commits
    way (`feat(ui)!: ...` or a `BREAKING CHANGE:` footer) and change the
-   version as rule 8 needs. CI then reports the break but does not fail.
+   version as rule 8 needs: a new major version or, before 1.0, a new minor
+   version. CI then reports the break but does not fail. If the version did
+   not change, CI fails.
