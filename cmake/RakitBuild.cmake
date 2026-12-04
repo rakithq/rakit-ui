@@ -111,6 +111,32 @@ function(rakit_configure_library target)
     install(DIRECTORY ${PROJECT_SOURCE_DIR}/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 endfunction()
 
+# Adds a test that fails when the object files of the targets call the C heap
+# or the global operator new or delete (docs/c-api-rules.md, rule 7.2). The
+# test uses nm, so there is no test with MSVC. With EXPECT_HEAP_CALLS, the test
+# passes only when the check finds a heap call: a self-test of the check.
+#   rakit_add_heap_check(<name> TARGETS <targets...> [EXPECT_HEAP_CALLS])
+function(rakit_add_heap_check name)
+    cmake_parse_arguments(PARSE_ARGV 1 arg "EXPECT_HEAP_CALLS" "" "TARGETS")
+    if(MSVC OR NOT CMAKE_NM)
+        message(STATUS "${name}: no nm, so there is no heap check")
+        return()
+    endif()
+    set(objects "")
+    foreach(target IN LISTS arg_TARGETS)
+        list(APPEND objects "$<JOIN:$<TARGET_OBJECTS:${target}>,|>")
+    endforeach()
+    list(JOIN objects "|" objects)
+    add_test(NAME ${name}
+        COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DOBJECTS=${objects}"
+            "-DAPPLE_NAMES=${APPLE}"
+            -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/RakitHeapCheck.cmake")
+    if(arg_EXPECT_HEAP_CALLS)
+        set_tests_properties(${name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "the code calls the heap:.*_Znw.*malloc")
+    endif()
+endfunction()
+
 # Adds a test program that uses the Rakit test runner and registers it with
 # CTest.
 #   rakit_add_test(<name> SOURCES <files...> LIBRARIES <targets...>)

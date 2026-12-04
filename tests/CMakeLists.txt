@@ -19,6 +19,13 @@ add_library(rakit_ui_test_host STATIC
 target_include_directories(rakit_ui_test_host PUBLIC support)
 target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
 
+# The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
+# and a self-test shows that the check finds heap calls.
+rakit_add_heap_check(rakit_ui_heap_check TARGETS rakit_ui_core rakit_ui)
+add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
+rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
+    EXPECT_HEAP_CALLS)
+
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
