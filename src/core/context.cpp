@@ -9,11 +9,7 @@
 namespace rakit::ui {
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator) noexcept {
-    auto* context = allocator.create<Context>(RKUI_MEMORY_TAG_CONTEXT, allocator);
-    if (context == nullptr) {
-        return std::unexpected(Error::out_of_memory);
-    }
-    return context;
+    return allocator.create<Context>(RKUI_MEMORY_TAG_CONTEXT, allocator);
 }
 
 void Context::destroy(Context* context) noexcept {
