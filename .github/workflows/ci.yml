@@ -122,6 +122,20 @@ jobs:
       - name: Check format
         run: sh scripts/check-format.sh
 
+      # Only the template has init-library.sh. A prefix of 5 letters makes
+      # lines longer than in the template.
+      - name: Check the format of a new library
+        if: hashFiles('scripts/init-library.sh') != ''
+        run: |
+          copy="$RUNNER_TEMP/new-library"
+          mkdir -p "$copy"
+          git ls-files -z | xargs -0 cp --parents -t "$copy"
+          cd "$copy"
+          git init -q
+          sh scripts/init-library.sh audio rkaud Audio
+          git add -A
+          sh scripts/check-format.sh
+
   abi:
     name: ABI check (C API)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
