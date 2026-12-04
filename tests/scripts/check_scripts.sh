@@ -22,7 +22,8 @@ failures=0
 
 # Fake tools. FAKE_FORMAT_VERSION and FAKE_TIDY_VERSION set the version they
 # print, FAKE_STATUS sets their exit status, and the fake clang-tidy writes its
-# arguments to FAKE_LOG.
+# arguments to FAKE_LOG. A case sets these with env in its command: some shells
+# keep an assignment in front of a function call after the call.
 mkdir "$work/bin"
 cat >"$work/bin/clang-format" <<'EOF'
 #!/bin/sh
@@ -80,18 +81,18 @@ export FAKE_FORMAT_VERSION="$pinned_format"
 export FAKE_TIDY_VERSION="$pinned_tidy"
 
 make_repo
-FAKE_STATUS=0 expect "check-format passes when clang-format passes" 0 sh scripts/check-format.sh
-FAKE_STATUS=1 expect "check-format fails when clang-format fails" 1 sh scripts/check-format.sh
-FAKE_FORMAT_VERSION=0.0.1 expect "check-format stops on another clang-format version" 2 \
-    sh scripts/check-format.sh
+expect "check-format passes when clang-format passes" 0 env FAKE_STATUS=0 sh scripts/check-format.sh
+expect "check-format fails when clang-format fails" 1 env FAKE_STATUS=1 sh scripts/check-format.sh
+expect "check-format stops on another clang-format version" 2 \
+    env FAKE_FORMAT_VERSION=0.0.1 sh scripts/check-format.sh
 
 make_repo
-FAKE_STATUS=0 expect "run-clang-tidy passes when clang-tidy passes" 0 \
-    sh scripts/run-clang-tidy.sh build
-FAKE_STATUS=1 expect "run-clang-tidy fails when clang-tidy fails" 1 \
-    sh scripts/run-clang-tidy.sh build
-FAKE_TIDY_VERSION=0.0.1 expect "run-clang-tidy stops on another clang-tidy version" 2 \
-    sh scripts/run-clang-tidy.sh build
+expect "run-clang-tidy passes when clang-tidy passes" 0 \
+    env FAKE_STATUS=0 sh scripts/run-clang-tidy.sh build
+expect "run-clang-tidy fails when clang-tidy fails" 1 \
+    env FAKE_STATUS=1 sh scripts/run-clang-tidy.sh build
+expect "run-clang-tidy stops on another clang-tidy version" 2 \
+    env FAKE_TIDY_VERSION=0.0.1 sh scripts/run-clang-tidy.sh build
 expect "run-clang-tidy needs a build directory" 2 sh scripts/run-clang-tidy.sh
 expect "run-clang-tidy stops on a missing build directory" 2 \
     sh scripts/run-clang-tidy.sh no-such-directory
