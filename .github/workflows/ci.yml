@@ -30,11 +30,14 @@ jobs:
             cc: gcc-14
             cxx: g++-14
             preset: ci-sanitize
-          - name: Linux Clang (sanitizers)
+          # Clang 19 is the first Clang that can use std::expected from
+          # libstdc++. This job also runs clang-tidy.
+          - name: Linux Clang (sanitizers, clang-tidy)
             os: ubuntu-24.04
-            cc: clang-18
-            cxx: clang++-18
+            cc: clang-19
+            cxx: clang++-19
             preset: ci-sanitize
+            clang-tidy: true
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
@@ -56,9 +59,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Ninja (Linux)
+      - name: Install Ninja and the compiler (Linux)
         if: runner.os == 'Linux'
-        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          missing=""
+          command -v ninja >/dev/null || missing="$missing ninja-build"
+          command -v "$CC" >/dev/null || missing="$missing $CC"
+          if [ -n "$missing" ]; then
+            sudo apt-get update && sudo apt-get install -y $missing
+          fi
 
       - name: Install Ninja (macOS)
         if: runner.os == 'macOS'
@@ -83,6 +94,33 @@ jobs:
 
       - name: Configure, build and test
         run: cmake --workflow --preset ${{ matrix.preset }}
+
+      - name: Install clang-tidy
+        if: matrix.clang-tidy
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet -r scripts/tools-requirements.txt
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: clang-tidy
+        if: matrix.clang-tidy
+        run: sh scripts/run-clang-tidy.sh build/${{ matrix.preset }}
+
+  format:
+    name: Format (clang-format)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet -r scripts/tools-requirements.txt
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+
+      - name: Check format
+        run: sh scripts/check-format.sh
 
   abi:
     name: ABI check (C API)
