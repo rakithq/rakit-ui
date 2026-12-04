@@ -10,6 +10,9 @@
 //
 // Run the program with no arguments to run all test cases, with a text to run
 // only the test cases whose name contains that text, or with --list.
+//
+// Write one TEST_CASE per line: the line number makes the name of its
+// function.
 #pragma once
 
 namespace rakit::test {
@@ -44,7 +47,7 @@ void report_failure(const char* file, int line, const char* expression) noexcept
     static void id()
 
 #define TEST_CASE(name)                                                                            \
-    RAKIT_TEST_CASE_WITH_ID(name, RAKIT_TEST_CONCAT(rakit_test_case_, __COUNTER__))
+    RAKIT_TEST_CASE_WITH_ID(name, RAKIT_TEST_CONCAT(rakit_test_case_, __LINE__))
 
 #define CHECK(expression)                                                                          \
     ((expression) ? static_cast<void>(0)                                                           \
