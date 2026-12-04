@@ -21,6 +21,10 @@ if [ $# -ne 1 ]; then
     echo "usage: $0 BUILD_DIR" >&2
     exit 2
 fi
+if [ ! -d "$1" ]; then
+    echo "run-clang-tidy: no directory $1" >&2
+    exit 2
+fi
 build=$(cd "$1" && pwd)
 
 root=$(git rev-parse --show-toplevel)
