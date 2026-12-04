@@ -74,8 +74,13 @@ int main(int argc, char** argv) {
         return 0;
     }
     std::printf("%d test cases run, %d failed\n", run, failed);
-    if (filter != nullptr && run == 0) {
-        std::fprintf(stderr, "no test case name contains '%s'\n", filter);
+    // A run with no test case proves nothing, so it fails.
+    if (run == 0) {
+        if (filter != nullptr) {
+            std::fprintf(stderr, "no test case name contains '%s'\n", filter);
+        } else {
+            std::fprintf(stderr, "the program has no test case\n");
+        }
         return 1;
     }
     return failed == 0 ? 0 : 1;

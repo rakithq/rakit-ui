@@ -1,6 +1,17 @@
 add_library(rakit_test_runner STATIC support/rakit_test_main.cpp)
 target_include_directories(rakit_test_runner PUBLIC support)
 
+# Self-test of the test runner.
+add_executable(rakit_test_runner_cases runner/runner_cases.cpp)
+target_link_libraries(rakit_test_runner_cases PRIVATE rakit_test_runner)
+add_executable(rakit_test_runner_no_cases runner/no_cases.cpp)
+target_link_libraries(rakit_test_runner_no_cases PRIVATE rakit_test_runner)
+add_test(NAME rakit_test_runner_self_test
+    COMMAND ${CMAKE_COMMAND}
+        -DCASES=$<TARGET_FILE:rakit_test_runner_cases>
+        -DNO_CASES=$<TARGET_FILE:rakit_test_runner_no_cases>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/runner/check_runner.cmake)
+
 # Headless test host: the host side of the C API.
 add_library(rakit_ui_test_host STATIC
     support/test_host.cpp

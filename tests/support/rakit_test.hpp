@@ -9,7 +9,8 @@
 //   }
 //
 // Run the program with no arguments to run all test cases, with a text to run
-// only the test cases whose name contains that text, or with --list.
+// only the test cases whose name contains that text, or with --list. A run
+// with no test case fails.
 //
 // Write one TEST_CASE per line: the line number makes the name of its
 // function.
