@@ -1,0 +1,28 @@
+add_library(rakit_test_runner STATIC support/rakit_test_main.cpp)
+target_include_directories(rakit_test_runner PUBLIC support)
+
+# Headless test host: the host side of the C API.
+add_library(rakit_ui_test_host STATIC
+    support/test_host.cpp
+    support/global_new_counter.cpp)
+target_include_directories(rakit_ui_test_host PUBLIC support)
+target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
+
+# Main seam: the public C API, used the way a host uses it.
+rakit_add_test(rakit_ui_capi_tests
+    SOURCES
+        capi/context_tests.cpp
+        capi/version_tests.cpp
+    LIBRARIES rakit_ui_test_host)
+
+# Module seams: the C++ interfaces of core modules, for fast unit tests.
+rakit_add_test(rakit_ui_unit_tests
+    SOURCES unit/unit_tests.cpp
+    LIBRARIES rakit_ui_core)
+
+# A C program that uses the C API. It checks that the header is valid C11 and
+# that a C host can link the library.
+add_executable(rakit_ui_c_host capi/c_host.c)
+target_link_libraries(rakit_ui_c_host PRIVATE rakit::ui)
+set_target_properties(rakit_ui_c_host PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME rakit_ui_c_host COMMAND rakit_ui_c_host)
