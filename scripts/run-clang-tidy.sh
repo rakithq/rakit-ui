@@ -46,6 +46,18 @@ if [ ! -f "$build/compile_commands.json" ]; then
     exit 2
 fi
 
+# A NOLINT comment must name its checks and give a reason
+# (docs/coding-conventions.md, section 6). clang-tidy accepts a bare NOLINT.
+check_name='[a-z][a-z0-9.-]*(,[a-z][a-z0-9.-]*)*'
+bad_nolint=$(git ls-files -z '*.c' '*.h' '*.cpp' '*.hpp' | xargs -0 grep -nE 'NOLINT' /dev/null |
+    grep -vE "NOLINT(NEXTLINE|BEGIN)?\($check_name\): [^ ]|NOLINTEND\($check_name\)" || true)
+if [ -n "$bad_nolint" ]; then
+    echo "$bad_nolint" >&2
+    echo "run-clang-tidy: a NOLINT comment must name its checks and give a reason:" \
+        "// NOLINTNEXTLINE(check-name): reason" >&2
+    exit 1
+fi
+
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 if ! git ls-files -z '*.cpp' | xargs -0 -n 4 -P "$jobs" clang-tidy -p "$build" --quiet; then
     echo "run-clang-tidy: clang-tidy found problems" >&2

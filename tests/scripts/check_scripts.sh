@@ -98,6 +98,25 @@ expect "run-clang-tidy stops on a missing build directory" 2 \
 expect "run-clang-tidy stops when there are no compile commands" 2 \
     sh scripts/run-clang-tidy.sh src
 
+# Adds a source file with one line to the repository.
+add_source() {
+    echo "$1" >"$repo/src/extra.cpp"
+    git -C "$repo" add src/extra.cpp
+}
+
+make_repo
+add_source 'int x = 0; // NOLINT'
+expect "run-clang-tidy fails on a NOLINT with no check" 1 sh scripts/run-clang-tidy.sh build
+add_source 'int x = 0; // NOLINT(*): all checks'
+expect "run-clang-tidy fails on a NOLINT for all checks" 1 sh scripts/run-clang-tidy.sh build
+add_source '// NOLINTNEXTLINE(misc-use-internal-linkage)'
+expect "run-clang-tidy fails on a NOLINT with no reason" 1 sh scripts/run-clang-tidy.sh build
+add_source '// NOLINTNEXTLINE(misc-use-internal-linkage): external linkage keeps the call.'
+expect "run-clang-tidy accepts a NOLINT with a check and a reason" 0 \
+    sh scripts/run-clang-tidy.sh build
+add_source '// NOLINTEND(misc-use-internal-linkage)'
+expect "run-clang-tidy accepts a NOLINTEND with a check" 0 sh scripts/run-clang-tidy.sh build
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures cases failed" >&2
     exit 1
