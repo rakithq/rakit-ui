@@ -94,7 +94,15 @@ function(rakit_configure_library target)
         target_compile_definitions(${target} PUBLIC ${arg_PREFIX}_SHARED PRIVATE ${arg_PREFIX}_BUILD)
         string(REPLACE "." ";" parts "${arg_VERSION}")
         list(GET parts 0 major)
-        set_target_properties(${target} PROPERTIES VERSION ${arg_VERSION} SOVERSION ${major})
+        list(GET parts 1 minor)
+        # Before 1.0, a new minor version can break the ABI
+        # (docs/c-api-rules.md, rule 8), so it is part of the soname.
+        if(major EQUAL 0)
+            set(soversion "0.${minor}")
+        else()
+            set(soversion "${major}")
+        endif()
+        set_target_properties(${target} PROPERTIES VERSION ${arg_VERSION} SOVERSION ${soversion})
     endif()
     install(TARGETS ${target}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
