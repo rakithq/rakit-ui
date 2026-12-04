@@ -29,9 +29,12 @@ Checks:
   # size and an alignment next to each other.
   - '-bugprone-easily-swappable-parameters'
 WarningsAsErrors: '*'
-# The public C headers in include/ are C, so C++ checks do not apply. The C11
-# host program and docs/c-api-rules.md cover them.
-HeaderFilterRegex: '.*/(src|tests)/.*'
+# Check each header of the project. clang-tidy matches these patterns against
+# the full path, so they must not depend on the folders above the repository.
+HeaderFilterRegex: '.*'
+# The public C headers are C, so C++ checks do not apply. The C11 host program
+# and docs/c-api-rules.md cover them.
+ExcludeHeaderFilterRegex: '/include/rakit_[a-z0-9_]+\.h$'
 CheckOptions:
   # A plain struct with only public fields is allowed
   # (docs/coding-conventions.md, section 2).
