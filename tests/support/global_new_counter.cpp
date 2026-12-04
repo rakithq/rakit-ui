@@ -36,7 +36,7 @@ void* counted_allocate_aligned(std::size_t size, std::align_val_t alignment) noe
     const std::uintptr_t aligned = (first + (align - 1)) & ~(std::uintptr_t{align} - 1);
     void** memory = reinterpret_cast<void**>(aligned);
     memory[-1] = base;
-    return memory;
+    return static_cast<void*>(memory);
 }
 
 void release_aligned(void* memory) noexcept {
@@ -57,10 +57,10 @@ void* operator new(std::size_t size) {
 void* operator new[](std::size_t size) {
     return counted_allocate(size);
 }
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
     return counted_allocate(size);
 }
-void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+void* operator new[](std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
     return counted_allocate(size);
 }
 void* operator new(std::size_t size, std::align_val_t alignment) {
@@ -69,10 +69,12 @@ void* operator new(std::size_t size, std::align_val_t alignment) {
 void* operator new[](std::size_t size, std::align_val_t alignment) {
     return counted_allocate_aligned(size, alignment);
 }
-void* operator new(std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+void* operator new(std::size_t size, std::align_val_t alignment,
+                   const std::nothrow_t& /*tag*/) noexcept {
     return counted_allocate_aligned(size, alignment);
 }
-void* operator new[](std::size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+void* operator new[](std::size_t size, std::align_val_t alignment,
+                     const std::nothrow_t& /*tag*/) noexcept {
     return counted_allocate_aligned(size, alignment);
 }
 
@@ -82,33 +84,36 @@ void operator delete(void* memory) noexcept {
 void operator delete[](void* memory) noexcept {
     std::free(memory);
 }
-void operator delete(void* memory, std::size_t) noexcept {
+void operator delete(void* memory, std::size_t /*size*/) noexcept {
     std::free(memory);
 }
-void operator delete[](void* memory, std::size_t) noexcept {
+void operator delete[](void* memory, std::size_t /*size*/) noexcept {
     std::free(memory);
 }
-void operator delete(void* memory, const std::nothrow_t&) noexcept {
+void operator delete(void* memory, const std::nothrow_t& /*tag*/) noexcept {
     std::free(memory);
 }
-void operator delete[](void* memory, const std::nothrow_t&) noexcept {
+void operator delete[](void* memory, const std::nothrow_t& /*tag*/) noexcept {
     std::free(memory);
 }
-void operator delete(void* memory, std::align_val_t) noexcept {
+void operator delete(void* memory, std::align_val_t /*alignment*/) noexcept {
     release_aligned(memory);
 }
-void operator delete[](void* memory, std::align_val_t) noexcept {
+void operator delete[](void* memory, std::align_val_t /*alignment*/) noexcept {
     release_aligned(memory);
 }
-void operator delete(void* memory, std::size_t, std::align_val_t) noexcept {
+void operator delete(void* memory, std::size_t /*size*/, std::align_val_t /*alignment*/) noexcept {
     release_aligned(memory);
 }
-void operator delete[](void* memory, std::size_t, std::align_val_t) noexcept {
+void operator delete[](void* memory, std::size_t /*size*/,
+                       std::align_val_t /*alignment*/) noexcept {
     release_aligned(memory);
 }
-void operator delete(void* memory, std::align_val_t, const std::nothrow_t&) noexcept {
+void operator delete(void* memory, std::align_val_t /*alignment*/,
+                     const std::nothrow_t& /*tag*/) noexcept {
     release_aligned(memory);
 }
-void operator delete[](void* memory, std::align_val_t, const std::nothrow_t&) noexcept {
+void operator delete[](void* memory, std::align_val_t /*alignment*/,
+                       const std::nothrow_t& /*tag*/) noexcept {
     release_aligned(memory);
 }

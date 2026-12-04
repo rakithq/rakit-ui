@@ -1,6 +1,7 @@
 #include "rakit_ui.h"
 
 #include "core/context.hpp"
+#include "core/host_allocator.hpp"
 
 #include <cstddef>
 #include <cstdint>

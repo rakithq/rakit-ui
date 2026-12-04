@@ -1,5 +1,8 @@
 #include "core/context.hpp"
 
+#include "core/host_allocator.hpp"
+#include "rakit_ui.h"
+
 namespace rakit::ui {
 
 Context* Context::create(const HostAllocator& allocator) noexcept {

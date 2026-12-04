@@ -14,7 +14,8 @@ class HostAllocator {
   public:
     explicit HostAllocator(const rkui_allocator& allocator) noexcept : allocator_(allocator) {}
 
-    void* allocate(std::size_t size, std::size_t alignment, rkui_memory_tag tag) const noexcept {
+    [[nodiscard]] void* allocate(std::size_t size, std::size_t alignment,
+                                 rkui_memory_tag tag) const noexcept {
         return allocator_.allocate(allocator_.user_data, size, alignment, tag);
     }
 
@@ -26,7 +27,7 @@ class HostAllocator {
     // Makes a T in memory from this allocator. Returns null when there is no
     // memory.
     template <class T, class... Args>
-    T* create(rkui_memory_tag tag, Args&&... args) const noexcept {
+    [[nodiscard]] T* create(rkui_memory_tag tag, Args&&... args) const noexcept {
         void* memory = allocate(sizeof(T), alignof(T), tag);
         if (memory == nullptr) {
             return nullptr;

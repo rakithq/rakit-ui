@@ -1,5 +1,9 @@
 #include "test_host.hpp"
 
+#include "rakit_ui.h"
+
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -18,8 +22,8 @@ struct BlockHeader {
     rkui_memory_tag tag;
 };
 
-constexpr std::uint64_t live_magic = 0x52414b49544c4956u;  // "RAKITLIV"
-constexpr std::uint64_t freed_magic = 0x52414b4954465245u; // "RAKITFRE"
+constexpr std::uint64_t live_magic = 0x52414b49544c4956U;  // "RAKITLIV"
+constexpr std::uint64_t freed_magic = 0x52414b4954465245U; // "RAKITFRE"
 
 bool is_power_of_two(std::size_t value) noexcept {
     return value != 0 && (value & (value - 1)) == 0;
@@ -39,7 +43,11 @@ CountingAllocator::~CountingAllocator() {
 }
 
 rkui_allocator CountingAllocator::interface() noexcept {
-    return rkui_allocator{this, &CountingAllocator::allocate, &CountingAllocator::deallocate};
+    return rkui_allocator{
+        .user_data = this,
+        .allocate = &CountingAllocator::allocate,
+        .deallocate = &CountingAllocator::deallocate,
+    };
 }
 
 void CountingAllocator::fail_after(std::size_t count) noexcept {
@@ -60,9 +68,7 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
         }
         --self->allocations_before_failure_;
     }
-    if (alignment < alignof(BlockHeader)) {
-        alignment = alignof(BlockHeader);
-    }
+    alignment = std::max(alignment, alignof(BlockHeader));
     // Room for the header in front of the block, plus room to align.
     const std::size_t total = size + sizeof(BlockHeader) + alignment;
     void* base = std::malloc(total);
@@ -72,7 +78,13 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
     const auto first = reinterpret_cast<std::uintptr_t>(base) + sizeof(BlockHeader);
     const std::uintptr_t aligned = (first + (alignment - 1)) & ~(std::uintptr_t{alignment} - 1);
     void* memory = reinterpret_cast<void*>(aligned);
-    *header_of(memory) = BlockHeader{live_magic, base, size, alignment, tag};
+    *header_of(memory) = BlockHeader{
+        .magic = live_magic,
+        .base = base,
+        .size = size,
+        .alignment = alignment,
+        .tag = tag,
+    };
 
     ++self->live_allocations_;
     self->live_bytes_ += size;
@@ -88,9 +100,7 @@ void CountingAllocator::deallocate(void* user_data, void* memory, std::size_t si
         return;
     }
     BlockHeader* header = header_of(memory);
-    if (alignment < alignof(BlockHeader)) {
-        alignment = alignof(BlockHeader);
-    }
+    alignment = std::max(alignment, alignof(BlockHeader));
     if (header->magic != live_magic || header->size != size || header->alignment != alignment ||
         header->tag != tag) {
         ++self->errors_;

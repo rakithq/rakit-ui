@@ -1,6 +1,8 @@
 #include "core/host_allocator.hpp"
 #include "rakit_test.hpp"
+#include "rakit_ui.h"
 
+#include <array>
 #include <cstddef>
 
 using rakit::ui::HostAllocator;
@@ -9,10 +11,7 @@ namespace {
 
 // A host allocator with one block of memory. It records the last call.
 struct StubAllocator {
-    union {
-        std::max_align_t align;
-        unsigned char bytes[256];
-    } block;
+    std::array<std::max_align_t, 16> block{};
     bool give_memory = true;
     int allocations = 0;
     int deallocations = 0;
@@ -28,7 +27,7 @@ struct StubAllocator {
         self->last_size = size;
         self->last_alignment = alignment;
         self->last_tag = tag;
-        return self->give_memory ? self->block.bytes : nullptr;
+        return self->give_memory ? self->block.data() : nullptr;
     }
 
     static void deallocate(void* user_data, void* memory, std::size_t size, std::size_t alignment,
@@ -42,15 +41,26 @@ struct StubAllocator {
     }
 
     HostAllocator host_allocator() {
-        return HostAllocator(rkui_allocator{this, &allocate, &deallocate});
+        return HostAllocator(
+            rkui_allocator{.user_data = this, .allocate = &allocate, .deallocate = &deallocate});
     }
 };
 
-struct Object {
-    explicit Object(int& destroyed) : destroyed_(destroyed) {}
-    ~Object() { ++destroyed_; }
-    int& destroyed_;
-    int value = 7;
+// An object that counts its destructor calls.
+class Object {
+  public:
+    explicit Object(int* destroyed) noexcept : destroyed_(destroyed) {}
+    ~Object() { ++*destroyed_; }
+    Object(const Object&) = delete;
+    Object& operator=(const Object&) = delete;
+    Object(Object&&) = delete;
+    Object& operator=(Object&&) = delete;
+
+    [[nodiscard]] int value() const noexcept { return value_; }
+
+  private:
+    int* destroyed_;
+    int value_ = 7;
 };
 
 } // namespace
@@ -59,11 +69,11 @@ TEST_CASE("host allocator makes an object with the size, alignment and tag of th
     StubAllocator stub;
     int destroyed = 0;
 
-    Object* object = stub.host_allocator().create<Object>(RKUI_MEMORY_TAG_CONTEXT, destroyed);
+    auto* object = stub.host_allocator().create<Object>(RKUI_MEMORY_TAG_CONTEXT, &destroyed);
 
     REQUIRE(object != nullptr);
-    CHECK(static_cast<void*>(object) == stub.block.bytes);
-    CHECK(object->value == 7);
+    CHECK(static_cast<void*>(object) == stub.block.data());
+    CHECK(object->value() == 7);
     CHECK(stub.allocations == 1);
     CHECK(stub.last_size == sizeof(Object));
     CHECK(stub.last_alignment == alignof(Object));
@@ -74,14 +84,14 @@ TEST_CASE("host allocator destroys an object and gives back the same size, align
     StubAllocator stub;
     int destroyed = 0;
     const HostAllocator allocator = stub.host_allocator();
-    Object* object = allocator.create<Object>(RKUI_MEMORY_TAG_CONTEXT, destroyed);
+    auto* object = allocator.create<Object>(RKUI_MEMORY_TAG_CONTEXT, &destroyed);
     REQUIRE(object != nullptr);
 
     allocator.destroy(object, RKUI_MEMORY_TAG_CONTEXT);
 
     CHECK(destroyed == 1);
     CHECK(stub.deallocations == 1);
-    CHECK(stub.last_memory == stub.block.bytes);
+    CHECK(stub.last_memory == stub.block.data());
     CHECK(stub.last_size == sizeof(Object));
     CHECK(stub.last_alignment == alignof(Object));
     CHECK(stub.last_tag == RKUI_MEMORY_TAG_CONTEXT);
@@ -92,7 +102,7 @@ TEST_CASE("host allocator gives null and makes no object when the host has no me
     stub.give_memory = false;
     int destroyed = 0;
 
-    Object* object = stub.host_allocator().create<Object>(RKUI_MEMORY_TAG_CONTEXT, destroyed);
+    const auto* object = stub.host_allocator().create<Object>(RKUI_MEMORY_TAG_CONTEXT, &destroyed);
 
     CHECK(object == nullptr);
     CHECK(stub.allocations == 1);

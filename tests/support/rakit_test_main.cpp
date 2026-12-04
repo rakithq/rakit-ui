@@ -20,14 +20,14 @@ Registry& registry() noexcept {
 } // namespace
 
 bool register_test_case(TestCase& test_case) noexcept {
-    Registry& r = registry();
+    Registry& list = registry();
     test_case.next = nullptr;
-    if (r.last != nullptr) {
-        r.last->next = &test_case;
+    if (list.last != nullptr) {
+        list.last->next = &test_case;
     } else {
-        r.first = &test_case;
+        list.first = &test_case;
     }
-    r.last = &test_case;
+    list.last = &test_case;
     return true;
 }
 
@@ -38,6 +38,7 @@ void report_failure(const char* file, int line, const char* expression) noexcept
 
 } // namespace rakit::test
 
+// NOLINTNEXTLINE(misc-const-correctness): the standard gives main this type.
 int main(int argc, char** argv) {
     using rakit::test::TestCase;
     const char* filter = nullptr;
@@ -50,10 +51,10 @@ int main(int argc, char** argv) {
         }
     }
 
-    auto& r = rakit::test::registry();
+    auto& list = rakit::test::registry();
     int run = 0;
     int failed = 0;
-    for (TestCase* test_case = r.first; test_case != nullptr; test_case = test_case->next) {
+    for (TestCase* test_case = list.first; test_case != nullptr; test_case = test_case->next) {
         if (filter != nullptr && std::strstr(test_case->name, filter) == nullptr) {
             continue;
         }
@@ -61,10 +62,10 @@ int main(int argc, char** argv) {
             std::printf("%s\n", test_case->name);
             continue;
         }
-        r.failures_in_current = 0;
+        list.failures_in_current = 0;
         test_case->function();
         ++run;
-        if (r.failures_in_current != 0) {
+        if (list.failures_in_current != 0) {
             ++failed;
             std::fprintf(stderr, "FAILED: %s (%s:%d)\n", test_case->name, test_case->file,
                          test_case->line);

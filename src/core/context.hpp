@@ -15,10 +15,13 @@ class Context {
 
     // Use create() and destroy(), so that the memory comes from the host.
     explicit Context(const HostAllocator& allocator) noexcept : allocator_(allocator) {}
+    ~Context() = default;
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
+    Context(Context&&) = delete;
+    Context& operator=(Context&&) = delete;
 
-    const HostAllocator& allocator() const noexcept { return allocator_; }
+    [[nodiscard]] const HostAllocator& allocator() const noexcept { return allocator_; }
 
   private:
     HostAllocator allocator_;

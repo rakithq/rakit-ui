@@ -2,21 +2,31 @@
 // them fail on purpose.
 #include "rakit_test.hpp"
 
+namespace {
+
+// Gives a value that is not a constant expression, so that a check of it is
+// not a constant condition for the compiler.
+int value_of(int value) noexcept {
+    return value;
+}
+
+} // namespace
+
 TEST_CASE("passing case") {
-    int two = 2;
+    const int two = value_of(2);
     CHECK(two == 2);
     REQUIRE(two + two == 4);
 }
 
 TEST_CASE("failing checks") {
-    int one = 1;
+    const int one = value_of(1);
     CHECK(one == 2);
     CHECK(one == 3);
 }
 
 TEST_CASE("failing require") {
-    int one = 1;
+    const int one = value_of(1);
     REQUIRE(one == 2);
-    bool reached_after_require = true;
+    const bool reached_after_require = true;
     CHECK(!reached_after_require);
 }

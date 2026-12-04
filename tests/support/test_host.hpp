@@ -16,20 +16,22 @@ class CountingAllocator {
     CountingAllocator() noexcept = default;
     CountingAllocator(const CountingAllocator&) = delete;
     CountingAllocator& operator=(const CountingAllocator&) = delete;
+    CountingAllocator(CountingAllocator&&) = delete;
+    CountingAllocator& operator=(CountingAllocator&&) = delete;
     ~CountingAllocator();
 
     // The C API view of this allocator.
     rkui_allocator interface() noexcept;
 
     // Allocations that are not released yet.
-    std::size_t live_allocations() const noexcept { return live_allocations_; }
-    std::size_t live_bytes() const noexcept { return live_bytes_; }
+    [[nodiscard]] std::size_t live_allocations() const noexcept { return live_allocations_; }
+    [[nodiscard]] std::size_t live_bytes() const noexcept { return live_bytes_; }
     // All allocations since this allocator was made.
-    std::size_t total_allocations() const noexcept { return total_allocations_; }
+    [[nodiscard]] std::size_t total_allocations() const noexcept { return total_allocations_; }
     // Deallocations that did not match an allocation (wrong size, alignment
     // or tag, or a block that this allocator did not give), and allocations
     // with an alignment that is not a power of two.
-    std::size_t errors() const noexcept { return errors_; }
+    [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
 
     // After `count` more successful allocations, each allocation returns null.
     void fail_after(std::size_t count) noexcept;
