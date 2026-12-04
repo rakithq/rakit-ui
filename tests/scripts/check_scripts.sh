@@ -117,6 +117,18 @@ expect "run-clang-tidy accepts a NOLINT with a check and a reason" 0 \
 add_source '// NOLINTEND(misc-use-internal-linkage)'
 expect "run-clang-tidy accepts a NOLINTEND with a check" 0 sh scripts/run-clang-tidy.sh build
 
+# A header in src/ that only test code includes must get the checks of src/,
+# so the script also gives each header in src/ to clang-tidy.
+make_repo
+mkdir -p "$repo/src/core"
+echo '#pragma once' >"$repo/src/core/module.hpp"
+git -C "$repo" add src/core/module.hpp
+expect "run-clang-tidy passes with a header in src" 0 sh scripts/run-clang-tidy.sh build
+if ! grep -q 'src/core/module.hpp' "$FAKE_LOG"; then
+    echo "FAILED: run-clang-tidy does not check the headers in src on their own" >&2
+    failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures cases failed" >&2
     exit 1

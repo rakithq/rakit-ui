@@ -3,7 +3,7 @@
 #include "rakit_ui.h"
 
 #include <cstddef>
-#include <new>
+#include <new> // IWYU pragma: keep (placement new in create())
 #include <utility>
 
 namespace rakit::ui {

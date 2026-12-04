@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs clang-tidy on each C++ source file in the repository, with the
+# Runs clang-tidy on each C++ source file and each header in src/, with the
 # compile commands of a build directory. The checks are in .clang-tidy and
 # tests/.clang-tidy, and each warning is an error.
 #
@@ -59,7 +59,9 @@ if [ -n "$bad_nolint" ]; then
 fi
 
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
-if ! git ls-files -z '*.cpp' | xargs -0 -n 4 -P "$jobs" clang-tidy -p "$build" --quiet; then
+# Each header in src/ is checked on its own too, so that it gets the checks of
+# src/ even when only test code includes it.
+if ! git ls-files -z '*.cpp' 'src/*.hpp' | xargs -0 -n 4 -P "$jobs" clang-tidy -p "$build" --quiet; then
     echo "run-clang-tidy: clang-tidy found problems" >&2
     exit 1
 fi
