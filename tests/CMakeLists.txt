@@ -17,7 +17,9 @@ rakit_add_test(rakit_ui_capi_tests
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
 rakit_add_test(rakit_ui_unit_tests
-    SOURCES unit/unit_tests.cpp
+    SOURCES
+        unit/unit_tests.cpp
+        unit/host_allocator_tests.cpp
     LIBRARIES rakit_ui_core)
 
 # A C program that uses the C API. It checks that the header is valid C11 and
