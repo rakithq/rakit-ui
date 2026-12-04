@@ -49,7 +49,11 @@ CheckOptions:
   readability-identifier-naming.VariableCase: lower_case
   readability-identifier-naming.ParameterCase: lower_case
   readability-identifier-naming.MemberCase: lower_case
+  # A style for private or protected members replaces MemberCase, so these
+  # members need their own case.
+  readability-identifier-naming.PrivateMemberCase: lower_case
   readability-identifier-naming.PrivateMemberSuffix: _
+  readability-identifier-naming.ProtectedMemberCase: lower_case
   readability-identifier-naming.ProtectedMemberSuffix: _
   readability-identifier-naming.ConstexprVariableCase: lower_case
   readability-identifier-naming.GlobalConstantCase: lower_case
