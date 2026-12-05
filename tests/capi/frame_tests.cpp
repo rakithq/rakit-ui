@@ -367,3 +367,40 @@ TEST_CASE("a long diagnostic is cut before a character, so it stays UTF-8") {
         }
     }
 }
+
+TEST_CASE("a diagnostic shows each control character of the source as its code point") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              std::string("<div style=\"co\x01lour: red; \x1B[31mred\"></div>"));
+
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:13 the property 'coU+0001lour' is not supported\n"
+          "warning screen.html:1:27 expected ':' after 'U+001B[31mred'\n");
+}
+
+TEST_CASE("a diagnostic shows DEL as its code point and keeps a no-break space") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(), "<div style=\"a\x7F\xC2\xA0: red\"></div>");
+
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:13 the property 'aU+007F\xC2\xA0' is not supported\n");
+}
+
+TEST_CASE("a diagnostic that is full stops at the first part that does not fit") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // "the property '" is 14 bytes, so after 240 letters 2 bytes are left:
+    // U+0001 needs 6, so the message must stop there and not take the "b"
+    // after it.
+    load_html(host, context.get(),
+              "<div style=\"" + std::string(240, 'a') + "\x01" + "b: red\"></div>");
+
+    const std::string text = host.diagnostics.text();
+    CHECK(text.ends_with(std::string(240, 'a') + "' \n"));
+    CHECK(!text.contains('b'));
+}

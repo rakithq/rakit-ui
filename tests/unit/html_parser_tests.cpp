@@ -384,3 +384,9 @@ TEST_CASE("html parser gives an error for a UTF-8 form that the end of the file 
     CHECK(!result.ok);
     CHECK(result.diagnostics == "error 1:9 the file is not valid UTF-8\n");
 }
+
+TEST_CASE("html parser shows a C1 control character in a message as its code point") {
+    const ParseResult result = parse("<div \xC2\x85></div>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character 'U+0085' in the tag 'div'\n");
+}
