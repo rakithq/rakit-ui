@@ -64,7 +64,8 @@ std::expected<Document*, Error> Document::create(Dom dom, const HostAllocator& a
 
 void Document::layout() noexcept {
     // Block flow: each element box starts below the box of the element
-    // before it in the same parent, at the left edge of the parent. The
+    // before it in the same parent. There are no margins and no padding yet,
+    // so each box starts at x 0, the left edge of all its parents. The
     // nodes are in document order, so a parent always has its box before its
     // children.
     float next_top_level_y = 0.0F;
@@ -80,7 +81,6 @@ void Document::layout() noexcept {
         }
         float& flow_y = top_level ? next_top_level_y : next_child_y_[node.parent];
         box.displayed = true;
-        box.x = top_level ? 0.0F : boxes_[node.parent].x;
         box.y = flow_y;
         box.width = styles_[index].width;
         box.height = styles_[index].height;
