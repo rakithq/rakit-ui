@@ -80,8 +80,14 @@ class Context {
         std::uint32_t generation;
     };
 
-    std::expected<std::string_view, Error> read_file(std::string_view path, const void*& data,
-                                                     std::size_t& size) const noexcept;
+    // The bytes of a file from the host file interface, which the context
+    // must give back with release().
+    struct FileData {
+        const void* data;
+        std::size_t size;
+    };
+
+    std::expected<FileData, Error> read_file(std::string_view path) const noexcept;
     DocumentSlot* find_slot(std::uint64_t handle) noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
     std::expected<void, Error> add_rectangle(const Box& box, Color color) noexcept;

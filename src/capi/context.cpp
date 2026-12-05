@@ -4,11 +4,11 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -173,7 +173,9 @@ extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document
 }
 
 extern "C" rkui_result rkui_update(rkui_context* context, float delta_time) {
-    if (context == nullptr || !std::isfinite(delta_time) || delta_time < 0.0F) {
+    // A NaN fails both comparisons, and infinity fails the second.
+    if (context == nullptr || !(delta_time >= 0.0F) ||
+        !(delta_time <= std::numeric_limits<float>::max())) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     const std::expected<void, Error> updated = from_handle(context)->update(delta_time);

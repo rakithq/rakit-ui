@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <string_view>
 
 namespace rakit::ui {
@@ -26,24 +27,23 @@ std::string_view trim(std::string_view text) noexcept {
 // a sum of a few such lengths stays finite.
 constexpr float max_length = 16777216.0F;
 
+// Why a value is not used.
 enum class ValueResult : std::uint8_t {
-    ok,
     invalid,
     too_large,
 };
 
 // A length of 0 or more in pixels, such as "10px" or "2.5px", or "0" with no
 // unit.
-ValueResult parse_length(std::string_view text, float& out) noexcept {
+std::expected<float, ValueResult> parse_length(std::string_view text) noexcept {
     if (text == "0") {
-        out = 0.0F;
-        return ValueResult::ok;
+        return 0.0F;
     }
     // CSS units do not depend on case.
     constexpr std::string_view unit = "px";
     if (text.size() < unit.size() ||
         !equals_ignoring_ascii_case(text.substr(text.size() - unit.size()), unit)) {
-        return ValueResult::invalid;
+        return std::unexpected(ValueResult::invalid);
     }
     text.remove_suffix(unit.size());
     // Read in double, so that a value just above max_length does not round
@@ -58,7 +58,7 @@ ValueResult parse_length(std::string_view text, float& out) noexcept {
             continue;
         }
         if (!is_ascii_digit(character)) {
-            return ValueResult::invalid;
+            return std::unexpected(ValueResult::invalid);
         }
         const auto digit = static_cast<double>(character - '0');
         if (fraction_scale == 0.0) {
@@ -70,51 +70,35 @@ ValueResult parse_length(std::string_view text, float& out) noexcept {
         ++digits;
     }
     if (digits == 0) {
-        return ValueResult::invalid;
+        return std::unexpected(ValueResult::invalid);
     }
     // value <= max_length is false for an infinite value too.
     if (!(value <= static_cast<double>(max_length))) {
-        return ValueResult::too_large;
+        return std::unexpected(ValueResult::too_large);
     }
-    out = static_cast<float>(value);
-    return ValueResult::ok;
+    return static_cast<float>(value);
 }
 
 // A width or a height: a length, or auto.
-ValueResult parse_size(std::string_view text, float& out) noexcept {
+std::expected<float, ValueResult> parse_size(std::string_view text) noexcept {
     if (equals_ignoring_ascii_case(text, "auto")) {
         // The layout has no auto size yet, so auto is the initial 0.
-        out = 0.0F;
-        return ValueResult::ok;
+        return 0.0F;
     }
-    return parse_length(text, out);
-}
-
-bool is_hex_digit(char character) noexcept {
-    const char lower = to_ascii_lower(character);
-    return is_ascii_digit(character) || (lower >= 'a' && lower <= 'f');
-}
-
-std::uint32_t hex_value(char character) noexcept {
-    constexpr std::uint32_t value_of_hex_a = 10;
-    if (is_ascii_digit(character)) {
-        return static_cast<std::uint32_t>(character - '0');
-    }
-    return static_cast<std::uint32_t>(to_ascii_lower(character) - 'a') + value_of_hex_a;
+    return parse_length(text);
 }
 
 // A color as "transparent" or in hex: #rgb, #rgba, #rrggbb or #rrggbbaa.
-bool parse_color(std::string_view text, Color& out) noexcept {
+std::expected<Color, ValueResult> parse_color(std::string_view text) noexcept {
     if (equals_ignoring_ascii_case(text, "transparent")) {
-        out = Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
-        return true;
+        return Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
     }
     if (!text.starts_with('#')) {
-        return false;
+        return std::unexpected(ValueResult::invalid);
     }
     text.remove_prefix(1);
     if (!std::ranges::all_of(text, is_hex_digit)) {
-        return false;
+        return std::unexpected(ValueResult::invalid);
     }
     // In the short forms, each digit stands for two equal digits: #f80 is
     // #ff8800. Without an alpha digit, the color is opaque.
@@ -124,7 +108,7 @@ bool parse_color(std::string_view text, Color& out) noexcept {
     constexpr std::size_t long_rgba = 8;
     const bool short_form = text.size() == short_rgb || text.size() == short_rgba;
     if (!short_form && text.size() != long_rgb && text.size() != long_rgba) {
-        return false;
+        return std::unexpected(ValueResult::invalid);
     }
     constexpr std::uint32_t short_form_factor = 0x11;
     constexpr std::uint32_t digit_base = 16;
@@ -135,23 +119,23 @@ bool parse_color(std::string_view text, Color& out) noexcept {
         if (part.empty()) {
             return opaque;
         }
-        return static_cast<std::uint8_t>(short_form ? hex_value(part[0]) * short_form_factor
-                                                    : (hex_value(part[0]) * digit_base) +
-                                                          hex_value(part[1]));
+        return static_cast<std::uint8_t>(short_form ? hex_digit_value(part[0]) * short_form_factor
+                                                    : (hex_digit_value(part[0]) * digit_base) +
+                                                          hex_digit_value(part[1]));
     };
-    out = Color{
+    return Color{
         .red = channel(0),
         .green = channel(1),
         .blue = channel(2),
         .alpha = channel(3),
     };
-    return true;
 }
 
 // The result of one declaration.
 struct DeclarationResult {
     bool known_property;
-    ValueResult value;
+    // Empty when the style uses the value.
+    std::expected<void, ValueResult> value;
     // What a valid value looks like, for the warning.
     std::string_view expected;
 };
@@ -161,24 +145,32 @@ struct DeclarationResult {
 DeclarationResult apply_declaration(std::string_view name, std::string_view value,
                                     Style& style) noexcept {
     if (equals_ignoring_ascii_case(name, "width") || equals_ignoring_ascii_case(name, "height")) {
+        const std::expected<float, ValueResult> size = parse_size(value);
+        if (size) {
+            (equals_ignoring_ascii_case(name, "width") ? style.width : style.height) = *size;
+        }
         return DeclarationResult{
             .known_property = true,
-            .value = parse_size(value, equals_ignoring_ascii_case(name, "width") ? style.width
-                                                                                 : style.height),
+            .value = size ? std::expected<void, ValueResult>()
+                          : std::expected<void, ValueResult>(std::unexpect, size.error()),
             .expected = "a length of 0 or more in px",
         };
     }
     if (equals_ignoring_ascii_case(name, "background-color")) {
+        const std::expected<Color, ValueResult> color = parse_color(value);
+        if (color) {
+            style.background_color = *color;
+        }
         return DeclarationResult{
             .known_property = true,
-            .value =
-                parse_color(value, style.background_color) ? ValueResult::ok : ValueResult::invalid,
+            .value = color ? std::expected<void, ValueResult>()
+                           : std::expected<void, ValueResult>(std::unexpect, color.error()),
             .expected = "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent",
         };
     }
     return DeclarationResult{
         .known_property = false,
-        .value = ValueResult::invalid,
+        .value = {},
         .expected = {},
     };
 }
@@ -236,11 +228,10 @@ Style parse_inline_style(std::string_view declarations, SourcePosition start, bo
                                    .view());
             continue;
         }
-        const ValueResult result = applied.value;
-        if (result != ValueResult::ok) {
+        if (!applied.value) {
             MessageBuilder message;
             message.append("the value '").append(value).append("' of '").append(name);
-            if (result == ValueResult::too_large) {
+            if (applied.value.error() == ValueResult::too_large) {
                 message.append("' is too large: the largest length is 16777216px");
             } else {
                 message.append("' is not supported: use ").append(applied.expected);

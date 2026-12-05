@@ -80,8 +80,7 @@ void Context::report(std::string_view file, const Diagnostic& diagnostic) const 
     host_.diagnostics.report(host_.diagnostics.user_data, &out);
 }
 
-std::expected<std::string_view, Error> Context::read_file(std::string_view path, const void*& data,
-                                                          std::size_t& size) const noexcept {
+std::expected<Context::FileData, Error> Context::read_file(std::string_view path) const noexcept {
     // Line and column 0: the diagnostic is about the full file.
     constexpr SourcePosition full_file{.line = 0, .column = 0};
     if (host_.files.load == nullptr) {
@@ -92,8 +91,8 @@ std::expected<std::string_view, Error> Context::read_file(std::string_view path,
                      });
         return std::unexpected(Error::file_read);
     }
-    data = nullptr;
-    size = 0;
+    const void* data = nullptr;
+    std::size_t size = 0;
     if (host_.files.load(host_.files.user_data, path.data(), path.size(), &data, &size) !=
             RKUI_OK ||
         (data == nullptr && size != 0)) {
@@ -104,21 +103,20 @@ std::expected<std::string_view, Error> Context::read_file(std::string_view path,
                      });
         return std::unexpected(Error::file_read);
     }
-    return std::string_view(static_cast<const char*>(data), size);
+    return FileData{.data = data, .size = size};
 }
 
 std::expected<std::uint64_t, Error> Context::load_document(std::string_view path) noexcept {
-    const void* data = nullptr;
-    std::size_t size = 0;
-    const std::expected<std::string_view, Error> source = read_file(path, data, size);
-    if (!source) {
-        return std::unexpected(source.error());
+    const std::expected<FileData, Error> file = read_file(path);
+    if (!file) {
+        return std::unexpected(file.error());
     }
     FileDiagnostics file_diagnostics{.context = this, .path = path};
-    std::expected<Dom, Error> dom = parse_html(
-        *source, allocator_, DiagnosticSink(&FileDiagnostics::report, &file_diagnostics));
+    std::expected<Dom, Error> dom =
+        parse_html(std::string_view(static_cast<const char*>(file->data), file->size), allocator_,
+                   DiagnosticSink(&FileDiagnostics::report, &file_diagnostics));
     // The tree has its own copy of all text, so the file can go back now.
-    host_.files.release(host_.files.user_data, data, size);
+    host_.files.release(host_.files.user_data, file->data, file->size);
     if (!dom) {
         return std::unexpected(dom.error());
     }

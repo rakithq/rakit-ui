@@ -97,7 +97,6 @@ class DiagnosticsRecorder {
 
     // All lines so far, each with a new line at its end.
     [[nodiscard]] std::string text() const;
-    void clear() noexcept { lines_.clear(); }
 
   private:
     static void report(void* user_data, const rkui_diagnostic* diagnostic) noexcept;

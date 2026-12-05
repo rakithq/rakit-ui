@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/diagnostics.hpp"
+#include "core/utf8.hpp"
 
 #include <algorithm>
 #include <cstddef>
@@ -8,23 +9,6 @@
 #include <string_view>
 
 namespace rakit::ui {
-
-// UTF-8 (RFC 3629): a code point is a lead byte and 0 to 3 continuation
-// bytes. Each continuation byte holds 6 bits of the code point.
-constexpr std::uint32_t utf8_continuation_bits = 6;
-constexpr std::uint32_t utf8_continuation_tag = 0x80U;
-constexpr std::uint32_t utf8_continuation_payload = 0x3FU;
-constexpr std::uint32_t utf8_continuation_tag_mask = 0xC0U;
-
-// The largest code point and the UTF-16 surrogates, which are not characters.
-constexpr char32_t max_code_point = 0x10FFFF;
-constexpr char32_t first_surrogate = 0xD800;
-constexpr char32_t last_surrogate = 0xDFFF;
-
-inline bool is_utf8_continuation_byte(char character) noexcept {
-    return (static_cast<unsigned char>(character) & utf8_continuation_tag_mask) ==
-           utf8_continuation_tag;
-}
 
 // The offset of the first byte of `text` that does not start a valid UTF-8
 // form, or npos when all of `text` is valid. A valid form is the shortest one
@@ -112,6 +96,20 @@ inline bool equals_ignoring_ascii_case(std::string_view text, std::string_view l
                               [](char left, char right) { return to_ascii_lower(left) == right; });
 }
 
+inline bool is_hex_digit(char character) noexcept {
+    const char lower = to_ascii_lower(character);
+    return is_ascii_digit(character) || (lower >= 'a' && lower <= 'f');
+}
+
+// The value of a hex digit; `character` must be one.
+inline std::uint32_t hex_digit_value(char character) noexcept {
+    constexpr std::uint32_t value_of_hex_a = 10;
+    if (is_ascii_digit(character)) {
+        return static_cast<std::uint32_t>(character - '0');
+    }
+    return static_cast<std::uint32_t>(to_ascii_lower(character) - 'a') + value_of_hex_a;
+}
+
 // Reads a source text from start to end and keeps the line and column of the
 // next character.
 class SourceCursor {
@@ -145,11 +143,8 @@ class SourceCursor {
 
     // The bytes of the next code point, or an empty view at the end.
     [[nodiscard]] std::string_view code_point() const noexcept {
-        std::size_t end = offset_ + 1;
-        while (end < source_.size() && is_utf8_continuation_byte(source_[end])) {
-            ++end;
-        }
-        return at_end() ? std::string_view() : source_.substr(offset_, end - offset_);
+        return at_end() ? std::string_view()
+                        : source_.substr(offset_, utf8_form_length(source_, offset_));
     }
 
     // Moves past `text` when the source continues with it.

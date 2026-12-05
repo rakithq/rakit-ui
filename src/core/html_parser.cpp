@@ -6,6 +6,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/source_cursor.hpp"
+#include "core/utf8.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
@@ -33,7 +34,6 @@ constexpr char32_t no_code_point = 0xFFFFFFFF;
 char32_t decode_number(std::string_view digits) noexcept {
     constexpr std::uint32_t decimal = 10;
     constexpr std::uint32_t hexadecimal = 16;
-    constexpr std::uint32_t value_of_hex_a = 10;
     std::uint32_t base = decimal;
     if (digits.starts_with('x') || digits.starts_with('X')) {
         base = hexadecimal;
@@ -44,16 +44,10 @@ char32_t decode_number(std::string_view digits) noexcept {
     }
     std::uint32_t value = 0;
     for (const char character : digits) {
-        const char lower = to_ascii_lower(character);
-        std::uint32_t digit = 0;
-        if (is_ascii_digit(character)) {
-            digit = static_cast<std::uint32_t>(character - '0');
-        } else if (base == hexadecimal && lower >= 'a' && lower <= 'f') {
-            digit = static_cast<std::uint32_t>(lower - 'a') + value_of_hex_a;
-        } else {
+        if (!(base == hexadecimal ? is_hex_digit(character) : is_ascii_digit(character))) {
             return no_code_point;
         }
-        value = (value * base) + digit;
+        value = (value * base) + hex_digit_value(character);
         if (value > max_code_point) {
             return no_code_point;
         }

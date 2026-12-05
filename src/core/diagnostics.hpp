@@ -1,5 +1,7 @@
 #pragma once
 
+#include "core/utf8.hpp"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -58,7 +60,7 @@ class MessageBuilder {
     MessageBuilder& append(std::string_view text) noexcept {
         std::size_t offset = 0;
         while (offset < text.size()) {
-            const std::size_t length = unit_length(text, offset);
+            const std::size_t length = utf8_form_length(text, offset);
             const std::string_view unit = text.substr(offset, length);
             const unsigned control = control_code(unit);
             const std::size_t needed = control == no_control ? unit.size() : code_name_size;
@@ -83,19 +85,6 @@ class MessageBuilder {
     static constexpr unsigned no_control = 0xFFFFU;
     // The size of a code point name such as "U+001B".
     static constexpr std::size_t code_name_size = 6;
-
-    // The length of the UTF-8 form that starts at `offset`: the lead byte
-    // and the continuation bytes (10xxxxxx) after it.
-    static std::size_t unit_length(std::string_view text, std::size_t offset) noexcept {
-        constexpr unsigned continuation_mask = 0xC0U;
-        constexpr unsigned continuation_tag = 0x80U;
-        std::size_t end = offset + 1;
-        while (end < text.size() &&
-               (static_cast<unsigned char>(text[end]) & continuation_mask) == continuation_tag) {
-            ++end;
-        }
-        return end - offset;
-    }
 
     // The code point of a control character (C0, DEL or C1), or no_control.
     static unsigned control_code(std::string_view unit) noexcept {

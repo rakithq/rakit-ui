@@ -37,7 +37,6 @@ class Document {
         : dom_(std::move(dom)), styles_(std::move(styles)), boxes_(std::move(boxes)),
           next_child_y_(std::move(next_child_y)) {}
 
-    [[nodiscard]] const Dom& dom() const noexcept { return dom_; }
     [[nodiscard]] std::span<const Style> styles() const noexcept { return styles_.span(); }
     [[nodiscard]] std::span<const Box> boxes() const noexcept { return boxes_.span(); }
 
