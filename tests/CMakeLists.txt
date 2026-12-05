@@ -28,6 +28,13 @@ if(NOT WIN32)
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
 endif()
 
+# Tests of the ABI struct check, with small ABI files. They need Python 3.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_abi_structs_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_abi_structs.sh ${PROJECT_SOURCE_DIR})
+endif()
+
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
 # and a self-test shows that the check finds heap calls.
 rakit_add_heap_check(rakit_ui_heap_check TARGETS rakit_ui_core rakit_ui)

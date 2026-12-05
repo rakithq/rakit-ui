@@ -13,7 +13,12 @@
 # when the version in the public header does not change as
 # docs/c-api-rules.md, rule 8, needs.
 #
-# Needs: git, cmake, ninja, a C++ compiler, abidiff. Linux only.
+# A struct that starts with struct_size can get new members at its end: that is
+# an addition (docs/c-api-rules.md, rule 4), and scripts/abi-structs.py checks
+# that its old members did not change.
+#
+# Needs: git, cmake, ninja, a C++ compiler, abidiff, abidw, python3. Linux
+# only.
 set -eu
 
 if [ $# -ne 1 ]; then
@@ -22,7 +27,7 @@ if [ $# -ne 1 ]; then
 fi
 base_ref=$1
 
-for tool in git cmake abidiff; do
+for tool in git cmake abidiff abidw python3; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         echo "abi-check: '$tool' not found" >&2
         exit 2
@@ -81,15 +86,34 @@ for lib in $libs; do
         continue
     fi
     echo "abi-check: comparing $lib"
+    # A struct that starts with struct_size can get new members at its end
+    # (docs/c-api-rules.md, rule 4): abidiff does not report that, with this
+    # suppression. The suppression also hides a change to an old member of
+    # such a struct, so abi-structs.py checks the old members.
+    abi_old="$work/old-$(basename "$lib").abi"
+    abi_new="$work/new-$(basename "$lib").abi"
+    suppressions="$work/suppressions-$(basename "$lib").txt"
+    abidw --headers-dir "$work/old/include" "$work/old/$lib" >"$abi_old"
+    abidw --headers-dir "$work/new/include" "$work/new/$lib" >"$abi_new"
+    python3 "$root/scripts/abi-structs.py" suppressions "$abi_old" >"$suppressions"
     # Full report, for the log. Added functions and types are listed here.
-    abidiff --headers-dir1 "$work/old/include" --headers-dir2 "$work/new/include" \
-        "$work/old/$lib" "$work/new/$lib" || true
+    abidiff --suppressions "$suppressions" --headers-dir1 "$work/old/include" \
+        --headers-dir2 "$work/new/include" "$work/old/$lib" "$work/new/$lib" || true
     # Decision: any change other than an addition breaks existing hosts.
     set +e
-    abidiff --no-added-syms --headers-dir1 "$work/old/include" \
+    abidiff --no-added-syms --suppressions "$suppressions" --headers-dir1 "$work/old/include" \
         --headers-dir2 "$work/new/include" "$work/old/$lib" "$work/new/$lib" >/dev/null
     result=$?
+    python3 "$root/scripts/abi-structs.py" check "$abi_old" "$abi_new"
+    structs_result=$?
     set -e
+    if [ "$structs_result" -eq 2 ]; then
+        echo "abi-check: abi-structs.py failed on $lib" >&2
+        exit 2
+    fi
+    if [ "$structs_result" -ne 0 ]; then
+        result=$((result | 4))
+    fi
     # abidiff status bits: 1 = error, 2 = usage error, 4 = ABI change,
     # 8 = incompatible ABI change.
     if [ $((result & 3)) -ne 0 ]; then
