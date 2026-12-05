@@ -66,8 +66,10 @@ void Context::report(std::string_view file, const Diagnostic& diagnostic) const 
     }
     const rkui_diagnostic out{
         .struct_size = sizeof(rkui_diagnostic),
-        .severity =
-            diagnostic.severity == Severity::error ? RKUI_SEVERITY_ERROR : RKUI_SEVERITY_WARNING,
+        // The C constants are enum values; a braced init needs the exact
+        // type.
+        .severity = static_cast<rkui_severity>(
+            diagnostic.severity == Severity::error ? RKUI_SEVERITY_ERROR : RKUI_SEVERITY_WARNING),
         .file = file.data(),
         .file_length = file.size(),
         .line = diagnostic.position.line,
