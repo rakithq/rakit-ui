@@ -144,6 +144,7 @@ TEST_CASE("document load rejects a null context, path or output") {
 TEST_CASE("document load reports out of memory, and keeps no memory and no file") {
     TestHost host;
     host.files.add("menu.html", "<div id=\"a\"><p>Play</p><p>Quit</p></div>");
+    std::size_t failures = 0;
     for (std::size_t allowed = 0; allowed < 12; ++allowed) {
         const TestContext context(host);
         REQUIRE(context.ok());
@@ -157,11 +158,14 @@ TEST_CASE("document load reports out of memory, and keeps no memory and no file"
         CHECK(host.files.live_files() == 0);
         if (result != RKUI_OK) {
             CHECK(host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT) == 0);
+            ++failures;
         }
         host.allocator.fail_after(SIZE_MAX);
     }
     CHECK(host.allocator.live_allocations() == 0);
     CHECK(host.allocator.errors() == 0);
+    // A load needs more than a few allocations, so the first ones fail.
+    CHECK(failures >= 4);
 }
 
 TEST_CASE("document unload rejects the handle of a document that is unloaded") {
