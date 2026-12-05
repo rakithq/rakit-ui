@@ -1,0 +1,89 @@
+name: CodeQL
+
+on:
+  push:
+    branches: [develop, main]
+  pull_request:
+  # New CodeQL queries can find problems in code that did not change.
+  schedule:
+    - cron: "23 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  analyze:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # CodeQL reads the C and C++ code that the build compiles, so the
+          # build must include the SDL3 backend and the samples.
+          - language: c-cpp
+            build-mode: manual
+          - language: actions
+            build-mode: none
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      SDL_TAG: release-3.4.20
+      # find_package(SDL3) looks here.
+      SDL3_ROOT: ${{ github.workspace }}/../sdl3
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja and glslang
+        if: matrix.language == 'c-cpp'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build glslang-tools
+
+      # The same cache as the samples job in ci.yml.
+      - name: Cache SDL3
+        if: matrix.language == 'c-cpp'
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-ubuntu-24.04-gcc-14
+
+      # Build SDL3 before CodeQL starts, so that CodeQL does not read it.
+      - name: Build SDL3
+        if: matrix.language == 'c-cpp' && steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/SDL-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3_ROOT" \
+            -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/SDL-build"
+          cmake --install "$RUNNER_TEMP/SDL-build"
+
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v4
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+
+      - name: Build
+        if: matrix.language == 'c-cpp'
+        run: |
+          cmake --preset ci-samples
+          cmake --build --preset ci-samples
+
+      # Without SDL3, the configure step only warns and skips the backend.
+      - name: Check that the sample was built
+        if: matrix.language == 'c-cpp'
+        run: test -x build/ci-samples/samples/first_box
+
+      - name: Analyze
+        uses: github/codeql-action/analyze@v4
+        with:
+          category: /language:${{ matrix.language }}
