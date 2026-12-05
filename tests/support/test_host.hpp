@@ -113,6 +113,27 @@ class TestHost {
     rkui_context_desc context_desc() noexcept;
 };
 
+// A context of a test host, destroyed at the end of the test.
+class TestContext {
+  public:
+    explicit TestContext(TestHost& host) noexcept {
+        const rkui_context_desc desc = host.context_desc();
+        result_ = rkui_context_create(&desc, &context_);
+    }
+    ~TestContext() { rkui_context_destroy(context_); }
+    TestContext(const TestContext&) = delete;
+    TestContext& operator=(const TestContext&) = delete;
+    TestContext(TestContext&&) = delete;
+    TestContext& operator=(TestContext&&) = delete;
+
+    [[nodiscard]] bool ok() const noexcept { return result_ == RKUI_OK && context_ != nullptr; }
+    [[nodiscard]] rkui_context* get() const noexcept { return context_; }
+
+  private:
+    rkui_context* context_ = nullptr;
+    rkui_result result_ = RKUI_ERROR_INVALID_ARGUMENT;
+};
+
 // The number of calls to the global operator new in this program so far.
 // The library must not call it: it must use the host allocator.
 std::size_t global_new_calls() noexcept;

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <expected>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -313,4 +314,22 @@ TEST_CASE("html parser gives out_of_memory and keeps no memory when the host has
     }
     // The parse needs more than a few allocations, so the first ones fail.
     CHECK(failures >= 4);
+}
+
+TEST_CASE("html parser gives the place of the first character of each attribute value") {
+    rakit::test::CountingAllocator counting;
+    std::string diagnostics;
+    const HostAllocator allocator(counting.interface());
+    const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+    const std::expected<Dom, Error> dom =
+        rakit::ui::parse_html("<div id=\"a\" class=b\n title='c'></div>", allocator, sink);
+    REQUIRE(dom);
+    const std::span<const rakit::ui::Attribute> attributes = dom->attributes(dom->nodes()[0]);
+    REQUIRE(attributes.size() == 3);
+    CHECK(attributes[0].value_position.line == 1);
+    CHECK(attributes[0].value_position.column == 10);
+    CHECK(attributes[1].value_position.line == 1);
+    CHECK(attributes[1].value_position.column == 19);
+    CHECK(attributes[2].value_position.line == 2);
+    CHECK(attributes[2].value_position.column == 9);
 }

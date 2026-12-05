@@ -6,30 +6,10 @@
 #include <cstdint>
 #include <string_view>
 
+using rakit::test::TestContext;
 using rakit::test::TestHost;
 
 namespace {
-
-// A context of a test host, destroyed at the end of the test.
-class TestContext {
-  public:
-    explicit TestContext(TestHost& host) {
-        const rkui_context_desc desc = host.context_desc();
-        result_ = rkui_context_create(&desc, &context_);
-    }
-    ~TestContext() { rkui_context_destroy(context_); }
-    TestContext(const TestContext&) = delete;
-    TestContext& operator=(const TestContext&) = delete;
-    TestContext(TestContext&&) = delete;
-    TestContext& operator=(TestContext&&) = delete;
-
-    [[nodiscard]] bool ok() const { return result_ == RKUI_OK && context_ != nullptr; }
-    [[nodiscard]] rkui_context* get() const { return context_; }
-
-  private:
-    rkui_context* context_ = nullptr;
-    rkui_result result_ = RKUI_ERROR_INVALID_ARGUMENT;
-};
 
 rkui_result load(rkui_context* context, std::string_view path, rkui_document* out_document) {
     return rkui_document_load(context, path.data(), path.size(), out_document);

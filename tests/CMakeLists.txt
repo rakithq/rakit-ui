@@ -15,8 +15,11 @@ add_test(NAME rakit_test_runner_self_test
 # Headless test host: the host side of the C API.
 add_library(rakit_ui_test_host STATIC
     support/test_host.cpp
+    support/draw_list_text.cpp
     support/global_new_counter.cpp)
 target_include_directories(rakit_ui_test_host PUBLIC support)
+target_compile_definitions(rakit_ui_test_host PRIVATE
+    RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
 target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
 
 # Tests of the check scripts, with fake tools. They need a POSIX shell.
@@ -37,6 +40,7 @@ rakit_add_test(rakit_ui_capi_tests
     SOURCES
         capi/context_tests.cpp
         capi/document_tests.cpp
+        capi/frame_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
 

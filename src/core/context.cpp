@@ -6,11 +6,14 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
+#include "core/style.hpp"
 #include "rakit_ui.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -118,25 +121,35 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(dom.error());
     }
 
-    const std::expected<Document*, Error> document =
-        allocator_.create<Document>(RKUI_MEMORY_TAG_DOCUMENT, std::move(*dom));
+    const std::expected<Document*, Error> document = Document::create(
+        std::move(*dom), allocator_, DiagnosticSink(&FileDiagnostics::report, &file_diagnostics));
     if (!document) {
         return std::unexpected(document.error());
     }
-    for (std::size_t index = 0; index < documents_.size(); ++index) {
-        DocumentSlot& slot = documents_[index];
-        if (slot.document == nullptr) {
-            slot.document = *document;
-            return make_handle(index, slot.generation);
+    // Get the memory for the draw order first, so that no step after the
+    // slot can fail.
+    if (const std::expected<void, Error> reserved = draw_order_.reserve(draw_order_.size() + 1);
+        !reserved) {
+        allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+        return std::unexpected(reserved.error());
+    }
+    std::size_t index = 0;
+    while (index < documents_.size() && documents_[index].document != nullptr) {
+        ++index;
+    }
+    if (index == documents_.size()) {
+        const std::expected<void, Error> added =
+            documents_.push_back(DocumentSlot{.document = nullptr, .generation = 1});
+        if (!added) {
+            allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+            return std::unexpected(added.error());
         }
     }
-    const std::expected<void, Error> added =
-        documents_.push_back(DocumentSlot{.document = *document, .generation = 1});
-    if (!added) {
-        allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
-        return std::unexpected(added.error());
-    }
-    return make_handle(documents_.size() - 1, 1);
+    DocumentSlot& slot = documents_[index];
+    slot.document = *document;
+    draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
+    dirty_ = true;
+    return make_handle(index, slot.generation);
 }
 
 std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexcept {
@@ -147,6 +160,134 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     allocator_.destroy(slot->document, RKUI_MEMORY_TAG_DOCUMENT);
     slot->document = nullptr;
     ++slot->generation;
+    const auto index = static_cast<std::uint32_t>(slot - documents_.data());
+    draw_order_.erase_first(index);
+    dirty_ = true;
+    return {};
+}
+
+std::expected<void, Error> Context::update(float delta_time) noexcept {
+    // Transitions use the frame time in a later version.
+    (void)delta_time;
+    if (!dirty_) {
+        return {};
+    }
+    for (const std::uint32_t index : draw_order_.span()) {
+        documents_[index].document->layout();
+    }
+    if (const std::expected<void, Error> built = build_draw_list(); !built) {
+        return built;
+    }
+    dirty_ = false;
+    draw_list_changed_ = true;
+    return {};
+}
+
+void Context::render(rkui_draw_list& out) noexcept {
+    out.changed = draw_list_changed_ ? 1 : 0;
+    draw_list_changed_ = false;
+    out.vertices = vertices_.data();
+    out.vertex_count = static_cast<std::uint32_t>(vertices_.size());
+    out.index_size = host_.index_size;
+    if (host_.index_size == 2) {
+        out.indices = indices16_.data();
+        out.index_count = static_cast<std::uint32_t>(indices16_.size());
+    } else {
+        out.indices = indices32_.data();
+        out.index_count = static_cast<std::uint32_t>(indices32_.size());
+    }
+    out.commands = commands_.data();
+    out.command_count = static_cast<std::uint32_t>(commands_.size());
+}
+
+std::expected<void, Error> Context::build_draw_list() noexcept {
+    vertices_.clear();
+    indices16_.clear();
+    indices32_.clear();
+    commands_.clear();
+    for (const std::uint32_t index : draw_order_.span()) {
+        const Document& document = *documents_[index].document;
+        const std::span<const Box> boxes = document.boxes();
+        const std::span<const Style> styles = document.styles();
+        for (std::size_t node = 0; node < boxes.size(); ++node) {
+            const Box& box = boxes[node];
+            const Color color = styles[node].background_color;
+            if (!box.displayed || box.width <= 0.0F || box.height <= 0.0F || color.alpha == 0) {
+                continue;
+            }
+            if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
+                return added;
+            }
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::add_rectangle(const Box& box, Color color) noexcept {
+    constexpr std::uint32_t vertices_per_rectangle = 4;
+    // With 16-bit indices, a command can use at most 65536 vertices. A new
+    // command starts at a vertex offset when the current one is full.
+    constexpr std::size_t max_vertices_16_bit = 65536;
+    const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
+    if (commands_.empty() ||
+        (host_.index_size == 2 &&
+         vertex_count + vertices_per_rectangle - commands_[commands_.size() - 1].vertex_offset >
+             max_vertices_16_bit)) {
+        const auto index_count = static_cast<std::uint32_t>(
+            host_.index_size == 2 ? indices16_.size() : indices32_.size());
+        const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
+            .material = RKUI_MATERIAL_SOLID,
+            .use_scissor = 0,
+            .texture = 0,
+            .scissor = rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
+            .index_offset = index_count,
+            .index_count = 0,
+            .vertex_offset = vertex_count,
+        });
+        if (!added) {
+            return added;
+        }
+    }
+    rkui_draw_command& command = commands_[commands_.size() - 1];
+    const float right = box.x + box.width;
+    const float bottom = box.y + box.height;
+    // Solid rectangles do not read the texture coordinates, so they are 0.
+    const auto make_vertex = [&color](float x_position, float y_position) noexcept {
+        rkui_vertex vertex{};
+        vertex.x = x_position;
+        vertex.y = y_position;
+        vertex.color[0] = color.red;
+        vertex.color[1] = color.green;
+        vertex.color[2] = color.blue;
+        vertex.color[3] = color.alpha;
+        return vertex;
+    };
+    const std::array<rkui_vertex, vertices_per_rectangle> corners = {
+        make_vertex(box.x, box.y),
+        make_vertex(right, box.y),
+        make_vertex(right, bottom),
+        make_vertex(box.x, bottom),
+    };
+    for (const rkui_vertex& corner : corners) {
+        if (const std::expected<void, Error> added = vertices_.push_back(corner); !added) {
+            return added;
+        }
+    }
+    // Two triangles: top left, top right, bottom right, and top left, bottom
+    // right, bottom left.
+    const std::uint32_t first = vertex_count - command.vertex_offset;
+    const std::array<std::uint32_t, 6> triangles = {
+        first, first + 1, first + 2, first, first + 2, first + 3,
+    };
+    for (const std::uint32_t index : triangles) {
+        const std::expected<void, Error> added =
+            host_.index_size == 2 ? indices16_.push_back(static_cast<std::uint16_t>(index))
+                                  : indices32_.push_back(index);
+        if (!added) {
+            return added;
+        }
+    }
+    command.index_count += static_cast<std::uint32_t>(triangles.size());
     return {};
 }
 

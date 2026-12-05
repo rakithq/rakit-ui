@@ -116,7 +116,9 @@ enum {
     /** @brief The context object. */
     RKUI_MEMORY_TAG_CONTEXT = 0,
     /** @brief The data of a loaded document: its tree, names and text. */
-    RKUI_MEMORY_TAG_DOCUMENT = 1
+    RKUI_MEMORY_TAG_DOCUMENT = 1,
+    /** @brief The vertex, index and command arrays of the draw list. */
+    RKUI_MEMORY_TAG_DRAW_LIST = 2
 };
 
 /**
@@ -264,6 +266,11 @@ typedef struct rkui_context_desc {
      * diagnostics.
      */
     rkui_diagnostic_callback diagnostics;
+    /**
+     * @brief The size of each index in the draw list: 2 (uint16_t) or 4
+     * (uint32_t). 0 means 2.
+     */
+    uint32_t index_size;
 } rkui_context_desc;
 
 /**
@@ -323,6 +330,138 @@ RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path,
  * RKUI_ERROR_INVALID_HANDLE.
  */
 RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document document);
+
+/* ------------------------------------------------------------------------
+ * Frame
+ * ------------------------------------------------------------------------ */
+
+/** @brief The shader kind that a draw command needs. */
+typedef uint32_t rkui_material;
+enum {
+    /** @brief Fill with the vertex color. The command has no texture. */
+    RKUI_MATERIAL_SOLID = 0
+};
+
+/**
+ * @brief One vertex of the draw list.
+ *
+ * Positions are in pixels: x goes right and y goes down from the top left
+ * corner of the screen. The color is red, green, blue and alpha in this
+ * order, with alpha not premultiplied.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_vertex {
+    /** @brief The horizontal position in pixels. */
+    float x;
+    /** @brief The vertical position in pixels. */
+    float y;
+    /** @brief The horizontal texture coordinate, from 0 to 1. */
+    float u;
+    /** @brief The vertical texture coordinate, from 0 to 1. */
+    float v;
+    /** @brief Red, green, blue and alpha, from 0 to 255. */
+    uint8_t color[4];
+} rkui_vertex;
+
+/**
+ * @brief A rectangle in pixels.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_rect {
+    /** @brief The left edge. */
+    float x;
+    /** @brief The top edge. */
+    float y;
+    /** @brief The width. */
+    float width;
+    /** @brief The height. */
+    float height;
+} rkui_rect;
+
+/**
+ * @brief One draw call: a range of indices with one material, texture and
+ * scissor rectangle.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_draw_command {
+    /** @brief The shader kind, for example RKUI_MATERIAL_SOLID. */
+    rkui_material material;
+    /** @brief 1: clip to `scissor`. 0: no clip, and `scissor` is zero. */
+    uint32_t use_scissor;
+    /** @brief The texture of the host, or 0 for no texture. */
+    uint64_t texture;
+    /** @brief The clip rectangle, when use_scissor is 1. */
+    rkui_rect scissor;
+    /** @brief The first index of the command in the index array. */
+    uint32_t index_offset;
+    /** @brief The number of indices: 3 for each triangle. */
+    uint32_t index_count;
+    /** @brief The number to add to each index of the command. */
+    uint32_t vertex_offset;
+} rkui_draw_command;
+
+/**
+ * @brief The draw list of a frame: flat arrays that a host can copy to GPU
+ * buffers with no change.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkui_draw_list). The arrays belong to the context. They stay valid
+ * until the next call to rkui_update, rkui_document_load,
+ * rkui_document_unload or rkui_context_destroy.
+ */
+typedef struct rkui_draw_list {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief 1 when the library made a new draw list after the last call to
+     * rkui_render, else 0. With 0, the draw list is the same as the last one,
+     * and a host can skip the upload.
+     */
+    uint32_t changed;
+    /** @brief The vertices. */
+    const rkui_vertex* vertices;
+    /** @brief The number of vertices. */
+    uint32_t vertex_count;
+    /** @brief The size of each index: 2 (uint16_t) or 4 (uint32_t). */
+    uint32_t index_size;
+    /** @brief The indices: triangles, 3 indices each. */
+    const void* indices;
+    /** @brief The number of indices. */
+    uint32_t index_count;
+    /** @brief The draw commands, in the order to draw them. */
+    const rkui_draw_command* commands;
+    /** @brief The number of draw commands. */
+    uint32_t command_count;
+} rkui_draw_list;
+
+/**
+ * @brief Moves the frame forward: applies the changes to the documents and
+ * makes the next draw list.
+ *
+ * The library has no clock. The host gives the time of the frame, so that it
+ * controls game time and pause.
+ *
+ * @param context The context.
+ * @param delta_time The time since the last update in seconds: finite and
+ * not negative.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_update(rkui_context* context, float delta_time);
+
+/**
+ * @brief Gives the draw list that the last rkui_update made.
+ *
+ * @param context The context.
+ * @param out_draw_list Gets the draw list. The host sets its struct_size
+ * first.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKUI_API rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_draw_list);
 
 #ifdef __cplusplus
 }

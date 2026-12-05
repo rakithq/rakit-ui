@@ -83,6 +83,18 @@ template <class T> class Array {
         }
     }
 
+    // Removes the first item that is equal to `item`, and moves the items
+    // after it one place to the front. Does nothing when no item is equal.
+    void erase_first(const T& item) noexcept {
+        for (std::size_t index = 0; index < size_; ++index) {
+            if (items_[index] == item) {
+                std::memmove(items_ + index, items_ + index + 1, (size_ - index - 1) * sizeof(T));
+                --size_;
+                return;
+            }
+        }
+    }
+
     // Removes all items, and keeps the memory for the next items.
     void clear() noexcept { size_ = 0; }
 

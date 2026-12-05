@@ -22,7 +22,9 @@ option(RAKIT_UI_BUILD_TESTS "Build the tests of Rakit UI" ${PROJECT_IS_TOP_LEVEL
 # The core: all behavior, in C++. Internal; tests at module seams use it.
 add_library(rakit_ui_core OBJECT
     src/core/context.cpp
-    src/core/html_parser.cpp)
+    src/core/document.cpp
+    src/core/html_parser.cpp
+    src/core/style.cpp)
 target_include_directories(rakit_ui_core PUBLIC include src)
 target_compile_definitions(rakit_ui_core PRIVATE
     $<$<BOOL:${BUILD_SHARED_LIBS}>:RKUI_SHARED RKUI_BUILD>)
