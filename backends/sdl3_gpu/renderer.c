@@ -226,13 +226,16 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
     if (draw_list->changed == 0 && renderer->uploaded) {
         return RKUI_OK;
     }
+    /* Until this upload ends well, the next frame must upload again, also
+     * with `changed` 0. */
+    renderer->uploaded = 0;
     if (!copy_commands(renderer, draw_list)) {
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
-    renderer->uploaded = 1;
     vertex_bytes = draw_list->vertex_count * (Uint32)sizeof(rkui_vertex);
     index_bytes = draw_list->index_count * draw_list->index_size;
     if (vertex_bytes == 0 || index_bytes == 0) {
+        renderer->uploaded = 1;
         return RKUI_OK;
     }
     if (!reserve_buffer(renderer->device, &renderer->vertex_buffer, &renderer->vertex_capacity,
@@ -268,6 +271,7 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
     destination.size = index_bytes;
     SDL_UploadToGPUBuffer(copy_pass, &source, &destination, true);
     SDL_EndGPUCopyPass(copy_pass);
+    renderer->uploaded = 1;
     return RKUI_OK;
 }
 
