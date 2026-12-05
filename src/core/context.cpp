@@ -14,6 +14,7 @@
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -76,24 +77,12 @@ std::uint64_t make_element_handle(std::size_t slot, std::uint32_t generation, st
            (std::uint64_t{slot} << element_slot_shift) | (std::uint64_t{node} + 1);
 }
 
-// True when the rel attribute `rel` has the keyword `keyword` in its list,
-// which is separated by white space. Keywords do not depend on ASCII case.
+// True when the rel attribute `rel` has the keyword `keyword` in its list.
+// Keywords do not depend on ASCII case.
 bool has_rel_keyword(std::string_view rel, std::string_view keyword) noexcept {
-    std::size_t index = 0;
-    while (index < rel.size()) {
-        while (index < rel.size() && is_white_space(rel[index])) {
-            ++index;
-        }
-        const std::size_t first = index;
-        while (index < rel.size() && !is_white_space(rel[index])) {
-            ++index;
-        }
-        const std::string_view part = rel.substr(first, index - first);
-        if (!part.empty() && equals_ignoring_ascii_case(part, keyword)) {
-            return true;
-        }
-    }
-    return false;
+    return any_word(rel, [&](std::string_view word) noexcept {
+        return equals_ignoring_ascii_case(word, keyword);
+    });
 }
 
 // A stylesheet link that a browser applies.
@@ -102,9 +91,53 @@ struct StylesheetLink {
     // which have no meaning for the file interface. Empty when the link has
     // no path.
     std::string_view path;
-    // The place of the href, or of the link when it has no href.
+    // The place of the href, or of the link when it has no href. For a
+    // media query, the place of the query.
     SourcePosition position{.line = 0, .column = 0};
+    // True when the link has a media query, which the library does not
+    // support yet.
+    bool media_query = false;
 };
+
+// An attribute value with no white space at its ends.
+std::string_view trimmed_value(const Attribute& attribute) noexcept {
+    std::string_view value = attribute.value;
+    while (!value.empty() && is_white_space(value.front())) {
+        value.remove_prefix(1);
+    }
+    while (!value.empty() && is_white_space(value.back())) {
+        value.remove_suffix(1);
+    }
+    return value;
+}
+
+// True when a browser applies a stylesheet link with these attributes to a
+// screen: it is not disabled, its type is CSS, and its media is the screen.
+// Sets `media_query` for a media attribute that is not a plain media type.
+bool applies_to_screen(const Dom& dom, const Node& node, bool& media_query) noexcept {
+    media_query = false;
+    if (dom.find_attribute(node, "disabled") != nullptr) {
+        return false;
+    }
+    if (const Attribute* type = dom.find_attribute(node, "type"); type != nullptr) {
+        const std::string_view value = trimmed_value(*type);
+        if (!value.empty() && !equals_ignoring_ascii_case(value, "text/css")) {
+            return false;
+        }
+    }
+    const Attribute* media = dom.find_attribute(node, "media");
+    if (media == nullptr) {
+        return true;
+    }
+    const std::string_view value = trimmed_value(*media);
+    if (value.empty() || equals_ignoring_ascii_case(value, "all") ||
+        equals_ignoring_ascii_case(value, "screen")) {
+        return true;
+    }
+    // Another media type, such as print, is never a screen.
+    media_query = !std::ranges::all_of(value, is_ascii_alpha);
+    return media_query;
+}
 
 // True when `node` is in the content of a template, which a browser does not
 // use.
@@ -125,12 +158,14 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
         return false;
     }
     const Attribute* rel = dom.find_attribute(node, "rel");
+    bool media_query = false;
     if (rel == nullptr || !has_rel_keyword(rel->value, "stylesheet") ||
-        has_rel_keyword(rel->value, "alternate") || is_in_template(dom, node)) {
+        has_rel_keyword(rel->value, "alternate") || is_in_template(dom, node) ||
+        !applies_to_screen(dom, node, media_query)) {
         return false;
     }
     const Attribute* href = dom.find_attribute(node, "href");
-    out = StylesheetLink{.path = {}, .position = node.position};
+    out = StylesheetLink{.path = {}, .position = node.position, .media_query = false};
     if (href == nullptr) {
         return true;
     }
@@ -141,7 +176,11 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
     while (!path.empty() && is_white_space(path.back())) {
         path.remove_suffix(1);
     }
-    out = StylesheetLink{.path = path, .position = href->value_position};
+    out = StylesheetLink{.path = path, .position = href->value_position, .media_query = false};
+    if (media_query) {
+        out.position = dom.find_attribute(node, "media")->value_position;
+        out.media_query = true;
+    }
     return true;
 }
 
@@ -280,6 +319,16 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
             continue;
         }
         const std::string_view link = stylesheet.path;
+        if (stylesheet.media_query) {
+            html_diagnostics.report(Severity::warning, stylesheet.position,
+                                    MessageBuilder()
+                                        .append("the style sheet '")
+                                        .append(link)
+                                        .append("' has a media query, which is not supported "
+                                                "yet: it loads no file")
+                                        .view());
+            continue;
+        }
         if (link.empty()) {
             html_diagnostics.report(Severity::warning, stylesheet.position,
                                     "the stylesheet link has no path: it loads no file");
@@ -458,12 +507,18 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
-    if (!document.computed().write_property(node, name, measure)) {
-        return std::unexpected(Error::invalid_argument);
+    if (const std::expected<void, Error> written =
+            document.computed().write_property(node, name, measure);
+        !written) {
+        return std::unexpected(written.error());
     }
     if (measure.length() <= capacity) {
         TextWriter writer(buffer, capacity);
-        document.computed().write_property(node, name, writer);
+        if (const std::expected<void, Error> written =
+                document.computed().write_property(node, name, writer);
+            !written) {
+            return std::unexpected(written.error());
+        }
     }
     return measure.length();
 }

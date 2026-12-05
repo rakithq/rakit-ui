@@ -9,6 +9,7 @@
 #include "core/host_allocator.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
+#include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
 #include <array>
@@ -33,56 +34,14 @@ namespace {
 constexpr std::size_t max_substituted_tokens = 10000;
 constexpr int max_substitution_depth = 32;
 constexpr int max_variable_chain = 128;
+// The custom properties of all elements of a document can hold at most this
+// many tokens together, so that many elements with large values cannot use
+// up the memory of the host.
+constexpr std::size_t max_document_tokens = std::size_t{1} << 18U;
 
 // The token count of a custom property that has no value: it was in a cycle,
 // or a var() in it had no value.
 constexpr std::uint32_t missing_value = std::numeric_limits<std::uint32_t>::max();
-
-bool is_ident(const Token& token, std::string_view lower) noexcept {
-    return token.type == TokenType::ident && equals_ignoring_ascii_case(token.value, lower);
-}
-
-enum class Keyword : std::uint8_t {
-    none,
-    inherit,
-    initial,
-    unset,
-};
-
-Keyword css_wide_keyword(std::span<const Token> value) noexcept {
-    if (value.size() != 1) {
-        return Keyword::none;
-    }
-    if (is_ident(value[0], "inherit")) {
-        return Keyword::inherit;
-    }
-    if (is_ident(value[0], "initial")) {
-        return Keyword::initial;
-    }
-    if (is_ident(value[0], "unset")) {
-        return Keyword::unset;
-    }
-    return Keyword::none;
-}
-
-// True when the class attribute `classes` has `name` in its list, which is
-// separated by white space.
-bool has_class(std::string_view classes, std::string_view name) noexcept {
-    std::size_t index = 0;
-    while (index < classes.size()) {
-        while (index < classes.size() && is_white_space(classes[index])) {
-            ++index;
-        }
-        const std::size_t first = index;
-        while (index < classes.size() && !is_white_space(classes[index])) {
-            ++index;
-        }
-        if (classes.substr(first, index - first) == name) {
-            return true;
-        }
-    }
-    return false;
-}
 
 // Why a value has no result after var() substitution.
 enum class SubstitutionFailure : std::uint8_t {
@@ -94,8 +53,12 @@ enum class SubstitutionFailure : std::uint8_t {
     cycle,
     // A var() is not var(--name) or var(--name, fallback).
     invalid_var,
-    // The value is too long, or the var() calls are too deep.
+    // The value is too long, the var() calls are too deep, or the values of
+    // all custom properties of the document are too long.
     too_large,
+    // The value is at the end of a chain of more than max_variable_chain
+    // variables.
+    chain_too_long,
 };
 
 // One declaration that applies to the element: it comes from a rule whose
@@ -263,7 +226,11 @@ class Cascader {
             }
             case SimpleSelectorKind::class_name: {
                 const Attribute* classes = dom_->find_attribute(element, "class");
-                if (classes == nullptr || !has_class(classes->value, simple.name)) {
+                // Class names depend on case, as in a browser.
+                if (classes == nullptr ||
+                    !any_word(classes->value, [&](std::string_view word) noexcept {
+                        return word == simple.name;
+                    })) {
                     return false;
                 }
                 break;
@@ -523,14 +490,21 @@ class Cascader {
         // The value of this variable starts a new count of fallback depth.
         const int outer_depth = std::exchange(depth_, 0);
         ++chain_length_;
-        const std::expected<void, SubstitutionFailure> substituted =
-            chain_length_ > max_variable_chain ? std::expected<void, SubstitutionFailure>(
-                                                     std::unexpect, SubstitutionFailure::too_large)
-                                               : substitute(value_of(candidate), value);
+        std::expected<void, SubstitutionFailure> substituted =
+            chain_length_ > max_variable_chain
+                ? std::expected<void, SubstitutionFailure>(std::unexpect,
+                                                           SubstitutionFailure::chain_too_long)
+                : substitute(value_of(candidate), value);
         --chain_length_;
         depth_ = outer_depth;
         if (out_of_memory_) {
             return std::unexpected(Error::out_of_memory);
+        }
+        // Without white space at the start and the end, as the value of a
+        // declaration.
+        const std::span<const Token> trimmed = trim_white_space(value.span());
+        if (substituted && tokens_.size() + trimmed.size() > max_document_tokens) {
+            substituted = std::unexpected(SubstitutionFailure::too_large);
         }
         CustomProperty& entry = custom_properties_[winner.entry];
         winner.state = ResolveState::done;
@@ -545,24 +519,8 @@ class Cascader {
             return {};
         }
         entry.first_token = static_cast<std::uint32_t>(tokens_.size());
-        entry.token_count = static_cast<std::uint32_t>(value.size());
-        // Without white space at the start and the end, as the value of a
-        // declaration.
-        std::size_t first = 0;
-        std::size_t last = value.size();
-        while (first < last && value[first].type == TokenType::whitespace) {
-            ++first;
-        }
-        while (last > first && value[last - 1].type == TokenType::whitespace) {
-            --last;
-        }
-        entry.token_count = static_cast<std::uint32_t>(last - first);
-        if (const std::expected<void, Error> added =
-                tokens_.append(value.span().subspan(first, last - first));
-            !added) {
-            return added;
-        }
-        return {};
+        entry.token_count = static_cast<std::uint32_t>(trimmed.size());
+        return tokens_.append(trimmed);
     }
 
     void report_failure(const Candidate& candidate, SubstitutionFailure failure) noexcept {
@@ -574,6 +532,13 @@ class Cascader {
                 .append("' in the value of '")
                 .append(candidate.declaration->name)
                 .append("' has no value");
+            break;
+        case SubstitutionFailure::chain_too_long:
+            message.append("the value of '")
+                .append(candidate.declaration->name)
+                .append("' has a var() chain of more than ");
+            write_decimal(message, max_variable_chain, 0, 0);
+            message.append(" variables");
             break;
         case SubstitutionFailure::cycle:
             message.append("the value of '")
@@ -653,14 +618,14 @@ class Cascader {
             }
             winner.entry = entry;
             switch (css_wide_keyword(value_of(candidate))) {
-            case Keyword::inherit:
-            case Keyword::unset:
+            case CssWideKeyword::inherit:
+            case CssWideKeyword::unset:
                 // Custom properties inherit: keep the value of the parent.
                 break;
-            case Keyword::initial:
+            case CssWideKeyword::initial:
                 custom_properties_[entry].token_count = missing_value;
                 break;
-            case Keyword::none:
+            case CssWideKeyword::none:
                 winner.state = ResolveState::pending;
                 break;
             }
@@ -712,13 +677,13 @@ class Cascader {
         std::span<const Token> value = value_of(winner);
         // None of these properties inherits, so unset is initial.
         switch (css_wide_keyword(value)) {
-        case Keyword::inherit:
+        case CssWideKeyword::inherit:
             copy_value(property, parent == nullptr ? Style{} : *parent, style);
             return {};
-        case Keyword::initial:
-        case Keyword::unset:
+        case CssWideKeyword::initial:
+        case CssWideKeyword::unset:
             return {};
-        case Keyword::none:
+        case CssWideKeyword::none:
             break;
         }
         if (winner.declaration->has_var) {
@@ -734,25 +699,13 @@ class Cascader {
                 report_failure(winner, substituted.error());
                 return {};
             }
-            value = scratch_.span();
-            while (!value.empty() && value.front().type == TokenType::whitespace) {
-                value = value.subspan(1);
-            }
-            while (!value.empty() && value.back().type == TokenType::whitespace) {
-                value = value.first(value.size() - 1);
-            }
+            value = trim_white_space(scratch_.span());
         }
         if (const std::expected<void, ValueResult> applied = apply_value(property, value, style);
             !applied) {
             MessageBuilder message;
-            message.append("the value '");
-            write_tokens(value, message);
-            message.append("' of '").append(winner.declaration->name);
-            if (applied.error() == ValueResult::too_large) {
-                message.append("' is too large: the largest length is 16777216px");
-            } else {
-                message.append("' is not supported: use ").append(expected_value(property));
-            }
+            append_value_warning(message, value, winner.declaration->name, property,
+                                 applied.error());
             warn(winner, message.view());
         }
         return {};

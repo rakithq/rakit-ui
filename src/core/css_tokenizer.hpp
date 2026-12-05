@@ -58,14 +58,16 @@ struct Token {
     SourcePosition position;
 };
 
-// Breaks CSS text into tokens. Each token refers to `source`, so the text
-// must live as long as the tokens. `start` is the place of the first
-// character in the file. When `exact_positions` is false, the text is not
-// the same as the source, and each token gets `start`. Reports a warning for
-// each escape: the library does not decode them. Gives Error::out_of_memory
-// when the host has no memory.
+// Breaks CSS text into tokens. Each token refers to `source` or to
+// `decoded`, so both must live as long as the tokens. `start` is the place of
+// the first character in the file. When `exact_positions` is false, the text
+// is not the same as the source, and each token gets `start`. A name or
+// string with an escape gets its decoded value in `decoded`: the caller
+// reserves room for twice the size of `source` there, so that the buffer
+// never moves. A string keeps its escapes: no property reads strings yet.
+// Gives Error::out_of_memory when the host has no memory.
 std::expected<void, Error> tokenize_css(std::string_view source, SourcePosition start,
-                                        bool exact_positions, const DiagnosticSink& diagnostics,
+                                        bool exact_positions, Array<char>& decoded,
                                         Array<Token>& out) noexcept;
 
 // The index after the token that closes the block or function at `open`:
@@ -73,21 +75,21 @@ std::expected<void, Error> tokenize_css(std::string_view source, SourcePosition 
 // close ends at the end of `tokens`.
 std::size_t block_end(std::span<const Token> tokens, std::size_t open) noexcept;
 
+// True for a function, '(', '[' or '{': a token that starts a block.
+bool opens_block(TokenType type) noexcept;
+
+// True when `token` is an ident equal to `lower` in any ASCII case.
+bool is_ident(const Token& token, std::string_view lower) noexcept;
+
+// `tokens` with no white space at the start and the end.
+std::span<const Token> trim_white_space(std::span<const Token> tokens) noexcept;
+
 // Writes the text of tokens for a message or for a computed value: each
 // token as in the source, white space as one space, with no white space at
 // the start and the end.
 template <class Writer> void write_tokens(std::span<const Token> tokens, Writer& writer) noexcept {
-    std::size_t first = 0;
-    std::size_t last = tokens.size();
-    while (first < last && tokens[first].type == TokenType::whitespace) {
-        ++first;
-    }
-    while (last > first && tokens[last - 1].type == TokenType::whitespace) {
-        --last;
-    }
-    for (std::size_t index = first; index < last; ++index) {
-        writer.append(tokens[index].type == TokenType::whitespace ? std::string_view(" ")
-                                                                  : tokens[index].text);
+    for (const Token& token : trim_white_space(tokens)) {
+        writer.append(token.type == TokenType::whitespace ? std::string_view(" ") : token.text);
     }
 }
 

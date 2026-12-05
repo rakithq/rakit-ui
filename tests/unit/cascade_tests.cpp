@@ -137,7 +137,7 @@ class Cascade {
                 continue;
             }
             Writer writer;
-            if (!computed_->write_property(index, property, writer)) {
+            if (!computed_->write_property(index, property, writer).has_value()) {
                 return "<not supported>";
             }
             return writer.text;
@@ -371,14 +371,26 @@ TEST_CASE("cascade skips at-rules with a warning, and a charset rule with no war
                                    "warning a.css 4:7 the at-rule '@apply' is not supported\n");
 }
 
-TEST_CASE("cascade gives a warning for a CSS escape and keeps the text as it is") {
-    const Cascade cascade(R"(<div id="a" class="x"></div>)",
-                          {".\\78 { width: 1px } div { height: 2px }"});
+TEST_CASE("cascade decodes CSS escapes in names, as a browser does") {
+    const Cascade cascade(
+        R"(<div id="123" class="x a:b"></div><p id="b" class="&#x1F600; &#xFFFD;"></p>)",
+        {
+            R"(.\78 { width: 1px } #\31 23 { height: 2px } .a\:b { background-color: #f00 } )"
+            R"(.\1F600 { w\idth: 3px } .\0 { height: 4px } .\110000 { height: 5px } )"
+            R"(#b { --s: "a\"b\
+c"; --t: \0; })",
+        });
 
-    CHECK(cascade.value("a", "width") == "auto");
-    CHECK(cascade.value("a", "height") == "2px");
-    CHECK(cascade.diagnostics() ==
-          "warning a.css 1:2 CSS escapes are not supported: the text stays as it is\n");
+    CHECK(cascade.value("123", "width") == "1px");
+    CHECK(cascade.value("123", "height") == "2px");
+    CHECK(cascade.value("123", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "width") == "3px");
+    // A zero or a code point above U+10FFFF is the replacement character.
+    CHECK(cascade.value("b", "height") == "5px");
+    // A custom property keeps the text of its value as the author wrote it.
+    CHECK(cascade.value("b", "--s") == "\"a\\\"b\\\nc\"");
+    CHECK(cascade.value("b", "--t") == "\\0");
+    CHECK(cascade.diagnostics().empty());
 }
 
 TEST_CASE("cascade gives an error for a style sheet that is not UTF-8") {
@@ -677,5 +689,51 @@ TEST_CASE("cascade stops a var() chain that is too long for the stack, with a wa
 
     CHECK(cascade.value("a", "width") == "1px");
     CHECK(cascade.diagnostics().contains(
-        "the value of '--v71' is too large after var() substitution\n"));
+        "the value of '--v71' has a var() chain of more than 128 variables\n"));
+}
+
+TEST_CASE("cascade keeps the custom property of the parent for inherit and unset") {
+    const Cascade cascade(R"(<div style="--x: 1px; --y: 2px"><p id="b"></p></div>)",
+                          {"p { --x: inherit; --y: unset; --z: inherit }"});
+
+    CHECK(cascade.value("b", "--x") == "1px");
+    CHECK(cascade.value("b", "--y") == "2px");
+    CHECK(cascade.value("b", "--z").empty());
+}
+
+TEST_CASE("cascade orders declarations of the same custom property as other properties") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { --x: 1px } div { --x: 2px !important } div { --y: 1px } "
+                              "div { --y: 2px } div { --z: 1px } #a { --z: 3px } #a { --w: 4px } "
+                              "div { --w: 5px }",
+                          });
+
+    CHECK(cascade.value("a", "--x") == "2px");
+    CHECK(cascade.value("a", "--y") == "2px");
+    CHECK(cascade.value("a", "--z") == "3px");
+    CHECK(cascade.value("a", "--w") == "4px");
+}
+
+TEST_CASE("cascade stops var() values that are too large in total for a document") {
+    // Each --w has about 8000 tokens, and each element has 20 of them.
+    std::string sheet = "* { --v0: x x x x x x x x x x; --v1: ";
+    for (int index = 0; index < 10; ++index) {
+        sheet += "var(--v0) ";
+    }
+    sheet += "; --v2: ";
+    for (int index = 0; index < 10; ++index) {
+        sheet += "var(--v1) ";
+    }
+    for (int index = 0; index < 20; ++index) {
+        sheet += "; --w";
+        sheet += std::to_string(index);
+        sheet += ": var(--v2) var(--v2) var(--v2) var(--v2)";
+    }
+    sheet += " }";
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)", {sheet});
+
+    CHECK(!cascade.value("a", "--w19").empty());
+    CHECK(cascade.value("c", "--w19").empty());
+    CHECK(cascade.diagnostics().contains("is too large after var() substitution"));
 }

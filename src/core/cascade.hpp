@@ -62,22 +62,23 @@ class ComputedStyles {
 
     // Writes the computed value of the property `name` of the node at
     // `index`, as a browser gives it. A custom property that the node does
-    // not have gives an empty value. Gives false for a property that the
-    // library does not support.
+    // not have gives an empty value. Gives Error::invalid_argument for a
+    // property that the library does not support.
     template <class Writer>
-    bool write_property(NodeIndex index, std::string_view name, Writer& writer) const noexcept {
+    std::expected<void, Error> write_property(NodeIndex index, std::string_view name,
+                                              Writer& writer) const noexcept {
         if (name.starts_with("--")) {
             if (const CustomProperty* property = find_custom(index, name); property != nullptr) {
                 write_tokens(tokens(*property), writer);
             }
-            return true;
+            return {};
         }
-        Property property = Property::width;
-        if (!find_property(name, property)) {
-            return false;
+        const std::expected<Property, ValueResult> property = find_property(name);
+        if (!property) {
+            return std::unexpected(Error::invalid_argument);
         }
-        write_value(property, styles_[index], writer);
-        return true;
+        write_value(*property, styles_[index], writer);
+        return {};
     }
 
   private:

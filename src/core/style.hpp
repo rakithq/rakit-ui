@@ -60,11 +60,13 @@ struct Style {
 enum class ValueResult : std::uint8_t {
     invalid,
     too_large,
+    unknown_property,
 };
 
-// Finds a property by its name, in any ASCII case. Gives false for a name
-// that the library does not support.
-bool find_property(std::string_view name, Property& out) noexcept;
+// Finds a property by its name, in any ASCII case. Gives
+// ValueResult::unknown_property for a name that the library does not
+// support.
+std::expected<Property, ValueResult> find_property(std::string_view name) noexcept;
 
 // What a valid value of `property` looks like, for a warning.
 std::string_view expected_value(Property property) noexcept;

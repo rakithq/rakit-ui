@@ -364,13 +364,17 @@ typedef uint64_t rkui_element;
  * RKUI_ERROR_INVALID_HANDLE.
  */
 RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rkui_document document,
-                                                      const char* id, size_t id_length,
+                                                      const char* element_id,
+                                                      size_t element_id_length,
                                                       rkui_element* out_element);
 
 /**
  * @brief Gives the computed value of a CSS property of an element, as text
  * in the form that a browser gives from getComputedStyle, for example
  * "10px" or "rgb(255, 0, 0)".
+ *
+ * Width and height give "auto" for an auto size until the library has a
+ * layout for it; a browser gives the used size in px there.
  *
  * The text has no terminating zero. When `out_length` is larger than
  * `buffer_size`, the library writes nothing to `buffer`: call again with a

@@ -123,14 +123,13 @@ std::expected<void, ValueResult> use_value(const std::expected<T, ValueResult>& 
 
 } // namespace
 
-bool find_property(std::string_view name, Property& out) noexcept {
+std::expected<Property, ValueResult> find_property(std::string_view name) noexcept {
     for (const PropertyInfo& info : properties) {
         if (equals_ignoring_ascii_case(name, info.name)) {
-            out = info.property;
-            return true;
+            return info.property;
         }
     }
-    return false;
+    return std::unexpected(ValueResult::unknown_property);
 }
 
 std::string_view expected_value(Property property) noexcept {

@@ -80,6 +80,21 @@ struct Rule {
     std::uint32_t declaration_count;
 };
 
+// The keywords that each property accepts as its full value.
+enum class CssWideKeyword : std::uint8_t {
+    none,
+    inherit,
+    initial,
+    unset,
+};
+
+CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept;
+
+// Writes the warning for a value that `property` does not accept, or that is
+// too large.
+void append_value_warning(MessageBuilder& message, std::span<const Token> value,
+                          std::string_view name, Property property, ValueResult result) noexcept;
+
 // A parsed CSS file. It has its own copy of the text, so the file can go
 // back to the host after the parse.
 class StyleSheet {
@@ -108,6 +123,8 @@ class StyleSheet {
     friend class StyleSheetParser;
 
     Array<char> text_;
+    // The decoded values of names and strings with escapes.
+    Array<char> decoded_;
     Array<Token> tokens_;
     Array<SimpleSelector> simple_selectors_;
     Array<Compound> compounds_;
@@ -125,9 +142,10 @@ class InlineStyles {
     static std::expected<InlineStyles, Error> create(const Dom& dom, const HostAllocator& allocator,
                                                      const DiagnosticSink& diagnostics) noexcept;
 
-    InlineStyles(Array<Token> tokens, Array<Declaration> declarations,
+    InlineStyles(Array<char> decoded, Array<Token> tokens, Array<Declaration> declarations,
                  Array<std::uint32_t> first_declarations) noexcept
-        : tokens_(std::move(tokens)), declarations_(std::move(declarations)),
+        : decoded_(std::move(decoded)), tokens_(std::move(tokens)),
+          declarations_(std::move(declarations)),
           first_declarations_(std::move(first_declarations)) {}
 
     // The declarations of the node at `index`.
@@ -144,6 +162,8 @@ class InlineStyles {
     [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
 
   private:
+    // The decoded values of names and strings with escapes.
+    Array<char> decoded_;
     Array<Token> tokens_;
     Array<Declaration> declarations_;
     // For each node, the index of its first declaration, and one more item

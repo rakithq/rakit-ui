@@ -50,11 +50,6 @@ TokenRange trim(std::span<const Token> tokens, TokenRange range) noexcept {
     return range;
 }
 
-bool opens_block(TokenType type) noexcept {
-    return type == TokenType::function || type == TokenType::open_paren ||
-           type == TokenType::open_square || type == TokenType::open_curly;
-}
-
 // The index of the first token of `type` in `range` that is not in a block,
 // or range.end.
 std::size_t find_top_level(std::span<const Token> tokens, TokenRange range,
@@ -70,18 +65,8 @@ std::size_t find_top_level(std::span<const Token> tokens, TokenRange range,
     return range.end;
 }
 
-bool is_ident(const Token& token, std::string_view lower) noexcept {
-    return token.type == TokenType::ident && equals_ignoring_ascii_case(token.value, lower);
-}
-
 bool is_delim(const Token& token, char character) noexcept {
     return token.type == TokenType::delim && token.value.size() == 1 && token.value[0] == character;
-}
-
-// True for inherit, initial and unset, which each property accepts.
-bool is_css_wide_keyword(std::span<const Token> value) noexcept {
-    return value.size() == 1 && (is_ident(value[0], "inherit") || is_ident(value[0], "initial") ||
-                                 is_ident(value[0], "unset"));
 }
 
 bool has_var(std::span<const Token> value) noexcept {
@@ -174,19 +159,23 @@ class DeclarationParser {
         }
         const std::span<const Token> name_tokens =
             tokens_.subspan(name_range.begin, name_range.end - name_range.begin);
-        const std::string_view name = source_text(name_tokens);
-        Property property = Property::width;
-        const bool is_custom = name_tokens.size() == 1 && name_tokens[0].type == TokenType::ident &&
-                               name.starts_with("--");
-        if (!is_custom && (name_tokens.size() != 1 || name_tokens[0].type != TokenType::ident ||
-                           !find_property(name, property))) {
+        const bool single_ident =
+            name_tokens.size() == 1 && name_tokens[0].type == TokenType::ident;
+        // The name with its escapes decoded, or the source text for a name
+        // that is not one ident.
+        const std::string_view name =
+            single_ident ? name_tokens[0].value : source_text(name_tokens);
+        const bool is_custom = single_ident && name.starts_with("--");
+        const std::expected<Property, ValueResult> found = find_property(name);
+        if (!is_custom && (!single_ident || !found)) {
             warn(name_tokens[0].position, MessageBuilder()
                                               .append("the property '")
-                                              .append(name)
+                                              .append(source_text(name_tokens))
                                               .append("' is not supported")
                                               .view());
             return {};
         }
+        const Property property = found.value_or(Property::width);
 
         TokenRange value_range = trim(tokens_, TokenRange{.begin = colon + 1, .end = range.end});
         bool important = false;
@@ -205,21 +194,13 @@ class DeclarationParser {
         const SourcePosition position =
             value.empty() ? tokens_[colon].position : value.front().position;
         const bool uses_var = has_var(value);
-        if (!is_custom && !uses_var && !is_css_wide_keyword(value)) {
+        if (!is_custom && !uses_var && css_wide_keyword(value) == CssWideKeyword::none) {
             Style scratch;
             if (const std::expected<void, ValueResult> applied =
                     apply_value(property, value, scratch);
                 !applied) {
                 MessageBuilder message;
-                message.append("the value '")
-                    .append(source_text(value))
-                    .append("' of '")
-                    .append(name);
-                if (applied.error() == ValueResult::too_large) {
-                    message.append("' is too large: the largest length is 16777216px");
-                } else {
-                    message.append("' is not supported: use ").append(expected_value(property));
-                }
+                append_value_warning(message, value, name, property, applied.error());
                 warn(position, message.view());
                 return {};
             }
@@ -488,8 +469,38 @@ class StyleSheetParser {
     std::uint32_t first_selector_ = 0;
 };
 
+CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {
+    if (value.size() != 1) {
+        return CssWideKeyword::none;
+    }
+    if (is_ident(value[0], "inherit")) {
+        return CssWideKeyword::inherit;
+    }
+    if (is_ident(value[0], "initial")) {
+        return CssWideKeyword::initial;
+    }
+    if (is_ident(value[0], "unset")) {
+        return CssWideKeyword::unset;
+    }
+    return CssWideKeyword::none;
+}
+
+void append_value_warning(MessageBuilder& message, std::span<const Token> value,
+                          std::string_view name, Property property, ValueResult result) noexcept {
+    message.append("the value '");
+    write_tokens(value, message);
+    message.append("' of '").append(name);
+    if (result == ValueResult::too_large) {
+        message.append("' is too large: the largest length is ");
+        detail::write_length(message, max_length);
+    } else {
+        message.append("' is not supported: use ").append(expected_value(property));
+    }
+}
+
 StyleSheet::StyleSheet(const HostAllocator& allocator) noexcept
-    : text_(allocator, RKUI_MEMORY_TAG_DOCUMENT), tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+    : text_(allocator, RKUI_MEMORY_TAG_DOCUMENT), decoded_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+      tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
       simple_selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
       compounds_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
       selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -530,8 +541,12 @@ std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
     if (text.starts_with(byte_order_mark)) {
         text.remove_prefix(byte_order_mark.size());
     }
+    if (const std::expected<void, Error> reserved = self.decoded_.reserve(text.size() * 2);
+        !reserved) {
+        return fail(reserved.error());
+    }
     if (const std::expected<void, Error> tokenized = tokenize_css(
-            text, SourcePosition{.line = 1, .column = 1}, true, diagnostics, self.tokens_);
+            text, SourcePosition{.line = 1, .column = 1}, true, self.decoded_, self.tokens_);
         !tokenized) {
         return fail(tokenized.error());
     }
@@ -545,10 +560,24 @@ std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
 std::expected<InlineStyles, Error>
 InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
                      const DiagnosticSink& diagnostics) noexcept {
+    Array<char> decoded(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<Token> tokens(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<Declaration> declarations(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<std::uint32_t> first_declarations(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     const std::span<const Node> nodes = dom.nodes();
+    // The decoded buffer must never move, so it gets room for twice all
+    // style attributes first.
+    std::size_t style_bytes = 0;
+    for (const Node& node : nodes) {
+        if (const Attribute* style =
+                node.kind == NodeKind::element ? dom.find_attribute(node, "style") : nullptr;
+            style != nullptr) {
+            style_bytes += style->value.size();
+        }
+    }
+    if (const std::expected<void, Error> reserved = decoded.reserve(style_bytes * 2); !reserved) {
+        return std::unexpected(reserved.error());
+    }
     if (const std::expected<void, Error> reserved = first_declarations.reserve(nodes.size() + 1);
         !reserved) {
         return std::unexpected(reserved.error());
@@ -562,9 +591,8 @@ InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
             continue;
         }
         const std::size_t first_token = tokens.size();
-        if (const std::expected<void, Error> tokenized =
-                tokenize_css(style->value, style->value_position, style->value_is_source_text,
-                             diagnostics, tokens);
+        if (const std::expected<void, Error> tokenized = tokenize_css(
+                style->value, style->value_position, style->value_is_source_text, decoded, tokens);
             !tokenized) {
             return std::unexpected(tokenized.error());
         }
@@ -578,7 +606,8 @@ InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
         }
     }
     first_declarations.push_back_within_capacity(static_cast<std::uint32_t>(declarations.size()));
-    return InlineStyles(std::move(tokens), std::move(declarations), std::move(first_declarations));
+    return InlineStyles(std::move(decoded), std::move(tokens), std::move(declarations),
+                        std::move(first_declarations));
 }
 
 } // namespace rakit::ui

@@ -35,7 +35,8 @@ std::string computed(rkui_context* context, rkui_document document, std::string_
     std::size_t length = 0;
     CHECK(rkui_element_get_computed_style(context, element, property.data(), property.size(),
                                           buffer.data(), buffer.size(), &length) == RKUI_OK);
-    return {buffer.data(), length};
+    CHECK(length <= buffer.size());
+    return {buffer.data(), length <= buffer.size() ? length : 0};
 }
 
 } // namespace
@@ -405,4 +406,29 @@ TEST_CASE("an element handle stays invalid after its document slot is used 65535
 
     CHECK(!valid_again);
     CHECK(computed(context.get(), document, "a", "width") == "auto");
+}
+
+TEST_CASE("stylesheet links that a browser does not apply to a screen load no file") {
+    TestHost host;
+    host.files.add("menu.html",
+                   R"(<link rel="stylesheet" href="print.css" media="print">)"
+                   R"(<link rel="stylesheet" href="off.css" disabled>)"
+                   R"(<link rel="stylesheet" href="text.css" type="text/plain">)"
+                   "\n"
+                   R"html(<link rel="stylesheet" href="wide.css" media="(min-width: 600px)">)html"
+                   R"(<link rel="stylesheet" href="a.css" media=" Screen " type="TEXT/CSS">)"
+                   R"(<link rel="stylesheet" href="b.css" media="all" type="">)"
+                   R"(<div id="a"></div>)");
+    host.files.add("a.css", "div { width: 1px }");
+    host.files.add("b.css", "div { height: 2px }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(computed(context.get(), document, "a", "width") == "1px");
+    CHECK(computed(context.get(), document, "a", "height") == "2px");
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:2:47 the style sheet 'wide.css' has a media query, which is not "
+          "supported yet: it loads no file\n");
 }

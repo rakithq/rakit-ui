@@ -4,9 +4,11 @@
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/source_cursor.hpp"
+#include "core/utf8.hpp"
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -30,9 +32,9 @@ bool is_name_char(char character) noexcept {
 class Tokenizer {
   public:
     Tokenizer(std::string_view source, SourcePosition start, bool exact_positions,
-              const DiagnosticSink& diagnostics, Array<Token>& out) noexcept
+              Array<char>& decoded, Array<Token>& out) noexcept
         : source_(source), cursor_(source, start), start_(start), exact_positions_(exact_positions),
-          diagnostics_(diagnostics), out_(&out) {}
+          decoded_(&decoded), out_(&out) {}
 
     std::expected<void, Error> run() noexcept {
         while (true) {
@@ -99,11 +101,9 @@ class Tokenizer {
         return peek(ahead) == '.' && is_ascii_digit(peek(ahead + 1));
     }
 
-    // Moves past an escape and warns: the library keeps the backslash in the
-    // text and does not decode it.
+    // Moves past an escape. decode() reads it again for the value.
     void consume_escape() noexcept {
-        diagnostics_.report(Severity::warning, position(),
-                            "CSS escapes are not supported: the text stays as it is");
+        escaped_ = true;
         cursor_.advance();
         if (cursor_.at_end()) {
             return;
@@ -123,6 +123,7 @@ class Tokenizer {
 
     std::string_view consume_name() noexcept {
         const std::size_t first = offset();
+        escaped_ = false;
         while (!cursor_.at_end()) {
             if (is_name_char(peek())) {
                 cursor_.advance();
@@ -132,7 +133,63 @@ class Tokenizer {
                 break;
             }
         }
-        return source_.substr(first, offset() - first);
+        return value_of(source_.substr(first, offset() - first));
+    }
+
+    // The value of the text of a name: the text itself, or its decoded copy
+    // when it has an escape.
+    std::string_view value_of(std::string_view text) noexcept {
+        return escaped_ ? decode(text) : text;
+    }
+
+    void put(char byte) noexcept { decoded_->push_back_within_capacity(byte); }
+
+    // Writes `text` with each escape changed to its code point (CSS Syntax 3,
+    // section 4.3.7) into the decoded buffer, and gives the copy. The caller
+    // reserved room for twice the source, which is more than any decoded
+    // text needs.
+    std::string_view decode(std::string_view text) noexcept {
+        constexpr char32_t replacement_character = 0xFFFD;
+        constexpr std::uint32_t hex_base = 16;
+        constexpr int max_hex_digits = 6;
+        const std::size_t first = decoded_->size();
+        std::size_t index = 0;
+        while (index < text.size()) {
+            if (text[index] != '\\') {
+                put(text[index++]);
+                continue;
+            }
+            ++index;
+            if (index == text.size()) {
+                // A backslash at the end of the file stands for nothing.
+                break;
+            }
+            if (!is_hex_digit(text[index])) {
+                const std::size_t length = utf8_form_length(text, index);
+                for (std::size_t byte = 0; byte < length; ++byte) {
+                    put(text[index + byte]);
+                }
+                index += length;
+                continue;
+            }
+            char32_t code_point = 0;
+            for (int digits = 0;
+                 digits < max_hex_digits && index < text.size() && is_hex_digit(text[index]);
+                 ++digits) {
+                code_point = (code_point * hex_base) + hex_digit_value(text[index++]);
+            }
+            // One white space after the digits ends the escape; CR LF counts
+            // as one.
+            if (index < text.size() && is_white_space(text[index])) {
+                index += text.substr(index).starts_with("\r\n") ? 2 : 1;
+            }
+            if (code_point == 0 || code_point > max_code_point ||
+                (code_point >= first_surrogate && code_point <= last_surrogate)) {
+                code_point = replacement_character;
+            }
+            encode_utf8(code_point, [this](char byte) noexcept { put(byte); });
+        }
+        return {decoded_->data() + first, decoded_->size() - first};
     }
 
     double consume_digits(double value, double& scale) noexcept {
@@ -215,14 +272,9 @@ class Tokenizer {
                 return token;
             }
             if (peek() == '\\') {
-                if (peek(1) == '\n') {
-                    cursor_.advance(2);
-                    continue;
-                }
-                if (peek(1) == '\0' && cursor_.rest().size() == 1) {
-                    cursor_.advance();
-                    continue;
-                }
+                // An escape, a backslash before a newline or a backslash at
+                // the end of the file. No property reads a string yet, so
+                // its value keeps the escapes as they are.
                 consume_escape();
                 continue;
             }
@@ -398,14 +450,11 @@ class Tokenizer {
     SourceCursor cursor_;
     SourcePosition start_;
     bool exact_positions_;
-    DiagnosticSink diagnostics_;
+    Array<char>* decoded_;
     Array<Token>* out_;
+    // True when the text of the current token has an escape.
+    bool escaped_ = false;
 };
-
-bool opens_block(TokenType type) noexcept {
-    return type == TokenType::function || type == TokenType::open_paren ||
-           type == TokenType::open_square || type == TokenType::open_curly;
-}
 
 TokenType closing_type(TokenType open) noexcept {
     switch (open) {
@@ -421,9 +470,28 @@ TokenType closing_type(TokenType open) noexcept {
 } // namespace
 
 std::expected<void, Error> tokenize_css(std::string_view source, SourcePosition start,
-                                        bool exact_positions, const DiagnosticSink& diagnostics,
+                                        bool exact_positions, Array<char>& decoded,
                                         Array<Token>& out) noexcept {
-    return Tokenizer(source, start, exact_positions, diagnostics, out).run();
+    return Tokenizer(source, start, exact_positions, decoded, out).run();
+}
+
+bool opens_block(TokenType type) noexcept {
+    return type == TokenType::function || type == TokenType::open_paren ||
+           type == TokenType::open_square || type == TokenType::open_curly;
+}
+
+bool is_ident(const Token& token, std::string_view lower) noexcept {
+    return token.type == TokenType::ident && equals_ignoring_ascii_case(token.value, lower);
+}
+
+std::span<const Token> trim_white_space(std::span<const Token> tokens) noexcept {
+    while (!tokens.empty() && tokens.front().type == TokenType::whitespace) {
+        tokens = tokens.subspan(1);
+    }
+    while (!tokens.empty() && tokens.back().type == TokenType::whitespace) {
+        tokens = tokens.first(tokens.size() - 1);
+    }
+    return tokens;
 }
 
 std::size_t block_end(std::span<const Token> tokens, std::size_t open) noexcept {

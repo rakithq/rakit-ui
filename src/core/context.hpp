@@ -137,10 +137,6 @@ class Context {
         Array<StyleSheetInput> inputs;
     };
 
-    // Loads the style sheets that the stylesheet links of `dom` name, in
-    // document order. `html_path` is the path of the document. Reports
-    // each error and warning. Gives Error::file_read, Error::parse or
-    // Error::out_of_memory.
     // Loads one style sheet at `path` and adds it to `sheets`. Reports an
     // error at `link_position` in the document when the file interface
     // cannot give the file. The paths and the sinks of `sheets` must have
@@ -148,6 +144,10 @@ class Context {
     std::expected<void, Error> load_style_sheet(std::string_view path, SourcePosition link_position,
                                                 const DiagnosticSink& html_diagnostics,
                                                 LoadedSheets& sheets) noexcept;
+    // Loads the style sheets that the stylesheet links of `dom` name, in
+    // document order. `html_path` is the path of the document. Reports
+    // each error and warning. Gives Error::file_read, Error::parse or
+    // Error::out_of_memory.
     std::expected<void, Error> load_style_sheets(const Dom& dom, std::string_view html_path,
                                                  const DiagnosticSink& html_diagnostics,
                                                  LoadedSheets& sheets) noexcept;

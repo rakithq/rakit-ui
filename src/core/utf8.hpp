@@ -33,4 +33,36 @@ inline std::size_t utf8_form_length(std::string_view text, std::size_t offset) n
     return end - offset;
 }
 
+// Gives each byte of the UTF-8 form of `code_point` to `store`, in order.
+template <class Store> void encode_utf8(char32_t code_point, Store store) noexcept {
+    // The first code point that needs 2, 3 or 4 bytes, and the tag of the
+    // lead byte for each length.
+    constexpr char32_t two_byte_start = 0x80;
+    constexpr char32_t three_byte_start = 0x800;
+    constexpr char32_t four_byte_start = 0x10000;
+    constexpr std::uint32_t two_byte_tag = 0xC0U;
+    constexpr std::uint32_t three_byte_tag = 0xE0U;
+    constexpr std::uint32_t four_byte_tag = 0xF0U;
+    if (code_point < two_byte_start) {
+        store(static_cast<char>(code_point));
+        return;
+    }
+    std::uint32_t continuation_count = 3;
+    std::uint32_t lead_tag = four_byte_tag;
+    if (code_point < three_byte_start) {
+        continuation_count = 1;
+        lead_tag = two_byte_tag;
+    } else if (code_point < four_byte_start) {
+        continuation_count = 2;
+        lead_tag = three_byte_tag;
+    }
+    store(static_cast<char>(lead_tag |
+                            (code_point >> (utf8_continuation_bits * continuation_count))));
+    while (continuation_count > 0) {
+        --continuation_count;
+        const std::uint32_t bits = code_point >> (utf8_continuation_bits * continuation_count);
+        store(static_cast<char>(utf8_continuation_tag | (bits & utf8_continuation_payload)));
+    }
+}
+
 } // namespace rakit::ui
