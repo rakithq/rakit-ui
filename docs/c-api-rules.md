@@ -19,6 +19,9 @@ Rakit UI) and `RKXX_` is its macro prefix.
 4. Each exported function has the `RKXX_API` macro.
 5. Macros that a C++ host can expand use `RKXX_U32(x)` (or a similar helper)
    for casts, not C-style casts, so that `-Wold-style-cast` stays quiet.
+6. Each declaration has a Doxygen comment (`@brief`, `@param`, `@return`).
+   The rest of the code uses plain comments (docs/coding-conventions.md,
+   section 5).
 
 ## 2. Names
 

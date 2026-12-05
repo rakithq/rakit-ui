@@ -19,6 +19,12 @@ add_library(rakit_ui_test_host STATIC
 target_include_directories(rakit_ui_test_host PUBLIC support)
 target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
 
+# Tests of the check scripts, with fake tools. They need a POSIX shell.
+if(NOT WIN32)
+    add_test(NAME rakit_check_scripts_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+endif()
+
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
 # and a self-test shows that the check finds heap calls.
 rakit_add_heap_check(rakit_ui_heap_check TARGETS rakit_ui_core rakit_ui)
@@ -37,6 +43,7 @@ rakit_add_test(rakit_ui_capi_tests
 rakit_add_test(rakit_ui_unit_tests
     SOURCES
         unit/unit_tests.cpp
+        unit/context_tests.cpp
         unit/host_allocator_tests.cpp
     LIBRARIES rakit_ui_core)
 

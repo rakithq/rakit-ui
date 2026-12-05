@@ -41,7 +41,7 @@ void report_failure(const char* file, int line, const char* expression) noexcept
 
 #define RAKIT_TEST_CASE_WITH_ID(name, id)                                                          \
     static void id();                                                                              \
-    static ::rakit::test::TestCase RAKIT_TEST_CONCAT(id, _case){name, __FILE__, __LINE__, &id,     \
+    static ::rakit::test::TestCase RAKIT_TEST_CONCAT(id, _case){name, __FILE__, __LINE__, &(id),   \
                                                                 nullptr};                          \
     [[maybe_unused]] static const bool RAKIT_TEST_CONCAT(id, _registered) =                        \
         ::rakit::test::register_test_case(RAKIT_TEST_CONCAT(id, _case));                           \

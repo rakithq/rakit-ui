@@ -1,9 +1,11 @@
 #pragma once
 
+#include "core/error.hpp"
 #include "rakit_ui.h"
 
 #include <cstddef>
-#include <new>
+#include <expected>
+#include <new> // IWYU pragma: keep (placement new in create())
 #include <utility>
 
 namespace rakit::ui {
@@ -14,22 +16,14 @@ class HostAllocator {
   public:
     explicit HostAllocator(const rkui_allocator& allocator) noexcept : allocator_(allocator) {}
 
-    void* allocate(std::size_t size, std::size_t alignment, rkui_memory_tag tag) const noexcept {
-        return allocator_.allocate(allocator_.user_data, size, alignment, tag);
-    }
-
-    void deallocate(void* memory, std::size_t size, std::size_t alignment,
-                    rkui_memory_tag tag) const noexcept {
-        allocator_.deallocate(allocator_.user_data, memory, size, alignment, tag);
-    }
-
-    // Makes a T in memory from this allocator. Returns null when there is no
-    // memory.
+    // Makes a T in memory from this allocator. Gives Error::out_of_memory when
+    // the host has no memory.
     template <class T, class... Args>
-    T* create(rkui_memory_tag tag, Args&&... args) const noexcept {
+    [[nodiscard]] std::expected<T*, Error> create(rkui_memory_tag tag,
+                                                  Args&&... args) const noexcept {
         void* memory = allocate(sizeof(T), alignof(T), tag);
         if (memory == nullptr) {
-            return nullptr;
+            return std::unexpected(Error::out_of_memory);
         }
         return ::new (memory) T(std::forward<Args>(args)...);
     }
@@ -43,6 +37,18 @@ class HostAllocator {
     }
 
   private:
+    // The host callbacks give null when there is no memory. Only create() and
+    // destroy() call them, and create() changes null to an Error.
+    [[nodiscard]] void* allocate(std::size_t size, std::size_t alignment,
+                                 rkui_memory_tag tag) const noexcept {
+        return allocator_.allocate(allocator_.user_data, size, alignment, tag);
+    }
+
+    void deallocate(void* memory, std::size_t size, std::size_t alignment,
+                    rkui_memory_tag tag) const noexcept {
+        allocator_.deallocate(allocator_.user_data, memory, size, alignment, tag);
+    }
+
     rkui_allocator allocator_;
 };
 

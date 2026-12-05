@@ -1,8 +1,14 @@
 #include "core/context.hpp"
 
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "rakit_ui.h"
+
+#include <expected>
+
 namespace rakit::ui {
 
-Context* Context::create(const HostAllocator& allocator) noexcept {
+std::expected<Context*, Error> Context::create(const HostAllocator& allocator) noexcept {
     return allocator.create<Context>(RKUI_MEMORY_TAG_CONTEXT, allocator);
 }
 

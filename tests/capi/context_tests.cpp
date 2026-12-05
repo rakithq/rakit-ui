@@ -1,5 +1,8 @@
 #include "rakit_test.hpp"
+#include "rakit_ui.h"
 #include "test_host.hpp"
+
+#include <cstddef>
 
 using rakit::test::TestHost;
 
@@ -22,7 +25,7 @@ namespace {
 // Calls rkui_context_create with `desc` and checks that it fails with
 // `expected`, writes null to the output, and keeps no memory.
 void check_create_fails(TestHost& host, const rkui_context_desc& desc, rkui_result expected) {
-    rkui_context* context = reinterpret_cast<rkui_context*>(&host);
+    auto* context = reinterpret_cast<rkui_context*>(&host);
     CHECK(rkui_context_create(&desc, &context) == expected);
     CHECK(context == nullptr);
     CHECK(host.allocator.live_allocations() == 0);
@@ -93,7 +96,8 @@ TEST_CASE("context create rejects a struct_size of zero before it reads the vers
 }
 
 TEST_CASE("context create rejects a null description") {
-    rkui_context* context = reinterpret_cast<rkui_context*>(&context);
+    int marker = 0;
+    auto* context = reinterpret_cast<rkui_context*>(&marker);
     CHECK(rkui_context_create(nullptr, &context) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(context == nullptr);
 }
