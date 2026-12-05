@@ -87,7 +87,7 @@ class Context {
         std::size_t size;
     };
 
-    std::expected<FileData, Error> read_file(std::string_view path) const noexcept;
+    [[nodiscard]] std::expected<FileData, Error> read_file(std::string_view path) const noexcept;
     DocumentSlot* find_slot(std::uint64_t handle) noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
