@@ -448,11 +448,20 @@ class Parser {
         const std::string_view name = read_name();
         skip_white_space();
         if (!cursor_.consume(">")) {
-            error(position, MessageBuilder()
-                                .append("the end tag '</")
-                                .append(name)
-                                .append("' has no '>'")
-                                .view());
+            if (!cursor_.rest().contains('>')) {
+                return stop(position, MessageBuilder()
+                                          .append("the end tag '</")
+                                          .append(name)
+                                          .append("' has no '>'")
+                                          .view());
+            }
+            error(cursor_.position(), MessageBuilder()
+                                          .append("unexpected character '")
+                                          .append(cursor_.code_point())
+                                          .append("' in the end tag '</")
+                                          .append(name)
+                                          .append("'")
+                                          .view());
             // A browser ignores the rest of the tag, up to the next '>'.
             skip_past('>');
         }

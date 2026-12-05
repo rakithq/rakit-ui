@@ -393,7 +393,7 @@ TEST_CASE("html parser shows a C1 control character in a message as its code poi
     CHECK(result.diagnostics == "error 1:6 unexpected character 'U+0085' in the tag 'div'\n");
 }
 
-TEST_CASE("html parser keeps a '<' that does not start a tag as text and finds the next error") {
+TEST_CASE("html parser skips a '<' that does not start a tag and finds the next error") {
     const ParseResult result = parse("<p>1 < 2</p>\n<p>3 <= 4</p>");
     CHECK(!result.ok);
     CHECK(result.error == Error::parse);
@@ -432,11 +432,17 @@ TEST_CASE("html parser skips the end tag of a void element and finds the next er
                                 "error 1:21 the element 'br' is void, so it has no end tag\n");
 }
 
-TEST_CASE("html parser ends an end tag at the next '>', or at the end of the file") {
+TEST_CASE("html parser ends an end tag at the next '>', with an error for the text before it") {
     const ParseResult result = parse("<div></div x>\n<p></p");
     CHECK(!result.ok);
-    CHECK(result.diagnostics == "error 1:6 the end tag '</div' has no '>'\n"
+    CHECK(result.diagnostics == "error 1:12 unexpected character 'x' in the end tag '</div'\n"
                                 "error 2:4 the end tag '</p' has no '>'\n");
+}
+
+TEST_CASE("html parser stops at an end tag that the file does not end, with one error") {
+    const ParseResult result = parse("<div><p>x</div");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:10 the end tag '</div' has no '>'\n");
 }
 
 TEST_CASE("html parser skips unknown '<!' markup to the next '>' and finds the next error") {
@@ -537,7 +543,7 @@ TEST_CASE("html parser finds the end tag of a script after other end tags in the
 TEST_CASE("html parser ignores the markup in an end tag with no '>', as a browser does") {
     const ParseResult result = parse("<div>\n</div\n<p>x</p>");
     CHECK(!result.ok);
-    CHECK(result.diagnostics == "error 2:1 the end tag '</div' has no '>'\n"
+    CHECK(result.diagnostics == "error 3:1 unexpected character '<' in the end tag '</div'\n"
                                 "error 3:5 found '</p>', but no element is open\n");
 }
 
@@ -635,4 +641,25 @@ TEST_CASE(
     CHECK(!result.ok);
     CHECK(result.diagnostics == "error 1:6 unexpected character '@' in the tag 'div'\n"
                                 "error 1:9 the attribute value has no closing '\"'\n");
+}
+
+TEST_CASE("html parser reads no more of the file after it stops") {
+    std::string stopped_source;
+    for (int line = 1; line <= 21; ++line) {
+        stopped_source += "<\n";
+    }
+    std::string longer_source = stopped_source;
+    for (int i = 0; i < 200; ++i) {
+        longer_source += "<div>x</div>";
+    }
+    const auto allocations = [](std::string_view source) {
+        rakit::test::CountingAllocator counting;
+        std::string diagnostics;
+        const HostAllocator allocator(counting.interface());
+        const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+        CHECK(!rakit::ui::parse_html(source, allocator, sink));
+        return counting.total_allocations();
+    };
+    // The tree of the 200 elements would need more memory.
+    CHECK(allocations(longer_source) == allocations(stopped_source));
 }
