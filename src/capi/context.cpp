@@ -37,6 +37,8 @@ rkui_result to_result(Error error) noexcept {
         return RKUI_ERROR_VERSION_MISMATCH;
     case Error::out_of_memory:
         return RKUI_ERROR_OUT_OF_MEMORY;
+    case Error::parse:
+        return RKUI_ERROR_PARSE;
     }
     std::unreachable();
 }

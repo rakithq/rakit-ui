@@ -45,7 +45,8 @@ rakit_add_test(rakit_ui_unit_tests
         unit/unit_tests.cpp
         unit/context_tests.cpp
         unit/host_allocator_tests.cpp
-    LIBRARIES rakit_ui_core)
+        unit/html_parser_tests.cpp
+    LIBRARIES rakit_ui_core rakit_ui_test_host)
 
 # A C program that uses the C API. It checks that the header is valid C11 and
 # that a C host can link the library.

@@ -91,7 +91,12 @@ enum {
     /** @brief The version in a description cannot work with this library. */
     RKUI_ERROR_VERSION_MISMATCH = 3,
     /** @brief The host allocator returned null. */
-    RKUI_ERROR_OUT_OF_MEMORY = 4
+    RKUI_ERROR_OUT_OF_MEMORY = 4,
+    /**
+     * @brief A file has an error, so the library cannot use it. The
+     * diagnostic callback gets the error with its file, line and column.
+     */
+    RKUI_ERROR_PARSE = 5
 };
 
 /* ------------------------------------------------------------------------
@@ -102,7 +107,9 @@ enum {
 typedef uint32_t rkui_memory_tag;
 enum {
     /** @brief The context object. */
-    RKUI_MEMORY_TAG_CONTEXT = 0
+    RKUI_MEMORY_TAG_CONTEXT = 0,
+    /** @brief The data of a loaded document: its tree, names and text. */
+    RKUI_MEMORY_TAG_DOCUMENT = 1
 };
 
 /**
