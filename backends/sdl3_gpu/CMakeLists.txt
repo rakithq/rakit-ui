@@ -1,5 +1,5 @@
 # SDL3 GPU backend: draws a Rakit UI draw list with the SDL3 GPU API.
-find_package(SDL3 3.2 REQUIRED CONFIG COMPONENTS SDL3)
+# The top-level CMakeLists.txt adds this folder only when it finds SDL3.
 find_program(RAKIT_GLSLANG glslangValidator REQUIRED)
 
 # Compile each GLSL shader to SPIR-V, and put the SPIR-V in a C header.

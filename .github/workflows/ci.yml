@@ -146,6 +146,10 @@ jobs:
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
 
+      # Without SDL3, the configure step only warns and skips the samples.
+      - name: Check that the sample was built
+        run: test -x build/ci-samples/samples/first_box
+
   format:
     name: Format (clang-format)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
