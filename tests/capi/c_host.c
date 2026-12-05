@@ -1,0 +1,72 @@
+/* A minimal host written in C. It makes and destroys a context, so that the
+ * program links the context code of the library. */
+#include "rakit_ui.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* A host allocator on malloc. Each block keeps the pointer from malloc just
+ * in front of it. */
+static void* host_allocate(void* user_data, size_t size, size_t alignment, rkui_memory_tag tag) {
+    size_t* live_allocations = user_data;
+    unsigned char* base;
+    uintptr_t aligned;
+    (void)tag;
+    if (alignment < sizeof(void*)) {
+        alignment = sizeof(void*);
+    }
+    base = malloc(size + alignment + sizeof(void*));
+    if (base == NULL) {
+        return NULL;
+    }
+    aligned = ((uintptr_t)(base + sizeof(void*)) + (alignment - 1)) & ~(uintptr_t)(alignment - 1);
+    memcpy((unsigned char*)aligned - sizeof(void*), &base, sizeof(void*));
+    ++*live_allocations;
+    return (void*)aligned;
+}
+
+static void host_deallocate(void* user_data, void* memory, size_t size, size_t alignment,
+                            rkui_memory_tag tag) {
+    size_t* live_allocations = user_data;
+    void* base;
+    (void)size;
+    (void)alignment;
+    (void)tag;
+    memcpy(&base, (unsigned char*)memory - sizeof(void*), sizeof(void*));
+    free(base);
+    --*live_allocations;
+}
+
+int main(void) {
+    size_t live_allocations = 0;
+    rkui_context_desc desc;
+    rkui_context* context = NULL;
+
+    if (rkui_get_version() != RKUI_VERSION) {
+        fprintf(stderr, "library version does not match header version\n");
+        return 1;
+    }
+
+    memset(&desc, 0, sizeof(desc));
+    desc.struct_size = sizeof(rkui_context_desc);
+    desc.version = RKUI_VERSION;
+    desc.allocator.user_data = &live_allocations;
+    desc.allocator.allocate = host_allocate;
+    desc.allocator.deallocate = host_deallocate;
+
+    if (rkui_context_create(&desc, &context) != RKUI_OK || context == NULL) {
+        fprintf(stderr, "rkui_context_create failed\n");
+        return 1;
+    }
+    if (rkui_context_destroy(context) != RKUI_OK) {
+        fprintf(stderr, "rkui_context_destroy failed\n");
+        return 1;
+    }
+    if (live_allocations != 0) {
+        fprintf(stderr, "%zu allocations not released\n", live_allocations);
+        return 1;
+    }
+    return 0;
+}

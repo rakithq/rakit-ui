@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.28)
+
+# The public header holds the version number.
+file(STRINGS "${CMAKE_CURRENT_LIST_DIR}/include/rakit_ui.h" _version_lines
+    REGEX "^#define RKUI_VERSION_(MAJOR|MINOR|PATCH) +[0-9]+")
+foreach(_line IN LISTS _version_lines)
+    if(_line MATCHES "^#define RKUI_VERSION_(MAJOR|MINOR|PATCH) +([0-9]+)")
+        set(_version_${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")
+    endif()
+endforeach()
+
+project(rakit_ui
+    VERSION ${_version_MAJOR}.${_version_MINOR}.${_version_PATCH}
+    DESCRIPTION "Rakit UI"
+    LANGUAGES C CXX)
+
+list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
+include(RakitBuild)
+
+option(RAKIT_UI_BUILD_TESTS "Build the tests of Rakit UI" ${PROJECT_IS_TOP_LEVEL})
+
+# The core: all behavior, in C++. Internal; tests at module seams use it.
+add_library(rakit_ui_core OBJECT
+    src/core/context.cpp)
+target_include_directories(rakit_ui_core PUBLIC include src)
+target_compile_definitions(rakit_ui_core PRIVATE
+    $<$<BOOL:${BUILD_SHARED_LIBS}>:RKUI_SHARED RKUI_BUILD>)
+
+# The public library: the stable C API over the core.
+add_library(rakit_ui
+    src/capi/context.cpp
+    src/capi/version.cpp
+    $<TARGET_OBJECTS:rakit_ui_core>)
+add_library(rakit::ui ALIAS rakit_ui)
+target_include_directories(rakit_ui PRIVATE src)
+rakit_configure_library(rakit_ui PREFIX RKUI VERSION ${PROJECT_VERSION})
+
+if(RAKIT_UI_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

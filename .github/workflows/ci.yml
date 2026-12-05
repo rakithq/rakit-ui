@@ -1,0 +1,138 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  # The ABI check of a push to develop or main compares with the commit before
+  # that push only, so a cancelled run there skips the check of its commits.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/develop' && github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    # A pull request from a branch in this repository already runs on push.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC (sanitizers)
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+            preset: ci-sanitize
+          - name: Linux Clang (sanitizers)
+            os: ubuntu-24.04
+            cc: clang-18
+            cxx: clang++-18
+            preset: ci-sanitize
+          - name: Linux GCC (release)
+            os: ubuntu-24.04
+            cc: gcc-14
+            cxx: g++-14
+            preset: ci-release
+          - name: macOS Apple Clang (sanitizers)
+            os: macos-15
+            cc: clang
+            cxx: clang++
+            preset: ci-sanitize
+          - name: Windows MSVC (address sanitizer)
+            os: windows-2025
+            cc: cl
+            cxx: cl
+            preset: ci-sanitize-msvc
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+
+      - name: Install Ninja (macOS)
+        if: runner.os == 'macOS'
+        run: command -v ninja || brew install ninja
+
+      - name: Set up MSVC environment (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+
+      - name: Show tools
+        run: |
+          cmake --version
+          ninja --version
+
+      - name: Configure, build and test
+        run: cmake --workflow --preset ${{ matrix.preset }}
+
+  abi:
+    name: ABI check (C API)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build abigail-tools
+
+      - name: Find the base to compare with
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$REF_NAME" = "develop" ] || [ "$REF_NAME" = "main" ]; then
+            base="$BEFORE"
+          else
+            base=$(git merge-base HEAD origin/develop 2>/dev/null || true)
+          fi
+          case "$base" in
+            ""|0000000000000000000000000000000000000000) base="" ;;
+          esac
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "Base: ${base:-none}"
+
+      - name: Compare ABI with base
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          # A planned break is marked the Conventional Commits way:
+          # "type!: ..." or a "BREAKING CHANGE:" footer.
+          if git log --format=%B "$BASE..HEAD" | grep -Eq '^[a-z]+(\([^)]*\))?!:|^BREAKING CHANGE:'; then
+            export RAKIT_ABI_ALLOW_BREAK=1
+            echo "A commit marks a breaking change, so an ABI break is reported but allowed."
+          fi
+          sh scripts/abi-check.sh "$BASE"
+
+      - name: No base to compare with
+        if: steps.base.outputs.ref == ''
+        run: echo "No base commit found; the ABI check has nothing to compare."
