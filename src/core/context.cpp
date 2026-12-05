@@ -282,7 +282,8 @@ std::expected<void, Error> Context::load_style_sheet(std::string_view path,
         return reserved;
     }
     sheets.list.add(*sheet);
-    sheets.inputs.push_back_within_capacity(StyleSheetInput{.sheet = *sheet, .diagnostics = sink});
+    sheets.inputs.push_back_within_capacity(
+        StyleSheetInput{.sheet = *sheet, .diagnostics = sink, .user_agent = false});
     return {};
 }
 
@@ -410,8 +411,8 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(loaded.error());
     }
     const std::expected<Document*, Error> document =
-        Document::create(std::move(*dom), std::move(sheets.list), sheets.inputs.span(), allocator_,
-                         html_diagnostics);
+        Document::create(std::move(*dom), std::move(sheets.list), sheets.inputs.span(), viewport_,
+                         allocator_, html_diagnostics);
     if (!document) {
         return std::unexpected(document.error());
     }

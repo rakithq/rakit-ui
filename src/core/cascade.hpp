@@ -30,6 +30,9 @@ struct CustomProperty {
 struct StyleSheetInput {
     const StyleSheet* sheet;
     DiagnosticSink diagnostics;
+    // True for the built-in sheet of the library, whose normal declarations
+    // come before all author declarations.
+    bool user_agent;
 };
 
 // The computed values of each node of a DOM. The style and the node have the
@@ -73,8 +76,9 @@ class ComputedStyles {
             }
             return {};
         }
+        // A shorthand has no computed value of its own.
         const std::expected<Property, ValueResult> property = find_property(name);
-        if (!property) {
+        if (!property || is_shorthand(*property)) {
             return std::unexpected(Error::invalid_argument);
         }
         write_value(*property, styles_[index], writer);
@@ -88,13 +92,12 @@ class ComputedStyles {
 };
 
 // Computes the style of each element from the style sheets (in cascade
-// order) and the style attributes. Reports a warning for each declaration
-// that does not give a value after var() substitution. Gives
-// Error::out_of_memory when the host has no memory.
-std::expected<ComputedStyles, Error> compute_styles(const Dom& dom,
-                                                    const InlineStyles& inline_styles,
-                                                    std::span<const StyleSheetInput> sheets,
-                                                    const DiagnosticSink& inline_diagnostics,
-                                                    const HostAllocator& allocator) noexcept;
+// order) and the style attributes. The viewport gives vw and vh. Reports a
+// warning for each declaration that does not give a value after var()
+// substitution. Gives Error::out_of_memory when the host has no memory.
+std::expected<ComputedStyles, Error>
+compute_styles(const Dom& dom, const InlineStyles& inline_styles,
+               std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
+               const Viewport& viewport, const HostAllocator& allocator) noexcept;
 
 } // namespace rakit::ui

@@ -197,12 +197,16 @@ class DeclarationParser {
         if (!is_custom && !uses_var && css_wide_keyword(value) == CssWideKeyword::none) {
             Style scratch;
             if (const std::expected<void, ValueResult> applied =
-                    apply_value(property, value, scratch);
+                    apply_value(property, value, ValueContext(), scratch);
                 !applied) {
                 MessageBuilder message;
                 append_value_warning(message, value, name, property, applied.error());
                 warn(position, message.view());
-                return {};
+                // A display value that is not supported yet still applies,
+                // as block.
+                if (applied.error() != ValueResult::display_as_block) {
+                    return {};
+                }
             }
         }
         return out_->push_back(Declaration{
@@ -487,6 +491,12 @@ CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {
 
 void append_value_warning(MessageBuilder& message, std::span<const Token> value,
                           std::string_view name, Property property, ValueResult result) noexcept {
+    if (result == ValueResult::display_as_block) {
+        message.append("the display value '");
+        write_tokens(value, message);
+        message.append("' is not supported yet: the element is a block");
+        return;
+    }
     message.append("the value '");
     write_tokens(value, message);
     message.append("' of '").append(name);

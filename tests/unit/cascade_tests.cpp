@@ -34,6 +34,7 @@ using rakit::ui::NodeIndex;
 using rakit::ui::Severity;
 using rakit::ui::StyleSheet;
 using rakit::ui::StyleSheetInput;
+using rakit::ui::Viewport;
 
 namespace {
 
@@ -61,7 +62,8 @@ struct FileRecorder {
 class Cascade {
   public:
     Cascade(std::string_view html, std::initializer_list<std::string_view> sheets,
-            std::optional<std::size_t> fail_after = std::nullopt) {
+            std::optional<std::size_t> fail_after = std::nullopt,
+            Viewport viewport = Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}) {
         html_recorder_ = FileRecorder{.file = "screen.html", .out = &diagnostics_};
         const HostAllocator allocator(counting_.interface());
         const DiagnosticSink html_sink(&FileRecorder::report, &html_recorder_);
@@ -84,7 +86,8 @@ class Cascade {
                 return;
             }
             sheets_.push_back(*sheet);
-            inputs_.push_back(StyleSheetInput{.sheet = *sheet, .diagnostics = sink});
+            inputs_.push_back(
+                StyleSheetInput{.sheet = *sheet, .diagnostics = sink, .user_agent = false});
         }
         std::expected<InlineStyles, Error> inline_styles =
             InlineStyles::create(*dom_, allocator, html_sink);
@@ -94,7 +97,7 @@ class Cascade {
         }
         inline_.emplace(std::move(*inline_styles));
         std::expected<ComputedStyles, Error> computed =
-            rakit::ui::compute_styles(*dom_, *inline_, inputs_, html_sink, allocator);
+            rakit::ui::compute_styles(*dom_, *inline_, inputs_, html_sink, viewport, allocator);
         if (!computed) {
             error_ = computed.error();
             return;
@@ -338,7 +341,7 @@ TEST_CASE("cascade gives a warning for a rule with no selector and for a rule wi
 TEST_CASE("cascade gives a warning for each declaration that it does not support") {
     const Cascade cascade("<div id=\"a\"></div>", {
                                                       "div {\n"
-                                                      "  width: 10em;\n"
+                                                      "  width: 10dpi;\n"
                                                       "  colour: red;\n"
                                                       "  -rk-nine-slice: 4px;\n"
                                                       "  height 4px;\n"
@@ -349,8 +352,8 @@ TEST_CASE("cascade gives a warning for each declaration that it does not support
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 2:10 the value '10em' of 'width' is not supported: use a length of 0 "
-          "or more in px\n"
+          "warning a.css 2:10 the value '10dpi' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
           "warning a.css 3:3 the property 'colour' is not supported\n"
           "warning a.css 4:3 the property '-rk-nine-slice' is not supported\n"
           "warning a.css 5:3 expected ':' after 'height 4px'\n");
@@ -482,8 +485,8 @@ TEST_CASE("cascade checks the value of a property after var() substitution") {
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:49 the value '99999999px' of 'width' is too large: the largest length "
           "is 16777216px\n"
-          "warning a.css 1:69 the value '1px 2px' of 'height' is not supported: use a length of 0 "
-          "or more in px\n");
+          "warning a.css 1:69 the value '1px 2px' of 'height' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
 }
 
 TEST_CASE("cascade puts in the variables of a custom property that the element has") {
@@ -627,10 +630,10 @@ TEST_CASE("cascade accepts important only after a '!' and rejects a negative len
     CHECK(cascade.value("a", "width") == "1px");
     CHECK(cascade.value("a", "height") == "1px");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:14 the value '2px important' of 'width' is not supported: use a length "
-          "of 0 or more in px\n"
-          "warning a.css 1:37 the value '-0.5px' of 'height' is not supported: use a length of 0 "
-          "or more in px\n");
+          "warning a.css 1:14 the value '2px important' of 'width' is not supported: use auto, or "
+          "a length or percentage of 0 or more\n"
+          "warning a.css 1:37 the value '-0.5px' of 'height' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
 }
 
 TEST_CASE("cascade removes an inherited custom property for initial") {
@@ -736,4 +739,277 @@ TEST_CASE("cascade stops var() values that are too large in total for a document
     CHECK(!cascade.value("a", "--w19").empty());
     CHECK(cascade.value("c", "--w19").empty());
     CHECK(cascade.diagnostics().contains("is too large after var() substitution"));
+}
+
+TEST_CASE("cascade computes the box model properties in px, as a browser does") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {"#a { box-sizing: border-box; min-width: 10px; max-width: 50%;"
+                           " min-height: 2px; max-height: none; margin-top: -4px;"
+                           " margin-right: auto; margin-bottom: 25%; margin-left: 1.5px;"
+                           " padding-top: 3px; padding-right: 10%; border-left-width: thick;"
+                           " border-left-style: solid; border-top-style: dashed;"
+                           " border-top-width: thin }"});
+
+    CHECK(cascade.value("a", "box-sizing") == "border-box");
+    CHECK(cascade.value("a", "min-width") == "10px");
+    CHECK(cascade.value("a", "max-width") == "50%");
+    CHECK(cascade.value("a", "min-height") == "2px");
+    CHECK(cascade.value("a", "max-height") == "none");
+    CHECK(cascade.value("a", "margin-top") == "-4px");
+    CHECK(cascade.value("a", "margin-right") == "auto");
+    CHECK(cascade.value("a", "margin-bottom") == "25%");
+    CHECK(cascade.value("a", "margin-left") == "1.5px");
+    CHECK(cascade.value("a", "padding-top") == "3px");
+    CHECK(cascade.value("a", "padding-right") == "10%");
+    CHECK(cascade.value("a", "padding-bottom") == "0px");
+    CHECK(cascade.value("a", "border-left-width") == "5px");
+    CHECK(cascade.value("a", "border-left-style") == "solid");
+    CHECK(cascade.value("a", "border-top-width") == "1px");
+    CHECK(cascade.value("a", "border-top-style") == "dashed");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives the initial values of the box model properties") {
+    const Cascade cascade(R"(<div id="a"></div>)", {});
+
+    CHECK(cascade.value("a", "display") == "block");
+    CHECK(cascade.value("a", "box-sizing") == "content-box");
+    CHECK(cascade.value("a", "min-width") == "auto");
+    CHECK(cascade.value("a", "max-height") == "none");
+    CHECK(cascade.value("a", "margin-left") == "0px");
+    CHECK(cascade.value("a", "padding-left") == "0px");
+    // The initial width is medium, but a border with no style has no width.
+    CHECK(cascade.value("a", "border-right-width") == "0px");
+    CHECK(cascade.value("a", "border-right-style") == "none");
+    CHECK(cascade.value("a", "border-right-color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("a", "font-size") == "16px");
+}
+
+TEST_CASE("cascade changes em, rem, vw, vh, vmin and vmax to px") {
+    const Cascade cascade(R"(<html style="font-size: 20px"><body><div id="a"></div></body></html>)",
+                          {"div { font-size: 10px; width: 2em; height: 1.5rem; min-width: 10vw;"
+                           " min-height: 10vh; max-width: 10vmin; max-height: 10vmax;"
+                           " margin-top: 1em; padding-top: 0.5rem }"},
+                          std::nullopt,
+                          Viewport{.width = 1000.0F, .height = 500.0F, .pixel_ratio = 1.0F});
+
+    CHECK(cascade.value("a", "width") == "20px");
+    CHECK(cascade.value("a", "height") == "30px");
+    CHECK(cascade.value("a", "min-width") == "100px");
+    CHECK(cascade.value("a", "min-height") == "50px");
+    CHECK(cascade.value("a", "max-width") == "50px");
+    CHECK(cascade.value("a", "max-height") == "100px");
+    CHECK(cascade.value("a", "margin-top") == "10px");
+    CHECK(cascade.value("a", "padding-top") == "10px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade inherits font-size and resolves its em, percentages and keywords") {
+    const Cascade cascade("<div style=\"font-size: 20px\"><p id=\"a\"><span id=\"b\"></span></p>"
+                          "<p id=\"c\"></p><p id=\"d\"></p><p id=\"e\"></p><p id=\"f\"></p></div>",
+                          {"#a { font-size: 1.5em } #c { font-size: 50% } #d { font-size: small }"
+                           " #e { font-size: smaller } #f { font-size: 2rem }"});
+
+    CHECK(cascade.value("a", "font-size") == "30px");
+    CHECK(cascade.value("b", "font-size") == "30px");
+    CHECK(cascade.value("c", "font-size") == "10px");
+    CHECK(cascade.value("d", "font-size") == "13px");
+    CHECK(cascade.value("e", "font-size") == "16.6667px");
+    // The div is the root element here.
+    CHECK(cascade.value("f", "font-size") == "40px");
+}
+
+TEST_CASE("cascade expands the margin, padding and border shorthands") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>)",
+        {"#a { margin: 1px; padding: 1px 2px; border: 2px solid red }"
+         "#b { margin: 1px 2px 3px; padding: 1px 2px 3px 4px; border-width: 1px 2px;"
+         " border-style: solid dotted; border-color: #00f transparent currentcolor }"
+         "#c { border: dashed; border-top: 4px double; border-left-color: rebeccapurple }"
+         "#d { margin: 5px; margin-left: auto; border: solid; border-width: 0 }"});
+
+    CHECK(cascade.value("a", "margin-top") == "1px");
+    CHECK(cascade.value("a", "margin-left") == "1px");
+    CHECK(cascade.value("a", "padding-top") == "1px");
+    CHECK(cascade.value("a", "padding-right") == "2px");
+    CHECK(cascade.value("a", "padding-bottom") == "1px");
+    CHECK(cascade.value("a", "padding-left") == "2px");
+    CHECK(cascade.value("a", "border-bottom-width") == "2px");
+    CHECK(cascade.value("a", "border-bottom-style") == "solid");
+    CHECK(cascade.value("a", "border-bottom-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "margin-right") == "2px");
+    CHECK(cascade.value("b", "margin-bottom") == "3px");
+    CHECK(cascade.value("b", "margin-left") == "2px");
+    CHECK(cascade.value("b", "padding-left") == "4px");
+    CHECK(cascade.value("b", "border-top-width") == "1px");
+    CHECK(cascade.value("b", "border-left-width") == "2px");
+    CHECK(cascade.value("b", "border-bottom-style") == "solid");
+    CHECK(cascade.value("b", "border-left-style") == "dotted");
+    CHECK(cascade.value("b", "border-top-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.value("b", "border-left-color") == "rgba(0, 0, 0, 0)");
+    CHECK(cascade.value("b", "border-bottom-color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("c", "border-top-width") == "4px");
+    CHECK(cascade.value("c", "border-top-style") == "double");
+    CHECK(cascade.value("c", "border-right-width") == "3px");
+    CHECK(cascade.value("c", "border-right-style") == "dashed");
+    CHECK(cascade.value("c", "border-left-color") == "rgb(102, 51, 153)");
+    CHECK(cascade.value("d", "margin-top") == "5px");
+    CHECK(cascade.value("d", "margin-left") == "auto");
+    CHECK(cascade.value("d", "border-top-width") == "0px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade computes the display and flex properties") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>)",
+        {"#a { display: flex; flex-direction: column-reverse; flex-wrap: wrap;"
+         " flex-grow: 0.5; flex-shrink: 2; flex-basis: 10%; row-gap: 4px; column-gap: 5%;"
+         " justify-content: space-between; align-items: center; align-self: last baseline;"
+         " align-content: flex-end }"
+         "#b { display: none; flex: 1; flex-flow: wrap-reverse row; gap: 3px;"
+         " align-items: first baseline }"
+         "#c { flex: none; gap: 1px 2px } #d { flex: 2 3 4px }"});
+
+    CHECK(cascade.value("a", "display") == "flex");
+    CHECK(cascade.value("a", "flex-direction") == "column-reverse");
+    CHECK(cascade.value("a", "flex-wrap") == "wrap");
+    CHECK(cascade.value("a", "flex-grow") == "0.5");
+    CHECK(cascade.value("a", "flex-shrink") == "2");
+    CHECK(cascade.value("a", "flex-basis") == "10%");
+    CHECK(cascade.value("a", "row-gap") == "4px");
+    CHECK(cascade.value("a", "column-gap") == "5%");
+    CHECK(cascade.value("a", "justify-content") == "space-between");
+    CHECK(cascade.value("a", "align-items") == "center");
+    CHECK(cascade.value("a", "align-self") == "last baseline");
+    CHECK(cascade.value("a", "align-content") == "flex-end");
+    CHECK(cascade.value("b", "display") == "none");
+    CHECK(cascade.value("b", "flex-grow") == "1");
+    CHECK(cascade.value("b", "flex-shrink") == "1");
+    CHECK(cascade.value("b", "flex-basis") == "0%");
+    CHECK(cascade.value("b", "flex-direction") == "row");
+    CHECK(cascade.value("b", "flex-wrap") == "wrap-reverse");
+    CHECK(cascade.value("b", "row-gap") == "3px");
+    CHECK(cascade.value("b", "column-gap") == "3px");
+    CHECK(cascade.value("b", "align-items") == "baseline");
+    CHECK(cascade.value("c", "flex-grow") == "0");
+    CHECK(cascade.value("c", "flex-shrink") == "0");
+    CHECK(cascade.value("c", "flex-basis") == "auto");
+    CHECK(cascade.value("c", "row-gap") == "1px");
+    CHECK(cascade.value("c", "column-gap") == "2px");
+    CHECK(cascade.value("d", "flex-grow") == "2");
+    CHECK(cascade.value("d", "flex-shrink") == "3");
+    CHECK(cascade.value("d", "flex-basis") == "4px");
+    CHECK(cascade.value("d", "justify-content") == "normal");
+    CHECK(cascade.value("d", "align-self") == "auto");
+    CHECK(cascade.value("d", "row-gap") == "normal");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives a warning for a display value that it does not support, and uses "
+          "block") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+                          {"#a { display: inline-block } #b { display: grid; display: flex }"});
+
+    CHECK(cascade.value("a", "display") == "block");
+    CHECK(cascade.value("b", "display") == "flex");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:15 the display value 'inline-block' is not supported yet: the "
+          "element is a block\n"
+          "warning a.css 1:44 the display value 'grid' is not supported yet: the element is a "
+          "block\n");
+}
+
+TEST_CASE("cascade rejects shorthand and box model values that are not valid, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {"#a { margin: 1px 2px 3px 4px 5px; padding: -1px; border: 1px 2px;"
+                           " flex: 1 2 3 4; flex-grow: -1; gap: auto; width: 10% 10% }"});
+
+    CHECK(cascade.value("a", "margin-top") == "0px");
+    CHECK(cascade.value("a", "padding-top") == "0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the value '1px 2px 3px 4px 5px' of 'margin' is not supported: use "
+          "1 to 4 lengths, percentages or auto\n"
+          "warning a.css 1:44 the value '-1px' of 'padding' is not supported: use 1 to 4 lengths "
+          "or percentages of 0 or more\n"
+          "warning a.css 1:58 the value '1px 2px' of 'border' is not supported: use a width, a "
+          "style and a color, each one at most once\n"
+          "warning a.css 1:73 the value '1 2 3 4' of 'flex' is not supported: use none, auto, or "
+          "a grow factor, a shrink factor and a basis\n"
+          "warning a.css 1:93 the value '-1' of 'flex-grow' is not supported: use a number of 0 "
+          "or more\n"
+          "warning a.css 1:102 the value 'auto' of 'gap' is not supported: use normal, or 1 or 2 "
+          "lengths or percentages of 0 or more\n"
+          "warning a.css 1:115 the value '10% 10%' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
+}
+
+TEST_CASE("cascade uses a shorthand and a longhand in the order of the cascade") {
+    const Cascade cascade(R"(<div id="a" class="c"></div>)",
+                          {"#a { margin-left: 3px } .c { margin: 1px } div { padding: 1px }"
+                           " div { padding-top: 2px }"});
+
+    CHECK(cascade.value("a", "margin-left") == "3px");
+    CHECK(cascade.value("a", "margin-top") == "1px");
+    CHECK(cascade.value("a", "padding-top") == "2px");
+    CHECK(cascade.value("a", "padding-left") == "1px");
+}
+
+TEST_CASE("cascade puts var() values into a shorthand before it reads the parts") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div>)",
+        {"div { --space: 2px 4px }"
+         " #a { padding: var(--space) } #b { margin: var(--space) 1px 1px 1px }"});
+
+    CHECK(cascade.value("a", "padding-top") == "2px");
+    CHECK(cascade.value("a", "padding-right") == "4px");
+    CHECK(cascade.value("b", "margin-top") == "0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:68 the value '2px 4px 1px 1px 1px' of 'margin' is not supported: use "
+          "1 to 4 lengths, percentages or auto\n");
+}
+
+TEST_CASE("cascade puts user agent declarations below all author declarations") {
+    rakit::test::CountingAllocator counting;
+    const HostAllocator allocator(counting.interface());
+    std::string diagnostics;
+    FileRecorder recorder{.file = "screen.html", .out = &diagnostics};
+    const DiagnosticSink sink(&FileRecorder::report, &recorder);
+    {
+        std::expected<Dom, Error> dom =
+            rakit::ui::parse_html(R"(<p id="a" class="c"></p>)", allocator, sink);
+        REQUIRE(dom.has_value());
+        const std::expected<StyleSheet*, Error> user_agent = StyleSheet::create(
+            "#a { margin-top: 1px; padding-top: 1px !important }", allocator, sink);
+        const std::expected<StyleSheet*, Error> author = StyleSheet::create(
+            "p { margin-top: 2px; padding-top: 2px !important }", allocator, sink);
+        REQUIRE(user_agent.has_value());
+        REQUIRE(author.has_value());
+        const std::array<StyleSheetInput, 2> inputs = {
+            StyleSheetInput{.sheet = *author, .diagnostics = sink, .user_agent = false},
+            StyleSheetInput{.sheet = *user_agent, .diagnostics = sink, .user_agent = true},
+        };
+        std::expected<InlineStyles, Error> inline_styles =
+            InlineStyles::create(*dom, allocator, sink);
+        REQUIRE(inline_styles.has_value());
+        const std::expected<ComputedStyles, Error> computed = rakit::ui::compute_styles(
+            *dom, *inline_styles, inputs, sink,
+            Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator);
+        REQUIRE(computed.has_value());
+        struct Writer {
+            std::string text;
+            void append(std::string_view part) { text += part; }
+        };
+        Writer margin;
+        Writer padding;
+        CHECK(computed->write_property(0, "margin-top", margin).has_value());
+        CHECK(computed->write_property(0, "padding-top", padding).has_value());
+        // A user agent declaration wins over an author one only when both are
+        // important.
+        CHECK(margin.text == "2px");
+        CHECK(padding.text == "1px");
+        allocator.destroy(*user_agent, RKUI_MEMORY_TAG_DOCUMENT);
+        allocator.destroy(*author, RKUI_MEMORY_TAG_DOCUMENT);
+    }
+    CHECK(counting.live_allocations() == 0);
+    CHECK(diagnostics.empty());
 }

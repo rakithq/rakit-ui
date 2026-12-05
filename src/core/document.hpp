@@ -69,6 +69,7 @@ class Document {
     // `sheet_list`. Gives Error::out_of_memory when the host has no memory.
     static std::expected<Document*, Error> create(Dom dom, StyleSheetList sheet_list,
                                                   std::span<const StyleSheetInput> sheets,
+                                                  const Viewport& viewport,
                                                   const HostAllocator& allocator,
                                                   const DiagnosticSink& diagnostics) noexcept;
 

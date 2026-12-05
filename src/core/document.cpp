@@ -34,6 +34,7 @@ bool has_no_box(std::string_view name) noexcept {
 
 std::expected<Document*, Error> Document::create(Dom dom, StyleSheetList sheet_list,
                                                  std::span<const StyleSheetInput> sheets,
+                                                 const Viewport& viewport,
                                                  const HostAllocator& allocator,
                                                  const DiagnosticSink& diagnostics) noexcept {
     std::expected<InlineStyles, Error> inline_styles =
@@ -42,7 +43,7 @@ std::expected<Document*, Error> Document::create(Dom dom, StyleSheetList sheet_l
         return std::unexpected(inline_styles.error());
     }
     std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, *inline_styles, sheets, diagnostics, allocator);
+        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -85,8 +86,8 @@ void Document::layout() noexcept {
         box.displayed = true;
         box.y = flow_y;
         const Style& style = computed_.styles()[index];
-        box.width = style.width.pixels;
-        box.height = style.height.pixels;
+        box.width = style.width.type == LengthType::pixels ? style.width.value : 0.0F;
+        box.height = style.height.type == LengthType::pixels ? style.height.value : 0.0F;
         flow_y += box.height;
         next_child_y_[index] = box.y;
     }

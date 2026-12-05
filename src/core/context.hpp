@@ -159,6 +159,8 @@ class Context {
 
     HostAllocator allocator_;
     HostInterfaces host_;
+    // The viewport is 0 x 0 until the host sets it.
+    Viewport viewport_{.width = 0.0F, .height = 0.0F, .pixel_ratio = 1.0F};
     Array<DocumentSlot> documents_;
     // The slot indices of the loaded documents in load order. A document
     // loaded later draws over the documents before it.
