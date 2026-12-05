@@ -37,12 +37,13 @@ write_abi() {
     } >"$file"
 }
 
-# A struct with members given as "name:offset:type-id" words.
-#   struct NAME MEMBERS...
-struct() {
-    name=$1
-    shift
-    printf "<class-decl name='%s' is-struct='yes' size-in-bits='256' id='s-%s'>" "$name" "$name"
+# A struct or a union with members given as "name:offset:type-id" words.
+#   record TAG NAME MEMBERS...
+record() {
+    tag=$1
+    name=$2
+    shift 2
+    printf "<%s name='%s' size-in-bits='256' id='s-%s'>" "$tag" "$name" "$name"
     for member in "$@"; do
         member_name=${member%%:*}
         rest=${member#*:}
@@ -51,7 +52,17 @@ struct() {
         printf "<data-member layout-offset-in-bits='%s'><var-decl name='%s' type-id='%s'/></data-member>" \
             "$offset" "$member_name" "$type"
     done
-    echo "</class-decl>"
+    echo "</$tag>"
+}
+
+#   struct NAME MEMBERS...
+struct() {
+    record class-decl "$@"
+}
+
+#   union NAME MEMBERS...
+union() {
+    record union-decl "$@"
 }
 
 # Runs the script and checks its exit status and, optionally, that its output
@@ -106,9 +117,49 @@ expect "a removed member fails" 1 "desc" check "$work/old.abi" "$work/removed.ab
 write_abi "$work/gone.abi" "$frozen"
 expect "a removed struct fails" 1 "desc" check "$work/old.abi" "$work/gone.abi"
 
+# abidw gives "const style*" for a typedef of a struct as a pointer to a
+# qualified type, to a typedef, to the struct. The pointer does not depend on
+# the layout of the struct, so a member added at the end of style passes.
+pointer_types="<typedef-decl name='style' type-id='s-style' id='t-style'/>
+<qualified-type-def type-id='t-style' const='yes' id='c-style'/>
+<pointer-type-def type-id='c-style' size-in-bits='64' id='p-c-style'/>
+<pointer-type-def type-id='t-style' size-in-bits='64' id='p-style'/>"
+holder=$(struct holder struct_size:0:t-u32 style:64:p-c-style)
+write_abi "$work/pointer-old.abi" "$pointer_types" "$holder" \
+    "$(struct style struct_size:0:t-u32 color:32:t-u32)"
+write_abi "$work/pointer-grown.abi" "$pointer_types" "$holder" \
+    "$(struct style struct_size:0:t-u32 color:32:t-u32 extra:64:t-u32)"
+expect "a member added at the end of a struct behind a const typedef pointer passes" 0 "" \
+    check "$work/pointer-old.abi" "$work/pointer-grown.abi"
+write_abi "$work/pointer-not-const.abi" "$pointer_types" \
+    "$(struct holder struct_size:0:t-u32 style:64:p-style)" \
+    "$(struct style struct_size:0:t-u32 color:32:t-u32)"
+expect "a pointer that loses const fails" 1 "holder" \
+    check "$work/pointer-old.abi" "$work/pointer-not-const.abi"
+
+# A change in a union member is a change of the member that holds the union.
+value=$(struct value struct_size:0:t-u32 data:32:s-data)
+write_abi "$work/union-old.abi" "$value" "$(union data f:0:t-u32 g:0:void-ptr)"
+write_abi "$work/union-retyped.abi" "$value" "$(union data f:0:t-i32 g:0:void-ptr)"
+expect "a changed union member fails" 1 "value" \
+    check "$work/union-old.abi" "$work/union-retyped.abi"
+
+# A file that is not an ABI file is a failure of the script, not an ABI change.
+echo "not xml" >"$work/broken.abi"
+expect "a broken ABI file gives a usage error" 2 "broken.abi" \
+    check "$work/old.abi" "$work/broken.abi"
+
 expect "the suppressions name each struct that starts with struct_size" 0 \
     "name_regexp = ^(desc)\$" suppressions "$work/old.abi"
 python3 "$script" suppressions "$work/old.abi" >"$work/suppressions" 2>&1
+# Only a member added at the end, and only for a struct used through a pointer
+# (docs/c-api-rules.md, rule 9.1).
+for line in "has_data_member_inserted_at = end" "accessed_through = reference-or-pointer"; do
+    if ! grep -qF -- "$line" "$work/suppressions"; then
+        echo "FAILED: the suppressions have no '$line'" >&2
+        failures=$((failures + 1))
+    fi
+done
 if grep -q frozen "$work/suppressions"; then
     echo "FAILED: the suppressions name a struct with no struct_size" >&2
     failures=$((failures + 1))

@@ -15,7 +15,7 @@ this script checks the old members itself.
         starts with the same members: the same names, offsets and types.
 
 Exit status: 0 on success, 1 when the check finds a change, 2 on a usage
-error.
+error or an ABI file that the script cannot read.
 """
 
 import sys
@@ -26,7 +26,10 @@ class Abi:
     """The types of one ABI file, by id."""
 
     def __init__(self, path):
-        root = ElementTree.parse(path).getroot()
+        try:
+            root = ElementTree.parse(path).getroot()
+        except ElementTree.ParseError as error:
+            raise ElementTree.ParseError("%s: %s" % (path, error)) from error
         self.types = {}
         self.structs = {}
         for element in root.iter():
@@ -56,8 +59,12 @@ class Abi:
             )
         return result
 
-    def describe(self, type_id, open_structs):
-        """A text that names a type and all that its layout depends on."""
+    def describe(self, type_id, open_structs, through_pointer=False):
+        """A text that names a type and all that its layout depends on.
+
+        Behind a pointer (through_pointer), a struct or a union is given by
+        its name only.
+        """
         element = self.types.get(type_id)
         if element is None:
             return "?"
@@ -65,17 +72,22 @@ class Abi:
         if tag == "type-decl":
             return element.get("name")
         if tag == "typedef-decl":
-            return element.get("name") + "=" + self.describe(element.get("type-id"), open_structs)
+            return (
+                element.get("name")
+                + "="
+                + self.describe(element.get("type-id"), open_structs, through_pointer)
+            )
         if tag == "qualified-type-def":
             qualifiers = [q for q in ("const", "volatile", "restrict") if element.get(q) == "yes"]
-            return " ".join(qualifiers + [self.describe(element.get("type-id"), open_structs)])
+            return " ".join(
+                qualifiers + [self.describe(element.get("type-id"), open_structs, through_pointer)]
+            )
         if tag == "pointer-type-def":
             # A pointer does not depend on the layout of its target, but a
             # change of the target type is still a change of the member.
-            target = self.types.get(element.get("type-id"))
-            if target is not None and target.tag == "class-decl":
-                return "struct " + target.get("name", "?") + "*"
-            return self.describe(element.get("type-id"), open_structs) + "*"
+            # abidw gives "const name*" as a pointer to a qualified type, to a
+            # typedef, to the struct.
+            return self.describe(element.get("type-id"), open_structs, True) + "*"
         if tag == "array-type-def":
             lengths = [s.get("length", "?") for s in element.findall("subrange")]
             return self.describe(element.get("type-id"), open_structs) + "".join(
@@ -90,16 +102,17 @@ class Abi:
             result = element.find("return")
             returned = self.describe(result.get("type-id"), open_structs) if result is not None else "?"
             return returned + "(" + ",".join(parameters) + ")"
-        if tag == "class-decl":
+        if tag in ("class-decl", "union-decl"):
+            kind = "struct " if tag == "class-decl" else "union "
             name = element.get("name", "?")
-            if name in open_structs:
-                return "struct " + name
+            if through_pointer or name in open_structs:
+                return kind + name
             inner = open_structs | {name}
             members = [
-                "%s@%s:%s" % (member, offset, kind)
-                for member, offset, kind in self.members(element, inner)
+                "%s@%s:%s" % (member, offset, member_type)
+                for member, offset, member_type in self.members(element, inner)
             ]
-            return "struct " + name + "{" + ";".join(members) + "}"
+            return kind + name + "{" + ";".join(members) + "}"
         return tag
 
     def growable_structs(self):
@@ -161,10 +174,16 @@ def check(old, new):
 
 
 def main(arguments):
-    if len(arguments) == 2 and arguments[0] == "suppressions":
-        return print_suppressions(Abi(arguments[1]))
-    if len(arguments) == 3 and arguments[0] == "check":
-        return check(Abi(arguments[1]), Abi(arguments[2]))
+    try:
+        if len(arguments) == 2 and arguments[0] == "suppressions":
+            return print_suppressions(Abi(arguments[1]))
+        if len(arguments) == 3 and arguments[0] == "check":
+            return check(Abi(arguments[1]), Abi(arguments[2]))
+    except (OSError, ElementTree.ParseError) as error:
+        # Exit status 1 means an ABI change, so a file that the script cannot
+        # read is a usage error.
+        print("abi-structs: %s" % error, file=sys.stderr)
+        return 2
     print(__doc__, file=sys.stderr)
     return 2
 
