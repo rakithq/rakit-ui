@@ -1,0 +1,584 @@
+#include "core/css_parser.hpp"
+
+#include "core/array.hpp"
+#include "core/css_tokenizer.hpp"
+#include "core/diagnostics.hpp"
+#include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/source_cursor.hpp"
+#include "core/style.hpp"
+#include "rakit_ui.h"
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string_view>
+#include <utility>
+
+namespace rakit::ui {
+namespace {
+
+// The source text from the first to the last token. All tokens must come
+// from one source text.
+std::string_view source_text(std::span<const Token> tokens) noexcept {
+    if (tokens.empty()) {
+        return {};
+    }
+    const Token& last = tokens.back();
+    const char* const begin = tokens.front().text.data();
+    return {begin, static_cast<std::size_t>(last.text.data() + last.text.size() - begin)};
+}
+
+// A range of tokens [begin, end) with no white space at its start and end.
+struct TokenRange {
+    std::size_t begin;
+    std::size_t end;
+
+    [[nodiscard]] bool empty() const noexcept { return begin == end; }
+};
+
+TokenRange trim(std::span<const Token> tokens, TokenRange range) noexcept {
+    while (range.begin < range.end && tokens[range.begin].type == TokenType::whitespace) {
+        ++range.begin;
+    }
+    while (range.end > range.begin && tokens[range.end - 1].type == TokenType::whitespace) {
+        --range.end;
+    }
+    return range;
+}
+
+bool opens_block(TokenType type) noexcept {
+    return type == TokenType::function || type == TokenType::open_paren ||
+           type == TokenType::open_square || type == TokenType::open_curly;
+}
+
+// The index of the first token of `type` in `range` that is not in a block,
+// or range.end.
+std::size_t find_top_level(std::span<const Token> tokens, TokenRange range,
+                           TokenType type) noexcept {
+    std::size_t index = range.begin;
+    while (index < range.end) {
+        const TokenType current = tokens[index].type;
+        if (current == type) {
+            return index;
+        }
+        index = opens_block(current) ? block_end(tokens.first(range.end), index) : index + 1;
+    }
+    return range.end;
+}
+
+bool is_ident(const Token& token, std::string_view lower) noexcept {
+    return token.type == TokenType::ident && equals_ignoring_ascii_case(token.value, lower);
+}
+
+bool is_delim(const Token& token, char character) noexcept {
+    return token.type == TokenType::delim && token.value.size() == 1 && token.value[0] == character;
+}
+
+// True for inherit, initial and unset, which each property accepts.
+bool is_css_wide_keyword(std::span<const Token> value) noexcept {
+    return value.size() == 1 && (is_ident(value[0], "inherit") || is_ident(value[0], "initial") ||
+                                 is_ident(value[0], "unset"));
+}
+
+bool has_var(std::span<const Token> value) noexcept {
+    return std::ranges::any_of(value, [](const Token& token) noexcept {
+        return token.type == TokenType::function && equals_ignoring_ascii_case(token.value, "var");
+    });
+}
+
+// Reads the declarations of a declaration list (a style attribute or the
+// block of a rule) into `out`. `range` is a range of `tokens`.
+class DeclarationParser {
+  public:
+    DeclarationParser(std::span<const Token> tokens, const DiagnosticSink& diagnostics,
+                      Array<Declaration>& out) noexcept
+        : tokens_(tokens), diagnostics_(diagnostics), out_(&out) {}
+
+    std::expected<void, Error> parse(TokenRange range) noexcept {
+        std::size_t index = range.begin;
+        while (index < range.end) {
+            const TokenRange rest = trim(tokens_, TokenRange{.begin = index, .end = range.end});
+            if (rest.empty()) {
+                break;
+            }
+            if (tokens_[rest.begin].type == TokenType::semicolon) {
+                index = rest.begin + 1;
+                continue;
+            }
+            if (tokens_[rest.begin].type == TokenType::at_keyword) {
+                index = skip_at_rule(rest);
+                continue;
+            }
+            const std::size_t end = find_top_level(tokens_, rest, TokenType::semicolon);
+            if (const std::expected<void, Error> parsed =
+                    parse_declaration(TokenRange{.begin = rest.begin, .end = end});
+                !parsed) {
+                return parsed;
+            }
+            index = end;
+        }
+        return {};
+    }
+
+    // Skips an at-rule with a warning: it ends after its ';' or its block.
+    // Gives the index after it.
+    std::size_t skip_at_rule(TokenRange range) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        // A @charset rule only names the encoding, and the file is UTF-8.
+        if (!equals_ignoring_ascii_case(keyword.value, "charset")) {
+            diagnostics_.report(Severity::warning, keyword.position,
+                                MessageBuilder()
+                                    .append("the at-rule '")
+                                    .append(keyword.text)
+                                    .append("' is not supported")
+                                    .view());
+        }
+        std::size_t index = range.begin + 1;
+        while (index < range.end) {
+            const TokenType type = tokens_[index].type;
+            if (type == TokenType::semicolon) {
+                return index + 1;
+            }
+            if (type == TokenType::open_curly) {
+                return block_end(tokens_.first(range.end), index);
+            }
+            index = opens_block(type) ? block_end(tokens_.first(range.end), index) : index + 1;
+        }
+        return range.end;
+    }
+
+  private:
+    void warn(SourcePosition position, std::string_view message) const noexcept {
+        diagnostics_.report(Severity::warning, position, message);
+    }
+
+    std::expected<void, Error> parse_declaration(TokenRange range) noexcept {
+        const std::span<const Token> all = tokens_.subspan(range.begin, range.end - range.begin);
+        const std::size_t colon = find_top_level(tokens_, range, TokenType::colon);
+        if (colon == range.end) {
+            warn(all.front().position, MessageBuilder()
+                                           .append("expected ':' after '")
+                                           .append(source_text(all))
+                                           .append("'")
+                                           .view());
+            return {};
+        }
+        const TokenRange name_range = trim(tokens_, TokenRange{.begin = range.begin, .end = colon});
+        if (name_range.empty()) {
+            warn(tokens_[colon].position, "expected a property name before ':'");
+            return {};
+        }
+        const std::span<const Token> name_tokens =
+            tokens_.subspan(name_range.begin, name_range.end - name_range.begin);
+        const std::string_view name = source_text(name_tokens);
+        Property property = Property::width;
+        const bool is_custom = name_tokens.size() == 1 && name_tokens[0].type == TokenType::ident &&
+                               name.starts_with("--");
+        if (!is_custom && (name_tokens.size() != 1 || name_tokens[0].type != TokenType::ident ||
+                           !find_property(name, property))) {
+            warn(name_tokens[0].position, MessageBuilder()
+                                              .append("the property '")
+                                              .append(name)
+                                              .append("' is not supported")
+                                              .view());
+            return {};
+        }
+
+        TokenRange value_range = trim(tokens_, TokenRange{.begin = colon + 1, .end = range.end});
+        bool important = false;
+        if (value_range.end - value_range.begin >= 2 &&
+            is_ident(tokens_[value_range.end - 1], "important")) {
+            const TokenRange before =
+                trim(tokens_, TokenRange{.begin = value_range.begin, .end = value_range.end - 1});
+            if (!before.empty() && is_delim(tokens_[before.end - 1], '!')) {
+                important = true;
+                value_range =
+                    trim(tokens_, TokenRange{.begin = value_range.begin, .end = before.end - 1});
+            }
+        }
+        const std::span<const Token> value =
+            tokens_.subspan(value_range.begin, value_range.end - value_range.begin);
+        const SourcePosition position =
+            value.empty() ? tokens_[colon].position : value.front().position;
+        const bool uses_var = has_var(value);
+        if (!is_custom && !uses_var && !is_css_wide_keyword(value)) {
+            Style scratch;
+            if (const std::expected<void, ValueResult> applied =
+                    apply_value(property, value, scratch);
+                !applied) {
+                MessageBuilder message;
+                message.append("the value '")
+                    .append(source_text(value))
+                    .append("' of '")
+                    .append(name);
+                if (applied.error() == ValueResult::too_large) {
+                    message.append("' is too large: the largest length is 16777216px");
+                } else {
+                    message.append("' is not supported: use ").append(expected_value(property));
+                }
+                warn(position, message.view());
+                return {};
+            }
+        }
+        return out_->push_back(Declaration{
+            .is_custom = is_custom,
+            .property = property,
+            .name = name,
+            .first_token = static_cast<std::uint32_t>(value_range.begin),
+            .token_count = static_cast<std::uint32_t>(value.size()),
+            .important = important,
+            .has_var = uses_var,
+            .position = position,
+        });
+    }
+
+    std::span<const Token> tokens_;
+    DiagnosticSink diagnostics_;
+    Array<Declaration>* out_;
+};
+
+// The specificity parts are 10 bits each; a larger count stays at the
+// largest value, as in a browser.
+constexpr std::uint32_t specificity_bits = 10;
+constexpr std::uint32_t max_specificity_part = (1U << specificity_bits) - 1;
+
+} // namespace
+
+// Reads a style sheet from its tokens.
+class StyleSheetParser {
+  public:
+    StyleSheetParser(StyleSheet& sheet, const DiagnosticSink& diagnostics) noexcept
+        : sheet_(&sheet), tokens_(sheet.tokens_.span()), diagnostics_(diagnostics) {}
+
+    std::expected<void, Error> parse() noexcept {
+        DeclarationParser declarations(tokens_, diagnostics_, sheet_->declarations_);
+        std::size_t index = 0;
+        while (index < tokens_.size()) {
+            const TokenType type = tokens_[index].type;
+            if (type == TokenType::whitespace || type == TokenType::cdo || type == TokenType::cdc) {
+                ++index;
+                continue;
+            }
+            if (type == TokenType::at_keyword) {
+                index =
+                    declarations.skip_at_rule(TokenRange{.begin = index, .end = tokens_.size()});
+                continue;
+            }
+            const TokenRange all{.begin = index, .end = tokens_.size()};
+            const std::size_t open = find_top_level(tokens_, all, TokenType::open_curly);
+            if (open == tokens_.size()) {
+                const TokenRange prelude = trim(tokens_, all);
+                diagnostics_.report(Severity::warning, tokens_[prelude.begin].position,
+                                    MessageBuilder()
+                                        .append("expected '{' after '")
+                                        .append(source_text(tokens_.subspan(
+                                            prelude.begin, prelude.end - prelude.begin)))
+                                        .append("'")
+                                        .view());
+                return {};
+            }
+            const std::size_t end = block_end(tokens_, open);
+            // A block that the file does not close ends at the end of the file.
+            const std::size_t block_last =
+                tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
+            const std::expected<bool, Error> selectors =
+                parse_selector_list(TokenRange{.begin = index, .end = open});
+            if (!selectors) {
+                return std::unexpected(selectors.error());
+            }
+            if (*selectors) {
+                const auto first_declaration =
+                    static_cast<std::uint32_t>(sheet_->declarations_.size());
+                if (const std::expected<void, Error> parsed =
+                        declarations.parse(TokenRange{.begin = open + 1, .end = block_last});
+                    !parsed) {
+                    return parsed;
+                }
+                if (const std::expected<void, Error> added = sheet_->rules_.push_back(Rule{
+                        .first_selector = first_selector_,
+                        .selector_count =
+                            static_cast<std::uint32_t>(sheet_->selectors_.size()) - first_selector_,
+                        .first_declaration = first_declaration,
+                        .declaration_count =
+                            static_cast<std::uint32_t>(sheet_->declarations_.size()) -
+                            first_declaration,
+                    });
+                    !added) {
+                    return added;
+                }
+            }
+            index = end;
+        }
+        return {};
+    }
+
+  private:
+    // Reads the selector list of a rule. Gives false, with a warning, when a
+    // selector is not valid or not supported: then a browser drops the full
+    // rule.
+    std::expected<bool, Error> parse_selector_list(TokenRange range) noexcept {
+        first_selector_ = static_cast<std::uint32_t>(sheet_->selectors_.size());
+        const auto first_compound = static_cast<std::uint32_t>(sheet_->compounds_.size());
+        const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
+        const auto drop = [&] noexcept {
+            sheet_->selectors_.truncate(first_selector_);
+            sheet_->compounds_.truncate(first_compound);
+            sheet_->simple_selectors_.truncate(first_simple);
+        };
+        const TokenRange all = trim(tokens_, range);
+        if (all.empty()) {
+            diagnostics_.report(Severity::warning, tokens_[range.end].position,
+                                "expected a selector before '{'");
+            return false;
+        }
+        std::size_t index = all.begin;
+        while (true) {
+            const std::size_t comma = find_top_level(
+                tokens_, TokenRange{.begin = index, .end = all.end}, TokenType::comma);
+            const TokenRange selector = trim(tokens_, TokenRange{.begin = index, .end = comma});
+            const std::expected<bool, Error> parsed = parse_selector(selector);
+            if (!parsed) {
+                drop();
+                return parsed;
+            }
+            if (!*parsed) {
+                const std::span<const Token> text =
+                    selector.empty()
+                        ? tokens_.subspan(all.begin, all.end - all.begin)
+                        : tokens_.subspan(selector.begin, selector.end - selector.begin);
+                diagnostics_.report(Severity::warning, text.front().position,
+                                    MessageBuilder()
+                                        .append("the selector '")
+                                        .append(source_text(text))
+                                        .append("' is not supported: the rule has no effect")
+                                        .view());
+                drop();
+                return false;
+            }
+            if (comma == all.end) {
+                return true;
+            }
+            index = comma + 1;
+        }
+    }
+
+    // The counts of a specificity.
+    struct SpecificityCounts {
+        std::uint32_t ids;
+        std::uint32_t classes;
+        std::uint32_t types;
+    };
+
+    // Reads the simple selectors of one compound from `index`, and moves
+    // `index` after them. Gives the number of simple selectors: 0 when the
+    // tokens at `index` do not start a compound.
+    std::expected<std::uint32_t, Error> parse_compound(TokenRange range, std::size_t& index,
+                                                       SpecificityCounts& counts) noexcept {
+        std::uint32_t count = 0;
+        while (index < range.end) {
+            const Token& token = tokens_[index];
+            SimpleSelector simple{.kind = SimpleSelectorKind::type, .name = token.value};
+            if (count == 0 && token.type == TokenType::ident) {
+                ++counts.types;
+            } else if (count == 0 && is_delim(token, '*')) {
+                simple.kind = SimpleSelectorKind::universal;
+            } else if (token.type == TokenType::hash && token.hash_is_id) {
+                simple.kind = SimpleSelectorKind::id;
+                ++counts.ids;
+            } else if (is_delim(token, '.') && index + 1 < range.end &&
+                       tokens_[index + 1].type == TokenType::ident) {
+                ++index;
+                simple.kind = SimpleSelectorKind::class_name;
+                simple.name = tokens_[index].value;
+                ++counts.classes;
+            } else {
+                break;
+            }
+            ++index;
+            ++count;
+            if (const std::expected<void, Error> added =
+                    sheet_->simple_selectors_.push_back(simple);
+                !added) {
+                return std::unexpected(added.error());
+            }
+        }
+        return count;
+    }
+
+    // Reads the combinator after a compound at `index`: white space, '>' or
+    // both. Gives false when there is none, or when no compound comes after
+    // it.
+    bool parse_combinator(TokenRange range, std::size_t& index,
+                          Combinator& combinator) const noexcept {
+        const std::size_t before = index;
+        const auto skip_white_space = [&] noexcept {
+            while (index < range.end && tokens_[index].type == TokenType::whitespace) {
+                ++index;
+            }
+        };
+        skip_white_space();
+        combinator = Combinator::descendant;
+        if (index < range.end && is_delim(tokens_[index], '>')) {
+            combinator = Combinator::child;
+            ++index;
+            skip_white_space();
+        }
+        return index != before && index != range.end;
+    }
+
+    // Reads one complex selector. Gives false when it is not valid or not
+    // supported.
+    std::expected<bool, Error> parse_selector(TokenRange range) noexcept {
+        if (range.empty()) {
+            return false;
+        }
+        const auto first_compound = static_cast<std::uint32_t>(sheet_->compounds_.size());
+        SpecificityCounts counts{.ids = 0, .classes = 0, .types = 0};
+        std::size_t index = range.begin;
+        Combinator combinator = Combinator::none;
+        while (true) {
+            const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
+            const std::expected<std::uint32_t, Error> simple_count =
+                parse_compound(range, index, counts);
+            if (!simple_count) {
+                return std::unexpected(simple_count.error());
+            }
+            if (*simple_count == 0) {
+                return false;
+            }
+            if (const std::expected<void, Error> added = sheet_->compounds_.push_back(Compound{
+                    .first_simple = first_simple,
+                    .simple_count = *simple_count,
+                    .combinator = combinator,
+                });
+                !added) {
+                return std::unexpected(added.error());
+            }
+            if (index == range.end) {
+                break;
+            }
+            if (!parse_combinator(range, index, combinator)) {
+                return false;
+            }
+        }
+        // The compounds are stored from right to left. Each compound keeps
+        // the combinator to its left, which is the next compound now.
+        const std::span<Compound> compounds = sheet_->compounds_.span().subspan(first_compound);
+        std::ranges::reverse(compounds);
+        const auto clamp = [](std::uint32_t count) noexcept {
+            return count < max_specificity_part ? count : max_specificity_part;
+        };
+        return sheet_->selectors_
+            .push_back(Selector{
+                .first_compound = first_compound,
+                .compound_count = static_cast<std::uint32_t>(compounds.size()),
+                .specificity = (clamp(counts.ids) << (2 * specificity_bits)) |
+                               (clamp(counts.classes) << specificity_bits) | clamp(counts.types),
+            })
+            .transform([] noexcept { return true; });
+    }
+
+    StyleSheet* sheet_;
+    std::span<const Token> tokens_;
+    DiagnosticSink diagnostics_;
+    std::uint32_t first_selector_ = 0;
+};
+
+StyleSheet::StyleSheet(const HostAllocator& allocator) noexcept
+    : text_(allocator, RKUI_MEMORY_TAG_DOCUMENT), tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+      simple_selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+      compounds_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+      selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+      declarations_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+      rules_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+
+std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
+                                                     const HostAllocator& allocator,
+                                                     const DiagnosticSink& diagnostics) noexcept {
+    // All text that the library keeps and puts in messages is UTF-8, so the
+    // file must be UTF-8 first.
+    if (const std::size_t invalid = first_invalid_utf8(source); invalid != std::string_view::npos) {
+        SourceCursor cursor(source);
+        cursor.advance(invalid);
+        diagnostics.report(Severity::error, cursor.position(), "the file is not valid UTF-8");
+        return std::unexpected(Error::parse);
+    }
+    const std::expected<StyleSheet*, Error> sheet =
+        allocator.create<StyleSheet>(RKUI_MEMORY_TAG_DOCUMENT, allocator);
+    if (!sheet) {
+        return sheet;
+    }
+    StyleSheet& self = **sheet;
+    const auto fail = [&](Error error) noexcept {
+        allocator.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        return std::unexpected(error);
+    };
+    // The tokens refer to this copy, and its capacity never changes.
+    if (const std::expected<void, Error> copied =
+            self.text_.append(std::span<const char>(source.data(), source.size()));
+        !copied) {
+        return fail(copied.error());
+    }
+    std::string_view text(self.text_.data(), self.text_.size());
+    // A byte order mark only says that the file is UTF-8, and it is not a
+    // character of the text.
+    constexpr std::string_view byte_order_mark = "\xEF\xBB\xBF";
+    if (text.starts_with(byte_order_mark)) {
+        text.remove_prefix(byte_order_mark.size());
+    }
+    if (const std::expected<void, Error> tokenized = tokenize_css(
+            text, SourcePosition{.line = 1, .column = 1}, true, diagnostics, self.tokens_);
+        !tokenized) {
+        return fail(tokenized.error());
+    }
+    if (const std::expected<void, Error> parsed = StyleSheetParser(self, diagnostics).parse();
+        !parsed) {
+        return fail(parsed.error());
+    }
+    return sheet;
+}
+
+std::expected<InlineStyles, Error>
+InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
+                     const DiagnosticSink& diagnostics) noexcept {
+    Array<Token> tokens(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<Declaration> declarations(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<std::uint32_t> first_declarations(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    const std::span<const Node> nodes = dom.nodes();
+    if (const std::expected<void, Error> reserved = first_declarations.reserve(nodes.size() + 1);
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (const Node& node : nodes) {
+        first_declarations.push_back_within_capacity(
+            static_cast<std::uint32_t>(declarations.size()));
+        const Attribute* style =
+            node.kind == NodeKind::element ? dom.find_attribute(node, "style") : nullptr;
+        if (style == nullptr) {
+            continue;
+        }
+        const std::size_t first_token = tokens.size();
+        if (const std::expected<void, Error> tokenized =
+                tokenize_css(style->value, style->value_position, style->value_is_source_text,
+                             diagnostics, tokens);
+            !tokenized) {
+            return std::unexpected(tokenized.error());
+        }
+        // The views of the tokens point into the DOM text, so the token list
+        // can grow and move.
+        if (const std::expected<void, Error> parsed =
+                DeclarationParser(tokens.span(), diagnostics, declarations)
+                    .parse(TokenRange{.begin = first_token, .end = tokens.size()});
+            !parsed) {
+            return std::unexpected(parsed.error());
+        }
+    }
+    first_declarations.push_back_within_capacity(static_cast<std::uint32_t>(declarations.size()));
+    return InlineStyles(std::move(tokens), std::move(declarations), std::move(first_declarations));
+}
+
+} // namespace rakit::ui

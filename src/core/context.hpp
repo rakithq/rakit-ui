@@ -1,8 +1,10 @@
 #pragma once
 
 #include "core/array.hpp"
+#include "core/cascade.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
+#include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/style.hpp"
@@ -60,6 +62,21 @@ class Context {
     // not a loaded document of this context.
     std::expected<void, Error> unload_document(std::uint64_t handle) noexcept;
 
+    // Gives the handle of the first element (in document order) of a
+    // document with the id `element_id`, or zero when no element has it. Gives
+    // Error::invalid_handle for a handle that is not a loaded document.
+    std::expected<std::uint64_t, Error> find_element_by_id(std::uint64_t document,
+                                                           std::string_view element_id) noexcept;
+
+    // Writes the computed value of the property `name` of an element into
+    // `buffer`, and gives its length. When the length is larger than
+    // `capacity`, writes nothing. Gives Error::invalid_handle for a handle
+    // that is not an element of a loaded document, and
+    // Error::invalid_argument for a property that the library does not
+    // support.
+    std::expected<std::size_t, Error> computed_style(std::uint64_t element, std::string_view name,
+                                                     char* buffer, std::size_t capacity) noexcept;
+
     // Moves the frame forward. When a document changed, computes the boxes
     // and makes a new draw list. Gives Error::out_of_memory when the host
     // has no memory; the next update tries again.
@@ -87,7 +104,43 @@ class Context {
         std::size_t size;
     };
 
-    [[nodiscard]] std::expected<FileData, Error> read_file(std::string_view path) const noexcept;
+    // Why the context could not read a file.
+    enum class FileFailure : std::uint8_t {
+        no_interface,
+        not_given,
+    };
+
+    [[nodiscard]] std::expected<FileData, FileFailure>
+    read_file(std::string_view path) const noexcept;
+    // Sends the diagnostics of a parser to the context, with the path of the
+    // file.
+    struct FileDiagnostics {
+        const Context* context;
+        std::string_view path;
+
+        static void report(void* user_data, const Diagnostic& diagnostic) noexcept {
+            const auto* self = static_cast<const FileDiagnostics*>(user_data);
+            self->context->report(self->path, diagnostic);
+        }
+    };
+
+    // The style sheets of a document during its load.
+    struct LoadedSheets {
+        StyleSheetList list;
+        // The paths of the sheets. The capacity never changes after the
+        // first reserve, so the views of the paths stay valid.
+        Array<char> paths;
+        Array<FileDiagnostics> diagnostics;
+        Array<StyleSheetInput> inputs;
+    };
+
+    // Loads the style sheets that the stylesheet links of `dom` name, in
+    // document order. `html_path` is the path of the document. Reports
+    // each error and warning. Gives Error::file_read, Error::parse or
+    // Error::out_of_memory.
+    std::expected<void, Error> load_style_sheets(const Dom& dom, std::string_view html_path,
+                                                 const DiagnosticSink& html_diagnostics,
+                                                 LoadedSheets& sheets) noexcept;
     DocumentSlot* find_slot(std::uint64_t handle) noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;

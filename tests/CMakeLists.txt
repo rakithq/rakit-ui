@@ -51,6 +51,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/context_tests.cpp
         capi/document_tests.cpp
         capi/frame_tests.cpp
+        capi/style_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
 
@@ -58,6 +59,7 @@ rakit_add_test(rakit_ui_capi_tests
 rakit_add_test(rakit_ui_unit_tests
     SOURCES
         unit/unit_tests.cpp
+        unit/cascade_tests.cpp
         unit/context_tests.cpp
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
