@@ -86,7 +86,7 @@ TEST_CASE("stylesheet links apply in document order, with paths relative to the 
     CHECK(host.diagnostics.text().empty());
 }
 
-TEST_CASE("a link that is not a stylesheet, or is an alternate one, loads no file") {
+TEST_CASE("a link that is not a stylesheet, an alternate one or one with no path loads no file") {
     TestHost host;
     host.files.add("menu.html", "<link rel=\"icon\" href=\"icon.css\">"
                                 "<link rel=\"alternate stylesheet\" href=\"other.css\">"
@@ -98,7 +98,9 @@ TEST_CASE("a link that is not a stylesheet, or is an alternate one, loads no fil
 
     CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(computed(context.get(), document, "a", "width") == "auto");
-    CHECK(host.diagnostics.text().empty());
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:1:84 the stylesheet link has no path: it loads no file\n"
+          "warning menu.html:1:136 the stylesheet link has no path: it loads no file\n");
 }
 
 TEST_CASE("a stylesheet link that the file interface cannot give is an error at the link") {
@@ -334,4 +336,73 @@ TEST_CASE("computed style rejects a handle of an unloaded document or of no elem
     REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(style_of(element) == RKUI_ERROR_INVALID_HANDLE);
     CHECK(style_of(find(context.get(), document, "a")) == RKUI_OK);
+}
+
+TEST_CASE("a stylesheet link in a template loads no file, as in a browser") {
+    TestHost host;
+    host.files.add("menu.html", R"(<template id="t"><link rel="stylesheet" href="missing.css">)"
+                                R"(<div></div></template><div id="a"></div>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a stylesheet link uses its href with no white space, query or fragment") {
+    TestHost host;
+    host.files.add("menu.html", "<link rel=\"stylesheet\" href=\" a.css?v=2 \">"
+                                "<link rel=\"stylesheet\" href=\"\tb.css#top\">\n"
+                                "<link rel=\"stylesheet\" href=\"  \"><div id=\"a\"></div>");
+    host.files.add("a.css", "div { width: 1px }");
+    host.files.add("b.css", "div { height: 2px }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(computed(context.get(), document, "a", "width") == "1px");
+    CHECK(computed(context.get(), document, "a", "height") == "2px");
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:2:30 the stylesheet link has no path: it loads no file\n");
+}
+
+TEST_CASE("find element by id with an empty id finds no element, as in a browser") {
+    TestHost host;
+    host.files.add("menu.html", R"(<div id=""></div>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    rkui_element element = 7;
+
+    CHECK(find(context.get(), document, "") == 0);
+    CHECK(rkui_document_find_element_by_id(context.get(), document, nullptr, 0, &element) ==
+          RKUI_OK);
+    CHECK(element == 0);
+}
+
+TEST_CASE("an element handle stays invalid after its document slot is used 65535 more times") {
+    TestHost host;
+    host.files.add("menu.html", R"(<p id="a"></p>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    const rkui_element stale = find(context.get(), document, "a");
+    std::array<char, 16> buffer{};
+    std::size_t length = 0;
+    bool valid_again = false;
+
+    for (int cycle = 0; cycle < 65536 && !valid_again; ++cycle) {
+        REQUIRE(rkui_document_unload(context.get(), document) == RKUI_OK);
+        REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+        valid_again =
+            rkui_element_get_computed_style(context.get(), stale, "width", 5, buffer.data(),
+                                            buffer.size(), &length) != RKUI_ERROR_INVALID_HANDLE;
+    }
+
+    CHECK(!valid_again);
+    CHECK(computed(context.get(), document, "a", "width") == "auto");
 }

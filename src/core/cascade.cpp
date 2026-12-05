@@ -25,9 +25,14 @@ namespace {
 
 // A var() can give a value with many tokens, and the value of a variable can
 // hold more var() calls. These limits stop a small file that makes a very
-// large value or a very deep chain.
+// large value or a very deep call chain on the stack: the depth of var()
+// calls in fallbacks, and the length of a chain of variables of one element
+// that the cascade resolves one inside the other. A variable that is already
+// resolved does not add to the chain, so a chain longer than the limit works
+// when its variables come in the order of use.
 constexpr std::size_t max_substituted_tokens = 10000;
 constexpr int max_substitution_depth = 32;
+constexpr int max_variable_chain = 128;
 
 // The token count of a custom property that has no value: it was in a cycle,
 // or a var() in it had no value.
@@ -515,8 +520,15 @@ class Cascader {
         winner.state = ResolveState::resolving;
         const Candidate& candidate = candidates_[winner.candidate];
         Array<Token> value(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        // The value of this variable starts a new count of fallback depth.
+        const int outer_depth = std::exchange(depth_, 0);
+        ++chain_length_;
         const std::expected<void, SubstitutionFailure> substituted =
-            substitute(value_of(candidate), value);
+            chain_length_ > max_variable_chain ? std::expected<void, SubstitutionFailure>(
+                                                     std::unexpect, SubstitutionFailure::too_large)
+                                               : substitute(value_of(candidate), value);
+        --chain_length_;
+        depth_ = outer_depth;
         if (out_of_memory_) {
             return std::unexpected(Error::out_of_memory);
         }
@@ -803,7 +815,11 @@ class Cascader {
     // The custom properties of the current element.
     std::uint32_t first_entry_ = 0;
     std::uint32_t entry_count_ = 0;
+    // The depth of var() calls in fallbacks in the current variable.
     int depth_ = 0;
+    // The number of variables that the cascade resolves now, one inside the
+    // other.
+    int chain_length_ = 0;
     // The variable with no value of the last substitution failure.
     std::string_view missing_;
     // The custom property where the cycle of the last cycle failure starts,

@@ -54,18 +54,20 @@ std::uint16_t context_tag(const void* context) noexcept {
 
 // A handle of an element is the slot index of its document in bits 32 to
 // 47, a check value in bits 48 to 63, and the node index plus one in bits 0
-// to 31, so that zero is never a handle. The check value mixes the
-// generation of the document slot and the tag of the context, so that a
-// handle of an unloaded document almost never finds a new one.
+// to 31, so that zero is never a handle. The check value is the low 16 bits
+// of the generation of the slot, mixed with the tag of the context. A slot
+// is not used again when these 16 bits would repeat (see
+// unload_document()), so a handle of an unloaded document never finds a new
+// one.
 constexpr unsigned element_slot_shift = 32;
 constexpr unsigned element_check_shift = 48;
 constexpr std::uint64_t element_node_mask = 0xFFFFFFFFU;
 constexpr std::uint64_t element_slot_mask = 0xFFFFU;
 
+constexpr std::uint32_t element_generation_mask = 0xFFFFU;
+
 std::uint16_t element_check(std::uint32_t generation, std::uint16_t tag) noexcept {
-    constexpr unsigned fold_shift = 16;
-    return static_cast<std::uint16_t>((generation ^ (generation >> fold_shift) ^ tag) &
-                                      element_slot_mask);
+    return static_cast<std::uint16_t>((generation ^ tag) & element_generation_mask);
 }
 
 std::uint64_t make_element_handle(std::size_t slot, std::uint32_t generation, std::uint16_t tag,
@@ -94,22 +96,53 @@ bool has_rel_keyword(std::string_view rel, std::string_view keyword) noexcept {
     return false;
 }
 
-// The href of a stylesheet link that the browser applies, or null. An
-// alternate style sheet is off until the user selects it, so the library
-// does not use it.
-const Attribute* stylesheet_href(const Dom& dom, const Node& node, bool& has_href) noexcept {
-    has_href = false;
+// A stylesheet link that a browser applies.
+struct StylesheetLink {
+    // The href with no white space at its ends and no query or fragment,
+    // which have no meaning for the file interface. Empty when the link has
+    // no path.
+    std::string_view path;
+    // The place of the href, or of the link when it has no href.
+    SourcePosition position{.line = 0, .column = 0};
+};
+
+// True when `node` is in the content of a template, which a browser does not
+// use.
+bool is_in_template(const Dom& dom, const Node& node) noexcept {
+    for (NodeIndex parent = node.parent; parent != no_node; parent = dom.nodes()[parent].parent) {
+        if (dom.nodes()[parent].name_or_text == "template") {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Gives true and the link when `node` is a stylesheet link that a browser
+// applies. An alternate style sheet is off until the user selects it, so the
+// library does not use it.
+bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out) noexcept {
     if (node.kind != NodeKind::element || node.name_or_text != "link") {
-        return nullptr;
+        return false;
     }
     const Attribute* rel = dom.find_attribute(node, "rel");
     if (rel == nullptr || !has_rel_keyword(rel->value, "stylesheet") ||
-        has_rel_keyword(rel->value, "alternate")) {
-        return nullptr;
+        has_rel_keyword(rel->value, "alternate") || is_in_template(dom, node)) {
+        return false;
     }
     const Attribute* href = dom.find_attribute(node, "href");
-    has_href = href != nullptr && !href->value.empty();
-    return has_href ? href : nullptr;
+    out = StylesheetLink{.path = {}, .position = node.position};
+    if (href == nullptr) {
+        return true;
+    }
+    std::string_view path = href->value.substr(0, href->value.find_first_of("?#"));
+    while (!path.empty() && is_white_space(path.front())) {
+        path.remove_prefix(1);
+    }
+    while (!path.empty() && is_white_space(path.back())) {
+        path.remove_suffix(1);
+    }
+    out = StylesheetLink{.path = path, .position = href->value_position};
+    return true;
 }
 
 // True for a path relative to a folder: not a URL, and not a path from a
@@ -179,6 +212,40 @@ Context::read_file(std::string_view path) const noexcept {
     return FileData{.data = data, .size = size};
 }
 
+std::expected<void, Error> Context::load_style_sheet(std::string_view path,
+                                                     SourcePosition link_position,
+                                                     const DiagnosticSink& html_diagnostics,
+                                                     LoadedSheets& sheets) noexcept {
+    const std::expected<FileData, FileFailure> file = read_file(path);
+    // The document came through the file interface, so the context has one.
+    if (!file) {
+        html_diagnostics.report(Severity::error, link_position,
+                                MessageBuilder()
+                                    .append("the file interface could not give the style sheet '")
+                                    .append(path)
+                                    .append("'")
+                                    .view());
+        return std::unexpected(Error::file_read);
+    }
+    sheets.diagnostics.push_back_within_capacity(FileDiagnostics{.context = this, .path = path});
+    const DiagnosticSink sink(&FileDiagnostics::report,
+                              &sheets.diagnostics[sheets.diagnostics.size() - 1]);
+    const std::expected<StyleSheet*, Error> sheet = StyleSheet::create(
+        std::string_view(static_cast<const char*>(file->data), file->size), allocator_, sink);
+    // The sheet has its own copy of the text, so the file can go back now.
+    host_.files.release(host_.files.user_data, file->data, file->size);
+    if (!sheet) {
+        return std::unexpected(sheet.error());
+    }
+    if (const std::expected<void, Error> reserved = sheets.list.reserve_one_more(); !reserved) {
+        allocator_.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        return reserved;
+    }
+    sheets.list.add(*sheet);
+    sheets.inputs.push_back_within_capacity(StyleSheetInput{.sheet = *sheet, .diagnostics = sink});
+    return {};
+}
+
 std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::string_view html_path,
                                                       const DiagnosticSink& html_diagnostics,
                                                       LoadedSheets& sheets) noexcept {
@@ -188,10 +255,10 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
     std::size_t link_count = 0;
     std::size_t path_bytes = 0;
     for (const Node& node : dom.nodes()) {
-        bool has_href = false;
-        if (const Attribute* href = stylesheet_href(dom, node, has_href); href != nullptr) {
+        StylesheetLink link;
+        if (find_stylesheet_link(dom, node, link)) {
             ++link_count;
-            path_bytes += folder.size() + href->value.size();
+            path_bytes += folder.size() + link.path.size();
         }
     }
     if (link_count == 0) {
@@ -208,16 +275,20 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
         return reserved;
     }
     for (const Node& node : dom.nodes()) {
-        bool has_href = false;
-        const Attribute* href = stylesheet_href(dom, node, has_href);
-        if (href == nullptr) {
+        StylesheetLink stylesheet;
+        if (!find_stylesheet_link(dom, node, stylesheet)) {
             continue;
         }
-        const std::string_view link = href->value;
+        const std::string_view link = stylesheet.path;
+        if (link.empty()) {
+            html_diagnostics.report(Severity::warning, stylesheet.position,
+                                    "the stylesheet link has no path: it loads no file");
+            continue;
+        }
         // Only a path relative to the document can come from the file
         // interface: a URL or a path from a root has no meaning there.
         if (!is_relative_path(link)) {
-            html_diagnostics.report(Severity::warning, href->value_position,
+            html_diagnostics.report(Severity::warning, stylesheet.position,
                                     MessageBuilder()
                                         .append("the style sheet '")
                                         .append(link)
@@ -241,38 +312,11 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
         }
         const std::string_view path(sheets.paths.data() + first, sheets.paths.size() - first);
 
-        const std::expected<FileData, FileFailure> file = read_file(path);
-        if (!file) {
-            html_diagnostics.report(Severity::error, node.position,
-                                    MessageBuilder()
-                                        .append(file.error() == FileFailure::no_interface
-                                                    ? "the context has no file interface for "
-                                                      "the style sheet '"
-                                                    : "the file interface could not give the "
-                                                      "style sheet '")
-                                        .append(path)
-                                        .append("'")
-                                        .view());
-            return std::unexpected(Error::file_read);
+        if (const std::expected<void, Error> loaded =
+                load_style_sheet(path, node.position, html_diagnostics, sheets);
+            !loaded) {
+            return loaded;
         }
-        sheets.diagnostics.push_back_within_capacity(
-            FileDiagnostics{.context = this, .path = path});
-        const DiagnosticSink sink(&FileDiagnostics::report,
-                                  &sheets.diagnostics[sheets.diagnostics.size() - 1]);
-        const std::expected<StyleSheet*, Error> sheet = StyleSheet::create(
-            std::string_view(static_cast<const char*>(file->data), file->size), allocator_, sink);
-        // The sheet has its own copy of the text, so the file can go back now.
-        host_.files.release(host_.files.user_data, file->data, file->size);
-        if (!sheet) {
-            return std::unexpected(sheet.error());
-        }
-        if (const std::expected<void, Error> reserved = sheets.list.reserve_one_more(); !reserved) {
-            allocator_.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
-            return reserved;
-        }
-        sheets.list.add(*sheet);
-        sheets.inputs.push_back_within_capacity(
-            StyleSheetInput{.sheet = *sheet, .diagnostics = sink});
     }
     return {};
 }
@@ -327,7 +371,8 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     // Look for a free place only when there is one: each loaded document is
     // in the draw order.
     std::size_t index = draw_order_.size() < documents_.size() ? 0 : documents_.size();
-    while (index < documents_.size() && documents_[index].document != nullptr) {
+    while (index < documents_.size() &&
+           (documents_[index].document != nullptr || documents_[index].retired)) {
         ++index;
     }
     if (index == max_documents) {
@@ -335,8 +380,8 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(Error::out_of_memory);
     }
     if (index == documents_.size()) {
-        const std::expected<void, Error> added =
-            documents_.push_back(DocumentSlot{.document = nullptr, .generation = 1});
+        const std::expected<void, Error> added = documents_.push_back(
+            DocumentSlot{.document = nullptr, .generation = 1, .retired = false});
         if (!added) {
             allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
             return std::unexpected(added.error());
@@ -357,6 +402,9 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     allocator_.destroy(slot->document, RKUI_MEMORY_TAG_DOCUMENT);
     slot->document = nullptr;
     ++slot->generation;
+    // The next generation would give the same element check values as the
+    // first ones of this slot.
+    slot->retired = (slot->generation & element_generation_mask) == 0;
     const auto index = static_cast<std::uint32_t>(slot - documents_.data());
     draw_order_.erase_first(index);
     dirty_ = true;
@@ -368,6 +416,10 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
     const DocumentSlot* slot = find_slot(document);
     if (slot == nullptr) {
         return std::unexpected(Error::invalid_handle);
+    }
+    // An empty id is not an id, so no element has it, as in a browser.
+    if (element_id.empty()) {
+        return 0;
     }
     const Dom& dom = slot->document->dom();
     const std::span<const Node> nodes = dom.nodes();

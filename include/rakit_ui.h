@@ -306,7 +306,8 @@ RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
  * RKUI_ERROR_INVALID_HANDLE too. The library cannot detect a handle of a
  * destroyed context: a new context at the same address can accept it. Drop
  * all handles of a context when you destroy it. A context holds at most 65535
- * documents.
+ * documents. The place of a document is used again after an unload, at most
+ * 65535 times, so that an old element handle never finds a new element.
  */
 typedef uint64_t rkui_document;
 

@@ -646,3 +646,36 @@ TEST_CASE("cascade ends a block only at the close of its own type") {
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.value("a", "height") == "2px");
 }
+
+TEST_CASE("cascade resolves a long var() chain in any order of the declarations") {
+    std::string sheet = "#a { width: var(--v99)";
+    for (int level = 99; level > 0; --level) {
+        sheet += "; --v";
+        sheet += std::to_string(level);
+        sheet += ": var(--v";
+        sheet += std::to_string(level - 1);
+        sheet += ')';
+    }
+    sheet += "; --v0: 5px }";
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet});
+
+    CHECK(cascade.value("a", "width") == "5px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade stops a var() chain that is too long for the stack, with a warning") {
+    std::string sheet = "#a { width: var(--v199, 1px)";
+    for (int level = 199; level > 0; --level) {
+        sheet += "; --v";
+        sheet += std::to_string(level);
+        sheet += ": var(--v";
+        sheet += std::to_string(level - 1);
+        sheet += ')';
+    }
+    sheet += "; --v0: 5px }";
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.diagnostics().contains(
+        "the value of '--v71' is too large after var() substitution\n"));
+}
