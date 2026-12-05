@@ -19,7 +19,10 @@ add_library(rakit_ui_test_host STATIC
     support/global_new_counter.cpp)
 target_include_directories(rakit_ui_test_host PUBLIC support)
 target_compile_definitions(rakit_ui_test_host PRIVATE
-    RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden")
+    RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
+    # Test code uses the standard C file functions, which MSVC marks as
+    # deprecated.
+    $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
 
 # Tests of the check scripts, with fake tools. They need a POSIX shell.

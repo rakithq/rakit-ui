@@ -57,7 +57,10 @@ std::FILE* open_file(std::string_view path) noexcept {
     }
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.data(), path_size, wide, wide_size);
     wide[wide_size] = L'\0';
-    std::FILE* file = _wfopen(wide, L"rb");
+    std::FILE* file = nullptr;
+    if (_wfopen_s(&file, wide, L"rb") != 0) {
+        file = nullptr;
+    }
     std::free(wide);
     return file;
 #else
