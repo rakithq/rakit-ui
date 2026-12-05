@@ -53,8 +53,15 @@ class DiagnosticSink {
 class MessageBuilder {
   public:
     MessageBuilder& append(std::string_view text) noexcept {
-        const std::size_t count =
-            text.size() < text_.size() - size_ ? text.size() : text_.size() - size_;
+        std::size_t count = text.size() < text_.size() - size_ ? text.size() : text_.size() - size_;
+        // Cut before a code point, not in it, so that the message stays UTF-8:
+        // a UTF-8 continuation byte is 10xxxxxx.
+        constexpr unsigned continuation_mask = 0xC0U;
+        constexpr unsigned continuation_tag = 0x80U;
+        while (count > 0 && count < text.size() &&
+               (static_cast<unsigned char>(text[count]) & continuation_mask) == continuation_tag) {
+            --count;
+        }
         text.copy(text_.data() + size_, count);
         size_ += count;
         return *this;

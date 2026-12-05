@@ -29,8 +29,9 @@ struct Style {
 // "width: 10px; background-color: #fff". `start` is the place of the first
 // character of the value in the file. Reports a warning for each property or
 // value that the library does not support, and ignores that declaration, as a
-// browser does.
-Style parse_inline_style(std::string_view declarations, SourcePosition start,
+// browser does. When `exact_positions` is false, the text is not the same as
+// the source (it had character references), so each warning gives `start`.
+Style parse_inline_style(std::string_view declarations, SourcePosition start, bool exact_positions,
                          const DiagnosticSink& diagnostics) noexcept;
 
 } // namespace rakit::ui

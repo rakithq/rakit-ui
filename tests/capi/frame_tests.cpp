@@ -297,3 +297,73 @@ TEST_CASE("a style gives a warning for a length with no digits and a color with 
           "warning screen.html:1:55 the value '#12g' of 'background-color' is not supported: use "
           "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent\n");
 }
+
+TEST_CASE("a style with a character reference reports its warnings at the start of the value") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The columns of the decoded value are not the columns of the file, so
+    // the start of the value is the most exact place that is right.
+    load_html(host, context.get(), "<div style=\"&#119;idth: 1px; colour: red\"></div>");
+
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:13 the property 'colour' is not supported\n");
+}
+
+TEST_CASE("a style gives a warning for a length too large for the layout") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(
+        host, context.get(),
+        "<div style=\"width: 99999999999999999999999999999999999999999999px; height: 16777216px;"
+        " background-color: #fff\"></div>"
+        "<div style=\"width: 16777217px; height: 1px; background-color: #fff\"></div>");
+
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:20 the value '99999999999999999999999999999999999999999999px' of "
+          "'width' is too large: the largest length is 16777216px\n"
+          "warning screen.html:1:137 the value '16777217px' of 'width' is too large: the largest "
+          "length is 16777216px\n");
+}
+
+TEST_CASE("a style reads the unit px in any case") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              "<div style=\"width: 100PX; height: 50Px; background-color: #ff8000\"></div>");
+
+    CHECK(matches_golden("one_box", frame_text(context.get())));
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a style gives a warning for a declaration with no property name") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(), "<div style=\"width: 1px; : red\"></div>");
+
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:25 expected a property name before ':'\n");
+}
+
+TEST_CASE("a long diagnostic is cut before a character, so it stays UTF-8") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    std::string value;
+    for (int i = 0; i < 200; ++i) {
+        value += "\xC3\xA9"; // U+00E9, 2 bytes
+    }
+    load_html(host, context.get(), "<div style=\"background-color: " + value + "\"></div>");
+
+    const std::string text = host.diagnostics.text();
+    REQUIRE(text.starts_with("warning screen.html:1:31 the value '\xC3\xA9"));
+    // The message is cut. Each lead byte 0xC3 must have its second byte.
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        if (static_cast<unsigned char>(text[i]) == 0xC3) {
+            CHECK(i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0xA9);
+        }
+    }
+}

@@ -26,6 +26,10 @@ struct Attribute {
     std::string_view value;
     // The place of the first character of the value in the source file.
     SourcePosition value_position;
+    // True when the value is the same text as the source: it had no
+    // character references. Only then is each place in the value at the same
+    // offset as in the source.
+    bool value_is_source_text;
 };
 
 struct Node {

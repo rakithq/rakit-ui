@@ -93,6 +93,31 @@ char32_t decode_reference(std::string_view body) noexcept {
     return no_code_point;
 }
 
+// The size of a code point name such as "U+0000".
+constexpr std::size_t code_point_name_size = 6;
+
+// `character` for a message, or its code point name for an ASCII control
+// character, which would not show. `buffer` holds the name.
+std::string_view printable(std::string_view character,
+                           std::array<char, code_point_name_size>& buffer) noexcept {
+    // The first printable ASCII character, and DEL, the last control
+    // character.
+    constexpr unsigned char first_printable = 0x20;
+    constexpr unsigned char delete_char = 0x7F;
+    if (character.size() != 1) {
+        return character;
+    }
+    const auto byte = static_cast<unsigned char>(character[0]);
+    if (byte >= first_printable && byte != delete_char) {
+        return character;
+    }
+    constexpr std::string_view hex_digits = "0123456789ABCDEF";
+    constexpr unsigned nibble_bits = 4;
+    constexpr unsigned nibble_mask = 0xFU;
+    buffer = {'U', '+', '0', '0', hex_digits[byte >> nibble_bits], hex_digits[byte & nibble_mask]};
+    return {buffer.data(), buffer.size()};
+}
+
 // The elements of docs/specs/m1-main-menu.md, and the elements of the frame of
 // an HTML document.
 bool is_known_element(std::string_view name) noexcept {
@@ -140,6 +165,14 @@ class Parser {
         // never moves.
         if (const std::expected<void, Error> reserved = text_.reserve(source_size_); !reserved) {
             return std::unexpected(reserved.error());
+        }
+        // All text that the library keeps and puts in messages is UTF-8, so
+        // the file must be UTF-8 first.
+        if (const std::size_t invalid = first_invalid_utf8(cursor_.rest());
+            invalid != std::string_view::npos) {
+            cursor_.advance(invalid);
+            return std::unexpected(
+                error(cursor_.position(), "the file is not valid UTF-8").error());
         }
         while (!cursor_.at_end()) {
             if (const std::expected<void, Error> parsed = parse_next(); !parsed) {
@@ -263,13 +296,15 @@ class Parser {
                                            .view());
             }
             if (!is_name_char(cursor_.peek())) {
-                return error(cursor_.position(), MessageBuilder()
-                                                     .append("unexpected character '")
-                                                     .append(cursor_.code_point())
-                                                     .append("' in the tag '")
-                                                     .append(name)
-                                                     .append("'")
-                                                     .view());
+                std::array<char, code_point_name_size> name_buffer{};
+                return error(cursor_.position(),
+                             MessageBuilder()
+                                 .append("unexpected character '")
+                                 .append(printable(cursor_.code_point(), name_buffer))
+                                 .append("' in the tag '")
+                                 .append(name)
+                                 .append("'")
+                                 .view());
             }
             if (const std::expected<void, Error> attribute = parse_attribute(*node); !attribute) {
                 return attribute;
@@ -287,9 +322,11 @@ class Parser {
         skip_white_space();
         SourcePosition value_position = cursor_.position();
         std::string_view value;
+        value_had_reference_ = false;
         if (cursor_.consume("=")) {
             skip_white_space();
             value_position = cursor_.position();
+            value_had_reference_ = false;
             if (cursor_.peek() == '"' || cursor_.peek() == '\'') {
                 // The value starts after its quote.
                 ++value_position.column;
@@ -318,8 +355,12 @@ class Parser {
                 return {};
             }
         }
-        const std::expected<void, Error> added = attributes_.push_back(
-            Attribute{.name = name, .value = value, .value_position = value_position});
+        const std::expected<void, Error> added = attributes_.push_back(Attribute{
+            .name = name,
+            .value = value,
+            .value_position = value_position,
+            .value_is_source_text = !value_had_reference_,
+        });
         if (!added) {
             return added;
         }
@@ -442,6 +483,7 @@ class Parser {
         }
         store_utf8(code_point);
         cursor_.advance(reference.size());
+        value_had_reference_ = true;
     }
 
     // Stores a code point as UTF-8. The reference is always longer than its
@@ -528,6 +570,9 @@ class Parser {
     Array<NodeIndex> last_children_;
     NodeIndex last_root_ = no_node;
     NodeIndex open_element_ = no_node;
+    // The attribute value that the parser reads now had a character
+    // reference.
+    bool value_had_reference_ = false;
 };
 
 } // namespace

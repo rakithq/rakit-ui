@@ -22,31 +22,46 @@ std::string_view trim(std::string_view text) noexcept {
     return text;
 }
 
+// The largest length in pixels. Each integer up to it has an exact float, and
+// a sum of a few such lengths stays finite.
+constexpr float max_length = 16777216.0F;
+
+enum class ValueResult : std::uint8_t {
+    ok,
+    invalid,
+    too_large,
+};
+
 // A length of 0 or more in pixels, such as "10px" or "2.5px", or "0" with no
 // unit.
-bool parse_length(std::string_view text, float& out) noexcept {
+ValueResult parse_length(std::string_view text, float& out) noexcept {
     if (text == "0") {
         out = 0.0F;
-        return true;
+        return ValueResult::ok;
     }
-    if (!text.ends_with("px")) {
-        return false;
+    // CSS units do not depend on case.
+    constexpr std::string_view unit = "px";
+    if (text.size() < unit.size() ||
+        !equals_ignoring_ascii_case(text.substr(text.size() - unit.size()), unit)) {
+        return ValueResult::invalid;
     }
-    text.remove_suffix(2);
-    constexpr float digit_base = 10.0F;
-    float value = 0.0F;
-    float fraction_scale = 0.0F;
+    text.remove_suffix(unit.size());
+    // Read in double, so that a value just above max_length does not round
+    // down to it.
+    constexpr double digit_base = 10.0;
+    double value = 0.0;
+    double fraction_scale = 0.0;
     std::size_t digits = 0;
     for (const char character : text) {
-        if (character == '.' && fraction_scale == 0.0F) {
-            fraction_scale = 1.0F;
+        if (character == '.' && fraction_scale == 0.0) {
+            fraction_scale = 1.0;
             continue;
         }
         if (!is_ascii_digit(character)) {
-            return false;
+            return ValueResult::invalid;
         }
-        const auto digit = static_cast<float>(character - '0');
-        if (fraction_scale == 0.0F) {
+        const auto digit = static_cast<double>(character - '0');
+        if (fraction_scale == 0.0) {
             value = (value * digit_base) + digit;
         } else {
             fraction_scale /= digit_base;
@@ -55,10 +70,24 @@ bool parse_length(std::string_view text, float& out) noexcept {
         ++digits;
     }
     if (digits == 0) {
-        return false;
+        return ValueResult::invalid;
     }
-    out = value;
-    return true;
+    // value <= max_length is false for an infinite value too.
+    if (!(value <= static_cast<double>(max_length))) {
+        return ValueResult::too_large;
+    }
+    out = static_cast<float>(value);
+    return ValueResult::ok;
+}
+
+// A width or a height: a length, or auto.
+ValueResult parse_size(std::string_view text, float& out) noexcept {
+    if (equals_ignoring_ascii_case(text, "auto")) {
+        // The layout has no auto size yet, so auto is the initial 0.
+        out = 0.0F;
+        return ValueResult::ok;
+    }
+    return parse_length(text, out);
 }
 
 bool is_hex_digit(char character) noexcept {
@@ -119,15 +148,53 @@ bool parse_color(std::string_view text, Color& out) noexcept {
     return true;
 }
 
+// The result of one declaration.
+struct DeclarationResult {
+    bool known_property;
+    ValueResult value;
+    // What a valid value looks like, for the warning.
+    std::string_view expected;
+};
+
+// Sets the property `name` of `style` to `value`. Property names are ASCII and
+// do not depend on case.
+DeclarationResult apply_declaration(std::string_view name, std::string_view value,
+                                    Style& style) noexcept {
+    if (equals_ignoring_ascii_case(name, "width") || equals_ignoring_ascii_case(name, "height")) {
+        return DeclarationResult{
+            .known_property = true,
+            .value = parse_size(value, equals_ignoring_ascii_case(name, "width") ? style.width
+                                                                                 : style.height),
+            .expected = "a length of 0 or more in px",
+        };
+    }
+    if (equals_ignoring_ascii_case(name, "background-color")) {
+        return DeclarationResult{
+            .known_property = true,
+            .value =
+                parse_color(value, style.background_color) ? ValueResult::ok : ValueResult::invalid,
+            .expected = "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent",
+        };
+    }
+    return DeclarationResult{
+        .known_property = false,
+        .value = ValueResult::invalid,
+        .expected = {},
+    };
+}
+
 } // namespace
 
-Style parse_inline_style(std::string_view declarations, SourcePosition start,
+Style parse_inline_style(std::string_view declarations, SourcePosition start, bool exact_positions,
                          const DiagnosticSink& diagnostics) noexcept {
     // Gives the place in the file of an offset in `declarations`. The
     // offsets only go forward, so one cursor reads the text once.
     SourceCursor cursor(declarations, start);
     std::size_t cursor_offset = 0;
     const auto position_at = [&](std::size_t offset) noexcept {
+        if (!exact_positions) {
+            return start;
+        }
         cursor.advance(offset - cursor_offset);
         cursor_offset = offset;
         return cursor.position();
@@ -153,24 +220,14 @@ Style parse_inline_style(std::string_view declarations, SourcePosition start,
                 MessageBuilder().append("expected ':' after '").append(name).append("'").view());
             continue;
         }
+        if (name.empty()) {
+            diagnostics.report(Severity::warning, position_at(offset_of(declaration.substr(colon))),
+                               "expected a property name before ':'");
+            continue;
+        }
         const std::string_view value = trim(declaration.substr(colon + 1));
-        // Property names are ASCII and do not depend on case.
-        bool supported = true;
-        std::string_view expected;
-        if (equals_ignoring_ascii_case(name, "width") ||
-            equals_ignoring_ascii_case(name, "height")) {
-            float& length = equals_ignoring_ascii_case(name, "width") ? style.width : style.height;
-            expected = "a length of 0 or more in px";
-            if (equals_ignoring_ascii_case(value, "auto")) {
-                // The layout has no auto size yet, so auto is the initial 0.
-                length = 0.0F;
-            } else {
-                supported = parse_length(value, length);
-            }
-        } else if (equals_ignoring_ascii_case(name, "background-color")) {
-            expected = "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent";
-            supported = parse_color(value, style.background_color);
-        } else {
+        const DeclarationResult applied = apply_declaration(name, value, style);
+        if (!applied.known_property) {
             diagnostics.report(Severity::warning, position_at(offset_of(name)),
                                MessageBuilder()
                                    .append("the property '")
@@ -179,16 +236,16 @@ Style parse_inline_style(std::string_view declarations, SourcePosition start,
                                    .view());
             continue;
         }
-        if (!supported) {
-            diagnostics.report(Severity::warning, position_at(offset_of(value)),
-                               MessageBuilder()
-                                   .append("the value '")
-                                   .append(value)
-                                   .append("' of '")
-                                   .append(name)
-                                   .append("' is not supported: use ")
-                                   .append(expected)
-                                   .view());
+        const ValueResult result = applied.value;
+        if (result != ValueResult::ok) {
+            MessageBuilder message;
+            message.append("the value '").append(value).append("' of '").append(name);
+            if (result == ValueResult::too_large) {
+                message.append("' is too large: the largest length is 16777216px");
+            } else {
+                message.append("' is not supported: use ").append(applied.expected);
+            }
+            diagnostics.report(Severity::warning, position_at(offset_of(value)), message.view());
         }
     }
     return style;

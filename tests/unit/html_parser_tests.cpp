@@ -356,3 +356,31 @@ TEST_CASE("html parser keeps '&;' as text with no warning") {
                          "  \"a &; b\"\n");
     CHECK(result.diagnostics.empty());
 }
+
+TEST_CASE("html parser gives an error for bytes that are not UTF-8") {
+    const ParseResult result = parse("<p>caf\xC3\xA9</p>\n<p>bad \xFF byte</p>");
+    CHECK(!result.ok);
+    CHECK(result.error == Error::parse);
+    CHECK(result.diagnostics == "error 2:8 the file is not valid UTF-8\n");
+}
+
+TEST_CASE("html parser gives an error for an overlong or surrogate UTF-8 form") {
+    CHECK(parse("<p>\xC0\xAF</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xE0\x80\xAF</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xED\xA0\x80</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xE2\x82</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xF4\x90\x80\x80</p>").diagnostics ==
+          "error 1:4 the file is not valid UTF-8\n");
+}
+
+TEST_CASE("html parser shows a control character in a message as its code point") {
+    const ParseResult result = parse(std::string("<div \0x></div>", 14));
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character 'U+0000' in the tag 'div'\n");
+}
+
+TEST_CASE("html parser gives an error for a UTF-8 form that the end of the file cuts") {
+    const ParseResult result = parse("<p>a</p>\xE2\x82");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:9 the file is not valid UTF-8\n");
+}

@@ -50,8 +50,8 @@ std::expected<Document*, Error> Document::create(Dom dom, const HostAllocator& a
         if (node.kind == NodeKind::element) {
             if (const Attribute* attribute = dom.find_attribute(node, "style");
                 attribute != nullptr) {
-                style =
-                    parse_inline_style(attribute->value, attribute->value_position, diagnostics);
+                style = parse_inline_style(attribute->value, attribute->value_position,
+                                           attribute->value_is_source_text, diagnostics);
             }
         }
         styles.push_back_within_capacity(style);

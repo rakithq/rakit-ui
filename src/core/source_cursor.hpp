@@ -26,6 +26,66 @@ inline bool is_utf8_continuation_byte(char character) noexcept {
            utf8_continuation_tag;
 }
 
+// The offset of the first byte of `text` that does not start a valid UTF-8
+// form, or npos when all of `text` is valid. A valid form is the shortest one
+// for its code point, and is not a UTF-16 surrogate or above U+10FFFF.
+inline std::size_t first_invalid_utf8(std::string_view text) noexcept {
+    constexpr unsigned char two_byte_lead = 0xC2;
+    constexpr unsigned char three_byte_lead = 0xE0;
+    constexpr unsigned char four_byte_lead = 0xF0;
+    constexpr unsigned char past_last_lead = 0xF5;
+    constexpr unsigned char ascii_limit = 0x80;
+    constexpr char32_t three_byte_start = 0x800;
+    constexpr char32_t four_byte_start = 0x10000;
+    // The bits of the code point in a lead byte of 2, 3 and 4 bytes.
+    constexpr unsigned two_byte_payload = 0x1FU;
+    constexpr unsigned three_byte_payload = 0x0FU;
+    constexpr unsigned four_byte_payload = 0x07U;
+    std::size_t offset = 0;
+    while (offset < text.size()) {
+        const auto lead = static_cast<unsigned char>(text[offset]);
+        std::size_t length = 1;
+        char32_t code_point = lead;
+        char32_t minimum = 0;
+        if (lead < ascii_limit) {
+            ++offset;
+            continue;
+        }
+        if (lead >= two_byte_lead && lead < three_byte_lead) {
+            length = 2;
+            code_point = lead & two_byte_payload;
+            minimum = ascii_limit;
+        } else if (lead >= three_byte_lead && lead < four_byte_lead) {
+            length = 3;
+            code_point = lead & three_byte_payload;
+            minimum = three_byte_start;
+        } else if (lead >= four_byte_lead && lead < past_last_lead) {
+            length = 4;
+            code_point = lead & four_byte_payload;
+            minimum = four_byte_start;
+        } else {
+            return offset;
+        }
+        if (offset + length > text.size()) {
+            return offset;
+        }
+        for (std::size_t index = 1; index < length; ++index) {
+            const char byte = text[offset + index];
+            if (!is_utf8_continuation_byte(byte)) {
+                return offset;
+            }
+            code_point = (code_point << utf8_continuation_bits) |
+                         (static_cast<unsigned char>(byte) & utf8_continuation_payload);
+        }
+        if (code_point < minimum || code_point > max_code_point ||
+            (code_point >= first_surrogate && code_point <= last_surrogate)) {
+            return offset;
+        }
+        offset += length;
+    }
+    return std::string_view::npos;
+}
+
 // ASCII character classes and case. Markup and CSS names are ASCII, and
 // they do not depend on the locale.
 inline bool is_ascii_alpha(char character) noexcept {
