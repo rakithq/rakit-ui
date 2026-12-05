@@ -189,7 +189,7 @@ TEST_CASE("html parser gives an error for a slash at the end of a start tag that
     const ParseResult result = parse("<p>\n <div class=a />\n</p>");
     CHECK(!result.ok);
     CHECK(result.diagnostics ==
-          "error 2:2 the element 'div' is not void, so it cannot end with '/>'\n"
+          "error 2:15 the element 'div' is not void, so it cannot end with '/>'\n"
           "error 3:1 expected '</div>', but found '</p>'\n");
 }
 
@@ -200,7 +200,7 @@ TEST_CASE("html parser gives an error for the end tag of a void element") {
 }
 
 TEST_CASE("html parser gives an error for a character that cannot start an attribute") {
-    const ParseResult result = parse("<div \"></div>");
+    const ParseResult result = parse("<div \"x\"></div>");
     CHECK(!result.ok);
     CHECK(result.diagnostics == "error 1:6 unexpected character '\"' in the tag 'div'\n");
 }
@@ -376,7 +376,7 @@ TEST_CASE("html parser gives an error for an overlong or surrogate UTF-8 form") 
 }
 
 TEST_CASE("html parser shows a control character in a message as its code point") {
-    const ParseResult result = parse(std::string("<div \0></div>", 13));
+    const ParseResult result = parse(std::string("<div \0x></div>", 14));
     CHECK(!result.ok);
     CHECK(result.diagnostics == "error 1:6 unexpected character 'U+0000' in the tag 'div'\n");
 }
@@ -407,8 +407,8 @@ TEST_CASE("html parser keeps an element that is not void open after '/>', as a b
     const ParseResult result = parse("<div/>x</div><p/></p>");
     CHECK(!result.ok);
     CHECK(result.diagnostics ==
-          "error 1:1 the element 'div' is not void, so it cannot end with '/>'\n"
-          "error 1:14 the element 'p' is not void, so it cannot end with '/>'\n");
+          "error 1:5 the element 'div' is not void, so it cannot end with '/>'\n"
+          "error 1:16 the element 'p' is not void, so it cannot end with '/>'\n");
 }
 
 TEST_CASE("html parser closes the elements in an element that an end tag further up closes") {
@@ -546,4 +546,93 @@ TEST_CASE("html parser ignores the markup in unknown '<!' markup, up to the next
     CHECK(!result.ok);
     CHECK(result.diagnostics == "error 1:1 unknown markup: only '<!--' and '<!DOCTYPE html>' can "
                                 "start with '<!'\n");
+}
+
+TEST_CASE("html parser gives no warning after it stops, also in the same tag") {
+    std::string source;
+    for (int line = 1; line <= 20; ++line) {
+        source += "<\n";
+    }
+    source += "<div % foo=1></div>";
+    const ParseResult result = parse(source);
+    CHECK(!result.ok);
+    CHECK(result.diagnostics.ends_with("error 21:6 too many errors; the parse stops\n"));
+}
+
+TEST_CASE("html parser gives the parse error, not out_of_memory, when the host has no memory "
+          "after an error") {
+    std::string source = "<\n";
+    for (int i = 0; i < 20; ++i) {
+        source += R"(<div id="a" class="b"><span>text</span></div>)";
+    }
+    std::size_t memory_failures_after_error = 0;
+    for (std::size_t allowed = 0; allowed < 16; ++allowed) {
+        rakit::test::CountingAllocator counting;
+        counting.fail_after(allowed);
+        std::string diagnostics;
+        {
+            const HostAllocator allocator(counting.interface());
+            const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+            const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
+            REQUIRE(!dom);
+            if (!diagnostics.empty()) {
+                CHECK(dom.error() == Error::parse);
+                if (counting.total_allocations() == allowed) {
+                    ++memory_failures_after_error;
+                }
+            }
+        }
+        CHECK(counting.live_allocations() == 0);
+    }
+    CHECK(memory_failures_after_error >= 4);
+}
+
+TEST_CASE("html parser skips an attribute with a bad character in its name, with one error") {
+    const ParseResult result =
+        parse("<div \xF0\x9F\x98\x80=\"x y\" id=a></div>\n<button @click = \"go now\"></button>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character '\xF0\x9F\x98\x80' in the tag "
+                                "'div'\n"
+                                "error 2:9 unexpected character '@' in the tag 'button'\n");
+}
+
+TEST_CASE("html parser gives the error for '/>' at the '/>', so that errors stay in source order") {
+    const ParseResult result = parse("<div %/></div>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character '%' in the tag 'div'\n"
+                                "error 1:7 the element 'div' is not void, so it cannot end with "
+                                "'/>'\n");
+}
+
+TEST_CASE("html parser skips an end tag with no name to the next '>', with one error") {
+    const ParseResult result = parse("<p>a</ p></p>\n</>\n</ <p>x</p>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:5 '</' must be followed by the name of an element\n"
+                                "error 2:1 '</' must be followed by the name of an element\n"
+                                "error 3:1 '</' must be followed by the name of an element\n"
+                                "error 3:8 found '</p>', but no element is open\n");
+}
+
+TEST_CASE("html parser ends a script only at an end tag with the name 'script'") {
+    const ParseResult result = parse("<script>a</scripts>b</script/>\n<span>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:1 the element 'script' is not supported: Rakit UI runs no "
+                                "scripts\n"
+                                "error 2:1 the element 'span' has no end tag\n");
+}
+
+TEST_CASE("html parser ends a script at '</script' at the end of the file") {
+    const ParseResult result = parse("<div><script>x</script");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 the element 'script' is not supported: Rakit UI runs no "
+                                "scripts\n"
+                                "error 1:1 the element 'div' has no end tag\n");
+}
+
+TEST_CASE(
+    "html parser gives one error for the value of a bad attribute that the file does not end") {
+    const ParseResult result = parse("<div @a=\"x");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character '@' in the tag 'div'\n"
+                                "error 1:9 the attribute value has no closing '\"'\n");
 }
