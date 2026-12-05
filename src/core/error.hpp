@@ -11,6 +11,9 @@ enum class Error : std::uint8_t {
     invalid_struct_size,
     version_mismatch,
     out_of_memory,
+    parse,
+    invalid_handle,
+    file_read,
 };
 
 } // namespace rakit::ui

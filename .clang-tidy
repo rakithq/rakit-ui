@@ -14,6 +14,10 @@ Checks:
   # Allocators and containers on host memory must do pointer math. The
   # sanitizers check the bounds at run time.
   - '-cppcoreguidelines-pro-bounds-pointer-arithmetic'
+  # The alternative to operator[] is at(), which throws, and the build turns
+  # exceptions off. The code checks each index before use, and debug builds
+  # check the standard library indices with its assertions.
+  - '-cppcoreguidelines-pro-bounds-avoid-unchecked-container-access'
   # The conventions use #pragma once, and all target compilers support it.
   - '-portability-avoid-pragma-once'
   # The conventions put the return type first.

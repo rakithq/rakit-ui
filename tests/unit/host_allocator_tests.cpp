@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 
 using rakit::ui::Error;
@@ -114,4 +115,56 @@ TEST_CASE("host allocator gives out_of_memory and makes no object when the host 
     CHECK(object.error() == Error::out_of_memory);
     CHECK(stub.allocations == 1);
     CHECK(destroyed == 0);
+}
+
+TEST_CASE("host allocator gets memory for an array with the size and alignment of the array") {
+    StubAllocator stub;
+
+    const std::expected<std::uint32_t*, Error> array =
+        stub.host_allocator().allocate_array<std::uint32_t>(5, RKUI_MEMORY_TAG_CONTEXT);
+
+    REQUIRE(array);
+    CHECK(static_cast<void*>(*array) == stub.block.data());
+    CHECK(stub.allocations == 1);
+    CHECK(stub.last_size == 5 * sizeof(std::uint32_t));
+    CHECK(stub.last_alignment == alignof(std::uint32_t));
+    CHECK(stub.last_tag == RKUI_MEMORY_TAG_CONTEXT);
+}
+
+TEST_CASE("host allocator releases an array with the same size, alignment and tag") {
+    StubAllocator stub;
+    const HostAllocator allocator = stub.host_allocator();
+    const std::expected<std::uint32_t*, Error> array =
+        allocator.allocate_array<std::uint32_t>(5, RKUI_MEMORY_TAG_CONTEXT);
+    REQUIRE(array);
+
+    allocator.deallocate_array(*array, 5, RKUI_MEMORY_TAG_CONTEXT);
+
+    CHECK(stub.deallocations == 1);
+    CHECK(stub.last_memory == stub.block.data());
+    CHECK(stub.last_size == 5 * sizeof(std::uint32_t));
+    CHECK(stub.last_alignment == alignof(std::uint32_t));
+    CHECK(stub.last_tag == RKUI_MEMORY_TAG_CONTEXT);
+}
+
+TEST_CASE("host allocator gives out_of_memory for an array larger than memory can hold") {
+    StubAllocator stub;
+
+    const std::expected<std::uint32_t*, Error> array =
+        stub.host_allocator().allocate_array<std::uint32_t>(SIZE_MAX / 2, RKUI_MEMORY_TAG_CONTEXT);
+
+    REQUIRE(!array);
+    CHECK(array.error() == Error::out_of_memory);
+    CHECK(stub.allocations == 0);
+}
+
+TEST_CASE("host allocator gives out_of_memory for an array when the host has no memory") {
+    StubAllocator stub;
+    stub.give_memory = false;
+
+    const std::expected<std::uint32_t*, Error> array =
+        stub.host_allocator().allocate_array<std::uint32_t>(5, RKUI_MEMORY_TAG_CONTEXT);
+
+    REQUIRE(!array);
+    CHECK(array.error() == Error::out_of_memory);
 }

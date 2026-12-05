@@ -103,6 +103,11 @@ the library (for example `ui`).
    a `switch` over all values. The `switch` has no `default`, so that the
    compiler warns when a new `Error` value has no result code.
 5. A function that cannot fail returns its value directly.
+6. Some results are not C API errors, for example a style value that the
+   library ignores with a warning. A module reports them with
+   `std::expected<T, Reason>`, where `Reason` is a small `enum class` of the
+   module, for example `ValueResult` in `src/core/style.cpp`. Do not add these
+   values to `Error`: `Error` has only the error result codes of the C API.
 
 ## 5. Comments
 

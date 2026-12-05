@@ -1,0 +1,392 @@
+// Unit tests of the HTML parser module: text in, DOM tree and diagnostics out.
+#include "core/diagnostics.hpp"
+#include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/html_parser.hpp"
+#include "rakit_test.hpp"
+#include "test_host.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdio>
+#include <expected>
+#include <span>
+#include <string>
+#include <string_view>
+
+using rakit::ui::Diagnostic;
+using rakit::ui::DiagnosticSink;
+using rakit::ui::Dom;
+using rakit::ui::Error;
+using rakit::ui::HostAllocator;
+using rakit::ui::Node;
+using rakit::ui::NodeIndex;
+using rakit::ui::NodeKind;
+using rakit::ui::Severity;
+
+namespace {
+
+// The result of a parse as text, so that a test can compare it with a
+// literal. Each node is on its own line, indented two spaces for each level.
+// An element shows its name and attributes, text shows in quotes.
+struct ParseResult {
+    bool ok = false;
+    Error error = Error::invalid_argument;
+    std::string tree;
+    std::string diagnostics;
+};
+
+void append_escaped(std::string& out, std::string_view text) {
+    for (const char character : text) {
+        if (character == '\n') {
+            out += "\\n";
+        } else if (character == '"' || character == '\\') {
+            out += '\\';
+            out += character;
+        } else {
+            out += character;
+        }
+    }
+}
+
+// Appends a node and its subtree.
+// NOLINTNEXTLINE(misc-no-recursion): the trees of the tests are a few levels deep.
+void append_node(std::string& out, const Dom& dom, NodeIndex index, int depth) {
+    const Node& node = dom.nodes()[index];
+    out.append(static_cast<std::size_t>(depth) * 2, ' ');
+    if (node.kind == NodeKind::element) {
+        out += node.name_or_text;
+        for (const rakit::ui::Attribute& attribute : dom.attributes(node)) {
+            out += ' ';
+            out += attribute.name;
+            out += "=\"";
+            append_escaped(out, attribute.value);
+            out += '"';
+        }
+    } else {
+        out += '"';
+        append_escaped(out, node.name_or_text);
+        out += '"';
+    }
+    out += '\n';
+    for (NodeIndex child = node.first_child; child != rakit::ui::no_node;
+         child = dom.nodes()[child].next_sibling) {
+        append_node(out, dom, child, depth + 1);
+    }
+}
+
+void record_diagnostic(void* user_data, const Diagnostic& diagnostic) noexcept {
+    auto* out = static_cast<std::string*>(user_data);
+    std::array<char, 32> position{};
+    std::snprintf(position.data(), position.size(), " %u:%u ", diagnostic.position.line,
+                  diagnostic.position.column);
+    *out += diagnostic.severity == Severity::error ? "error" : "warning";
+    *out += position.data();
+    *out += diagnostic.message;
+    *out += '\n';
+}
+
+ParseResult parse(std::string_view source) {
+    rakit::test::CountingAllocator counting;
+    ParseResult result;
+    {
+        const HostAllocator allocator(counting.interface());
+        const DiagnosticSink sink(&record_diagnostic, &result.diagnostics);
+        const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
+        result.ok = dom.has_value();
+        if (dom) {
+            for (NodeIndex index = 0; index < dom->nodes().size(); ++index) {
+                if (dom->nodes()[index].parent == rakit::ui::no_node) {
+                    append_node(result.tree, *dom, index, 0);
+                }
+            }
+        } else {
+            result.error = dom.error();
+        }
+    }
+    CHECK(counting.live_allocations() == 0);
+    CHECK(counting.errors() == 0);
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("html parser makes an element from a start tag and an end tag") {
+    const ParseResult result = parse("<div></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser puts child elements in their parent in source order") {
+    const ParseResult result = parse("<div><span></span><p></p></div><ul></ul>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n"
+                         "  span\n"
+                         "  p\n"
+                         "ul\n");
+}
+
+TEST_CASE("html parser keeps text, white space included, as text nodes") {
+    const ParseResult result = parse("<p>Hi there</p>\n<span>x</span>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"Hi there\"\n"
+                         "\"\\n\"\n"
+                         "span\n"
+                         "  \"x\"\n");
+}
+
+TEST_CASE("html parser reads quoted, unquoted and empty attributes") {
+    const ParseResult result =
+        parse("<button ID=\"main\" class='a b'\n  disabled data-x=5 title=\"\"></button>");
+    CHECK(result.ok);
+    CHECK(result.tree ==
+          "button id=\"main\" class=\"a b\" disabled=\"\" data-x=\"5\" title=\"\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser gives an error at the start of a tag that the file does not close") {
+    const ParseResult result = parse("<p></p>\n  <div class=\"a\"");
+    CHECK(!result.ok);
+    CHECK(result.error == Error::parse);
+    CHECK(result.diagnostics == "error 2:3 the tag 'div' has no '>'\n");
+}
+
+TEST_CASE("html parser gives an error for an end tag that does not match the open element") {
+    const ParseResult result = parse("<div>\n<span></div>");
+    CHECK(!result.ok);
+    CHECK(result.error == Error::parse);
+    CHECK(result.diagnostics == "error 2:7 expected '</span>', but found '</div>'\n");
+}
+
+TEST_CASE("html parser gives an error for an end tag with no open element") {
+    const ParseResult result = parse("<p></p></p>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:8 found '</p>', but no element is open\n");
+}
+
+TEST_CASE("html parser gives an error at the start tag of an element that the file does not end") {
+    const ParseResult result = parse("<div>\n  <p>text</p>\n  <ul>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 3:3 the element 'ul' has no end tag\n");
+}
+
+TEST_CASE("html parser closes a void element at once, with or without a slash") {
+    const ParseResult result =
+        parse(R"(<div><img src="a.png"><input type="checkbox"/><br/>x</div>)");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n"
+                         "  img src=\"a.png\"\n"
+                         "  input type=\"checkbox\"\n"
+                         "  br\n"
+                         "  \"x\"\n");
+}
+
+TEST_CASE("html parser gives an error for a slash at the end of a start tag that is not void") {
+    const ParseResult result = parse("<p>\n <div class=a />\n</p>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics ==
+          "error 2:2 the element 'div' is not void, so it cannot end with '/>'\n");
+}
+
+TEST_CASE("html parser gives an error for the end tag of a void element") {
+    const ParseResult result = parse("<div><img></img></div>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:11 the element 'img' is void, so it has no end tag\n");
+}
+
+TEST_CASE("html parser gives an error for a character that cannot start an attribute") {
+    const ParseResult result = parse("<div \"x\"></div>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character '\"' in the tag 'div'\n");
+}
+
+TEST_CASE("html parser gives an error for an attribute value with no closing quote") {
+    const ParseResult result = parse("<div id=\"a></div>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:9 the attribute value has no closing '\"'\n");
+}
+
+TEST_CASE("html parser gives an error for a script element, because scripts are not supported") {
+    const ParseResult result = parse("<div>\n    <script>run()</script>\n</div>");
+    CHECK(!result.ok);
+    CHECK(result.error == Error::parse);
+    CHECK(result.diagnostics == "error 2:5 the element 'script' is not supported: Rakit UI runs no "
+                                "scripts\n");
+}
+
+TEST_CASE("html parser skips a doctype and comments") {
+    const ParseResult result =
+        parse("<!doctype HTML><!-- start --><div><!-- a <p> in a comment --></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser gives an error for a comment that the file does not close") {
+    const ParseResult result = parse("<div></div>\n<!-- note");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 2:1 the comment has no '-->'\n");
+}
+
+TEST_CASE("html parser gives an error for markup with '<!' that is not a comment or doctype") {
+    const ParseResult result = parse("<![CDATA[x]]>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:1 unknown markup: only '<!--' and '<!DOCTYPE html>' can "
+                                "start with '<!'\n");
+}
+
+TEST_CASE("html parser gives an error for a '<' that does not start a tag") {
+    const ParseResult result = parse("<p>1 < 2</p>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 a '<' that does not start a tag must be written as "
+                                "'&lt;'\n");
+}
+
+TEST_CASE("html parser changes character references in text and attribute values") {
+    const ParseResult result =
+        parse("<p title=\"a &amp; b\">&lt;x&gt; &quot;&apos; &#65;&#x42;&#X1F600; &nbsp;|</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p title=\"a & b\"\n"
+                         "  \"<x> \\\"' AB\xF0\x9F\x98\x80 \xC2\xA0|\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser keeps an unknown character reference as text and gives a warning") {
+    const ParseResult result = parse("<p>a &copy; b &#xD800; c & d</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"a &copy; b &#xD800; c & d\"\n");
+    CHECK(result.diagnostics == "warning 1:6 unknown character reference '&copy;'\n"
+                                "warning 1:15 unknown character reference '&#xD800;'\n");
+}
+
+TEST_CASE("html parser gives a warning for an unknown element and keeps it") {
+    const ParseResult result = parse("<div>\n  <blink>x</blink></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n"
+                         "  \"\\n  \"\n"
+                         "  blink\n"
+                         "    \"x\"\n");
+    CHECK(result.diagnostics == "warning 2:3 unknown element 'blink'\n");
+}
+
+TEST_CASE("html parser gives a warning for an unknown attribute and keeps it") {
+    const ParseResult result = parse("<div data-model=\"menu\" onclick=\"go()\"></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div data-model=\"menu\" onclick=\"go()\"\n");
+    CHECK(result.diagnostics == "warning 1:24 unknown attribute 'onclick'\n");
+}
+
+TEST_CASE("html parser keeps the first of two attributes with the same name and gives a warning") {
+    const ParseResult result = parse("<div id=a ID=b></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div id=\"a\"\n");
+    CHECK(result.diagnostics == "warning 1:11 the attribute 'id' is already set; the first value "
+                                "is used\n");
+}
+
+TEST_CASE("html parser gives out_of_memory and keeps no memory when the host has no memory") {
+    // A document with many nodes and attributes, so that each array grows.
+    std::string source;
+    for (int i = 0; i < 20; ++i) {
+        source += R"(<div id="a" class="b"><span>text</span></div>)";
+    }
+    std::size_t failures = 0;
+    for (std::size_t allowed = 0; allowed < 16; ++allowed) {
+        rakit::test::CountingAllocator counting;
+        counting.fail_after(allowed);
+        std::string diagnostics;
+        {
+            const HostAllocator allocator(counting.interface());
+            const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+            const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
+            if (!dom) {
+                CHECK(dom.error() == Error::out_of_memory);
+                ++failures;
+            }
+        }
+        CHECK(counting.live_allocations() == 0);
+        CHECK(counting.errors() == 0);
+        CHECK(diagnostics.empty());
+    }
+    // The parse needs more than a few allocations, so the first ones fail.
+    CHECK(failures >= 4);
+}
+
+TEST_CASE("html parser gives the place of the first character of each attribute value") {
+    rakit::test::CountingAllocator counting;
+    std::string diagnostics;
+    const HostAllocator allocator(counting.interface());
+    const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+    const std::expected<Dom, Error> dom =
+        rakit::ui::parse_html("<div id=\"a\" class=b\n title='c'></div>", allocator, sink);
+    REQUIRE(dom);
+    const std::span<const rakit::ui::Attribute> attributes = dom->attributes(dom->nodes()[0]);
+    REQUIRE(attributes.size() == 3);
+    CHECK(attributes[0].value_position.line == 1);
+    CHECK(attributes[0].value_position.column == 10);
+    CHECK(attributes[1].value_position.line == 1);
+    CHECK(attributes[1].value_position.column == 19);
+    CHECK(attributes[2].value_position.line == 2);
+    CHECK(attributes[2].value_position.column == 9);
+}
+
+TEST_CASE("html parser changes the first code point of the 4-byte UTF-8 form") {
+    const ParseResult result = parse("<p>&#x10000;</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"\xF0\x90\x80\x80\"\n");
+}
+
+TEST_CASE("html parser gives a warning for a number above the last code point") {
+    const ParseResult result = parse("<p>&#x10FFFF;&#x110000;</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"\xF4\x8F\xBF\xBF&#x110000;\"\n");
+    CHECK(result.diagnostics == "warning 1:14 unknown character reference '&#x110000;'\n");
+}
+
+TEST_CASE("html parser keeps '&;' as text with no warning") {
+    const ParseResult result = parse("<p>a &; b</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"a &; b\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser gives an error for bytes that are not UTF-8") {
+    const ParseResult result = parse("<p>caf\xC3\xA9</p>\n<p>bad \xFF byte</p>");
+    CHECK(!result.ok);
+    CHECK(result.error == Error::parse);
+    CHECK(result.diagnostics == "error 2:8 the file is not valid UTF-8\n");
+}
+
+TEST_CASE("html parser gives an error for an overlong or surrogate UTF-8 form") {
+    CHECK(parse("<p>\xC0\xAF</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xE0\x80\xAF</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xED\xA0\x80</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xE2\x82</p>").diagnostics == "error 1:4 the file is not valid UTF-8\n");
+    CHECK(parse("<p>\xF4\x90\x80\x80</p>").diagnostics ==
+          "error 1:4 the file is not valid UTF-8\n");
+}
+
+TEST_CASE("html parser shows a control character in a message as its code point") {
+    const ParseResult result = parse(std::string("<div \0x></div>", 14));
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character 'U+0000' in the tag 'div'\n");
+}
+
+TEST_CASE("html parser gives an error for a UTF-8 form that the end of the file cuts") {
+    const ParseResult result = parse("<p>a</p>\xE2\x82");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:9 the file is not valid UTF-8\n");
+}
+
+TEST_CASE("html parser shows a C1 control character in a message as its code point") {
+    const ParseResult result = parse("<div \xC2\x85></div>");
+    CHECK(!result.ok);
+    CHECK(result.diagnostics == "error 1:6 unexpected character 'U+0085' in the tag 'div'\n");
+}

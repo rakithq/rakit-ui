@@ -1,0 +1,81 @@
+#pragma once
+
+#include "core/array.hpp"
+#include "core/diagnostics.hpp"
+
+#include <cstdint>
+#include <limits>
+#include <span>
+#include <string_view>
+#include <utility>
+
+namespace rakit::ui {
+
+using NodeIndex = std::uint32_t;
+constexpr NodeIndex no_node = std::numeric_limits<NodeIndex>::max();
+
+enum class NodeKind : std::uint8_t {
+    element,
+    text,
+};
+
+struct Attribute {
+    // In ASCII lower case.
+    std::string_view name;
+    // With character references changed to their characters.
+    std::string_view value;
+    // The place of the first character of the value in the source file.
+    SourcePosition value_position;
+    // True when the value is the same text as the source: it had no
+    // character references. Only then is each place in the value at the same
+    // offset as in the source.
+    bool value_is_source_text;
+};
+
+struct Node {
+    NodeKind kind;
+    // For an element: the tag name in ASCII lower case. For text: the text,
+    // with character references changed to their characters.
+    std::string_view name_or_text;
+    NodeIndex parent;
+    NodeIndex first_child;
+    NodeIndex next_sibling;
+    std::uint32_t first_attribute;
+    std::uint32_t attribute_count;
+    // The place of the start tag or of the first character of the text.
+    SourcePosition position;
+};
+
+// The tree of a parsed HTML document. Nodes are in document order, so the
+// parent of a node always comes before it. The top-level nodes have no parent.
+class Dom {
+  public:
+    Dom(Array<Node> nodes, Array<Attribute> attributes, Array<char> text) noexcept
+        : nodes_(std::move(nodes)), attributes_(std::move(attributes)), text_(std::move(text)) {}
+
+    [[nodiscard]] std::span<const Node> nodes() const noexcept { return nodes_.span(); }
+
+    [[nodiscard]] std::span<const Attribute> attributes(const Node& node) const noexcept {
+        return attributes_.span().subspan(node.first_attribute, node.attribute_count);
+    }
+
+    // The attribute of `node` with the name `name` (in lower case), or null.
+    [[nodiscard]] const Attribute* find_attribute(const Node& node,
+                                                  std::string_view name) const noexcept {
+        for (const Attribute& attribute : attributes(node)) {
+            if (attribute.name == name) {
+                return &attribute;
+            }
+        }
+        return nullptr;
+    }
+
+  private:
+    Array<Node> nodes_;
+    Array<Attribute> attributes_;
+    // Holds the characters of all names, values and text. Its capacity never
+    // changes after the parse, so the string views stay valid.
+    Array<char> text_;
+};
+
+} // namespace rakit::ui

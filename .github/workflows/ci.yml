@@ -106,6 +106,50 @@ jobs:
         if: matrix.clang-tidy
         run: sh scripts/run-clang-tidy.sh build/${{ matrix.preset }}
 
+  samples:
+    name: Linux SDL3 backend and samples (build only)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      SDL_TAG: release-3.4.20
+      # find_package(SDL3) looks here.
+      SDL3_ROOT: ${{ github.workspace }}/../sdl3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Ninja and glslang
+        run: sudo apt-get update && sudo apt-get install -y ninja-build glslang-tools
+
+      # Ubuntu 24.04 has no SDL3 package, so build the pinned release once and
+      # keep it in the cache.
+      - name: Cache SDL3
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-ubuntu-24.04-gcc-14
+
+      - name: Build SDL3
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/SDL-build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3_ROOT" \
+            -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/SDL-build"
+          cmake --install "$RUNNER_TEMP/SDL-build"
+
+      # The runner has no GPU, so the job builds the samples but does not run
+      # them.
+      - name: Configure, build and test
+        run: cmake --workflow --preset ci-samples
+
+      # Without SDL3, the configure step only warns and skips the samples.
+      - name: Check that the sample was built
+        run: test -x build/ci-samples/samples/first_box
+
   format:
     name: Format (clang-format)
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository

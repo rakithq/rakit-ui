@@ -91,7 +91,19 @@ enum {
     /** @brief The version in a description cannot work with this library. */
     RKUI_ERROR_VERSION_MISMATCH = 3,
     /** @brief The host allocator returned null. */
-    RKUI_ERROR_OUT_OF_MEMORY = 4
+    RKUI_ERROR_OUT_OF_MEMORY = 4,
+    /**
+     * @brief A file has an error, so the library cannot use it. The
+     * diagnostic callback gets the error with its file, line and column.
+     */
+    RKUI_ERROR_PARSE = 5,
+    /** @brief A handle is not valid, or its object does not exist any more. */
+    RKUI_ERROR_INVALID_HANDLE = 6,
+    /**
+     * @brief The file interface could not give a file. The diagnostic
+     * callback gets an error with the path.
+     */
+    RKUI_ERROR_FILE_READ = 7
 };
 
 /* ------------------------------------------------------------------------
@@ -102,7 +114,11 @@ enum {
 typedef uint32_t rkui_memory_tag;
 enum {
     /** @brief The context object. */
-    RKUI_MEMORY_TAG_CONTEXT = 0
+    RKUI_MEMORY_TAG_CONTEXT = 0,
+    /** @brief The data of a loaded document: its tree, names and text. */
+    RKUI_MEMORY_TAG_DOCUMENT = 1,
+    /** @brief The vertex, index and command arrays of the draw list. */
+    RKUI_MEMORY_TAG_DRAW_LIST = 2
 };
 
 /**
@@ -125,6 +141,95 @@ typedef struct rkui_allocator {
     void (*deallocate)(void* user_data, void* memory, size_t size, size_t alignment,
                        rkui_memory_tag tag);
 } rkui_allocator;
+
+/* ------------------------------------------------------------------------
+ * Files
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The host file interface. The library reads all files through it, so
+ * that the files can come from the package system of the host.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_file_interface {
+    /** @brief A value that the library gives back to each callback. */
+    void* user_data;
+    /**
+     * @brief Gives all bytes of the file at `path` (UTF-8, `path_length`
+     * bytes, with no terminating zero). The host owns the bytes. They must
+     * stay valid until the library calls `release` for them.
+     *
+     * Returns RKUI_OK, or another result when the host cannot give the file.
+     */
+    rkui_result (*load)(void* user_data, const char* path, size_t path_length,
+                        const void** out_data, size_t* out_size);
+    /**
+     * @brief Tells the host that the library does not use the bytes from a
+     * successful `load` any more. The library gives the same data and size.
+     */
+    void (*release)(void* user_data, const void* data, size_t size);
+} rkui_file_interface;
+
+/* ------------------------------------------------------------------------
+ * Diagnostics
+ * ------------------------------------------------------------------------ */
+
+/** @brief How serious a diagnostic is. */
+typedef uint32_t rkui_severity;
+enum {
+    /**
+     * @brief The library continues, but the result can be different from
+     * what the author wants. For example, an unknown element.
+     */
+    RKUI_SEVERITY_WARNING = 0,
+    /** @brief The library cannot use the file. For example, a missing end tag. */
+    RKUI_SEVERITY_ERROR = 1
+};
+
+/**
+ * @brief A warning or an error about a file, for the author of the file.
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The text is valid only during the call to
+ * the callback.
+ */
+typedef struct rkui_diagnostic {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief RKUI_SEVERITY_WARNING or RKUI_SEVERITY_ERROR. */
+    rkui_severity severity;
+    /** @brief The path of the file as the host gave it (UTF-8, no zero). */
+    const char* file;
+    /** @brief The length of `file` in bytes. */
+    size_t file_length;
+    /**
+     * @brief The line in the file, from 1, or 0 when the diagnostic is about
+     * the full file.
+     */
+    uint32_t line;
+    /**
+     * @brief The column in the line, from 1, in Unicode code points, or 0
+     * when the diagnostic is about the full file.
+     */
+    uint32_t column;
+    /** @brief The message (UTF-8, no zero), in English. */
+    const char* message;
+    /** @brief The length of `message` in bytes. */
+    size_t message_length;
+} rkui_diagnostic;
+
+/**
+ * @brief The host callback for warnings and errors in files.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_diagnostic_callback {
+    /** @brief A value that the library gives back to the callback. */
+    void* user_data;
+    /** @brief Gets one diagnostic. Null: the library gives no diagnostics. */
+    void (*report)(void* user_data, const rkui_diagnostic* diagnostic);
+} rkui_diagnostic_callback;
 
 /* ------------------------------------------------------------------------
  * Context
@@ -151,6 +256,21 @@ typedef struct rkui_context_desc {
     uint32_t version;
     /** @brief The allocator for all memory of the context. */
     rkui_allocator allocator;
+    /**
+     * @brief The file interface for documents. All zero: the context cannot
+     * load files.
+     */
+    rkui_file_interface files;
+    /**
+     * @brief The callback for warnings and errors in files. All zero: no
+     * diagnostics.
+     */
+    rkui_diagnostic_callback diagnostics;
+    /**
+     * @brief The size of each index in the draw list: 2 (uint16_t) or 4
+     * (uint32_t). 0 means 2.
+     */
+    uint32_t index_size;
 } rkui_context_desc;
 
 /**
@@ -165,13 +285,190 @@ typedef struct rkui_context_desc {
 RKUI_API rkui_result rkui_context_create(const rkui_context_desc* desc, rkui_context** out_context);
 
 /**
- * @brief Destroys a context and releases all of its memory through the host
- * allocator.
+ * @brief Destroys a context and its documents, and releases all of its memory
+ * through the host allocator.
  *
  * @param context The context, or null. A null context does nothing.
  * @return RKUI_OK.
  */
 RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
+
+/* ------------------------------------------------------------------------
+ * Documents
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief A document of a context: one HTML file and its styles.
+ *
+ * A handle with a generation count. Zero is never a valid handle. After
+ * rkui_document_unload, the handle gives RKUI_ERROR_INVALID_HANDLE. A handle
+ * also names its context, so a handle of another context almost always gives
+ * RKUI_ERROR_INVALID_HANDLE too. The library cannot detect a handle of a
+ * destroyed context: a new context at the same address can accept it. Drop
+ * all handles of a context when you destroy it. A context holds at most 65535
+ * documents.
+ */
+typedef uint64_t rkui_document;
+
+/**
+ * @brief Loads an HTML document through the file interface of the context.
+ *
+ * The diagnostic callback gets each warning, and the first error: the parse
+ * stops at it. A document with an error is not loaded.
+ *
+ * @param context The context.
+ * @param path The path of the file for the file interface (UTF-8).
+ * @param path_length The length of `path` in bytes.
+ * @param out_document Gets the new document on success, and zero on failure.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_FILE_READ,
+ * RKUI_ERROR_PARSE or RKUI_ERROR_OUT_OF_MEMORY (also when the context has
+ * 65535 documents).
+ */
+RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path, size_t path_length,
+                                        rkui_document* out_document);
+
+/**
+ * @brief Unloads a document and releases its memory.
+ *
+ * @param context The context of the document.
+ * @param document The document, or zero. Zero does nothing.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document document);
+
+/* ------------------------------------------------------------------------
+ * Frame
+ * ------------------------------------------------------------------------ */
+
+/** @brief The shader kind that a draw command needs. */
+typedef uint32_t rkui_material;
+enum {
+    /** @brief Fill with the vertex color. The command has no texture. */
+    RKUI_MATERIAL_SOLID = 0
+};
+
+/**
+ * @brief One vertex of the draw list.
+ *
+ * Positions are in pixels: x goes right and y goes down from the top left
+ * corner of the screen. The color is red, green, blue and alpha in this
+ * order, with alpha not premultiplied.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_vertex {
+    /** @brief The horizontal position in pixels. */
+    float x;
+    /** @brief The vertical position in pixels. */
+    float y;
+    /** @brief The horizontal texture coordinate, from 0 to 1. */
+    float u;
+    /** @brief The vertical texture coordinate, from 0 to 1. */
+    float v;
+    /** @brief Red, green, blue and alpha, from 0 to 255. */
+    uint8_t color[4];
+} rkui_vertex;
+
+/**
+ * @brief A rectangle in pixels.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_rect {
+    /** @brief The left edge. */
+    float x;
+    /** @brief The top edge. */
+    float y;
+    /** @brief The width. */
+    float width;
+    /** @brief The height. */
+    float height;
+} rkui_rect;
+
+/**
+ * @brief One draw call: a range of indices with one material, texture and
+ * scissor rectangle.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_draw_command {
+    /** @brief The shader kind, for example RKUI_MATERIAL_SOLID. */
+    rkui_material material;
+    /** @brief 1: clip to `scissor`. 0: no clip, and `scissor` is zero. */
+    uint32_t use_scissor;
+    /** @brief The texture of the host, or 0 for no texture. */
+    uint64_t texture;
+    /** @brief The clip rectangle, when use_scissor is 1. */
+    rkui_rect scissor;
+    /** @brief The first index of the command in the index array. */
+    uint32_t index_offset;
+    /** @brief The number of indices: 3 for each triangle. */
+    uint32_t index_count;
+    /** @brief The number to add to each index of the command. */
+    uint32_t vertex_offset;
+} rkui_draw_command;
+
+/**
+ * @brief The draw list of a frame: flat arrays that a host can copy to GPU
+ * buffers with no change.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkui_draw_list). The arrays belong to the context. They stay valid
+ * until the next call to rkui_update, rkui_document_load,
+ * rkui_document_unload or rkui_context_destroy.
+ */
+typedef struct rkui_draw_list {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief 1 when the library made a new draw list after the last call to
+     * rkui_render, else 0. With 0, the draw list is the same as the last one,
+     * and a host can skip the upload.
+     */
+    uint32_t changed;
+    /** @brief The vertices. */
+    const rkui_vertex* vertices;
+    /** @brief The number of vertices. */
+    uint32_t vertex_count;
+    /** @brief The size of each index: 2 (uint16_t) or 4 (uint32_t). */
+    uint32_t index_size;
+    /** @brief The indices: triangles, 3 indices each. */
+    const void* indices;
+    /** @brief The number of indices. */
+    uint32_t index_count;
+    /** @brief The draw commands, in the order to draw them. */
+    const rkui_draw_command* commands;
+    /** @brief The number of draw commands. */
+    uint32_t command_count;
+} rkui_draw_list;
+
+/**
+ * @brief Moves the frame forward: applies the changes to the documents and
+ * makes the next draw list.
+ *
+ * The library has no clock. The host gives the time of the frame, so that it
+ * controls game time and pause.
+ *
+ * @param context The context.
+ * @param delta_time The time since the last update in seconds: finite and
+ * not negative.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_OUT_OF_MEMORY. After RKUI_ERROR_OUT_OF_MEMORY, the draw list is
+ * empty until an update works: the next update tries again.
+ */
+RKUI_API rkui_result rkui_update(rkui_context* context, float delta_time);
+
+/**
+ * @brief Gives the draw list that the last rkui_update made.
+ *
+ * @param context The context.
+ * @param out_draw_list Gets the draw list. The host sets its struct_size
+ * first.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKUI_API rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_draw_list);
 
 #ifdef __cplusplus
 }

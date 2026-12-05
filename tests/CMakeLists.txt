@@ -15,14 +15,27 @@ add_test(NAME rakit_test_runner_self_test
 # Headless test host: the host side of the C API.
 add_library(rakit_ui_test_host STATIC
     support/test_host.cpp
+    support/draw_list_text.cpp
     support/global_new_counter.cpp)
 target_include_directories(rakit_ui_test_host PUBLIC support)
+target_compile_definitions(rakit_ui_test_host PRIVATE
+    RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
+    # Test code uses the standard C file functions, which MSVC marks as
+    # deprecated.
+    $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
 target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
 
 # Tests of the check scripts, with fake tools. They need a POSIX shell.
 if(NOT WIN32)
     add_test(NAME rakit_check_scripts_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# Tests of the ABI struct check, with small ABI files. They need Python 3.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_abi_structs_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_abi_structs.sh ${PROJECT_SOURCE_DIR})
 endif()
 
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
@@ -36,6 +49,8 @@ rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
         capi/context_tests.cpp
+        capi/document_tests.cpp
+        capi/frame_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
 
@@ -45,7 +60,14 @@ rakit_add_test(rakit_ui_unit_tests
         unit/unit_tests.cpp
         unit/context_tests.cpp
         unit/host_allocator_tests.cpp
-    LIBRARIES rakit_ui_core)
+        unit/html_parser_tests.cpp
+    LIBRARIES rakit_ui_core rakit_ui_test_host)
+
+# The desktop helpers, with real files.
+rakit_add_test(rakit_ui_desktop_tests
+    SOURCES
+        desktop/files_tests.cpp
+    LIBRARIES rakit_ui_desktop rakit_ui_test_host)
 
 # A C program that uses the C API. It checks that the header is valid C11 and
 # that a C host can link the library.

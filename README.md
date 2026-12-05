@@ -6,8 +6,9 @@ functions by name, sends input, and draws the draw list that the library
 returns.
 
 Status: early work on milestone 1 (see
-[docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md)). Today the C API
-can make and destroy a context with a host allocator.
+[docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md)). Today a host can
+load an HTML document with `div` elements, give each a size and a background
+color in a `style` attribute, and get a draw list of solid rectangles.
 
 ## Build
 
@@ -19,12 +20,29 @@ cmake --workflow --preset ci-sanitize       # Linux and macOS
 cmake --workflow --preset ci-sanitize-msvc  # Windows, from a developer prompt
 ```
 
-Other presets: `debug`, `release`, `sanitize`, `abi`. Use
+Other presets: `debug`, `release`, `sanitize`, `abi`, `samples`. Use
 `cmake --list-presets` to see all.
+
+## Samples
+
+The `samples` preset also builds the SDL3 GPU backend and the sample
+programs. It needs SDL3 3.2 or later and `glslangValidator`, and the GPU
+device must accept SPIR-V (Vulkan on Linux and Windows).
+
+```sh
+cmake --preset samples
+cmake --build build/samples
+build/samples/samples/first_box                      # opens a window
+build/samples/samples/first_box --screenshot box.bmp # saves one frame
+```
 
 ## Layout
 
 - `include/rakit_ui.h`: the public C API. Rules: [docs/c-api-rules.md](docs/c-api-rules.md).
+- `include/rakit_ui_desktop.h` and `src/desktop/`: the optional desktop
+  helpers (the default file interface). The only module with OS calls.
+- `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
+- `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
 - `src/core/`: the core, in C++ (no exceptions, no RTTI, no OS calls).
 - `src/capi/`: the C API over the core.
@@ -53,7 +71,8 @@ scripts/run-clang-tidy.sh build/clang
 sh scripts/abi-check.sh develop
 ```
 
-It needs Linux and `abidiff` (package `abigail-tools`).
+It needs Linux, Python 3, and `abidiff` and `abidw` (package
+`abigail-tools`).
 
 ## License
 

@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <limits>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -15,6 +17,7 @@ namespace {
 using rakit::ui::Context;
 using rakit::ui::Error;
 using rakit::ui::HostAllocator;
+using rakit::ui::HostInterfaces;
 
 // rkui_context is an opaque name for the core Context.
 rkui_context* to_handle(Context* context) noexcept {
@@ -37,6 +40,12 @@ rkui_result to_result(Error error) noexcept {
         return RKUI_ERROR_VERSION_MISMATCH;
     case Error::out_of_memory:
         return RKUI_ERROR_OUT_OF_MEMORY;
+    case Error::parse:
+        return RKUI_ERROR_PARSE;
+    case Error::invalid_handle:
+        return RKUI_ERROR_INVALID_HANDLE;
+    case Error::file_read:
+        return RKUI_ERROR_FILE_READ;
     }
     std::unreachable();
 }
@@ -50,9 +59,13 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
            RKUI_VERSION_GET_MINOR(host_version) == RKUI_VERSION_MINOR;
 }
 
-// The size of rkui_context_desc in the first release that had it. The
-// library accepts each size from this one to sizeof(rkui_context_desc).
-constexpr std::size_t context_desc_first_size = sizeof(rkui_context_desc);
+// The size of rkui_context_desc in the first version, which had only the
+// allocator. The library accepts each size from this one to
+// sizeof(rkui_context_desc).
+constexpr std::size_t context_desc_first_size = offsetof(rkui_context_desc, files);
+
+// The size of rkui_draw_list in the first version.
+constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
 
 // Copies the fields of a host description that its struct_size covers into a
 // description of the size that this library knows. Fields that the host does
@@ -88,7 +101,19 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
     if (settings->allocator.allocate == nullptr || settings->allocator.deallocate == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
-    return Context::create(HostAllocator(settings->allocator));
+    if (settings->index_size != 0 && settings->index_size != 2 && settings->index_size != 4) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    // A file interface needs both functions, or none.
+    if ((settings->files.load == nullptr) != (settings->files.release == nullptr)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return Context::create(HostAllocator(settings->allocator),
+                           HostInterfaces{
+                               .files = settings->files,
+                               .diagnostics = settings->diagnostics,
+                               .index_size = settings->index_size == 0 ? 2 : settings->index_size,
+                           });
 }
 
 } // namespace
@@ -113,4 +138,69 @@ extern "C" rkui_result rkui_context_destroy(rkui_context* context) {
     }
     Context::destroy(from_handle(context));
     return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_document_load(rkui_context* context, const char* path,
+                                          size_t path_length, rkui_document* out_document) {
+    if (out_document == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_document = 0;
+    if (context == nullptr || path == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint64_t, Error> document =
+        from_handle(context)->load_document(std::string_view(path, path_length));
+    if (!document) {
+        return to_result(document.error());
+    }
+    *out_document = *document;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document document) {
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (document == 0) {
+        return RKUI_OK;
+    }
+    const std::expected<void, Error> unloaded = from_handle(context)->unload_document(document);
+    if (!unloaded) {
+        return to_result(unloaded.error());
+    }
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_update(rkui_context* context, float delta_time) {
+    // A NaN fails both comparisons, and infinity fails the second.
+    if (context == nullptr || !(delta_time >= 0.0F) ||
+        !(delta_time <= std::numeric_limits<float>::max())) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> updated = from_handle(context)->update(delta_time);
+    if (!updated) {
+        return to_result(updated.error());
+    }
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_draw_list) {
+    if (out_draw_list == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (out_draw_list->struct_size < draw_list_first_size ||
+        out_draw_list->struct_size > sizeof(rkui_draw_list)) {
+        return RKUI_ERROR_INVALID_STRUCT_SIZE;
+    }
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = out_draw_list->struct_size;
+    // On failure, the output gets zero values (docs/c-api-rules.md, rule 5.2).
+    const rkui_result result = context == nullptr ? RKUI_ERROR_INVALID_ARGUMENT : RKUI_OK;
+    if (context != nullptr) {
+        from_handle(context)->render(draw_list);
+    }
+    // Write only the fields that the struct of the host has.
+    std::memcpy(out_draw_list, &draw_list, out_draw_list->struct_size);
+    return result;
 }
