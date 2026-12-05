@@ -181,7 +181,7 @@ class Tokenizer {
             // One white space after the digits ends the escape; CR LF counts
             // as one.
             if (index < text.size() && is_white_space(text[index])) {
-                index += text.substr(index).starts_with("\r\n") ? 2 : 1;
+                index += text.substr(index).starts_with("\r\n") ? std::size_t{2} : std::size_t{1};
             }
             if (code_point == 0 || code_point > max_code_point ||
                 (code_point >= first_surrogate && code_point <= last_surrogate)) {

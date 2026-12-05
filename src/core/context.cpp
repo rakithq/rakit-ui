@@ -99,9 +99,8 @@ struct StylesheetLink {
     bool media_query = false;
 };
 
-// An attribute value with no white space at its ends.
-std::string_view trimmed_value(const Attribute& attribute) noexcept {
-    std::string_view value = attribute.value;
+// `value` with no white space at its ends.
+std::string_view trimmed_value(std::string_view value) noexcept {
     while (!value.empty() && is_white_space(value.front())) {
         value.remove_prefix(1);
     }
@@ -113,14 +112,15 @@ std::string_view trimmed_value(const Attribute& attribute) noexcept {
 
 // True when a browser applies a stylesheet link with these attributes to a
 // screen: it is not disabled, its type is CSS, and its media is the screen.
-// Sets `media_query` for a media attribute that is not a plain media type.
-bool applies_to_screen(const Dom& dom, const Node& node, bool& media_query) noexcept {
-    media_query = false;
+// Sets `media_query` to a media attribute that is not a plain media type, or
+// to null.
+bool applies_to_screen(const Dom& dom, const Node& node, const Attribute*& media_query) noexcept {
+    media_query = nullptr;
     if (dom.find_attribute(node, "disabled") != nullptr) {
         return false;
     }
     if (const Attribute* type = dom.find_attribute(node, "type"); type != nullptr) {
-        const std::string_view value = trimmed_value(*type);
+        const std::string_view value = trimmed_value(type->value);
         if (!value.empty() && !equals_ignoring_ascii_case(value, "text/css")) {
             return false;
         }
@@ -129,14 +129,17 @@ bool applies_to_screen(const Dom& dom, const Node& node, bool& media_query) noex
     if (media == nullptr) {
         return true;
     }
-    const std::string_view value = trimmed_value(*media);
+    const std::string_view value = trimmed_value(media->value);
     if (value.empty() || equals_ignoring_ascii_case(value, "all") ||
         equals_ignoring_ascii_case(value, "screen")) {
         return true;
     }
     // Another media type, such as print, is never a screen.
-    media_query = !std::ranges::all_of(value, is_ascii_alpha);
-    return media_query;
+    if (std::ranges::all_of(value, is_ascii_alpha)) {
+        return false;
+    }
+    media_query = media;
+    return true;
 }
 
 // True when `node` is in the content of a template, which a browser does not
@@ -158,7 +161,7 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
         return false;
     }
     const Attribute* rel = dom.find_attribute(node, "rel");
-    bool media_query = false;
+    const Attribute* media_query = nullptr;
     if (rel == nullptr || !has_rel_keyword(rel->value, "stylesheet") ||
         has_rel_keyword(rel->value, "alternate") || is_in_template(dom, node) ||
         !applies_to_screen(dom, node, media_query)) {
@@ -169,16 +172,14 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
     if (href == nullptr) {
         return true;
     }
-    std::string_view path = href->value.substr(0, href->value.find_first_of("?#"));
-    while (!path.empty() && is_white_space(path.front())) {
-        path.remove_prefix(1);
-    }
-    while (!path.empty() && is_white_space(path.back())) {
-        path.remove_suffix(1);
-    }
-    out = StylesheetLink{.path = path, .position = href->value_position, .media_query = false};
-    if (media_query) {
-        out.position = dom.find_attribute(node, "media")->value_position;
+    const std::string_view value = trimmed_value(href->value);
+    out = StylesheetLink{
+        .path = trimmed_value(value.substr(0, value.find_first_of("?#"))),
+        .position = href->value_position,
+        .media_query = false,
+    };
+    if (media_query != nullptr) {
+        out.position = media_query->value_position;
         out.media_query = true;
     }
     return true;
