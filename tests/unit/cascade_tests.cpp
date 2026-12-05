@@ -187,6 +187,14 @@ TEST_CASE("cascade matches class, id, universal and compound selectors") {
     CHECK(cascade.value("c", "height") == "1px");
 }
 
+TEST_CASE("cascade matches a class only when the class list has the full name") {
+    const Cascade cascade(R"(<div id="a" class="menubar  big"></div>)",
+                          {".menu { width: 1px } .bar { width: 2px } .big { height: 3px }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "3px");
+}
+
 TEST_CASE("cascade compares type selectors in any ASCII case and classes and ids exactly") {
     const Cascade cascade(R"(<div id="a" class="Menu"></div>)",
                           {"DIV { width: 1px } .menu { height: 2px } #A { height: 3px }"});
@@ -229,7 +237,7 @@ TEST_CASE("cascade orders declarations by specificity, then by place in the shee
 TEST_CASE("cascade gives a selector list the specificity of its most specific matching selector") {
     const Cascade cascade(R"(<div id="a" class="c"></div>)",
                           {
-                              "#a, p { width: 1px } .c { width: 2px }"
+                              "div, #a, p { width: 1px } .c { width: 2px }"
                               "p#a, .c { height: 3px } div { height: 4px }",
                           });
 
@@ -484,7 +492,8 @@ TEST_CASE("cascade gives no value to custom properties in a cycle") {
     const Cascade cascade("<div id=\"a\"></div>",
                           {
                               "div { --a: var(--b); --b: var(--a); --c: var(--c, 1px); --d: 2px; "
-                              "width: var(--a, var(--d)); --e: var(--b, 5px) }",
+                              "width: var(--a, var(--d)); --e: var(--b, 5px); --g: var(--h); "
+                              "--h: 3px }",
                           });
 
     CHECK(cascade.value("a", "--a").empty());
@@ -493,6 +502,8 @@ TEST_CASE("cascade gives no value to custom properties in a cycle") {
     CHECK(cascade.value("a", "width") == "2px");
     // --e uses a property of the cycle, but it is not in the cycle.
     CHECK(cascade.value("a", "--e") == "5px");
+    // A property after the cycle resolves as usual.
+    CHECK(cascade.value("a", "--g") == "3px");
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:27 the value of '--b' depends on itself through var()\n"
           "warning a.css 1:12 the value of '--a' depends on itself through var()\n"
@@ -595,4 +606,43 @@ TEST_CASE("cascade gives computed values in the form of a browser") {
     CHECK(cascade.value("d", "width") == "100px");
     CHECK(cascade.value("d", "background-color") == "rgba(18, 52, 86, 0.47)");
     CHECK(cascade.value("d", "color") == "<not supported>");
+}
+
+TEST_CASE("cascade accepts important only after a '!' and rejects a negative length") {
+    const Cascade cascade(R"(<div id="a" style="width: 1px; height: 1px"></div>)",
+                          {"div { width: 2px important; height: -0.5px !important }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "1px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the value '2px important' of 'width' is not supported: use a length "
+          "of 0 or more in px\n"
+          "warning a.css 1:37 the value '-0.5px' of 'height' is not supported: use a length of 0 "
+          "or more in px\n");
+}
+
+TEST_CASE("cascade removes an inherited custom property for initial") {
+    const Cascade cascade(R"(<div id="a" style="--x: 1px"><p id="b"></p></div>)",
+                          {"p { --x: initial; width: var(--x, 2px) }"});
+
+    CHECK(cascade.value("a", "--x") == "1px");
+    CHECK(cascade.value("b", "--x").empty());
+    CHECK(cascade.value("b", "width") == "2px");
+}
+
+TEST_CASE("cascade drops a rule with a type selector after another simple selector") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"*div { width: 1px } .x div { height: 2px }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:1 the selector '*div' is not supported: the rule has no effect\n");
+}
+
+TEST_CASE("cascade ends a block only at the close of its own type") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {"#a { --x: [ ) }; width: 1px ]; height: 2px }"});
+
+    CHECK(cascade.value("a", "--x") == "[ ) }; width: 1px ]");
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "2px");
 }
