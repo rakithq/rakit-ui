@@ -18,6 +18,8 @@ list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(RakitBuild)
 
 option(RAKIT_UI_BUILD_TESTS "Build the tests of Rakit UI" ${PROJECT_IS_TOP_LEVEL})
+option(RAKIT_UI_BUILD_SAMPLES
+    "Build the SDL3 GPU backend and the sample programs (needs SDL3 and glslangValidator)" OFF)
 
 # The core: all behavior, in C++. Internal; tests at module seams use it.
 add_library(rakit_ui_core OBJECT
@@ -48,4 +50,9 @@ rakit_configure_library(rakit_ui_desktop PREFIX RKUI_DESKTOP VERSION ${PROJECT_V
 if(RAKIT_UI_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+endif()
+
+if(RAKIT_UI_BUILD_SAMPLES)
+    add_subdirectory(backends/sdl3_gpu)
+    add_subdirectory(samples)
 endif()
