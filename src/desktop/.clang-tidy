@@ -1,0 +1,9 @@
+# clang-tidy configuration for the desktop helpers: the configuration of the
+# library root, with checks turned off that fight host code. Each one has its
+# reason.
+InheritParentConfig: true
+Checks:
+  # The desktop helpers are host code, not core code: rakit_ui_desktop.h says
+  # that the file memory comes from the C heap. The heap check covers only the
+  # core.
+  - '-cppcoreguidelines-no-malloc'

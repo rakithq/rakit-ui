@@ -53,6 +53,12 @@ rakit_add_test(rakit_ui_unit_tests
         unit/html_parser_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_test_host)
 
+# The desktop helpers, with real files.
+rakit_add_test(rakit_ui_desktop_tests
+    SOURCES
+        desktop/files_tests.cpp
+    LIBRARIES rakit_ui_desktop rakit_ui_test_host)
+
 # A C program that uses the C API. It checks that the header is valid C11 and
 # that a C host can link the library.
 add_executable(rakit_ui_c_host capi/c_host.c)
