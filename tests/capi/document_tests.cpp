@@ -70,6 +70,21 @@ TEST_CASE("document load reports an HTML error with its file, line and column") 
     CHECK(host.files.errors() == 0);
 }
 
+TEST_CASE("document load reports each HTML error of the file, and loads no document") {
+    TestHost host;
+    host.files.add("menu.html", "<div>\n  <p>Play</div>\n<script>run()</script>\n<span>");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 7;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_ERROR_PARSE);
+    CHECK(document == 0);
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:2:10 expected '</p>', but found '</div>'\n"
+          "error menu.html:3:1 the element 'script' is not supported: Rakit UI runs no scripts\n"
+          "error menu.html:4:1 the element 'span' has no end tag\n");
+}
+
 TEST_CASE("document load reports a script element as an error") {
     TestHost host;
     host.files.add("menu.html", "<div></div>\n<script src=\"menu.js\"></script>");

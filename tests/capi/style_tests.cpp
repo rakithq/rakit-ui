@@ -121,6 +121,44 @@ TEST_CASE("a stylesheet link that the file interface cannot give is an error at 
                                      "style sheet 'missing.css'\n");
 }
 
+TEST_CASE("each stylesheet link that the file interface cannot give is an error in one load") {
+    TestHost host;
+    host.files.add("menu.html", "<link rel=\"stylesheet\" href=\"a.css\">\n"
+                                "<link rel=\"stylesheet\" href=\"b.css\">\n"
+                                "<link rel=\"stylesheet\" href=\"c.css\">");
+    host.files.add("b.css", "div { width: 1px }");
+    {
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        rkui_document document = 7;
+
+        CHECK(load(context.get(), "menu.html", &document) == RKUI_ERROR_FILE_READ);
+        CHECK(document == 0);
+        CHECK(host.files.live_files() == 0);
+        CHECK(host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT) == 0);
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:1:1 the file interface could not give the style sheet 'a.css'\n"
+          "error menu.html:3:1 the file interface could not give the style sheet 'c.css'\n");
+}
+
+TEST_CASE("a load with more than one bad style sheet gives the result of the first error") {
+    TestHost host;
+    host.files.add("menu.html", "<link rel=\"stylesheet\" href=\"a.css\">\n"
+                                "<link rel=\"stylesheet\" href=\"b.css\">");
+    host.files.add("b.css", "\xFF");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 7;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_ERROR_FILE_READ);
+    CHECK(document == 0);
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:1:1 the file interface could not give the style sheet 'a.css'\n"
+          "error b.css:1:1 the file is not valid UTF-8\n");
+}
+
 TEST_CASE("a stylesheet link with a URL or a path from a root gives a warning and loads no file") {
     TestHost host;
     host.files.add("menu.html", "<link rel=\"stylesheet\" href=\"/menu.css\">\n"
