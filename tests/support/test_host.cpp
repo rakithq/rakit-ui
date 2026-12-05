@@ -8,6 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <string_view>
+#include <utility>
 
 namespace rakit::test {
 namespace {
@@ -50,6 +53,10 @@ rkui_allocator CountingAllocator::interface() noexcept {
     };
 }
 
+std::size_t CountingAllocator::live_allocations(rkui_memory_tag tag) const noexcept {
+    return tag < live_allocations_by_tag_.size() ? live_allocations_by_tag_[tag] : 0;
+}
+
 void CountingAllocator::fail_after(std::size_t count) noexcept {
     fail_enabled_ = true;
     allocations_before_failure_ = count;
@@ -58,7 +65,7 @@ void CountingAllocator::fail_after(std::size_t count) noexcept {
 void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t alignment,
                                   rkui_memory_tag tag) noexcept {
     auto* self = static_cast<CountingAllocator*>(user_data);
-    if (!is_power_of_two(alignment)) {
+    if (!is_power_of_two(alignment) || tag >= self->live_allocations_by_tag_.size()) {
         ++self->errors_;
         return nullptr;
     }
@@ -87,6 +94,7 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
     };
 
     ++self->live_allocations_;
+    ++self->live_allocations_by_tag_[tag];
     self->live_bytes_ += size;
     ++self->total_allocations_;
     return memory;
@@ -108,8 +116,67 @@ void CountingAllocator::deallocate(void* user_data, void* memory, std::size_t si
     }
     header->magic = freed_magic;
     --self->live_allocations_;
+    --self->live_allocations_by_tag_[tag];
     self->live_bytes_ -= size;
     std::free(header->base);
+}
+
+void MemoryFiles::add(std::string path, std::string text) {
+    files_[std::move(path)] = std::move(text);
+}
+
+rkui_file_interface MemoryFiles::interface() noexcept {
+    return rkui_file_interface{
+        .user_data = this,
+        .load = &MemoryFiles::load,
+        .release = &MemoryFiles::release,
+    };
+}
+
+rkui_result MemoryFiles::load(void* user_data, const char* path, std::size_t path_length,
+                              const void** out_data, std::size_t* out_size) noexcept {
+    auto* self = static_cast<MemoryFiles*>(user_data);
+    const auto file = self->files_.find(std::string_view(path, path_length));
+    if (file == self->files_.end()) {
+        return RKUI_ERROR_FILE_READ;
+    }
+    *out_data = file->second.data();
+    *out_size = file->second.size();
+    ++self->live_files_;
+    return RKUI_OK;
+}
+
+void MemoryFiles::release(void* user_data, const void* data, std::size_t size) noexcept {
+    auto* self = static_cast<MemoryFiles*>(user_data);
+    for (const auto& [path, text] : self->files_) {
+        if (text.data() == data && text.size() == size && self->live_files_ > 0) {
+            --self->live_files_;
+            return;
+        }
+    }
+    ++self->errors_;
+}
+
+rkui_diagnostic_callback DiagnosticsRecorder::interface() noexcept {
+    return rkui_diagnostic_callback{.user_data = this, .report = &DiagnosticsRecorder::report};
+}
+
+std::string DiagnosticsRecorder::text() const {
+    std::string text;
+    for (const std::string& line : lines_) {
+        text += line;
+        text += '\n';
+    }
+    return text;
+}
+
+void DiagnosticsRecorder::report(void* user_data, const rkui_diagnostic* diagnostic) noexcept {
+    auto* self = static_cast<DiagnosticsRecorder*>(user_data);
+    std::string line = diagnostic->severity == RKUI_SEVERITY_ERROR ? "error " : "warning ";
+    line.append(diagnostic->file, diagnostic->file_length);
+    line += ':' + std::to_string(diagnostic->line) + ':' + std::to_string(diagnostic->column) + ' ';
+    line.append(diagnostic->message, diagnostic->message_length);
+    self->lines_.push_back(std::move(line));
 }
 
 rkui_context_desc TestHost::context_desc() noexcept {
@@ -118,6 +185,8 @@ rkui_context_desc TestHost::context_desc() noexcept {
     desc.struct_size = sizeof(rkui_context_desc);
     desc.version = RKUI_VERSION;
     desc.allocator = allocator.interface();
+    desc.files = files.interface();
+    desc.diagnostics = diagnostics.interface();
     return desc;
 }
 

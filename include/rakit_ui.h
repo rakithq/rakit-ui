@@ -96,7 +96,14 @@ enum {
      * @brief A file has an error, so the library cannot use it. The
      * diagnostic callback gets the error with its file, line and column.
      */
-    RKUI_ERROR_PARSE = 5
+    RKUI_ERROR_PARSE = 5,
+    /** @brief A handle is not valid, or its object does not exist any more. */
+    RKUI_ERROR_INVALID_HANDLE = 6,
+    /**
+     * @brief The file interface could not give a file. The diagnostic
+     * callback gets an error with the path.
+     */
+    RKUI_ERROR_FILE_READ = 7
 };
 
 /* ------------------------------------------------------------------------
@@ -134,6 +141,95 @@ typedef struct rkui_allocator {
 } rkui_allocator;
 
 /* ------------------------------------------------------------------------
+ * Files
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The host file interface. The library reads all files through it, so
+ * that the files can come from the package system of the host.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_file_interface {
+    /** @brief A value that the library gives back to each callback. */
+    void* user_data;
+    /**
+     * @brief Gives all bytes of the file at `path` (UTF-8, `path_length`
+     * bytes, with no terminating zero). The host owns the bytes. They must
+     * stay valid until the library calls `release` for them.
+     *
+     * Returns RKUI_OK, or another result when the host cannot give the file.
+     */
+    rkui_result (*load)(void* user_data, const char* path, size_t path_length,
+                        const void** out_data, size_t* out_size);
+    /**
+     * @brief Tells the host that the library does not use the bytes from a
+     * successful `load` any more. The library gives the same data and size.
+     */
+    void (*release)(void* user_data, const void* data, size_t size);
+} rkui_file_interface;
+
+/* ------------------------------------------------------------------------
+ * Diagnostics
+ * ------------------------------------------------------------------------ */
+
+/** @brief How serious a diagnostic is. */
+typedef uint32_t rkui_severity;
+enum {
+    /**
+     * @brief The library continues, but the result can be different from
+     * what the author wants. For example, an unknown element.
+     */
+    RKUI_SEVERITY_WARNING = 0,
+    /** @brief The library cannot use the file. For example, a missing end tag. */
+    RKUI_SEVERITY_ERROR = 1
+};
+
+/**
+ * @brief A warning or an error about a file, for the author of the file.
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The text is valid only during the call to
+ * the callback.
+ */
+typedef struct rkui_diagnostic {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief RKUI_SEVERITY_WARNING or RKUI_SEVERITY_ERROR. */
+    rkui_severity severity;
+    /** @brief The path of the file as the host gave it (UTF-8, no zero). */
+    const char* file;
+    /** @brief The length of `file` in bytes. */
+    size_t file_length;
+    /**
+     * @brief The line in the file, from 1, or 0 when the diagnostic is about
+     * the full file.
+     */
+    uint32_t line;
+    /**
+     * @brief The column in the line, from 1, in Unicode code points, or 0
+     * when the diagnostic is about the full file.
+     */
+    uint32_t column;
+    /** @brief The message (UTF-8, no zero), in English. */
+    const char* message;
+    /** @brief The length of `message` in bytes. */
+    size_t message_length;
+} rkui_diagnostic;
+
+/**
+ * @brief The host callback for warnings and errors in files.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_diagnostic_callback {
+    /** @brief A value that the library gives back to the callback. */
+    void* user_data;
+    /** @brief Gets one diagnostic. Null: the library gives no diagnostics. */
+    void (*report)(void* user_data, const rkui_diagnostic* diagnostic);
+} rkui_diagnostic_callback;
+
+/* ------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------ */
 
@@ -158,6 +254,16 @@ typedef struct rkui_context_desc {
     uint32_t version;
     /** @brief The allocator for all memory of the context. */
     rkui_allocator allocator;
+    /**
+     * @brief The file interface for documents. All zero: the context cannot
+     * load files.
+     */
+    rkui_file_interface files;
+    /**
+     * @brief The callback for warnings and errors in files. All zero: no
+     * diagnostics.
+     */
+    rkui_diagnostic_callback diagnostics;
 } rkui_context_desc;
 
 /**
@@ -172,13 +278,51 @@ typedef struct rkui_context_desc {
 RKUI_API rkui_result rkui_context_create(const rkui_context_desc* desc, rkui_context** out_context);
 
 /**
- * @brief Destroys a context and releases all of its memory through the host
- * allocator.
+ * @brief Destroys a context and its documents, and releases all of its memory
+ * through the host allocator.
  *
  * @param context The context, or null. A null context does nothing.
  * @return RKUI_OK.
  */
 RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
+
+/* ------------------------------------------------------------------------
+ * Documents
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief A document of a context: one HTML file and its styles.
+ *
+ * A handle with a generation count. Zero is never a valid handle. After
+ * rkui_document_unload, the handle gives RKUI_ERROR_INVALID_HANDLE.
+ */
+typedef uint64_t rkui_document;
+
+/**
+ * @brief Loads an HTML document through the file interface of the context.
+ *
+ * The diagnostic callback gets each warning and error. A document with an
+ * error is not loaded.
+ *
+ * @param context The context.
+ * @param path The path of the file for the file interface (UTF-8).
+ * @param path_length The length of `path` in bytes.
+ * @param out_document Gets the new document on success, and zero on failure.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_FILE_READ,
+ * RKUI_ERROR_PARSE or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path, size_t path_length,
+                                        rkui_document* out_document);
+
+/**
+ * @brief Unloads a document and releases its memory.
+ *
+ * @param context The context of the document.
+ * @param document The document, or zero. Zero does nothing.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document document);
 
 #ifdef __cplusplus
 }

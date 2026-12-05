@@ -1,12 +1,17 @@
 // Headless test host: the host side of the C API, for tests.
 //
-// It gives a context description with a counting allocator. Later tickets add
-// files from memory, a fake texture interface and scripted input.
+// It gives a context description with a counting allocator, files from
+// memory and a diagnostics recorder. Later tickets add a fake texture
+// interface and scripted input.
 #pragma once
 
 #include "rakit_ui.h"
 
 #include <cstddef>
+#include <map>
+#include <string>
+#include <string_view>
+#include <vector>
 
 namespace rakit::test {
 
@@ -25,6 +30,8 @@ class CountingAllocator {
 
     // Allocations that are not released yet.
     [[nodiscard]] std::size_t live_allocations() const noexcept { return live_allocations_; }
+    // Allocations with `tag` that are not released yet.
+    [[nodiscard]] std::size_t live_allocations(rkui_memory_tag tag) const noexcept;
     [[nodiscard]] std::size_t live_bytes() const noexcept { return live_bytes_; }
     // All allocations since this allocator was made.
     [[nodiscard]] std::size_t total_allocations() const noexcept { return total_allocations_; }
@@ -43,6 +50,9 @@ class CountingAllocator {
                            rkui_memory_tag tag) noexcept;
 
     std::size_t live_allocations_ = 0;
+    // Made with its full size here, so that the allocator itself never calls
+    // the global operator new. A tag outside it counts as an error.
+    std::vector<std::size_t> live_allocations_by_tag_ = std::vector<std::size_t>(16);
     std::size_t live_bytes_ = 0;
     std::size_t total_allocations_ = 0;
     std::size_t errors_ = 0;
@@ -50,10 +60,54 @@ class CountingAllocator {
     std::size_t allocations_before_failure_ = 0;
 };
 
+// A file interface with files from memory. It counts the files that the
+// library loaded and did not release yet.
+class MemoryFiles {
+  public:
+    // Adds or replaces the file at `path`.
+    void add(std::string path, std::string text);
+
+    // The C API view of these files.
+    rkui_file_interface interface() noexcept;
+
+    // Files that the library loaded and did not release.
+    [[nodiscard]] std::size_t live_files() const noexcept { return live_files_; }
+    // Releases that did not match a load (wrong data or size).
+    [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
+
+  private:
+    static rkui_result load(void* user_data, const char* path, std::size_t path_length,
+                            const void** out_data, std::size_t* out_size) noexcept;
+    static void release(void* user_data, const void* data, std::size_t size) noexcept;
+
+    std::map<std::string, std::string, std::less<>> files_;
+    std::size_t live_files_ = 0;
+    std::size_t errors_ = 0;
+};
+
+// Records each diagnostic as one line of text:
+// "<severity> <file>:<line>:<column> <message>".
+class DiagnosticsRecorder {
+  public:
+    // The C API view of this recorder.
+    rkui_diagnostic_callback interface() noexcept;
+
+    // All lines so far, each with a new line at its end.
+    [[nodiscard]] std::string text() const;
+    void clear() noexcept { lines_.clear(); }
+
+  private:
+    static void report(void* user_data, const rkui_diagnostic* diagnostic) noexcept;
+
+    std::vector<std::string> lines_;
+};
+
 // A host for tests: owns the host side objects that a context uses.
 class TestHost {
   public:
     CountingAllocator allocator;
+    MemoryFiles files;
+    DiagnosticsRecorder diagnostics;
 
     // A valid context description that uses the objects of this host.
     rkui_context_desc context_desc() noexcept;

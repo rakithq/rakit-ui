@@ -33,11 +33,47 @@ void check_create_fails(TestHost& host, const rkui_context_desc& desc, rkui_resu
 
 } // namespace
 
+// The size of rkui_context_desc in the first version, which had only the
+// allocator.
+constexpr std::size_t first_desc_size = offsetof(rkui_context_desc, files);
+
 TEST_CASE("context create rejects a struct_size that is too small") {
     TestHost host;
     rkui_context_desc desc = host.context_desc();
-    desc.struct_size = sizeof(rkui_context_desc) - 1;
+    desc.struct_size = first_desc_size - 1;
     check_create_fails(host, desc, RKUI_ERROR_INVALID_STRUCT_SIZE);
+}
+
+TEST_CASE("context create accepts the description of the first version and reads no newer field") {
+    TestHost host;
+    host.files.add("menu.html", "<div></div>");
+    rkui_context_desc desc = host.context_desc();
+    desc.struct_size = first_desc_size;
+    rkui_context* context = nullptr;
+
+    REQUIRE(rkui_context_create(&desc, &context) == RKUI_OK);
+
+    // The fields after the allocator are outside the size, so the context
+    // has no file interface.
+    rkui_document document = 0;
+    CHECK(rkui_document_load(context, "menu.html", 9, &document) == RKUI_ERROR_FILE_READ);
+    CHECK(host.diagnostics.text().empty());
+    CHECK(rkui_context_destroy(context) == RKUI_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("context create rejects a file interface with load and no release") {
+    TestHost host;
+    rkui_context_desc desc = host.context_desc();
+    desc.files.release = nullptr;
+    check_create_fails(host, desc, RKUI_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("context create rejects a file interface with release and no load") {
+    TestHost host;
+    rkui_context_desc desc = host.context_desc();
+    desc.files.load = nullptr;
+    check_create_fails(host, desc, RKUI_ERROR_INVALID_ARGUMENT);
 }
 
 TEST_CASE("context create rejects a struct_size larger than the library knows") {

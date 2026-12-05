@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <expected>
+#include <string_view>
 #include <utility>
 
 namespace {
@@ -15,6 +16,7 @@ namespace {
 using rakit::ui::Context;
 using rakit::ui::Error;
 using rakit::ui::HostAllocator;
+using rakit::ui::HostInterfaces;
 
 // rkui_context is an opaque name for the core Context.
 rkui_context* to_handle(Context* context) noexcept {
@@ -39,6 +41,10 @@ rkui_result to_result(Error error) noexcept {
         return RKUI_ERROR_OUT_OF_MEMORY;
     case Error::parse:
         return RKUI_ERROR_PARSE;
+    case Error::invalid_handle:
+        return RKUI_ERROR_INVALID_HANDLE;
+    case Error::file_read:
+        return RKUI_ERROR_FILE_READ;
     }
     std::unreachable();
 }
@@ -52,9 +58,10 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
            RKUI_VERSION_GET_MINOR(host_version) == RKUI_VERSION_MINOR;
 }
 
-// The size of rkui_context_desc in the first release that had it. The
-// library accepts each size from this one to sizeof(rkui_context_desc).
-constexpr std::size_t context_desc_first_size = sizeof(rkui_context_desc);
+// The size of rkui_context_desc in the first version, which had only the
+// allocator. The library accepts each size from this one to
+// sizeof(rkui_context_desc).
+constexpr std::size_t context_desc_first_size = offsetof(rkui_context_desc, files);
 
 // Copies the fields of a host description that its struct_size covers into a
 // description of the size that this library knows. Fields that the host does
@@ -90,7 +97,13 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
     if (settings->allocator.allocate == nullptr || settings->allocator.deallocate == nullptr) {
         return std::unexpected(Error::invalid_argument);
     }
-    return Context::create(HostAllocator(settings->allocator));
+    // A file interface needs both functions, or none.
+    if ((settings->files.load == nullptr) != (settings->files.release == nullptr)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return Context::create(
+        HostAllocator(settings->allocator),
+        HostInterfaces{.files = settings->files, .diagnostics = settings->diagnostics});
 }
 
 } // namespace
@@ -114,5 +127,37 @@ extern "C" rkui_result rkui_context_destroy(rkui_context* context) {
         return RKUI_OK;
     }
     Context::destroy(from_handle(context));
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_document_load(rkui_context* context, const char* path,
+                                          size_t path_length, rkui_document* out_document) {
+    if (out_document == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_document = 0;
+    if (context == nullptr || path == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint64_t, Error> document =
+        from_handle(context)->load_document(std::string_view(path, path_length));
+    if (!document) {
+        return to_result(document.error());
+    }
+    *out_document = *document;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document document) {
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (document == 0) {
+        return RKUI_OK;
+    }
+    const std::expected<void, Error> unloaded = from_handle(context)->unload_document(document);
+    if (!unloaded) {
+        return to_result(unloaded.error());
+    }
     return RKUI_OK;
 }

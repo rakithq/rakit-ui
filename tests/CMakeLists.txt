@@ -36,6 +36,7 @@ rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
         capi/context_tests.cpp
+        capi/document_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
 
