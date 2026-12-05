@@ -269,3 +269,31 @@ TEST_CASE("update reports out of memory, keeps no partial frame, and the next up
     host.allocator.fail_after(SIZE_MAX);
     CHECK(matches_golden("one_box", frame_text(context.get())));
 }
+
+TEST_CASE("the children of a box start at the top of that box") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              "<div style=\"width: 10px; height: 30px\"></div>"
+              "<div style=\"width: 10px; height: 20px\">"
+              "<div style=\"width: 5px; height: 4px; background-color: #0f0\"></div></div>");
+
+    CHECK(matches_golden("child_of_second_box", frame_text(context.get())));
+}
+
+TEST_CASE("a style gives a warning for a length with no digits and a color with no hex digit") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              "<div style=\"width: px; height: .px; background-color: #12g\"></div>");
+
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:20 the value 'px' of 'width' is not supported: use a length of 0 "
+          "or more in px\n"
+          "warning screen.html:1:32 the value '.px' of 'height' is not supported: use a length of "
+          "0 or more in px\n"
+          "warning screen.html:1:55 the value '#12g' of 'background-color' is not supported: use "
+          "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent\n");
+}

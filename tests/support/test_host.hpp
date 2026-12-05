@@ -15,6 +15,9 @@
 
 namespace rakit::test {
 
+// The value of each byte of a new block from CountingAllocator.
+constexpr unsigned char uninitialized_byte = 0xA5;
+
 // A host allocator that counts allocations and checks each deallocation.
 class CountingAllocator {
   public:

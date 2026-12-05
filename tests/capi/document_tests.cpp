@@ -222,3 +222,53 @@ TEST_CASE("context destroy unloads the documents that are still loaded") {
     CHECK(host.allocator.live_allocations() == 0);
     CHECK(host.allocator.errors() == 0);
 }
+
+namespace {
+
+// A file interface that says that it read a file, but gives no bytes.
+rkui_result load_null_data(void* /*user_data*/, const char* /*path*/, std::size_t /*path_length*/,
+                           const void** out_data, std::size_t* out_size) noexcept {
+    *out_data = nullptr;
+    *out_size = 16;
+    return RKUI_OK;
+}
+
+void release_nothing(void* /*user_data*/, const void* /*data*/, std::size_t /*size*/) noexcept {}
+
+} // namespace
+
+TEST_CASE("document load reports a file interface that gives no bytes for a size") {
+    TestHost host;
+    rkui_context_desc desc = host.context_desc();
+    desc.files = rkui_file_interface{
+        .user_data = nullptr,
+        .load = &load_null_data,
+        .release = &release_nothing,
+    };
+    rkui_context* context = nullptr;
+    REQUIRE(rkui_context_create(&desc, &context) == RKUI_OK);
+    rkui_document document = 7;
+
+    CHECK(load(context, "menu.html", &document) == RKUI_ERROR_FILE_READ);
+    CHECK(document == 0);
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:0:0 the file interface could not give the file\n");
+    CHECK(rkui_context_destroy(context) == RKUI_OK);
+}
+
+TEST_CASE("document unload rejects a handle for the place after the last document place") {
+    TestHost host;
+    host.files.add("menu.html", "<div></div>");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+
+    // The place after the last one is in memory that the library did not
+    // write: the test allocator fills it with a pattern. A handle with the
+    // pattern as its generation must not find a document there.
+    constexpr std::uint64_t pattern_generation = 0xA5A5A5A5U;
+    const rkui_document past_end = (pattern_generation << 32U) | 2U;
+    CHECK(rkui_document_unload(context.get(), past_end) == RKUI_ERROR_INVALID_HANDLE);
+    CHECK(rkui_document_unload(context.get(), document) == RKUI_OK);
+}

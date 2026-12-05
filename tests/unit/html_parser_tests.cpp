@@ -333,3 +333,26 @@ TEST_CASE("html parser gives the place of the first character of each attribute 
     CHECK(attributes[2].value_position.line == 2);
     CHECK(attributes[2].value_position.column == 9);
 }
+
+TEST_CASE("html parser changes the first code point of the 4-byte UTF-8 form") {
+    const ParseResult result = parse("<p>&#x10000;</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"\xF0\x90\x80\x80\"\n");
+}
+
+TEST_CASE("html parser gives a warning for a number above the last code point") {
+    const ParseResult result = parse("<p>&#x10FFFF;&#x110000;</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"\xF4\x8F\xBF\xBF&#x110000;\"\n");
+    CHECK(result.diagnostics == "warning 1:14 unknown character reference '&#x110000;'\n");
+}
+
+TEST_CASE("html parser keeps '&;' as text with no warning") {
+    const ParseResult result = parse("<p>a &; b</p>");
+    CHECK(result.ok);
+    CHECK(result.tree == "p\n"
+                         "  \"a &; b\"\n");
+    CHECK(result.diagnostics.empty());
+}

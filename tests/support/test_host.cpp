@@ -93,6 +93,9 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
         .tag = tag,
     };
 
+    // Fill the block with a pattern, so that a read of memory that the
+    // library did not write gives a visible value and not zero.
+    std::memset(memory, uninitialized_byte, size);
     ++self->live_allocations_;
     ++self->live_allocations_by_tag_[tag];
     self->live_bytes_ += size;
