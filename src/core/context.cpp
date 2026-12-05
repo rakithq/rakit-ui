@@ -20,13 +20,31 @@
 namespace rakit::ui {
 namespace {
 
-// A handle is the generation of its slot in the high 32 bits and the slot
-// index plus one in the low 32 bits, so that zero is never a handle.
+// A handle is the generation of its slot in bits 32 to 63, a tag of its
+// context in bits 16 to 31, and the slot index plus one in bits 0 to 15, so
+// that zero is never a handle.
 constexpr unsigned handle_generation_shift = 32;
-constexpr std::uint64_t handle_index_mask = 0xFFFFFFFFU;
+constexpr unsigned handle_tag_shift = 16;
+constexpr std::uint64_t handle_tag_mask = 0xFFFFU;
+constexpr std::uint64_t handle_index_mask = 0xFFFFU;
+// The index plus one must fit in its 16 bits.
+constexpr std::size_t max_documents = 0xFFFF;
 
-std::uint64_t make_handle(std::size_t index, std::uint32_t generation) noexcept {
-    return (std::uint64_t{generation} << handle_generation_shift) | (std::uint64_t{index} + 1);
+std::uint64_t make_handle(std::size_t index, std::uint16_t tag, std::uint32_t generation) noexcept {
+    return (std::uint64_t{generation} << handle_generation_shift) |
+           (std::uint64_t{tag} << handle_tag_shift) | (std::uint64_t{index} + 1);
+}
+
+// A tag for the handles of a context, from its address: two contexts almost
+// always get different tags, so a handle of one context does not find a
+// document of another. There is no global state for a counter.
+std::uint16_t context_tag(const void* context) noexcept {
+    constexpr unsigned skip_alignment_bits = 4;
+    constexpr unsigned fold_shift = 16;
+    std::uint64_t bits = reinterpret_cast<std::uintptr_t>(context) >> skip_alignment_bits;
+    bits ^= bits >> fold_shift;
+    bits ^= bits >> (fold_shift * 2);
+    return static_cast<std::uint16_t>(bits & handle_tag_mask);
 }
 
 // Sends the diagnostics of a parser to the context, with the path of the
@@ -128,14 +146,19 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     }
     // Get the memory for the draw order first, so that no step after the
     // slot can fail.
-    if (const std::expected<void, Error> reserved = draw_order_.reserve(draw_order_.size() + 1);
-        !reserved) {
+    if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
         allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
         return std::unexpected(reserved.error());
     }
-    std::size_t index = 0;
+    // Look for a free place only when there is one: each loaded document is
+    // in the draw order.
+    std::size_t index = draw_order_.size() < documents_.size() ? 0 : documents_.size();
     while (index < documents_.size() && documents_[index].document != nullptr) {
         ++index;
+    }
+    if (index == max_documents) {
+        allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+        return std::unexpected(Error::out_of_memory);
     }
     if (index == documents_.size()) {
         const std::expected<void, Error> added =
@@ -149,7 +172,7 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     slot.document = *document;
     draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
     dirty_ = true;
-    return make_handle(index, slot.generation);
+    return make_handle(index, context_tag(this), slot.generation);
 }
 
 std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexcept {
@@ -301,7 +324,8 @@ std::expected<void, Error> Context::add_rectangle(const Box& box, Color color) n
 
 Context::DocumentSlot* Context::find_slot(std::uint64_t handle) noexcept {
     const std::uint64_t index_plus_one = handle & handle_index_mask;
-    if (index_plus_one == 0 || index_plus_one > documents_.size()) {
+    if (((handle >> handle_tag_shift) & handle_tag_mask) != context_tag(this) ||
+        index_plus_one == 0 || index_plus_one > documents_.size()) {
         return nullptr;
     }
     DocumentSlot& slot = documents_[index_plus_one - 1];

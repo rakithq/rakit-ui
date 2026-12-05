@@ -301,22 +301,25 @@ RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
  * @brief A document of a context: one HTML file and its styles.
  *
  * A handle with a generation count. Zero is never a valid handle. After
- * rkui_document_unload, the handle gives RKUI_ERROR_INVALID_HANDLE.
+ * rkui_document_unload, the handle gives RKUI_ERROR_INVALID_HANDLE. A handle
+ * also names its context, so a handle of another context almost always gives
+ * RKUI_ERROR_INVALID_HANDLE too. A context holds at most 65535 documents.
  */
 typedef uint64_t rkui_document;
 
 /**
  * @brief Loads an HTML document through the file interface of the context.
  *
- * The diagnostic callback gets each warning and error. A document with an
- * error is not loaded.
+ * The diagnostic callback gets each warning, and the first error: the parse
+ * stops at it. A document with an error is not loaded.
  *
  * @param context The context.
  * @param path The path of the file for the file interface (UTF-8).
  * @param path_length The length of `path` in bytes.
  * @param out_document Gets the new document on success, and zero on failure.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_FILE_READ,
- * RKUI_ERROR_PARSE or RKUI_ERROR_OUT_OF_MEMORY.
+ * RKUI_ERROR_PARSE or RKUI_ERROR_OUT_OF_MEMORY (also when the context has
+ * 65535 documents).
  */
 RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path, size_t path_length,
                                         rkui_document* out_document);

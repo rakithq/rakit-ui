@@ -58,15 +58,18 @@ template <class T> class Array {
         return {};
     }
 
+    // Makes room for one more item. Doubles the capacity when it is full, so
+    // that a series of calls allocates only a few times.
+    std::expected<void, Error> reserve_one_more() noexcept {
+        if (size_ < capacity_) {
+            return {};
+        }
+        return reserve(capacity_ == 0 ? minimum_capacity : capacity_ * 2);
+    }
+
     std::expected<void, Error> push_back(const T& item) noexcept {
-        if (size_ == capacity_) {
-            // Double the capacity, so that a series of push_back calls
-            // allocates only a few times.
-            const std::size_t capacity = capacity_ == 0 ? minimum_capacity : capacity_ * 2;
-            const std::expected<void, Error> reserved = reserve(capacity);
-            if (!reserved) {
-                return reserved;
-            }
+        if (const std::expected<void, Error> reserved = reserve_one_more(); !reserved) {
+            return reserved;
         }
         items_[size_] = item;
         ++size_;

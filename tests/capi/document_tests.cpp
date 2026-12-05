@@ -182,6 +182,9 @@ TEST_CASE("document unload rejects the handle of a document that is unloaded") {
     REQUIRE(load(context.get(), "menu.html", &second) == RKUI_OK);
 
     CHECK(second != first);
+    // The place is in the low 16 bits: the new document reuses it, so the
+    // places of unloaded documents do not add up.
+    CHECK((second & 0xFFFFU) == (first & 0xFFFFU));
     CHECK(rkui_document_unload(context.get(), first) == RKUI_ERROR_INVALID_HANDLE);
     CHECK(rkui_document_unload(context.get(), second) == RKUI_OK);
     CHECK(rkui_document_unload(context.get(), second) == RKUI_ERROR_INVALID_HANDLE);
@@ -271,8 +274,43 @@ TEST_CASE("document unload rejects a handle for the place after the last documen
     // The place after the last one is in memory that the library did not
     // write: the test allocator fills it with a pattern. A handle with the
     // pattern as its generation must not find a document there.
+    // Keep the context tag of the real handle (bits 16 to 31).
     constexpr std::uint64_t pattern_generation = 0xA5A5A5A5U;
-    const rkui_document past_end = (pattern_generation << 32U) | 2U;
+    const rkui_document past_end = (pattern_generation << 32U) | (document & 0xFFFF0000U) | 2U;
     CHECK(rkui_document_unload(context.get(), past_end) == RKUI_ERROR_INVALID_HANDLE);
     CHECK(rkui_document_unload(context.get(), document) == RKUI_OK);
+}
+
+TEST_CASE("document unload rejects the handle of a document of another context") {
+    TestHost host;
+    host.files.add("menu.html", "<div></div>");
+    const TestContext first(host);
+    const TestContext second(host);
+    REQUIRE(first.ok());
+    REQUIRE(second.ok());
+    rkui_document first_document = 0;
+    rkui_document second_document = 0;
+    REQUIRE(load(first.get(), "menu.html", &first_document) == RKUI_OK);
+    REQUIRE(load(second.get(), "menu.html", &second_document) == RKUI_OK);
+
+    CHECK(first_document != second_document);
+    CHECK(rkui_document_unload(second.get(), first_document) == RKUI_ERROR_INVALID_HANDLE);
+    CHECK(rkui_document_unload(second.get(), second_document) == RKUI_OK);
+    CHECK(rkui_document_unload(first.get(), first_document) == RKUI_OK);
+}
+
+TEST_CASE("document load gives out of memory when the context has 65535 documents") {
+    TestHost host;
+    host.files.add("a.html", "<p></p>");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    bool all_loaded = true;
+    for (int i = 0; i < 65535 && all_loaded; ++i) {
+        all_loaded = load(context.get(), "a.html", &document) == RKUI_OK;
+    }
+    REQUIRE(all_loaded);
+
+    CHECK(load(context.get(), "a.html", &document) == RKUI_ERROR_OUT_OF_MEMORY);
+    CHECK(document == 0);
 }
