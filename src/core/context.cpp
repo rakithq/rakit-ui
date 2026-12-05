@@ -202,10 +202,7 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     if (const std::expected<void, Error> built = build_draw_list(); !built) {
         // Give an empty draw list, never a part of one. The next update
         // tries again, because the context is still dirty.
-        vertices_.clear();
-        indices16_.clear();
-        indices32_.clear();
-        commands_.clear();
+        clear_draw_list();
         draw_list_changed_ = draw_list_changed_ || had_draw_list;
         return built;
     }
@@ -231,11 +228,15 @@ void Context::render(rkui_draw_list& out) noexcept {
     out.command_count = static_cast<std::uint32_t>(commands_.size());
 }
 
-std::expected<void, Error> Context::build_draw_list() noexcept {
+void Context::clear_draw_list() noexcept {
     vertices_.clear();
     indices16_.clear();
     indices32_.clear();
     commands_.clear();
+}
+
+std::expected<void, Error> Context::build_draw_list() noexcept {
+    clear_draw_list();
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
         const std::span<const Box> boxes = document.boxes();

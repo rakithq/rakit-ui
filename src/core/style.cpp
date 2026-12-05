@@ -27,10 +27,11 @@ std::string_view trim(std::string_view text) noexcept {
 // a sum of a few such lengths stays finite.
 constexpr float max_length = 16777216.0F;
 
-// Why a value is not used.
+// Why the style does not use a declaration.
 enum class ValueResult : std::uint8_t {
     invalid,
     too_large,
+    unknown_property,
 };
 
 // A length of 0 or more in pixels, such as "10px" or "2.5px", or "0" with no
@@ -131,46 +132,40 @@ std::expected<Color, ValueResult> parse_color(std::string_view text) noexcept {
     };
 }
 
-// The result of one declaration.
+// The result of one declaration: empty when the style uses the value.
 struct DeclarationResult {
-    bool known_property;
-    // Empty when the style uses the value.
     std::expected<void, ValueResult> value;
     // What a valid value looks like, for the warning.
     std::string_view expected;
 };
 
+// Sets `target` from a parsed value, and gives the result of the declaration.
+template <class T>
+DeclarationResult use_value(const std::expected<T, ValueResult>& parsed, T& target,
+                            std::string_view expected) noexcept {
+    if (!parsed) {
+        return DeclarationResult{.value = std::unexpected(parsed.error()), .expected = expected};
+    }
+    target = *parsed;
+    return DeclarationResult{.value = {}, .expected = expected};
+}
+
 // Sets the property `name` of `style` to `value`. Property names are ASCII and
 // do not depend on case.
 DeclarationResult apply_declaration(std::string_view name, std::string_view value,
                                     Style& style) noexcept {
-    if (equals_ignoring_ascii_case(name, "width") || equals_ignoring_ascii_case(name, "height")) {
-        const std::expected<float, ValueResult> size = parse_size(value);
-        if (size) {
-            (equals_ignoring_ascii_case(name, "width") ? style.width : style.height) = *size;
-        }
-        return DeclarationResult{
-            .known_property = true,
-            .value = size ? std::expected<void, ValueResult>()
-                          : std::expected<void, ValueResult>(std::unexpect, size.error()),
-            .expected = "a length of 0 or more in px",
-        };
+    if (equals_ignoring_ascii_case(name, "width")) {
+        return use_value(parse_size(value), style.width, "a length of 0 or more in px");
+    }
+    if (equals_ignoring_ascii_case(name, "height")) {
+        return use_value(parse_size(value), style.height, "a length of 0 or more in px");
     }
     if (equals_ignoring_ascii_case(name, "background-color")) {
-        const std::expected<Color, ValueResult> color = parse_color(value);
-        if (color) {
-            style.background_color = *color;
-        }
-        return DeclarationResult{
-            .known_property = true,
-            .value = color ? std::expected<void, ValueResult>()
-                           : std::expected<void, ValueResult>(std::unexpect, color.error()),
-            .expected = "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent",
-        };
+        return use_value(parse_color(value), style.background_color,
+                         "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent");
     }
     return DeclarationResult{
-        .known_property = false,
-        .value = {},
+        .value = std::unexpected(ValueResult::unknown_property),
         .expected = {},
     };
 }
@@ -219,7 +214,7 @@ Style parse_inline_style(std::string_view declarations, SourcePosition start, bo
         }
         const std::string_view value = trim(declaration.substr(colon + 1));
         const DeclarationResult applied = apply_declaration(name, value, style);
-        if (!applied.known_property) {
+        if (!applied.value && applied.value.error() == ValueResult::unknown_property) {
             diagnostics.report(Severity::warning, position_at(offset_of(name)),
                                MessageBuilder()
                                    .append("the property '")
