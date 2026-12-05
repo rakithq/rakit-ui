@@ -303,7 +303,10 @@ RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
  * A handle with a generation count. Zero is never a valid handle. After
  * rkui_document_unload, the handle gives RKUI_ERROR_INVALID_HANDLE. A handle
  * also names its context, so a handle of another context almost always gives
- * RKUI_ERROR_INVALID_HANDLE too. A context holds at most 65535 documents.
+ * RKUI_ERROR_INVALID_HANDLE too. The library cannot detect a handle of a
+ * destroyed context: a new context at the same address can accept it. Drop
+ * all handles of a context when you destroy it. A context holds at most 65535
+ * documents.
  */
 typedef uint64_t rkui_document;
 
