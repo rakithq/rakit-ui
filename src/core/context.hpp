@@ -146,8 +146,9 @@ class Context {
                                                 LoadedSheets& sheets) noexcept;
     // Loads the style sheets that the stylesheet links of `dom` name, in
     // document order. `html_path` is the path of the document. Reports
-    // each error and warning. Gives Error::file_read, Error::parse or
-    // Error::out_of_memory.
+    // each error and warning. After a style sheet that cannot load, it tries
+    // the others, and gives the error of the first one: Error::file_read,
+    // Error::parse or Error::out_of_memory.
     std::expected<void, Error> load_style_sheets(const Dom& dom, std::string_view html_path,
                                                  const DiagnosticSink& html_diagnostics,
                                                  LoadedSheets& sheets) noexcept;

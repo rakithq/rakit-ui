@@ -11,8 +11,9 @@
 namespace rakit::ui {
 
 // Parses an HTML document. Reports each warning and error to `diagnostics`.
-// Gives Error::parse after an error: the parse stops at the first error.
-// Gives Error::out_of_memory when the host has no memory.
+// After an error, the parse continues as a browser does, to find more errors,
+// and stops after 20 errors. Gives Error::parse when there was an error, and
+// Error::out_of_memory when the host has no memory.
 std::expected<Dom, Error> parse_html(std::string_view source, const HostAllocator& allocator,
                                      const DiagnosticSink& diagnostics) noexcept;
 

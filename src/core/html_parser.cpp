@@ -118,6 +118,9 @@ bool is_void_element(std::string_view name) noexcept {
     return std::ranges::find(void_elements, name) != void_elements.end();
 }
 
+// The number of errors that a parse reports before it stops.
+constexpr std::uint32_t max_errors = 20;
+
 class Parser {
   public:
     Parser(std::string_view source, const HostAllocator& allocator,
@@ -140,24 +143,24 @@ class Parser {
         if (const std::size_t invalid = first_invalid_utf8(cursor_.rest());
             invalid != std::string_view::npos) {
             cursor_.advance(invalid);
-            return std::unexpected(
-                error(cursor_.position(), "the file is not valid UTF-8").error());
+            return std::unexpected(stop(cursor_.position(), "the file is not valid UTF-8").error());
         }
-        while (!cursor_.at_end()) {
+        while (!cursor_.at_end() && !stopped()) {
             if (const std::expected<void, Error> parsed = parse_next(); !parsed) {
                 return std::unexpected(parsed.error());
             }
         }
-        if (open_element_ != no_node) {
-            // The innermost open element is the first one that needs its end
-            // tag.
-            const Node& node = nodes_[open_element_];
-            return std::unexpected(error(node.position, MessageBuilder()
-                                                            .append("the element '")
-                                                            .append(node.name_or_text)
-                                                            .append("' has no end tag")
-                                                            .view())
-                                       .error());
+        // The innermost open element is the first one that needs its end tag.
+        for (NodeIndex open = open_element_; open != no_node; open = nodes_[open].parent) {
+            const Node& node = nodes_[open];
+            error(node.position, MessageBuilder()
+                                     .append("the element '")
+                                     .append(node.name_or_text)
+                                     .append("' has no end tag")
+                                     .view());
+        }
+        if (error_count_ != 0) {
+            return std::unexpected(Error::parse);
         }
         return Dom(std::move(nodes_), std::move(attributes_), std::move(text_));
     }
@@ -176,8 +179,12 @@ class Parser {
         }
         if (rest.starts_with('<')) {
             if (rest.size() < 2 || !is_ascii_alpha(rest[1])) {
-                return error(cursor_.position(),
-                             "a '<' that does not start a tag must be written as '&lt;'");
+                error(cursor_.position(),
+                      "a '<' that does not start a tag must be written as '&lt;'");
+                // A browser keeps the '<' as text. After an error the parse
+                // gives no tree, so the '<' is only skipped.
+                cursor_.advance();
+                return {};
             }
             return parse_start_tag();
         }
@@ -188,7 +195,7 @@ class Parser {
         const SourcePosition position = cursor_.position();
         const std::size_t end = cursor_.rest().find("-->", 4);
         if (end == std::string_view::npos) {
-            return error(position, "the comment has no '-->'");
+            return stop(position, "the comment has no '-->'");
         }
         cursor_.advance(end + 3);
         return {};
@@ -201,8 +208,11 @@ class Parser {
         const std::string_view rest = cursor_.rest();
         if (rest.size() < doctype.size() ||
             !equals_ignoring_ascii_case(rest.substr(0, doctype.size()), doctype)) {
-            return error(cursor_.position(),
-                         "unknown markup: only '<!--' and '<!DOCTYPE html>' can start with '<!'");
+            error(cursor_.position(),
+                  "unknown markup: only '<!--' and '<!DOCTYPE html>' can start with '<!'");
+            // A browser makes a comment of it, up to the next '>'.
+            skip_past('>');
+            return {};
         }
         cursor_.advance(doctype.size());
         return {};
@@ -227,8 +237,17 @@ class Parser {
         cursor_.advance(); // '<'
         const std::string_view name = read_name();
         if (name == "script") {
-            return error(position,
-                         "the element 'script' is not supported: Rakit UI runs no scripts");
+            constexpr std::string_view message =
+                "the element 'script' is not supported: Rakit UI runs no scripts";
+            // As in a browser, the content of a script is not markup.
+            const std::size_t end = find_script_end_tag();
+            if (end == std::string_view::npos) {
+                return stop(position, message);
+            }
+            error(position, message);
+            cursor_.advance(end);
+            skip_past('>');
+            return {};
         }
         if (!is_known_element(name)) {
             diagnostics_.report(
@@ -249,29 +268,31 @@ class Parser {
                 // A browser ignores the slash, so on an element that is not
                 // void it would not close the element.
                 if (!is_void) {
-                    return error(position, MessageBuilder()
-                                               .append("the element '")
-                                               .append(name)
-                                               .append("' is not void, so it cannot end with '/>'")
-                                               .view());
+                    error(position, MessageBuilder()
+                                        .append("the element '")
+                                        .append(name)
+                                        .append("' is not void, so it cannot end with '/>'")
+                                        .view());
                 }
                 break;
             }
             if (cursor_.at_end()) {
-                return error(position, MessageBuilder()
-                                           .append("the tag '")
-                                           .append(name)
-                                           .append("' has no '>'")
-                                           .view());
+                return stop(position, MessageBuilder()
+                                          .append("the tag '")
+                                          .append(name)
+                                          .append("' has no '>'")
+                                          .view());
             }
             if (!is_name_char(cursor_.peek())) {
-                return error(cursor_.position(), MessageBuilder()
-                                                     .append("unexpected character '")
-                                                     .append(cursor_.code_point())
-                                                     .append("' in the tag '")
-                                                     .append(name)
-                                                     .append("'")
-                                                     .view());
+                error(cursor_.position(), MessageBuilder()
+                                              .append("unexpected character '")
+                                              .append(cursor_.code_point())
+                                              .append("' in the tag '")
+                                              .append(name)
+                                              .append("'")
+                                              .view());
+                cursor_.advance(cursor_.code_point().size());
+                continue;
             }
             if (const std::expected<void, Error> attribute = parse_attribute(*node); !attribute) {
                 return attribute;
@@ -346,11 +367,11 @@ class Parser {
             }
             if (cursor_.at_end()) {
                 return std::unexpected(
-                    error(quote_position, MessageBuilder()
-                                              .append("the attribute value has no closing '")
-                                              .append(std::string_view(&quote, 1))
-                                              .append("'")
-                                              .view())
+                    stop(quote_position, MessageBuilder()
+                                             .append("the attribute value has no closing '")
+                                             .append(std::string_view(&quote, 1))
+                                             .append("'")
+                                             .view())
                         .error());
             }
             cursor_.advance(); // the closing quote
@@ -360,6 +381,24 @@ class Parser {
             }
         }
         return std::string_view(text_.data() + start, text_.size() - start);
+    }
+
+    // The offset of the next "</script" in any case, or npos.
+    [[nodiscard]] std::size_t find_script_end_tag() const noexcept {
+        constexpr std::string_view name = "script";
+        const std::string_view rest = cursor_.rest();
+        std::size_t end = rest.find("</");
+        while (end != std::string_view::npos &&
+               !equals_ignoring_ascii_case(rest.substr(end + 2, name.size()), name)) {
+            end = rest.find("</", end + 2);
+        }
+        return end;
+    }
+
+    // Moves past the next `character`, or to the end of the file.
+    void skip_past(char character) noexcept {
+        const std::size_t found = cursor_.rest().find(character);
+        cursor_.advance(found == std::string_view::npos ? cursor_.rest().size() : found + 1);
     }
 
     void skip_white_space() noexcept {
@@ -374,37 +413,51 @@ class Parser {
         const std::string_view name = read_name();
         skip_white_space();
         if (!cursor_.consume(">")) {
-            return error(position, MessageBuilder()
-                                       .append("the end tag '</")
-                                       .append(name)
-                                       .append("' has no '>'")
-                                       .view());
+            error(position, MessageBuilder()
+                                .append("the end tag '</")
+                                .append(name)
+                                .append("' has no '>'")
+                                .view());
+            // A browser ignores the rest of the tag, up to the next '>'.
+            skip_past('>');
         }
         if (is_void_element(name)) {
-            return error(position, MessageBuilder()
-                                       .append("the element '")
-                                       .append(name)
-                                       .append("' is void, so it has no end tag")
-                                       .view());
+            error(position, MessageBuilder()
+                                .append("the element '")
+                                .append(name)
+                                .append("' is void, so it has no end tag")
+                                .view());
+            return {};
         }
         if (open_element_ == no_node) {
-            return error(position, MessageBuilder()
-                                       .append("found '</")
-                                       .append(name)
-                                       .append(">', but no element is open")
-                                       .view());
+            error(position, MessageBuilder()
+                                .append("found '</")
+                                .append(name)
+                                .append(">', but no element is open")
+                                .view());
+            return {};
         }
         const std::string_view open_name = nodes_[open_element_].name_or_text;
+        NodeIndex closed = open_element_;
         if (name != open_name) {
-            return error(position, MessageBuilder()
-                                       .append("expected '</")
-                                       .append(open_name)
-                                       .append(">', but found '</")
-                                       .append(name)
-                                       .append(">'")
-                                       .view());
+            error(position, MessageBuilder()
+                                .append("expected '</")
+                                .append(open_name)
+                                .append(">', but found '</")
+                                .append(name)
+                                .append(">'")
+                                .view());
+            // As in a browser, the end tag also closes the open elements in
+            // the element with its name. When no open element has the name,
+            // the end tag has no effect.
+            while (closed != no_node && nodes_[closed].name_or_text != name) {
+                closed = nodes_[closed].parent;
+            }
+            if (closed == no_node) {
+                return {};
+            }
         }
-        open_element_ = nodes_[open_element_].parent;
+        open_element_ = nodes_[closed].parent;
         return {};
     }
 
@@ -494,8 +547,26 @@ class Parser {
         return index;
     }
 
-    std::expected<void, Error> error(SourcePosition position, std::string_view message) noexcept {
-        diagnostics_.report(Severity::error, position, message);
+    // Reports an error. The parse continues to find more errors, but gives no
+    // tree at the end. After max_errors, the parse stops with one more error,
+    // so that a file that is not HTML does not give an error for each line.
+    void error(SourcePosition position, std::string_view message) noexcept {
+        if (error_count_ > max_errors) {
+            return;
+        }
+        diagnostics_.report(Severity::error, position,
+                            error_count_ == max_errors ? "too many errors; the parse stops"
+                                                       : message);
+        ++error_count_;
+    }
+
+    [[nodiscard]] bool stopped() const noexcept { return error_count_ > max_errors; }
+
+    // Reports an error after which the parse cannot continue, for example
+    // markup that the file does not end: an error for each open element
+    // would only repeat it.
+    std::expected<void, Error> stop(SourcePosition position, std::string_view message) noexcept {
+        error(position, message);
         return std::unexpected(Error::parse);
     }
 
@@ -509,6 +580,7 @@ class Parser {
     Array<NodeIndex> last_children_;
     NodeIndex last_root_ = no_node;
     NodeIndex open_element_ = no_node;
+    std::uint32_t error_count_ = 0;
     // The attribute value that the parser reads now had a character
     // reference.
     bool value_had_reference_ = false;

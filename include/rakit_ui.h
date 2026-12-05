@@ -314,8 +314,11 @@ typedef uint64_t rkui_document;
 /**
  * @brief Loads an HTML document through the file interface of the context.
  *
- * The diagnostic callback gets each warning, and the first error: the parse
- * stops at it. A document with an error is not loaded.
+ * The diagnostic callback gets each warning and each error. After an error,
+ * the load continues to find more errors in the HTML file and in its style
+ * sheets. After 20 errors in the HTML file, its parse stops with one more
+ * error. A document with an error is not loaded, and the function returns the
+ * result of the first error.
  *
  * @param context The context.
  * @param path The path of the file for the file interface (UTF-8).

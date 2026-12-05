@@ -314,6 +314,7 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
     if (const std::expected<void, Error> reserved = sheets.inputs.reserve(link_count); !reserved) {
         return reserved;
     }
+    std::expected<void, Error> first_failure;
     for (const Node& node : dom.nodes()) {
         StylesheetLink stylesheet;
         if (!find_stylesheet_link(dom, node, stylesheet)) {
@@ -362,13 +363,15 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
         }
         const std::string_view path(sheets.paths.data() + first, sheets.paths.size() - first);
 
+        // Try the other links too, so that one load reports each bad style
+        // sheet.
         if (const std::expected<void, Error> loaded =
                 load_style_sheet(path, node.position, html_diagnostics, sheets);
-            !loaded) {
-            return loaded;
+            !loaded && first_failure) {
+            first_failure = loaded;
         }
     }
-    return {};
+    return first_failure;
 }
 
 std::expected<std::uint64_t, Error> Context::load_document(std::string_view path) noexcept {
