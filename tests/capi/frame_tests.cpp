@@ -404,3 +404,46 @@ TEST_CASE("a diagnostic that is full stops at the first part that does not fit")
     CHECK(text.ends_with(std::string(240, 'a') + "' \n"));
     CHECK(!text.contains('b'));
 }
+
+TEST_CASE(
+    "update out of memory after a frame gives a changed, empty draw list, not a partial one") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              "<div style=\"width: 100px; height: 50px; background-color: #ff8000\"></div>");
+    frame_text(context.get());
+    host.files.add("second.html", "<div style=\"width: 4px; height: 4px; background-color: #fff\">"
+                                  "</div><div style=\"width: 4px; height: 4px; background-color: "
+                                  "#fff\"></div>");
+    rkui_document second = 0;
+    REQUIRE(rkui_document_load(context.get(), "second.html", 11, &second) == RKUI_OK);
+    host.allocator.fail_after(0);
+
+    CHECK(rkui_update(context.get(), 0.0F) == RKUI_ERROR_OUT_OF_MEMORY);
+
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = sizeof(rkui_draw_list);
+    REQUIRE(rkui_render(context.get(), &draw_list) == RKUI_OK);
+    CHECK(draw_list_text(draw_list) == "changed 1\n"
+                                       "vertices 0\n"
+                                       "indices 0 (16-bit)\n"
+                                       "commands 0\n");
+    host.allocator.fail_after(SIZE_MAX);
+    CHECK(frame_text(context.get()).starts_with("changed 1\nvertices 12\n"));
+}
+
+TEST_CASE("render with a null context writes a zero draw list") {
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = sizeof(rkui_draw_list);
+    draw_list.changed = 1;
+    draw_list.vertex_count = 9;
+    draw_list.index_size = 2;
+
+    CHECK(rkui_render(nullptr, &draw_list) == RKUI_ERROR_INVALID_ARGUMENT);
+
+    CHECK(draw_list.struct_size == sizeof(rkui_draw_list));
+    CHECK(draw_list.changed == 0);
+    CHECK(draw_list.vertex_count == 0);
+    CHECK(draw_list.index_size == 0);
+}

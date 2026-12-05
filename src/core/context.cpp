@@ -175,7 +175,15 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         documents_[index].document->layout();
     }
+    const bool had_draw_list = !commands_.empty();
     if (const std::expected<void, Error> built = build_draw_list(); !built) {
+        // Give an empty draw list, never a part of one. The next update
+        // tries again, because the context is still dirty.
+        vertices_.clear();
+        indices16_.clear();
+        indices32_.clear();
+        commands_.clear();
+        draw_list_changed_ = draw_list_changed_ || had_draw_list;
         return built;
     }
     dirty_ = false;

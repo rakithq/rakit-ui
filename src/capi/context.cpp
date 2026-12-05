@@ -186,7 +186,7 @@ extern "C" rkui_result rkui_update(rkui_context* context, float delta_time) {
 }
 
 extern "C" rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_draw_list) {
-    if (context == nullptr || out_draw_list == nullptr) {
+    if (out_draw_list == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     if (out_draw_list->struct_size < draw_list_first_size ||
@@ -195,8 +195,12 @@ extern "C" rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_dr
     }
     rkui_draw_list draw_list{};
     draw_list.struct_size = out_draw_list->struct_size;
-    from_handle(context)->render(draw_list);
+    // On failure, the output gets zero values (docs/c-api-rules.md, rule 5.2).
+    const rkui_result result = context == nullptr ? RKUI_ERROR_INVALID_ARGUMENT : RKUI_OK;
+    if (context != nullptr) {
+        from_handle(context)->render(draw_list);
+    }
     // Write only the fields that the struct of the host has.
     std::memcpy(out_draw_list, &draw_list, out_draw_list->struct_size);
-    return RKUI_OK;
+    return result;
 }

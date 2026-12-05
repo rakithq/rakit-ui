@@ -448,7 +448,8 @@ typedef struct rkui_draw_list {
  * @param delta_time The time since the last update in seconds: finite and
  * not negative.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
- * RKUI_ERROR_OUT_OF_MEMORY.
+ * RKUI_ERROR_OUT_OF_MEMORY. After RKUI_ERROR_OUT_OF_MEMORY, the draw list is
+ * empty until an update works: the next update tries again.
  */
 RKUI_API rkui_result rkui_update(rkui_context* context, float delta_time);
 
