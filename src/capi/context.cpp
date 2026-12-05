@@ -204,3 +204,44 @@ extern "C" rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_dr
     std::memcpy(out_draw_list, &draw_list, out_draw_list->struct_size);
     return result;
 }
+
+extern "C" rkui_result rkui_document_find_element_by_id(rkui_context* context,
+                                                        rkui_document document,
+                                                        const char* element_id,
+                                                        size_t element_id_length,
+                                                        rkui_element* out_element) {
+    if (out_element == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_element = 0;
+    if (context == nullptr || (element_id == nullptr && element_id_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint64_t, Error> element = from_handle(context)->find_element_by_id(
+        document, std::string_view(element_id == nullptr ? "" : element_id, element_id_length));
+    if (!element) {
+        return to_result(element.error());
+    }
+    *out_element = *element;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_element_get_computed_style(rkui_context* context, rkui_element element,
+                                                       const char* property, size_t property_length,
+                                                       char* buffer, size_t buffer_size,
+                                                       size_t* out_length) {
+    if (out_length == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_length = 0;
+    if (context == nullptr || property == nullptr || (buffer == nullptr && buffer_size != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::size_t, Error> length = from_handle(context)->computed_style(
+        element, std::string_view(property, property_length), buffer, buffer_size);
+    if (!length) {
+        return to_result(length.error());
+    }
+    *out_length = *length;
+    return RKUI_OK;
+}

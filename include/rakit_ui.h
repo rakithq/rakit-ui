@@ -306,7 +306,8 @@ RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
  * RKUI_ERROR_INVALID_HANDLE too. The library cannot detect a handle of a
  * destroyed context: a new context at the same address can accept it. Drop
  * all handles of a context when you destroy it. A context holds at most 65535
- * documents.
+ * documents. The place of a document is used again after an unload, at most
+ * 65535 times, so that an old element handle never finds a new element.
  */
 typedef uint64_t rkui_document;
 
@@ -336,6 +337,66 @@ RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path,
  * RKUI_ERROR_INVALID_HANDLE.
  */
 RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document document);
+
+/* ------------------------------------------------------------------------
+ * Elements
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief An element of a document.
+ *
+ * A handle that names its document: after rkui_document_unload, the handle
+ * gives RKUI_ERROR_INVALID_HANDLE. Zero is never a valid handle.
+ */
+typedef uint64_t rkui_element;
+
+/**
+ * @brief Finds the first element of a document, in document order, with an
+ * `id` attribute equal to `element_id`.
+ *
+ * @param context The context of the document.
+ * @param document The document.
+ * @param element_id The id (UTF-8). The comparison depends on case, as in
+ * a browser.
+ * @param element_id_length The length of `element_id` in bytes.
+ * @param out_element Gets the element, or zero when no element has the id.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rkui_document document,
+                                                      const char* element_id,
+                                                      size_t element_id_length,
+                                                      rkui_element* out_element);
+
+/**
+ * @brief Gives the computed value of a CSS property of an element, as text
+ * in the form that a browser gives from getComputedStyle, for example
+ * "10px" or "rgb(255, 0, 0)".
+ *
+ * Width and height give "auto" for an auto size until the library has a
+ * layout for it; a browser gives the used size in px there.
+ *
+ * The text has no terminating zero. When `out_length` is larger than
+ * `buffer_size`, the library writes nothing to `buffer`: call again with a
+ * buffer of `out_length` bytes. To get only the length, give a null buffer
+ * and a size of 0.
+ *
+ * @param context The context of the element.
+ * @param element The element.
+ * @param property The property name (UTF-8), for example "width" or
+ * "--accent". A custom property that the element does not have gives an
+ * empty value.
+ * @param property_length The length of `property` in bytes.
+ * @param buffer Gets the value. It can be null when `buffer_size` is 0.
+ * @param buffer_size The size of `buffer` in bytes.
+ * @param out_length Gets the length of the value in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a property that
+ * the library does not support) or RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_element_get_computed_style(rkui_context* context, rkui_element element,
+                                                     const char* property, size_t property_length,
+                                                     char* buffer, size_t buffer_size,
+                                                     size_t* out_length);
 
 /* ------------------------------------------------------------------------
  * Frame

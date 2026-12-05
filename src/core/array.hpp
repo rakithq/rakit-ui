@@ -76,6 +76,26 @@ template <class T> class Array {
         return {};
     }
 
+    // Adds all `items` at the end.
+    std::expected<void, Error> append(std::span<const T> items) noexcept {
+        if (items.empty()) {
+            return {};
+        }
+        // When the items do not fit, doubles the capacity at least, so that
+        // a series of calls allocates only a few times.
+        const std::size_t needed = size_ + items.size();
+        if (needed > capacity_) {
+            if (const std::expected<void, Error> reserved =
+                    reserve(needed > capacity_ * 2 ? needed : capacity_ * 2);
+                !reserved) {
+                return reserved;
+            }
+        }
+        std::memcpy(items_ + size_, items.data(), items.size() * sizeof(T));
+        size_ += items.size();
+        return {};
+    }
+
     // Adds an item when the capacity has room for it, with no allocation.
     // Does nothing when it has no room: use it only where the caller reserved
     // enough room before.
@@ -97,6 +117,10 @@ template <class T> class Array {
             }
         }
     }
+
+    // Removes the items from `size` to the end. Does nothing when `size` is
+    // not smaller than the size.
+    void truncate(std::size_t size) noexcept { size_ = size < size_ ? size : size_; }
 
     // Removes all items, and keeps the memory for the next items.
     void clear() noexcept { size_ = 0; }

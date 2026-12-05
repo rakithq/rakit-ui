@@ -1,0 +1,174 @@
+#pragma once
+
+#include "core/array.hpp"
+#include "core/css_tokenizer.hpp"
+#include "core/diagnostics.hpp"
+#include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/style.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string_view>
+#include <utility>
+
+namespace rakit::ui {
+
+// One declaration that the parser accepted, such as "width: 10px".
+struct Declaration {
+    // True for a custom property ("--name"). Then `property` has no meaning.
+    bool is_custom;
+    Property property;
+    // The property name as the author wrote it.
+    std::string_view name;
+    // The tokens of the value, in the token list of the sheet: no white space
+    // at the start and the end, and no "!important".
+    std::uint32_t first_token;
+    std::uint32_t token_count;
+    bool important;
+    // True when the value has a var() function. The cascade then checks the
+    // value after it puts in the variables.
+    bool has_var;
+    // The place of the value, or of the ':' when the value is empty.
+    SourcePosition position;
+};
+
+enum class SimpleSelectorKind : std::uint8_t {
+    universal,
+    type,
+    id,
+    class_name,
+};
+
+struct SimpleSelector {
+    SimpleSelectorKind kind;
+    std::string_view name;
+};
+
+// How a compound selector relates to the compound on its left.
+enum class Combinator : std::uint8_t {
+    // The leftmost compound.
+    none,
+    descendant,
+    child,
+};
+
+// Simple selectors that all match one element, such as "div.menu#start".
+struct Compound {
+    std::uint32_t first_simple;
+    std::uint32_t simple_count;
+    Combinator combinator;
+};
+
+// A complex selector such as "ul.menu > li". The compounds are stored from
+// right to left: the first compound matches the element itself.
+struct Selector {
+    std::uint32_t first_compound;
+    std::uint32_t compound_count;
+    // (ids, classes, types), 10 bits each, ids in the high bits.
+    std::uint32_t specificity;
+};
+
+// A style rule: a selector list and a declaration block.
+struct Rule {
+    std::uint32_t first_selector;
+    std::uint32_t selector_count;
+    std::uint32_t first_declaration;
+    std::uint32_t declaration_count;
+};
+
+// The keywords that each property accepts as its full value.
+enum class CssWideKeyword : std::uint8_t {
+    none,
+    inherit,
+    initial,
+    unset,
+};
+
+CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept;
+
+// Writes the warning for a value that `property` does not accept, or that is
+// too large.
+void append_value_warning(MessageBuilder& message, std::span<const Token> value,
+                          std::string_view name, Property property, ValueResult result) noexcept;
+
+// A parsed CSS file. It has its own copy of the text, so the file can go
+// back to the host after the parse.
+class StyleSheet {
+  public:
+    // Parses a style sheet. Reports a warning for each part that the library
+    // does not use, and skips that part as a browser does. Gives
+    // Error::out_of_memory when the host has no memory.
+    static std::expected<StyleSheet*, Error> create(std::string_view source,
+                                                    const HostAllocator& allocator,
+                                                    const DiagnosticSink& diagnostics) noexcept;
+
+    explicit StyleSheet(const HostAllocator& allocator) noexcept;
+
+    [[nodiscard]] std::span<const Rule> rules() const noexcept { return rules_.span(); }
+    [[nodiscard]] std::span<const Selector> selectors() const noexcept { return selectors_.span(); }
+    [[nodiscard]] std::span<const Compound> compounds() const noexcept { return compounds_.span(); }
+    [[nodiscard]] std::span<const SimpleSelector> simple_selectors() const noexcept {
+        return simple_selectors_.span();
+    }
+    [[nodiscard]] std::span<const Declaration> declarations() const noexcept {
+        return declarations_.span();
+    }
+    [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+
+  private:
+    friend class StyleSheetParser;
+
+    Array<char> text_;
+    // The decoded values of names and strings with escapes.
+    Array<char> decoded_;
+    Array<Token> tokens_;
+    Array<SimpleSelector> simple_selectors_;
+    Array<Compound> compounds_;
+    Array<Selector> selectors_;
+    Array<Declaration> declarations_;
+    Array<Rule> rules_;
+};
+
+// The declarations of the style attributes of a DOM.
+class InlineStyles {
+  public:
+    // Parses the style attribute of each element. Reports a warning for each
+    // declaration that the library does not use. Gives Error::out_of_memory
+    // when the host has no memory.
+    static std::expected<InlineStyles, Error> create(const Dom& dom, const HostAllocator& allocator,
+                                                     const DiagnosticSink& diagnostics) noexcept;
+
+    InlineStyles(Array<char> decoded, Array<Token> tokens, Array<Declaration> declarations,
+                 Array<std::uint32_t> first_declarations) noexcept
+        : decoded_(std::move(decoded)), tokens_(std::move(tokens)),
+          declarations_(std::move(declarations)),
+          first_declarations_(std::move(first_declarations)) {}
+
+    // The declarations of the node at `index`.
+    [[nodiscard]] std::span<const Declaration> declarations(NodeIndex index) const noexcept {
+        const std::uint32_t first = first_declarations_[index];
+        return declarations_.span().subspan(first, first_declarations_[index + 1] - first);
+    }
+    // The index of the first declaration of the node at `index` in all
+    // declarations.
+    [[nodiscard]] std::uint32_t first_declaration(NodeIndex index) const noexcept {
+        return first_declarations_[index];
+    }
+    [[nodiscard]] std::size_t declaration_count() const noexcept { return declarations_.size(); }
+    [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+
+  private:
+    // The decoded values of names and strings with escapes.
+    Array<char> decoded_;
+    Array<Token> tokens_;
+    Array<Declaration> declarations_;
+    // For each node, the index of its first declaration, and one more item
+    // at the end with the declaration count.
+    Array<std::uint32_t> first_declarations_;
+};
+
+} // namespace rakit::ui

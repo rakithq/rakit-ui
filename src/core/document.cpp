@@ -1,6 +1,8 @@
 #include "core/document.hpp"
 
 #include "core/array.hpp"
+#include "core/cascade.hpp"
+#include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
@@ -30,14 +32,22 @@ bool has_no_box(std::string_view name) noexcept {
 
 } // namespace
 
-std::expected<Document*, Error> Document::create(Dom dom, const HostAllocator& allocator,
+std::expected<Document*, Error> Document::create(Dom dom, StyleSheetList sheet_list,
+                                                 std::span<const StyleSheetInput> sheets,
+                                                 const HostAllocator& allocator,
                                                  const DiagnosticSink& diagnostics) noexcept {
-    const std::size_t count = dom.nodes().size();
-    Array<Style> styles(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    Array<Box> boxes(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    if (const std::expected<void, Error> reserved = styles.reserve(count); !reserved) {
-        return std::unexpected(reserved.error());
+    std::expected<InlineStyles, Error> inline_styles =
+        InlineStyles::create(dom, allocator, diagnostics);
+    if (!inline_styles) {
+        return std::unexpected(inline_styles.error());
     }
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom, *inline_styles, sheets, diagnostics, allocator);
+    if (!computed) {
+        return std::unexpected(computed.error());
+    }
+    const std::size_t count = dom.nodes().size();
+    Array<Box> boxes(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     if (const std::expected<void, Error> reserved = boxes.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
     }
@@ -45,21 +55,13 @@ std::expected<Document*, Error> Document::create(Dom dom, const HostAllocator& a
     if (const std::expected<void, Error> reserved = next_child_y.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
     }
-    for (const Node& node : dom.nodes()) {
-        Style style;
-        if (node.kind == NodeKind::element) {
-            if (const Attribute* attribute = dom.find_attribute(node, "style");
-                attribute != nullptr) {
-                style = parse_inline_style(attribute->value, attribute->value_position,
-                                           attribute->value_is_source_text, diagnostics);
-            }
-        }
-        styles.push_back_within_capacity(style);
+    for (std::size_t index = 0; index < count; ++index) {
         boxes.push_back_within_capacity(Box{});
         next_child_y.push_back_within_capacity(0.0F);
     }
-    return allocator.create<Document>(RKUI_MEMORY_TAG_DOCUMENT, std::move(dom), std::move(styles),
-                                      std::move(boxes), std::move(next_child_y));
+    return allocator.create<Document>(
+        RKUI_MEMORY_TAG_DOCUMENT, std::move(dom), std::move(sheet_list), std::move(*inline_styles),
+        std::move(*computed), std::move(boxes), std::move(next_child_y));
 }
 
 void Document::layout() noexcept {
@@ -82,8 +84,9 @@ void Document::layout() noexcept {
         float& flow_y = top_level ? next_top_level_y : next_child_y_[node.parent];
         box.displayed = true;
         box.y = flow_y;
-        box.width = styles_[index].width;
-        box.height = styles_[index].height;
+        const Style& style = computed_.styles()[index];
+        box.width = style.width.pixels;
+        box.height = style.height.pixels;
         flow_y += box.height;
         next_child_y_[index] = box.y;
     }

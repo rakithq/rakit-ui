@@ -23,7 +23,10 @@ option(RAKIT_UI_BUILD_SAMPLES
 
 # The core: all behavior, in C++. Internal; tests at module seams use it.
 add_library(rakit_ui_core OBJECT
+    src/core/cascade.cpp
     src/core/context.cpp
+    src/core/css_parser.cpp
+    src/core/css_tokenizer.cpp
     src/core/document.cpp
     src/core/html_parser.cpp
     src/core/style.cpp)

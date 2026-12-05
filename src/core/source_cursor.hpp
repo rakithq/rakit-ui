@@ -96,6 +96,25 @@ inline bool equals_ignoring_ascii_case(std::string_view text, std::string_view l
                               [](char left, char right) { return to_ascii_lower(left) == right; });
 }
 
+// Calls `visit` with each word of a list separated by white space, such as a
+// class attribute, until `visit` gives true. Gives true when it did.
+template <class Visit> bool any_word(std::string_view list, Visit visit) noexcept {
+    std::size_t index = 0;
+    while (index < list.size()) {
+        while (index < list.size() && is_white_space(list[index])) {
+            ++index;
+        }
+        const std::size_t first = index;
+        while (index < list.size() && !is_white_space(list[index])) {
+            ++index;
+        }
+        if (index != first && visit(list.substr(first, index - first))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 inline bool is_hex_digit(char character) noexcept {
     const char lower = to_ascii_lower(character);
     return is_ascii_digit(character) || (lower >= 'a' && lower <= 'f');
