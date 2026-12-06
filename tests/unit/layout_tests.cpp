@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <string>
+#include <string_view>
 #include <vector>
 
 using rakit::ui::Display;
@@ -37,6 +38,9 @@ class Tree {
     }
 
     NodeIndex add_text(NodeIndex parent) { return add_node(parent, NodeKind::text, Style{}); }
+
+    // Gives an element another tag name than "div".
+    void set_name(NodeIndex index, std::string_view name) { nodes_.at(index).name_or_text = name; }
 
     void layout(float width = 800.0F, float height = 600.0F) {
         boxes_.assign(nodes_.size(), LayoutBox{});
@@ -539,4 +543,73 @@ TEST_CASE("flex layout puts the end margin first in a reverse row") {
     tree.layout();
 
     CHECK(tree.box(first) == "75 0 20 10");
+}
+
+TEST_CASE("flex layout of nested wrapping flex containers ends in a short time") {
+    // Each level of wrapping containers that grow gets a few different
+    // sizes from the layouts of its parent, so the work grows by about 1.4
+    // for each level. This depth keeps the test short and finds a change
+    // that makes the growth larger.
+    Tree tree;
+    NodeIndex parent = tree.add(no_node, flex_row(400.0F, 300.0F));
+    for (int depth = 0; depth < 14; ++depth) {
+        Style level = flexible(1.0F, 1.0F, rakit::ui::keyword_length(LengthType::auto_value));
+        level.display = Display::flex;
+        level.flex_wrap = rakit::ui::FlexWrap::wrap;
+        level.flex_direction = depth % 2 == 0 ? FlexDirection::column : FlexDirection::row;
+        Style sibling = flexible(1.0F, 1.0F, pixels(5.0F));
+        sibling.width = pixels(3.0F);
+        sibling.height = pixels(3.0F);
+        tree.add(parent, sibling);
+        parent = tree.add(parent, level);
+    }
+    const NodeIndex leaf = tree.add(parent, sized(10.0F, 10.0F));
+    tree.layout();
+
+    CHECK(tree.box(leaf) != "no box");
+}
+
+TEST_CASE("flex layout keeps the place of a line when its first item is an empty flex "
+          "container") {
+    Tree tree;
+    Style container = flex_row(100.0F, 0.0F);
+    container.height = rakit::ui::keyword_length(LengthType::auto_value);
+    container.flex_wrap = rakit::ui::FlexWrap::wrap;
+    const NodeIndex box = tree.add(no_node, container);
+    Style empty;
+    empty.display = Display::flex;
+    empty.width = pixels(60.0F);
+    empty.padding[rakit::ui::side_top] = pixels(10.0F);
+    tree.add(box, empty);
+    const NodeIndex second = tree.add(box, empty);
+    tree.layout();
+
+    CHECK(tree.box(second) == "0 10 60 10");
+}
+
+TEST_CASE("layout gives no box to the content of a template, also when the template has one") {
+    Tree tree;
+    const NodeIndex root = tree.add(no_node, Style{});
+    const NodeIndex inside_template = tree.add(root, Style{});
+    const NodeIndex content = tree.add(inside_template, sized(10.0F, 5.0F));
+    const NodeIndex after = tree.add(root, sized(10.0F, 5.0F));
+    tree.set_name(inside_template, "template");
+    tree.layout();
+
+    CHECK(tree.box(inside_template) == "0 0 800 0");
+    CHECK(tree.box(content) == "no box");
+    CHECK(tree.box(after) == "0 0 10 5");
+}
+
+TEST_CASE("layout limits a used size to the largest length") {
+    Tree tree;
+    Style huge;
+    huge.width = Length{.value = rakit::ui::max_length, .type = LengthType::percent};
+    huge.height = pixels(1.0F);
+    const NodeIndex outer = tree.add(no_node, huge);
+    const NodeIndex inner = tree.add(outer, huge);
+    tree.layout();
+
+    CHECK(tree.box(outer) == "0 0 1.67772e+07 1");
+    CHECK(tree.box(inner) == "0 0 1.67772e+07 1");
 }

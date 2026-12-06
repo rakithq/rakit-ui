@@ -1174,3 +1174,38 @@ TEST_CASE("cascade gives flex with only a basis a grow factor of 1") {
     CHECK(cascade.value("a", "flex-shrink") == "1");
     CHECK(cascade.value("a", "flex-basis") == "10px");
 }
+
+TEST_CASE("cascade gives font-size the value of the parent for inherit, unset and a var() with "
+          "no value") {
+    const Cascade cascade(
+        "<div style=\"font-size: 20px\"><p id=\"a\"></p><p id=\"b\"></p><p id=\"c\"></p>"
+        "<p id=\"d\"></p></div>",
+        {
+            "p { font-size: 30px } #a { font-size: inherit } #b { font-size: unset }"
+            " #c { font-size: var(--missing) } #d { font-size: initial }",
+        });
+
+    CHECK(cascade.value("a", "font-size") == "20px");
+    CHECK(cascade.value("b", "font-size") == "20px");
+    CHECK(cascade.value("c", "font-size") == "20px");
+    CHECK(cascade.value("d", "font-size") == "16px");
+}
+
+TEST_CASE("cascade skips an @media rule with no block and one that is nested too deep, with a "
+          "warning") {
+    std::string deep;
+    for (int level = 0; level < 17; ++level) {
+        deep += "@media all { ";
+    }
+    deep += "div { height: 1px }";
+    for (int level = 0; level < 17; ++level) {
+        deep += " }";
+    }
+    const Cascade cascade(R"(<div id="a"></div>)", {"@media screen;\ndiv { width: 1px }\n", deep});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:1 the @media rule has no block: it has no effect\n"
+          "warning b.css 1:209 the @media rule is nested too deep: it has no effect\n");
+}

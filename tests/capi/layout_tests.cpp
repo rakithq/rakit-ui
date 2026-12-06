@@ -489,3 +489,21 @@ TEST_CASE("a hidden child of a flex container gives 0px for a min size of auto")
 
     CHECK(screen.computed("hidden", "min-width") == "0px");
 }
+
+TEST_CASE("an element nested deeper than the layout allows gives one warning and no box") {
+    std::string html;
+    for (int level = 0; level < 260; ++level) {
+        html += "<div id=\"d" + std::to_string(level) + "\">";
+    }
+    for (int level = 0; level < 260; ++level) {
+        html += "</div>";
+    }
+    Screen screen(html);
+
+    CHECK(screen.layout("d255").has_box == 1);
+    CHECK(screen.layout("d256").has_box == 0);
+    CHECK(screen.layout("d259").has_box == 0);
+    CHECK(screen.host().diagnostics.text() ==
+          "warning screen.html:1:3731 the element is nested more than 256 levels deep: it and "
+          "its children have no box\n");
+}

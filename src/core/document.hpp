@@ -77,6 +77,13 @@ class Document {
     [[nodiscard]] const ComputedStyles& computed() const noexcept { return computed_; }
     [[nodiscard]] std::span<const Style> styles() const noexcept { return computed_.styles(); }
     [[nodiscard]] std::span<const LayoutBox> boxes() const noexcept { return boxes_.span(); }
+    // True when the node is an element with a box in a flex container.
+    [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
+        const NodeIndex parent = dom_.nodes()[node].parent;
+        return parent != no_node && styles()[parent].display == Display::flex &&
+               styles()[node].display != Display::none;
+    }
+
     // True when the styles changed after the last layout.
     [[nodiscard]] bool needs_layout() const noexcept { return needs_layout_; }
 

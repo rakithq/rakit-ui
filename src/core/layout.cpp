@@ -4,7 +4,6 @@
 #include "core/style.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -43,13 +42,15 @@ struct SizeLimits {
 };
 
 // The value of a length in px: a percentage of `basis`, or 0 for a keyword
-// and for a percentage of an indefinite basis.
+// and for a percentage of an indefinite basis. A percentage of a large
+// basis stays inside max_length, as a length does, so that sums of a few
+// sizes stay finite.
 float resolve(Length length, float basis) noexcept {
     if (length.type == LengthType::pixels) {
         return length.value;
     }
     if (length.type == LengthType::percent && basis >= 0.0F) {
-        return basis * length.value / hundred;
+        return std::clamp(basis * length.value / hundred, -max_length, max_length);
     }
     return 0.0F;
 }
@@ -59,6 +60,12 @@ float resolve(Length length, float basis) noexcept {
 bool is_definite(Length length, float basis) noexcept {
     return length.type == LengthType::pixels ||
            (length.type == LengthType::percent && basis >= 0.0F);
+}
+
+// The size of a number with no sign. <cmath> is not one of the headers of
+// the core.
+float magnitude(float value) noexcept {
+    return std::max(value, -value);
 }
 
 float horizontal(const Edges& edges) noexcept {
@@ -126,6 +133,16 @@ Distribution distribute(Alignment alignment, float free, std::uint32_t count) no
     }
 }
 
+// With negative free space, space-around and space-evenly fall back to
+// start, as in Chrome.
+Alignment fallback(Alignment alignment, float free) noexcept {
+    if (free < 0.0F &&
+        (alignment == Alignment::space_around || alignment == Alignment::space_evenly)) {
+        return Alignment::start;
+    }
+    return alignment;
+}
+
 // Changes the values of justify-content that depend on the writing mode
 // (start, end, left and right) to flex-start or flex-end. The library has
 // only left-to-right, top-to-bottom text, so start is left or top.
@@ -174,9 +191,13 @@ class LayoutEngine {
             scratch_[index] = LayoutScratch{};
             scratch_[index].depth = depth;
             boxes_[index] = LayoutBox{};
+            // The content of a template has no box, as in a browser, also
+            // when the template itself has one.
             boxes_[index].displayed =
                 node.kind == NodeKind::element && styles_[index].display != Display::none &&
-                depth <= max_layout_depth && (top_level || boxes_[node.parent].displayed);
+                depth <= max_layout_depth &&
+                (top_level ||
+                 (boxes_[node.parent].displayed && nodes_[node.parent].name_or_text != "template"));
         }
     }
 
@@ -788,7 +809,7 @@ class LayoutEngine {
             return false;
         }
         float remaining = free_space(first, end, available);
-        if (factors < 1.0F && std::abs(initial_free * factors) < std::abs(remaining)) {
+        if (factors < 1.0F && magnitude(initial_free * factors) < magnitude(remaining)) {
             remaining = initial_free * factors;
         }
         float total_violation = 0.0F;
@@ -991,7 +1012,9 @@ class LayoutEngine {
         const float container_cross =
             flex.cross_size >= 0.0F ? flex.cross_size : limits.clamp(lines_size);
         // A single line has no free space for align-content.
-        scratch_[first == no_node ? flex.container : first].line_position = 0.0F;
+        if (first != no_node) {
+            scratch_[first].line_position = 0.0F;
+        }
         if (!flex.single_line) {
             const Distribution distribution =
                 distribute_lines(flex, first, container_cross - lines_size, line_count);
@@ -1008,13 +1031,7 @@ class LayoutEngine {
     // space between the lines.
     Distribution distribute_lines(const FlexContext& flex, NodeIndex first, float free,
                                   std::uint32_t line_count) noexcept {
-        Alignment alignment = styles_[flex.container].align_content;
-        // With negative free space, the space values fall back to start,
-        // as in Chrome.
-        if (free < 0.0F &&
-            (alignment == Alignment::space_around || alignment == Alignment::space_evenly)) {
-            alignment = Alignment::start;
-        }
+        Alignment alignment = fallback(styles_[flex.container].align_content, free);
         switch (alignment) {
         case Alignment::normal:
         case Alignment::stretch:
@@ -1128,13 +1145,7 @@ class LayoutEngine {
         }
         Distribution distribution{.offset = 0.0F, .between = 0.0F};
         if (free <= 0.0F || !share_auto_margins(flex, line, free)) {
-            Alignment justify = styles_[flex.container].justify_content;
-            // With negative free space, the space values fall back to start,
-            // as in Chrome.
-            if (free < 0.0F &&
-                (justify == Alignment::space_around || justify == Alignment::space_evenly)) {
-                justify = Alignment::start;
-            }
+            const Alignment justify = fallback(styles_[flex.container].justify_content, free);
             distribution = distribute(main_alignment(justify, flex.row, flex.reverse), free, count);
         }
         const LayoutBox& container = boxes_[flex.container];

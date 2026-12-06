@@ -172,7 +172,8 @@ class Context {
         const Document* document;
         NodeIndex node;
     };
-    std::expected<ElementRef, Error> find_element(std::uint64_t handle) const noexcept;
+    [[nodiscard]] std::expected<ElementRef, Error>
+    find_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;

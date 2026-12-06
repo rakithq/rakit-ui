@@ -61,6 +61,11 @@ enum class SubstitutionFailure : std::uint8_t {
     chain_too_long,
 };
 
+// Why a rule does not apply to an element.
+enum class NoMatch : std::uint8_t {
+    no_selector,
+};
+
 // One declaration that applies to the element: it comes from a rule whose
 // selector matches, or from the style attribute.
 struct Candidate {
@@ -329,7 +334,7 @@ class Cascader {
     // The specificity of the selector list of a rule for an element: the
     // largest one of the selectors that match. Gives false when no selector
     // matches.
-    [[nodiscard]] std::expected<std::uint32_t, bool>
+    [[nodiscard]] std::expected<std::uint32_t, NoMatch>
     match_specificity(const StyleSheet& sheet, const Rule& rule, NodeIndex index) const noexcept {
         bool matched = false;
         std::uint32_t specificity = 0;
@@ -342,7 +347,7 @@ class Cascader {
             }
         }
         if (!matched) {
-            return std::unexpected(false);
+            return std::unexpected(NoMatch::no_selector);
         }
         return specificity;
     }
@@ -366,7 +371,7 @@ class Cascader {
                 if (!media_applies(source, rule)) {
                     continue;
                 }
-                const std::expected<std::uint32_t, bool> specificity =
+                const std::expected<std::uint32_t, NoMatch> specificity =
                     match_specificity(sheet, rule, index);
                 if (!specificity) {
                     continue;
@@ -732,6 +737,12 @@ class Cascader {
         return {};
     }
 
+    // Gives the longhand `property` its unset value: the value of the
+    // parent for a property that inherits, else the initial value.
+    static void copy_unset(Property property, const Style* parent, Style& style) noexcept {
+        copy_value(property, parent == nullptr || !inherits(property) ? Style() : *parent, style);
+    }
+
     // Sets the longhand `property` of `style` from its winning declaration,
     // which can be a shorthand.
     std::expected<void, Error> compute_property(Property property, const Candidate& winner,
@@ -743,8 +754,7 @@ class Cascader {
             copy_value(property, parent == nullptr ? Style{} : *parent, style);
             return {};
         case CssWideKeyword::unset:
-            copy_value(property, parent == nullptr || !inherits(property) ? Style{} : *parent,
-                       style);
+            copy_unset(property, parent, style);
             return {};
         case CssWideKeyword::initial:
             copy_value(property, Style(), style);
@@ -764,8 +774,7 @@ class Cascader {
                 // A value that is not valid after substitution makes the
                 // property unset (CSS Variables 1, section 3.1).
                 report_failure(winner, substituted.error());
-                copy_value(property, parent == nullptr || !inherits(property) ? Style{} : *parent,
-                           style);
+                copy_unset(property, parent, style);
                 return {};
             }
             value = trim_white_space(scratch_.span());
@@ -785,8 +794,7 @@ class Cascader {
                 warn(winner, message.view());
             }
             if (applied.error() != ValueResult::display_as_block) {
-                copy_value(property, parent == nullptr || !inherits(property) ? Style{} : *parent,
-                           style);
+                copy_unset(property, parent, style);
                 return {};
             }
         }

@@ -51,11 +51,18 @@ constexpr std::array<FeatureInfo, 4> features = {
 };
 
 const FeatureInfo* find_feature(std::string_view name) noexcept {
-    const auto* found = std::ranges::find_if(features, [&](const FeatureInfo& info) noexcept {
-        return equals_ignoring_ascii_case(name, info.name);
-    });
-    return found == features.end() ? nullptr : found;
+    for (const FeatureInfo& info : features) {
+        if (equals_ignoring_ascii_case(name, info.name)) {
+            return &info;
+        }
+    }
+    return nullptr;
 }
+
+// Why a media feature value has no test: it is not a value of the feature.
+enum class InvalidValue : std::uint8_t {
+    not_supported,
+};
 
 bool is_delim(const Token& token, char character) noexcept {
     return token.type == TokenType::delim && token.value.size() == 1 && token.value[0] == character;
@@ -87,7 +94,7 @@ bool is_greater(MediaComparison comparison) noexcept {
 }
 
 // A length in a media query. em and rem are the initial font size, 16px.
-std::expected<MediaTest, bool> length_test(const Token& token) noexcept {
+std::expected<MediaTest, InvalidValue> length_test(const Token& token) noexcept {
     MediaTest test{
         .comparison = MediaComparison::equal,
         .value = 0.0F,
@@ -98,7 +105,7 @@ std::expected<MediaTest, bool> length_test(const Token& token) noexcept {
         return test;
     }
     if (token.type != TokenType::dimension) {
-        return std::unexpected(false);
+        return std::unexpected(InvalidValue::not_supported);
     }
     struct Unit {
         std::string_view name;
@@ -142,21 +149,21 @@ std::expected<MediaTest, bool> length_test(const Token& token) noexcept {
             const double value = token.number * unit.factor;
             if (value < -static_cast<double>(max_length) ||
                 value > static_cast<double>(max_length) || value != value) {
-                return std::unexpected(false);
+                return std::unexpected(InvalidValue::not_supported);
             }
             test.value = static_cast<float>(value);
             test.unit = unit.unit;
             return test;
         }
     }
-    return std::unexpected(false);
+    return std::unexpected(InvalidValue::not_supported);
 }
 
 // A resolution in dppx: dppx, x, dpi or dpcm.
-std::expected<MediaTest, bool> resolution_test(const Token& token) noexcept {
+std::expected<MediaTest, InvalidValue> resolution_test(const Token& token) noexcept {
     if (token.type != TokenType::dimension || !(token.number >= 0.0) ||
         !(token.number <= static_cast<double>(max_length))) {
-        return std::unexpected(false);
+        return std::unexpected(InvalidValue::not_supported);
     }
     double dppx = 0.0;
     if (equals_ignoring_ascii_case(token.value, "dppx") ||
@@ -167,7 +174,7 @@ std::expected<MediaTest, bool> resolution_test(const Token& token) noexcept {
     } else if (equals_ignoring_ascii_case(token.value, "dpcm")) {
         dppx = token.number * centimeters_per_inch / pixels_per_inch;
     } else {
-        return std::unexpected(false);
+        return std::unexpected(InvalidValue::not_supported);
     }
     return MediaTest{
         .comparison = MediaComparison::equal,
@@ -566,9 +573,9 @@ class MediaParser {
             }
             return first + 1;
         }
-        const std::expected<MediaTest, bool> test = node.feature == MediaFeatureName::resolution
-                                                        ? resolution_test(token)
-                                                        : length_test(token);
+        const std::expected<MediaTest, InvalidValue> test =
+            node.feature == MediaFeatureName::resolution ? resolution_test(token)
+                                                         : length_test(token);
         if (!test) {
             return 0;
         }

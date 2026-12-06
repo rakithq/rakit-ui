@@ -297,10 +297,16 @@ LengthResult parse_length(const Token& token, const ValueContext& context,
         return Length{.value = *value, .type = LengthType::percent};
     }
     // CSS units do not depend on case.
-    const auto* unit = std::ranges::find_if(units, [&](const UnitInfo& info) noexcept {
-        return equals_ignoring_ascii_case(token.value, info.name);
-    });
-    if (unit == units.end()) {
+    // A loop and not std::ranges::find_if, whose iterator is not a pointer
+    // with all standard libraries.
+    const UnitInfo* unit = nullptr;
+    for (const UnitInfo& info : units) {
+        if (equals_ignoring_ascii_case(token.value, info.name)) {
+            unit = &info;
+            break;
+        }
+    }
+    if (unit == nullptr) {
         return std::unexpected(ValueResult::invalid);
     }
     const double factor =
@@ -683,7 +689,8 @@ std::expected<std::string_view, ValueResult> parse_nav_target(const Token& token
 
 template <class T, std::size_t Count>
 std::expected<T, ValueResult>
-parse_keyword(const Token& token, const std::array<std::pair<std::string_view, T>, Count>& words) {
+parse_keyword(const Token& token,
+              const std::array<std::pair<std::string_view, T>, Count>& words) noexcept {
     for (const auto& [name, value] : words) {
         if (is_ident(token, name)) {
             return value;

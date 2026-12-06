@@ -548,10 +548,7 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
     }
     const ComputedStyles& computed = found->document->computed();
     const LayoutBox* box = &found->document->boxes()[found->node];
-    const NodeIndex parent = found->document->dom().nodes()[found->node].parent;
-    const bool flex_item = parent != no_node &&
-                           found->document->styles()[parent].display == Display::flex &&
-                           found->document->styles()[found->node].display != Display::none;
+    const bool flex_item = found->document->is_flex_item(found->node);
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
