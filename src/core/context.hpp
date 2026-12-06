@@ -104,6 +104,19 @@ class Context {
     // has no memory; the next update tries again.
     std::expected<void, Error> update(float delta_time) noexcept;
 
+    // Moves the pointer to a place in viewport coordinates. Gives true when
+    // the UI used the event.
+    bool pointer_move(float x_position, float y_position) noexcept;
+
+    // Takes :hover from all elements, because the pointer left the
+    // viewport. Gives true when the pointer was over an element that the UI
+    // used.
+    bool pointer_leave() noexcept;
+
+    // Presses or releases the pointer button `button` (0 to 2). Gives true
+    // when the UI used the event.
+    bool pointer_button(std::uint32_t button, bool pressed) noexcept;
+
     // Gives the draw list of the last update. `changed` is true when it is
     // different from the draw list of the last call.
     void render(rkui_draw_list& out) noexcept;
@@ -303,6 +316,27 @@ class Context {
     bool dirty_ = false;
     // The draw list changed after the last render.
     bool draw_list_changed_ = false;
+    // An element of the document in a slot, for the pointer.
+    struct PointerTarget {
+        std::uint32_t slot = no_slot;
+        NodeIndex node = no_node;
+    };
+    static constexpr std::uint32_t no_slot = 0xFFFFFFFFU;
+    // Gives a state with `set` (Document::set_hover or set_active) to the
+    // element of `target`, when its document is still loaded.
+    void set_target_state(const PointerTarget& target, bool (Document::*set)(NodeIndex),
+                          NodeIndex node) noexcept;
+
+    // The pointer is over an element that the UI uses.
+    bool pointer_used_ = false;
+    // The element with :hover that the pointer is over.
+    PointerTarget hover_target_;
+    // The element that the first press of the buttons that are held now
+    // started on, and if the UI used that press.
+    PointerTarget press_target_;
+    bool press_used_ = false;
+    // One bit for each pointer button that is held now.
+    std::uint32_t buttons_held_ = 0;
     // The text engine, made with the first font.
     TextEngine* text_engine_ = nullptr;
     Array<FontFile> font_files_;

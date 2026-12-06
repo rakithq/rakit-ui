@@ -146,8 +146,9 @@ class Cascader {
   public:
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-             const Viewport& viewport, const HostAllocator& allocator) noexcept
-        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets),
+             const Viewport& viewport, const HostAllocator& allocator,
+             std::span<const std::uint8_t> states) noexcept
+        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets), states_(states),
           inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
           styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -311,9 +312,29 @@ class Cascader {
                 }
                 break;
             }
+            case SimpleSelectorKind::pseudo_class:
+                if (!matches_pseudo_class(simple.pseudo_class, index)) {
+                    return false;
+                }
+                break;
             }
         }
         return true;
+    }
+
+    [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept {
+        return !states_.empty() && (states_[index] & state) != 0;
+    }
+
+    [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
+                                            NodeIndex index) const noexcept {
+        switch (pseudo_class) {
+        case PseudoClass::hover:
+            return has_state(index, element_state_hover);
+        case PseudoClass::active:
+            return has_state(index, element_state_active);
+        }
+        std::unreachable();
     }
 
     // Matches the compounds from right to left. After a failed child
@@ -919,6 +940,7 @@ class Cascader {
     const Dom* dom_;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
+    std::span<const std::uint8_t> states_;
     DiagnosticSink inline_diagnostics_;
     Viewport viewport_;
     HostAllocator allocator_;
@@ -959,8 +981,10 @@ class Cascader {
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-               const Viewport& viewport, const HostAllocator& allocator) noexcept {
-    return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator).run();
+               const Viewport& viewport, const HostAllocator& allocator,
+               std::span<const std::uint8_t> states) noexcept {
+    return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states)
+        .run();
 }
 
 } // namespace rakit::ui

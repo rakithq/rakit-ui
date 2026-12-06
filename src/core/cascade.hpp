@@ -18,6 +18,11 @@
 
 namespace rakit::ui {
 
+// The states of an element that pseudo-classes match: one byte of bits for
+// each node.
+constexpr std::uint8_t element_state_hover = 1U;
+constexpr std::uint8_t element_state_active = 2U;
+
 // A custom property of an element, such as "--accent: #f80", with each
 // var() in its value already replaced.
 struct CustomProperty {
@@ -154,12 +159,15 @@ class ComputedStyles {
 };
 
 // Computes the style of each element from the style sheets (in cascade
-// order) and the style attributes. The viewport gives vw and vh. Reports a
-// warning for each declaration that does not give a value after var()
-// substitution. Gives Error::out_of_memory when the host has no memory.
+// order) and the style attributes. The viewport gives vw and vh. `states`
+// has the state bits of each node (element_state_hover), or is empty when
+// no element has a state. Reports a warning for each declaration that does
+// not give a value after var() substitution. Gives Error::out_of_memory when
+// the host has no memory.
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-               const Viewport& viewport, const HostAllocator& allocator) noexcept;
+               const Viewport& viewport, const HostAllocator& allocator,
+               std::span<const std::uint8_t> states = {}) noexcept;
 
 } // namespace rakit::ui

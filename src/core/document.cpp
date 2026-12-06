@@ -94,9 +94,14 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (const std::expected<void, Error> reserved = scratch.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
     }
+    Array<std::uint8_t> states(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = states.reserve(count); !reserved) {
+        return std::unexpected(reserved.error());
+    }
     for (std::size_t index = 0; index < count; ++index) {
         boxes.push_back_within_capacity(LayoutBox{});
         scratch.push_back_within_capacity(LayoutScratch{});
+        states.push_back_within_capacity(0);
     }
     report_deep_element(dom, diagnostics, scratch.span());
     std::expected<InlineContent, Error> content =
@@ -111,12 +116,13 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     return allocator.create<Document>(
         RKUI_MEMORY_TAG_DOCUMENT, std::move(dom), std::move(sheet_list), std::move(quiet_sheets),
         std::move(*inline_styles), std::move(*computed), std::move(*content), std::move(*places),
-        std::move(boxes), std::move(scratch), allocator);
+        std::move(boxes), std::move(scratch), std::move(states), allocator);
 }
 
 std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
-    std::expected<ComputedStyles, Error> computed = compute_styles(
-        dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport, allocator_);
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport,
+                       allocator_, states_.span());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -135,7 +141,58 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept 
     inline_content_ = std::move(*content);
     places_ = std::move(*places);
     needs_layout_ = true;
+    needs_restyle_ = false;
     return {};
+}
+
+NodeIndex Document::hit_test(float x_position, float y_position,
+                             const Viewport& viewport) const noexcept {
+    const std::span<const Node> nodes = dom_.nodes();
+    NodeIndex root = no_node;
+    for (auto index = static_cast<NodeIndex>(nodes.size()); index-- > 0;) {
+        const LayoutBox& box = boxes_[index];
+        if (nodes[index].kind != NodeKind::element || !box.displayed) {
+            continue;
+        }
+        if (styles()[index].pointer_events != PointerEvents::none && x_position >= box.x &&
+            x_position < box.x + box.width && y_position >= box.y &&
+            y_position < box.y + box.height) {
+            return index;
+        }
+        if (nodes[index].parent == no_node && nodes[index].name_or_text == "html") {
+            root = index;
+        }
+    }
+    const bool in_viewport = x_position >= 0.0F && x_position < viewport.width &&
+                             y_position >= 0.0F && y_position < viewport.height;
+    return in_viewport ? root : no_node;
+}
+
+bool Document::set_hover(NodeIndex node) noexcept {
+    return move_state(hover_node_, node, element_state_hover);
+}
+
+bool Document::set_active(NodeIndex node) noexcept {
+    return move_state(active_node_, node, element_state_active);
+}
+
+bool Document::move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept {
+    if (node == current) {
+        return false;
+    }
+    set_state(current, state, false);
+    set_state(node, state, true);
+    current = node;
+    needs_restyle_ = true;
+    return true;
+}
+
+void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept {
+    const std::span<const Node> nodes = dom_.nodes();
+    for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
+        const unsigned bits = states_[index];
+        states_[index] = static_cast<std::uint8_t>(set ? bits | state : bits & ~unsigned{state});
+    }
 }
 
 void Document::layout(const Viewport& viewport) noexcept {

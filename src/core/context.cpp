@@ -193,6 +193,13 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
 
 // True for a path relative to a folder: not a URL, and not a path from a
 // root or a drive.
+// True when a pointer over `node` is for the UI: the node is not html or
+// body, so that a document over the game does not take all of its input.
+bool uses_pointer(const Dom& dom, NodeIndex node) noexcept {
+    const std::string_view name = dom.nodes()[node].name_or_text;
+    return name != "html" && name != "body";
+}
+
 bool is_relative_path(std::string_view path) noexcept {
     return !path.starts_with('/') && !path.starts_with('\\') && !path.contains(':');
 }
@@ -688,6 +695,16 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     slot->retired = (slot->generation & element_generation_mask) == 0;
     const auto index = static_cast<std::uint32_t>(slot - documents_.data());
     draw_order_.erase_first(index);
+    // A new document can get this slot: the pointer must not find its
+    // elements with the old node indices. The UI still uses the release of
+    // a press that started in this document.
+    if (hover_target_.slot == index) {
+        hover_target_ = PointerTarget{};
+        pointer_used_ = false;
+    }
+    if (press_target_.slot == index) {
+        press_target_ = PointerTarget{};
+    }
     dirty_ = true;
     return {};
 }
@@ -791,6 +808,15 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     if (!dirty_) {
         return {};
     }
+    for (const std::uint32_t index : draw_order_.span()) {
+        Document& document = *documents_[index].document;
+        if (document.needs_restyle() && !viewport_changed_) {
+            if (const std::expected<void, Error> restyled = document.restyle(viewport_);
+                !restyled) {
+                return restyled;
+            }
+        }
+    }
     if (viewport_changed_) {
         // Lengths in vw and vh depend on the viewport. When the host has no
         // memory, the next update computes all styles again.
@@ -820,6 +846,72 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     dirty_ = false;
     draw_list_changed_ = true;
     return {};
+}
+
+bool Context::pointer_move(float x_position, float y_position) noexcept {
+    // The element under the pointer is in the top document whose hit uses
+    // the event. When no document uses it, it is the hit of the top
+    // document, for example its body.
+    std::size_t target_order = draw_order_.size();
+    NodeIndex target = no_node;
+    bool used = false;
+    for (std::size_t order = draw_order_.size(); order-- > 0 && !used;) {
+        const Document& document = *documents_[draw_order_[order]].document;
+        const NodeIndex node = document.hit_test(x_position, y_position, viewport_);
+        used = node != no_node && uses_pointer(document.dom(), node);
+        if (used || target == no_node) {
+            target_order = order;
+            target = node;
+        }
+    }
+    for (std::size_t order = 0; order < draw_order_.size(); ++order) {
+        Document& document = *documents_[draw_order_[order]].document;
+        dirty_ = document.set_hover(order == target_order ? target : no_node) || dirty_;
+    }
+    hover_target_ = target_order < draw_order_.size()
+                        ? PointerTarget{.slot = draw_order_[target_order], .node = target}
+                        : PointerTarget{};
+    pointer_used_ = used;
+    return used || (buttons_held_ != 0 && press_used_);
+}
+
+bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
+    const std::uint32_t bit = 1U << button;
+    if (pressed && (buttons_held_ & bit) == 0) {
+        if (buttons_held_ == 0) {
+            press_target_ = hover_target_;
+            press_used_ = pointer_used_;
+            set_target_state(press_target_, &Document::set_active, press_target_.node);
+        }
+        buttons_held_ |= bit;
+    } else if (!pressed && (buttons_held_ & bit) != 0) {
+        buttons_held_ &= ~bit;
+        const bool used = pointer_used_ || press_used_;
+        if (buttons_held_ == 0) {
+            set_target_state(press_target_, &Document::set_active, no_node);
+            press_target_ = PointerTarget{};
+            press_used_ = false;
+        }
+        return used;
+    }
+    return pointer_used_ || (buttons_held_ != 0 && press_used_);
+}
+
+void Context::set_target_state(const PointerTarget& target, bool (Document::*set)(NodeIndex),
+                               NodeIndex node) noexcept {
+    if (target.slot == no_slot || documents_[target.slot].document == nullptr) {
+        return;
+    }
+    dirty_ = (documents_[target.slot].document->*set)(node) || dirty_;
+}
+
+bool Context::pointer_leave() noexcept {
+    for (const std::uint32_t index : draw_order_.span()) {
+        dirty_ = documents_[index].document->set_hover(no_node) || dirty_;
+    }
+    const bool used = pointer_used_;
+    pointer_used_ = false;
+    return used;
 }
 
 void Context::render(rkui_draw_list& out) noexcept {

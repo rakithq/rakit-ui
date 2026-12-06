@@ -713,6 +713,29 @@ class StyleSheetParser {
         std::uint32_t types;
     };
 
+    // Why the tokens at an index are not a pseudo-class.
+    enum class NoPseudoClass : std::uint8_t {
+        no_match,
+    };
+
+    // The pseudo-class of the colon at `index` and the ident after it, when
+    // the library supports it. Pseudo-class names do not depend on ASCII
+    // case.
+    [[nodiscard]] std::expected<PseudoClass, NoPseudoClass>
+    read_pseudo_class(TokenRange range, std::size_t index) const noexcept {
+        if (tokens_[index].type != TokenType::colon || index + 1 >= range.end) {
+            return std::unexpected(NoPseudoClass::no_match);
+        }
+        const Token& name = tokens_[index + 1];
+        if (is_ident(name, "hover")) {
+            return PseudoClass::hover;
+        }
+        if (is_ident(name, "active")) {
+            return PseudoClass::active;
+        }
+        return std::unexpected(NoPseudoClass::no_match);
+    }
+
     // Reads the simple selectors of one compound from `index`, and moves
     // `index` after them. Gives the number of simple selectors: 0 when the
     // tokens at `index` do not start a compound.
@@ -734,6 +757,14 @@ class StyleSheetParser {
                 ++index;
                 simple.kind = SimpleSelectorKind::class_name;
                 simple.name = tokens_[index].value;
+                ++counts.classes;
+            } else if (const std::expected<PseudoClass, NoPseudoClass> pseudo =
+                           read_pseudo_class(range, index);
+                       pseudo) {
+                ++index;
+                simple.kind = SimpleSelectorKind::pseudo_class;
+                simple.name = tokens_[index].value;
+                simple.pseudo_class = *pseudo;
                 ++counts.classes;
             } else {
                 break;

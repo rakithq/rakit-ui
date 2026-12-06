@@ -713,6 +713,73 @@ RKUI_API rkui_result rkui_update(rkui_context* context, float delta_time);
  */
 RKUI_API rkui_result rkui_render(rkui_context* context, rkui_draw_list* out_draw_list);
 
+/* ------------------------------------------------------------------------
+ * Input
+ * ------------------------------------------------------------------------ */
+
+/** @brief A button of the pointer, for example a mouse button. */
+typedef uint32_t rkui_pointer_button_id;
+enum {
+    /** @brief The main button, for example the left mouse button. Only it clicks. */
+    RKUI_POINTER_BUTTON_PRIMARY = 0,
+    /** @brief The second button, for example the right mouse button. */
+    RKUI_POINTER_BUTTON_SECONDARY = 1,
+    /** @brief The middle button, for example a press on the mouse wheel. */
+    RKUI_POINTER_BUTTON_MIDDLE = 2
+};
+
+/**
+ * @brief Tells the context that the pointer moved.
+ *
+ * The library finds the element under the pointer with the boxes of the last
+ * rkui_update. It tries the document that was loaded last first, because it
+ * is drawn over the others. The element and its parents get the :hover style
+ * at the next rkui_update.
+ *
+ * @param context The context.
+ * @param x The horizontal position in CSS px, from the left edge of the
+ * viewport. It must be finite.
+ * @param y The vertical position in CSS px, from the top edge of the
+ * viewport. It must be finite.
+ * @param out_used Gets 1 when the UI used the event, else 0. The UI uses it
+ * when the pointer is over an element that is not html or body, or when a
+ * press started on such an element. Then the host does not give the event to
+ * the game. It can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_pointer_move(rkui_context* context, float x, float y, uint32_t* out_used);
+
+/**
+ * @brief Tells the context that a button of the pointer was pressed or
+ * released, at the place of the last rkui_pointer_move.
+ *
+ * A press gives the :active style to the element under the pointer and its
+ * parents until all buttons are released, also when the pointer moves away.
+ * A press and a release of RKUI_POINTER_BUTTON_PRIMARY make a click: see
+ * rkui_register_function.
+ *
+ * @param context The context.
+ * @param button The button, for example RKUI_POINTER_BUTTON_PRIMARY.
+ * @param pressed 1 for a press, 0 for a release.
+ * @param out_used Gets 1 when the UI used the event, else 0 (see
+ * rkui_pointer_move). It can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_button_id button,
+                                         uint32_t pressed, uint32_t* out_used);
+
+/**
+ * @brief Tells the context that the pointer left the viewport, for example
+ * when the mouse left the window. No element has the :hover style after the
+ * next rkui_update.
+ *
+ * @param context The context.
+ * @param out_used Gets 1 when the pointer was over an element that the UI
+ * used before it left (see rkui_pointer_move), else 0. It can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);
+
 #ifdef __cplusplus
 }
 #endif

@@ -32,6 +32,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "white-space", .property = Property::white_space},
     PropertyInfo{.name = "text-overflow", .property = Property::text_overflow},
     PropertyInfo{.name = "text-shadow", .property = Property::text_shadow},
+    PropertyInfo{.name = "pointer-events", .property = Property::pointer_events},
     PropertyInfo{.name = "overflow-x", .property = Property::overflow_x},
     PropertyInfo{.name = "overflow-y", .property = Property::overflow_y},
     PropertyInfo{.name = "display", .property = Property::display},
@@ -917,6 +918,11 @@ constexpr std::array<std::pair<std::string_view, TextOverflow>, 2> text_overflow
     {"ellipsis", TextOverflow::ellipsis},
 };
 
+constexpr std::array<std::pair<std::string_view, PointerEvents>, 2> pointer_events_words = {
+    std::pair<std::string_view, PointerEvents>{"auto", PointerEvents::auto_value},
+    {"none", PointerEvents::none},
+};
+
 constexpr std::array<std::pair<std::string_view, Overflow>, 5> overflow_words = {
     std::pair<std::string_view, Overflow>{"visible", Overflow::visible},
     {"hidden", Overflow::hidden},
@@ -1644,6 +1650,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_keyword(*token, white_space_words), style.white_space);
     case Property::text_overflow:
         return use_value(parse_keyword(*token, text_overflow_words), style.text_overflow);
+    case Property::pointer_events:
+        return use_value(parse_keyword(*token, pointer_events_words), style.pointer_events);
     case Property::overflow_x:
         return use_value(parse_keyword(*token, overflow_words), style.overflow_x);
     case Property::overflow_y:
@@ -1788,6 +1796,8 @@ std::string_view expected_value(Property property) noexcept {
         return "normal, nowrap, pre, pre-wrap or pre-line";
     case Property::text_overflow:
         return "clip or ellipsis";
+    case Property::pointer_events:
+        return "auto or none";
     case Property::text_shadow:
         return "none, or shadows of 2 or 3 lengths and a color, separated by commas";
     case Property::overflow_x:
@@ -1965,6 +1975,9 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::white_space:
         target.white_space = from.white_space;
         return;
+    case Property::pointer_events:
+        target.pointer_events = from.pointer_events;
+        return;
     case Property::text_overflow:
         target.text_overflow = from.text_overflow;
         return;
@@ -2091,6 +2104,10 @@ std::string_view keyword_name(WhiteSpace value) noexcept {
 
 std::string_view keyword_name(TextOverflow value) noexcept {
     return name_of(value, text_overflow_words);
+}
+
+std::string_view keyword_name(PointerEvents value) noexcept {
+    return name_of(value, pointer_events_words);
 }
 
 std::string_view keyword_name(Overflow value) noexcept {

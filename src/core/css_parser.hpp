@@ -43,11 +43,20 @@ enum class SimpleSelectorKind : std::uint8_t {
     type,
     id,
     class_name,
+    pseudo_class,
+};
+
+// The pseudo-classes that the library supports.
+enum class PseudoClass : std::uint8_t {
+    hover,
+    active,
 };
 
 struct SimpleSelector {
     SimpleSelectorKind kind;
     std::string_view name;
+    // The pseudo-class, for the kind pseudo_class.
+    PseudoClass pseudo_class = PseudoClass::hover;
 };
 
 // How a compound selector relates to the compound on its left.

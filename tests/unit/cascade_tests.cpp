@@ -315,20 +315,21 @@ TEST_CASE("cascade drops a rule with a selector that it does not support, with a
     const Cascade cascade("<div id=\"a\"></div>",
                           {
                               "div { width: 1px }\n"
-                              "div, a:hover { width: 2px }\n"
+                              "div, a:first-child { width: 2px }\n"
                               "  [title] { width: 3px }\n"
                               "p + div, div ~ p { width: 4px }\n"
                               "> div { width: 5px } div > { width: 6px } div, { width: 7px }",
                           });
 
     CHECK(cascade.value("a", "width") == "1px");
-    CHECK(cascade.diagnostics() ==
-          "warning a.css 2:6 the selector 'a:hover' is not supported: the rule has no effect\n"
-          "warning a.css 3:3 the selector '[title]' is not supported: the rule has no effect\n"
-          "warning a.css 4:1 the selector 'p + div' is not supported: the rule has no effect\n"
-          "warning a.css 5:1 the selector '> div' is not supported: the rule has no effect\n"
-          "warning a.css 5:22 the selector 'div >' is not supported: the rule has no effect\n"
-          "warning a.css 5:43 the selector 'div,' is not supported: the rule has no effect\n");
+    CHECK(
+        cascade.diagnostics() ==
+        "warning a.css 2:6 the selector 'a:first-child' is not supported: the rule has no effect\n"
+        "warning a.css 3:3 the selector '[title]' is not supported: the rule has no effect\n"
+        "warning a.css 4:1 the selector 'p + div' is not supported: the rule has no effect\n"
+        "warning a.css 5:1 the selector '> div' is not supported: the rule has no effect\n"
+        "warning a.css 5:22 the selector 'div >' is not supported: the rule has no effect\n"
+        "warning a.css 5:43 the selector 'div,' is not supported: the rule has no effect\n");
 }
 
 TEST_CASE("cascade gives a warning for a rule with no selector and for a rule with no block") {

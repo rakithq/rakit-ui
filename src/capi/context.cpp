@@ -74,6 +74,12 @@ constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
 constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
 constexpr std::size_t viewport_first_size = sizeof(rkui_viewport);
 
+// True for a number that is not NaN and not infinite.
+bool is_finite(float value) noexcept {
+    return value >= -std::numeric_limits<float>::max() &&
+           value <= std::numeric_limits<float>::max();
+}
+
 rkui_edges to_edges(const rakit::ui::Edges& edges) noexcept {
     return rkui_edges{
         .top = edges.top,
@@ -321,5 +327,49 @@ extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewp
         .height = settings->height,
         .pixel_ratio = settings->pixel_ratio == 0.0F ? 1.0F : settings->pixel_ratio,
     });
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_pointer_move(rkui_context* context, float x_position, float y_position,
+                                         uint32_t* out_used) {
+    if (out_used != nullptr) {
+        *out_used = 0;
+    }
+    if (context == nullptr || !is_finite(x_position) || !is_finite(y_position)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const bool used = from_handle(context)->pointer_move(x_position, y_position);
+    if (out_used != nullptr) {
+        *out_used = used ? 1 : 0;
+    }
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used) {
+    if (out_used != nullptr) {
+        *out_used = 0;
+    }
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const bool used = from_handle(context)->pointer_leave();
+    if (out_used != nullptr) {
+        *out_used = used ? 1 : 0;
+    }
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_button_id button,
+                                           uint32_t pressed, uint32_t* out_used) {
+    if (out_used != nullptr) {
+        *out_used = 0;
+    }
+    if (context == nullptr || button > RKUI_POINTER_BUTTON_MIDDLE || pressed > 1) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const bool used = from_handle(context)->pointer_button(button, pressed == 1);
+    if (out_used != nullptr) {
+        *out_used = used ? 1 : 0;
+    }
     return RKUI_OK;
 }
