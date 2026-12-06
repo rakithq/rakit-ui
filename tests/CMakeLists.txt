@@ -56,6 +56,7 @@ rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
+        capi/binding_tests.cpp
         capi/browser_tests.cpp
         capi/context_tests.cpp
         capi/document_tests.cpp
@@ -73,6 +74,7 @@ rakit_add_test(rakit_ui_unit_tests
     SOURCES
         unit/unit_tests.cpp
         unit/cascade_tests.cpp
+        unit/expression_tests.cpp
         unit/context_tests.cpp
         unit/font_tests.cpp
         unit/host_allocator_tests.cpp

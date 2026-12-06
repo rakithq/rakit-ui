@@ -160,6 +160,13 @@ class Dom {
                (node.name_or_text == "html" || node.name_or_text == "body");
     }
 
+    // True when `text` points into the text of this tree.
+    [[nodiscard]] bool owns(const char* text) const noexcept {
+        const auto address = reinterpret_cast<std::uintptr_t>(text);
+        const auto start = reinterpret_cast<std::uintptr_t>(text_.data());
+        return text != nullptr && address >= start && address < start + text_.size();
+    }
+
     // True for an element that can be disabled: a button.
     [[nodiscard]] static bool is_form_control(const Node& node) noexcept {
         return node.kind == NodeKind::element && node.name_or_text == "button";

@@ -5,6 +5,7 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <string_view>
 
@@ -75,6 +76,54 @@ class Decimal {
         }
         trim();
     }
+
+    // The exact value of mantissa x 2^binary_exponent.
+    Decimal(std::uint64_t mantissa, int binary_exponent) noexcept {
+        std::array<std::uint8_t, max_integer_digits> reversed{};
+        std::size_t size = 0;
+        for (; mantissa > 0; mantissa /= ten) {
+            reversed.at(size++) = static_cast<std::uint8_t>(mantissa % ten);
+        }
+        for (std::size_t index = 0; index < size; ++index) {
+            digits()[index] = reversed.at(size - 1 - index);
+        }
+        count_ = size;
+        point_ = static_cast<int>(size);
+        trim();
+        shift(binary_exponent);
+    }
+
+    // Keeps the first `count` digits, rounded half to even.
+    void round_to(std::size_t count) noexcept {
+        if (count >= count_) {
+            return;
+        }
+        const bool round_digit_up = round_up(count);
+        count_ = count;
+        truncated_ = false;
+        if (round_digit_up) {
+            std::size_t index = count;
+            while (index > 0 && digits()[index - 1] == max_digit) {
+                --index;
+            }
+            if (index == 0) {
+                // All digits were 9: the number is 1 with the point one
+                // place further.
+                digits()[0] = 1;
+                count_ = 1;
+                ++point_;
+            } else {
+                ++digits()[index - 1];
+                count_ = index;
+            }
+        }
+        trim();
+    }
+
+    [[nodiscard]] std::span<const std::uint8_t> significant_digits() const noexcept {
+        return digits().first(count_);
+    }
+    [[nodiscard]] int point() const noexcept { return point_; }
 
     // The bits of the nearest double.
     [[nodiscard]] std::uint64_t to_bits() noexcept {
@@ -288,6 +337,9 @@ class Decimal {
     [[nodiscard]] std::span<const std::uint8_t> digits() const noexcept { return digits_; }
 
     static constexpr std::size_t max_digits = 800;
+    static constexpr std::uint8_t max_digit = 9;
+    // The digits of the largest uint64_t.
+    static constexpr std::size_t max_integer_digits = 20;
     std::array<std::uint8_t, max_digits> digits_{};
     std::size_t count_ = 0;
     int point_ = 0;
@@ -298,6 +350,177 @@ class Decimal {
 
 double decimal_to_double(std::string_view text) noexcept {
     return std::bit_cast<double>(Decimal(text).to_bits());
+}
+
+namespace {
+
+// Text with room for the digits of a decimal and an exponent.
+class DigitText {
+  public:
+    void add(char character) noexcept {
+        if (size_ < text_.size()) {
+            text_.at(size_++) = character;
+        }
+    }
+    void add_digits(std::span<const std::uint8_t> digits) noexcept {
+        for (const std::uint8_t digit : digits) {
+            add(static_cast<char>('0' + digit));
+        }
+    }
+    void add_integer(int value) noexcept {
+        if (value < 0) {
+            add('-');
+            value = -value;
+        }
+        std::array<char, max_integer_text> reversed{};
+        std::size_t size = 0;
+        reversed.at(size++) = static_cast<char>('0' + (value % static_cast<int>(ten)));
+        for (value /= static_cast<int>(ten); value > 0; value /= static_cast<int>(ten)) {
+            reversed.at(size++) = static_cast<char>('0' + (value % static_cast<int>(ten)));
+        }
+        while (size > 0) {
+            add(reversed.at(--size));
+        }
+    }
+    [[nodiscard]] std::string_view view() const noexcept { return {text_.data(), size_}; }
+
+  private:
+    static constexpr std::size_t max_integer_text = 12;
+    std::array<char, max_number_text> text_{};
+    std::size_t size_ = 0;
+};
+
+// The value of the digits of `decimal`, as a decimal text that
+// decimal_to_double reads.
+double value_of(const Decimal& decimal) noexcept {
+    DigitText text;
+    text.add_digits(decimal.significant_digits());
+    text.add('e');
+    text.add_integer(decimal.point() - static_cast<int>(decimal.significant_digits().size()));
+    return decimal_to_double(text.view());
+}
+
+// The exact value of a positive, finite double.
+Decimal exact_decimal(double value) noexcept {
+    constexpr int exponent_offset = 1075;
+    constexpr std::uint64_t max_exponent = (std::uint64_t{1} << exponent_bits) - 1;
+    const auto bits = std::bit_cast<std::uint64_t>(value);
+    const std::uint64_t biased = (bits >> mantissa_bits) & max_exponent;
+    std::uint64_t mantissa = bits & ((std::uint64_t{1} << mantissa_bits) - 1);
+    if (biased != 0) {
+        mantissa |= std::uint64_t{1} << mantissa_bits;
+    }
+    // A subnormal number has the exponent of the smallest normal number.
+    const int exponent = static_cast<int>(biased == 0 ? 1 : biased) - exponent_offset;
+    return {mantissa, exponent};
+}
+
+// The shortest decimal of at most `max_count` digits that `same` accepts.
+template <class Same> Decimal shortest(double value, std::size_t max_count, Same same) noexcept {
+    const Decimal exact = exact_decimal(value);
+    for (std::size_t count = 1; count < max_count; ++count) {
+        Decimal rounded = exact;
+        rounded.round_to(count);
+        if (same(value_of(rounded))) {
+            return rounded;
+        }
+    }
+    Decimal rounded = exact;
+    rounded.round_to(max_count);
+    return rounded;
+}
+
+} // namespace
+
+namespace {
+
+// Writes the digits of a positive, finite double in the form of JavaScript.
+void write_decimal(DigitText& text, double value) noexcept {
+    // The limits of the plain form of JavaScript: a point from -6 to 21.
+    constexpr int max_plain_point = 21;
+    constexpr int min_plain_point = -6;
+    constexpr std::size_t max_double_digits = 17;
+    const Decimal decimal =
+        shortest(value, max_double_digits, [value](double back) noexcept { return back == value; });
+    const std::span<const std::uint8_t> digits = decimal.significant_digits();
+    const int count = static_cast<int>(digits.size());
+    const int point = decimal.point();
+    if (count <= point && point <= max_plain_point) {
+        text.add_digits(digits);
+        for (int index = count; index < point; ++index) {
+            text.add('0');
+        }
+        return;
+    }
+    if (point > 0 && point <= max_plain_point) {
+        text.add_digits(digits.first(static_cast<std::size_t>(point)));
+        text.add('.');
+        text.add_digits(digits.subspan(static_cast<std::size_t>(point)));
+        return;
+    }
+    if (point > min_plain_point && point <= 0) {
+        text.add('0');
+        text.add('.');
+        for (int index = point; index < 0; ++index) {
+            text.add('0');
+        }
+        text.add_digits(digits);
+        return;
+    }
+    text.add_digits(digits.first(1));
+    if (count > 1) {
+        text.add('.');
+        text.add_digits(digits.subspan(1));
+    }
+    text.add('e');
+    text.add(point - 1 < 0 ? '-' : '+');
+    text.add_integer(point - 1 < 0 ? 1 - point : point - 1);
+}
+
+void add_word(DigitText& text, std::string_view word) noexcept {
+    for (const char character : word) {
+        text.add(character);
+    }
+}
+
+} // namespace
+
+std::size_t double_to_text(double value, std::span<char, max_number_text> out) noexcept {
+    DigitText text;
+    if (value != value) {
+        add_word(text, "NaN");
+    } else if (value == 0.0) {
+        // Also -0, as in JavaScript.
+        text.add('0');
+    } else {
+        if (value < 0.0) {
+            text.add('-');
+            value = -value;
+        }
+        if (value > std::numeric_limits<double>::max()) {
+            add_word(text, "Infinity");
+        } else {
+            write_decimal(text, value);
+        }
+    }
+    const std::string_view view = text.view();
+    view.copy(out.data(), view.size());
+    return view.size();
+}
+
+double shortest_float_value(float value) noexcept {
+    constexpr std::size_t max_float_digits = 9;
+    const auto wide = static_cast<double>(value);
+    if (wide != wide || wide == 0.0 || wide > std::numeric_limits<double>::max() ||
+        wide < -std::numeric_limits<double>::max()) {
+        return wide;
+    }
+    const double size = wide < 0.0 ? -wide : wide;
+    const Decimal decimal = shortest(size, max_float_digits, [size](double back) noexcept {
+        return static_cast<float>(back) == static_cast<float>(size);
+    });
+    const double result = value_of(decimal);
+    return wide < 0.0 ? -result : result;
 }
 
 } // namespace rakit::ui

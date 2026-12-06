@@ -1,12 +1,12 @@
 #pragma once
 
 #include "core/array.hpp"
+#include "core/binding.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
-#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
@@ -67,25 +67,83 @@ class Document {
     // memory.
     // `faces` are the font faces that the document gets with
     // set_font_faces() after it is made.
+    // `source` is the parsed tree. The document makes its bound tree with
+    // the values of `host` (with no diagnostics: the first update gives
+    // them), and the styles and boxes are for the bound tree.
     static std::expected<Document*, Error>
-    create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetInput> sheets,
+    create(Dom source, StyleSheetList sheet_list, std::span<const StyleSheetInput> sheets,
            std::span<const FontFace> faces, const Viewport& viewport,
-           const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept;
+           const HostAllocator& allocator, const DiagnosticSink& diagnostics,
+           const BindingHost& host) noexcept;
 
-    Document(Dom dom, StyleSheetList sheet_list, Array<StyleSheetInput> sheets,
-             InlineStyles inline_styles, ComputedStyles computed, InlineContent inline_content,
-             Array<GlyphPlace> places, Array<LayoutBox> boxes, Array<LayoutScratch> scratch,
-             Array<std::uint8_t> states, EventHandlers handlers,
-             const HostAllocator& allocator) noexcept
-        : dom_(std::move(dom)), sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
+    Document(Dom source, BindingPlan plan, BoundTree tree, StyleSheetList sheet_list,
+             Array<StyleSheetInput> sheets, InlineStyles inline_styles, ComputedStyles computed,
+             InlineContent inline_content, Array<GlyphPlace> places, Array<LayoutBox> boxes,
+             Array<LayoutScratch> scratch, Array<std::uint8_t> states,
+             Array<NodeIndex> bound_of_source, const HostAllocator& allocator) noexcept
+        : source_(std::move(source)), plan_(std::move(plan)), tree_(std::move(tree)),
+          sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
           inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          handlers_(std::move(handlers)), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
-    [[nodiscard]] const Dom& dom() const noexcept { return dom_; }
-    [[nodiscard]] const EventHandlers& handlers() const noexcept { return handlers_; }
+    // The bound tree: the tree that the document shows.
+    [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
+    [[nodiscard]] const BindingPlan& plan() const noexcept { return plan_; }
+    // The parsed tree. The texts in the expressions point into it.
+    [[nodiscard]] const Dom& source() const noexcept { return source_; }
+    // The scopes of the bound tree, for the expressions of a node.
+    [[nodiscard]] const BoundTree& tree() const noexcept { return tree_; }
+    // The call of a node of the bound tree for `event`, or null.
+    [[nodiscard]] const BindingPlan::Click* find_call(NodeIndex node,
+                                                      HandlerEvent event) const noexcept {
+        return plan_.find_call(tree_.source[node], event);
+    }
+    // True when data-for made the node or a parent of it.
+    [[nodiscard]] bool is_copy(NodeIndex node) const noexcept { return tree_.copy[node] != 0; }
+    [[nodiscard]] NodeIndex source_of(NodeIndex node) const noexcept { return tree_.source[node]; }
+    // The node of the bound tree for a source node that is not in a data-for
+    // copy, or no_node when the bound tree does not have it.
+    [[nodiscard]] NodeIndex bound_of_source(NodeIndex source) const noexcept {
+        return source < bound_of_source_.size() ? bound_of_source_[source] : no_node;
+    }
+    // Changes each time the bound tree gets other nodes.
+    [[nodiscard]] std::uint32_t structure_generation() const noexcept {
+        return structure_generation_;
+    }
+    // The version of the models that the last bind used.
+    [[nodiscard]] std::uint64_t bound_version() const noexcept { return bound_version_; }
+    // True when the bindings must run at the next update: they never ran
+    // with diagnostics, or an expression calls a host function.
+    [[nodiscard]] bool needs_bind(std::uint64_t version) const noexcept {
+        return plan_.has_bindings() &&
+               (!bound_once_ || version != bound_version_ || plan_.has_calls());
+    }
+
+    // What a bind changed.
+    enum class BindChange : std::uint8_t {
+        none,
+        // Text or attributes: the nodes are the same.
+        content,
+        // Nodes: remap() gives the new node of an old node.
+        nodes,
+    };
+
+    // Makes the bound tree again with the values of `host`, reports the
+    // errors of the bindings, and computes the styles of a new tree for
+    // `viewport` at the same time. On failure, the document keeps its old
+    // tree, and the next bind tries again.
+    std::expected<BindChange, Error> bind(const BindingHost& host, std::uint64_t version,
+                                          const Viewport& viewport,
+                                          const DiagnosticSink& diagnostics) noexcept;
+    // After bind() gave BindChange::nodes: the node of the new tree for a
+    // node of the old tree, or no_node.
+    [[nodiscard]] NodeIndex remap(NodeIndex old_node) const noexcept {
+        return old_node < remap_.size() ? remap_[old_node] : no_node;
+    }
     // The path of the HTML file, as the host gave it to the load.
     [[nodiscard]] std::string_view path() const noexcept { return {path_.data(), path_.size()}; }
     // Keeps a copy of the path of the HTML file. Gives Error::out_of_memory
@@ -107,7 +165,7 @@ class Document {
     }
     // True when the node is an element with a box in a flex container.
     [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
-        const NodeIndex parent = dom_.nodes()[node].parent;
+        const NodeIndex parent = tree_.dom.nodes()[node].parent;
         return parent != no_node && styles()[parent].display == Display::flex &&
                styles()[node].display != Display::none;
     }
@@ -148,6 +206,34 @@ class Document {
     void layout(const Viewport& viewport) noexcept;
 
   private:
+    // The computed styles, the inline content and the glyph places of a
+    // tree.
+    struct Presentation {
+        ComputedStyles computed;
+        InlineContent content;
+        Array<GlyphPlace> places;
+    };
+    [[nodiscard]] std::expected<Presentation, Error>
+    present(const Dom& dom, const InlineStyles& inline_styles, std::span<const std::uint8_t> states,
+            const Viewport& viewport) const noexcept;
+    // Uses a presentation: the document needs a layout.
+    void take(Presentation presentation) noexcept;
+
+    // The arrays of a new bound tree with other nodes, and the pointer and
+    // focus states on its nodes.
+    struct NodeChange {
+        Array<NodeIndex> remap;
+        Array<std::uint8_t> states;
+        Array<LayoutBox> boxes;
+        Array<LayoutScratch> scratch;
+        NodeIndex hover;
+        NodeIndex active;
+        NodeIndex focus;
+        NodeIndex key_active;
+    };
+    [[nodiscard]] std::expected<NodeChange, Error>
+    change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source) const noexcept;
+
     // Sets or clears the bit `state` of `node` and its parents. no_node does
     // nothing.
     void set_state(NodeIndex node, std::uint8_t state, bool set) noexcept;
@@ -160,7 +246,10 @@ class Document {
     // parents, and sets `current` to `node`. Gives true when it changed.
     bool move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept;
 
-    Dom dom_;
+    // The parsed tree. The plan and the bound tree point into it.
+    Dom source_;
+    BindingPlan plan_;
+    BoundTree tree_;
     // The computed styles refer to the text of the sheets and of the DOM, so
     // these stay as long as the document.
     StyleSheetList sheet_list_;
@@ -174,7 +263,12 @@ class Document {
     Array<LayoutScratch> scratch_;
     // The state bits of each node, for the pseudo-classes.
     Array<std::uint8_t> states_;
-    EventHandlers handlers_;
+    Array<NodeIndex> bound_of_source_;
+    // For each node of the tree before the last bind: its node now.
+    Array<NodeIndex> remap_;
+    std::uint32_t structure_generation_ = 0;
+    std::uint64_t bound_version_ = 0;
+    bool bound_once_ = false;
     Array<char> path_;
     Array<FontFace> font_faces_;
     HostAllocator allocator_;

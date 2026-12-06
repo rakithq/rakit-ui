@@ -22,9 +22,9 @@ sample (right).*
   browser can show a preview of the work.
 - **Same layout as a browser.** Tests compare the boxes of each layout
   with headless Chrome.
-- **No JavaScript.** Game code does the logic. In milestone 1, the UI
-  calls game functions by name, for example
-  `<button data-on-click="start_game()">`.
+- **No JavaScript.** Game code does the logic. The UI shows game values
+  with bindings, for example `<p>Score: {{score}}</p>`, and calls game
+  functions by name, for example `<button data-on-click="start_game()">`.
 - **Fits into an engine.** No global state, all memory through your
   allocator, all files through your file interface, and no OS calls in the
   core.
@@ -47,7 +47,11 @@ sample (right).*
   `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
   spatial navigation that moves the focus as Chrome does with spatial
   navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
-- Next: images, borders, gradients, data binding and hot reload.
+- Data binding: the game gives named data models by pointer, and the UI
+  reads them with `{{ }}` in text and attributes, `data-if`, `data-for`
+  and `data-class-NAME`. Expressions have comparisons, `&&`, `||`, `!` and
+  calls of game functions.
+- Next: images, borders, gradients and hot reload.
 
 ![Flexbox layout in Rakit UI (left) and in Chrome (right)](docs/images/flex-rakit-vs-chrome.png)
 
@@ -57,10 +61,13 @@ A UI file:
 
 ```html
 <link rel="stylesheet" href="menu.css">
-<div class="menu">
-  <button class="item">Play</button>
-  <button class="item">Options</button>
-  <button class="item">Quit game</button>
+<div class="menu" data-model="game">
+  <p>Hello, {{player}}</p>
+  <button class="item" data-on-click="start_game()">Play</button>
+  <button class="item" data-for="slot in slots" data-on-click="load_game(slot.id)">
+    {{slot.name}}
+  </button>
+  <p data-if="slot_count == 0">No saves yet</p>
 </div>
 ```
 
@@ -82,6 +89,16 @@ my_get_texture_interface(&desc.textures); /* for the glyph atlas */
 rkui_context* ui = NULL;
 rkui_document menu = 0;
 rkui_context_create(&desc, &ui);
+
+/* Game values by pointer: the UI reads them at each update. */
+rkui_model game = 0;
+rkui_model_create(ui, "game", 4, &game);
+rkui_binding player = {.struct_size = sizeof(player), .type = RKUI_BINDING_STRING,
+                       .data = my_player_name};
+rkui_model_bind(ui, game, "player", 6, &player);
+/* The list "slots" and the value "slot_count" bind the same way. */
+rkui_register_function(ui, "start_game", 10, my_start_game, NULL);
+
 rkui_document_load(ui, "menu.html", 9, &menu);
 
 /* Each frame: */
@@ -130,7 +147,7 @@ cmake --preset samples
 cmake --build build/samples
 build/samples/samples/first_box                      # opens a window
 build/samples/samples/first_box --screenshot box.bmp # saves one frame
-build/samples/samples/text                           # text at three sizes
+build/samples/samples/text                           # text and a bound menu
 ```
 
 ## Layout

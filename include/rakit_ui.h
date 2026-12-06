@@ -103,7 +103,15 @@ enum {
      * @brief The file interface could not give a file. The diagnostic
      * callback gets an error with the path.
      */
-    RKUI_ERROR_FILE_READ = 7
+    RKUI_ERROR_FILE_READ = 7,
+    /**
+     * @brief The function changes the context, and the host called it from a
+     * host function that the library called during rkui_update or
+     * rkui_document_load, for example from a function in a binding
+     * expression or from the `bind_item` function of a list. Call it after
+     * the update.
+     */
+    RKUI_ERROR_BUSY = 8
 };
 
 /* ------------------------------------------------------------------------
@@ -123,7 +131,9 @@ enum {
      * @brief Fonts, text shaping and the glyph atlas: the font files, the
      * data of the shaping and glyph libraries, and the shaped text.
      */
-    RKUI_MEMORY_TAG_TEXT = 3
+    RKUI_MEMORY_TAG_TEXT = 3,
+    /** @brief The data models, their bindings and the values that they read. */
+    RKUI_MEMORY_TAG_BINDING = 4
 };
 
 /**
@@ -350,7 +360,7 @@ RKUI_API rkui_result rkui_context_create(const rkui_context_desc* desc, rkui_con
  * through the host allocator.
  *
  * @param context The context, or null. A null context does nothing.
- * @return RKUI_OK.
+ * @return RKUI_OK, or RKUI_ERROR_BUSY, and then the context stays.
  */
 RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
 
@@ -387,8 +397,8 @@ typedef uint64_t rkui_document;
  * @param path_length The length of `path` in bytes.
  * @param out_document Gets the new document on success, and zero on failure.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_FILE_READ,
- * RKUI_ERROR_PARSE or RKUI_ERROR_OUT_OF_MEMORY (also when the context has
- * 65535 documents).
+ * RKUI_ERROR_PARSE, RKUI_ERROR_OUT_OF_MEMORY (also when the context has 65535
+ * documents) or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path, size_t path_length,
                                         rkui_document* out_document);
@@ -398,8 +408,8 @@ RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path,
  *
  * @param context The context of the document.
  * @param document The document, or zero. Zero does nothing.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
- * RKUI_ERROR_INVALID_HANDLE.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_INVALID_HANDLE or
+ * RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document document);
 
@@ -411,7 +421,11 @@ RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document d
  * @brief An element of a document.
  *
  * A handle that names its document: after rkui_document_unload, the handle
- * gives RKUI_ERROR_INVALID_HANDLE. Zero is never a valid handle.
+ * gives RKUI_ERROR_INVALID_HANDLE. Zero is never a valid handle. While
+ * data-if removes the element, its handle gives RKUI_ERROR_INVALID_HANDLE,
+ * and it works again when the element comes back. The handle of an element
+ * in a data-for copy works until an update adds or removes elements of the
+ * document (a change of text or attributes only keeps it).
  */
 typedef uint64_t rkui_element;
 
@@ -465,6 +479,50 @@ RKUI_API rkui_result rkui_element_get_computed_style(rkui_context* context, rkui
                                                      const char* property, size_t property_length,
                                                      char* buffer, size_t buffer_size,
                                                      size_t* out_length);
+
+/**
+ * @brief Gives the value of an attribute of an element after the last
+ * rkui_update, as getAttribute gives it in a browser: with the values of the
+ * bindings in it, for example "Score: 10" for "Score: {{score}}", and the
+ * classes of `data-class-NAME` in the class attribute.
+ *
+ * The buffer rules are the same as for rkui_element_get_computed_style.
+ *
+ * @param context The context of the element.
+ * @param element The element.
+ * @param name The attribute name (UTF-8). The comparison does not depend on
+ * ASCII case, as in HTML.
+ * @param name_length The length of `name` in bytes.
+ * @param buffer Gets the value. It can be null when `buffer_size` is 0.
+ * @param buffer_size The size of `buffer` in bytes.
+ * @param out_length Gets the length of the value in bytes, or 0 when the
+ * element does not have the attribute.
+ * @param out_found Gets 1 when the element has the attribute, else 0. It can
+ * be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_element_get_attribute(rkui_context* context, rkui_element element,
+                                                const char* name, size_t name_length, char* buffer,
+                                                size_t buffer_size, size_t* out_length,
+                                                uint32_t* out_found);
+
+/**
+ * @brief Gives all text of an element and of the elements in it after the
+ * last rkui_update, in document order, as textContent gives it in a browser.
+ *
+ * The buffer rules are the same as for rkui_element_get_computed_style.
+ *
+ * @param context The context of the element.
+ * @param element The element.
+ * @param buffer Gets the text. It can be null when `buffer_size` is 0.
+ * @param buffer_size The size of `buffer` in bytes.
+ * @param out_length Gets the length of the text in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_element_get_text(rkui_context* context, rkui_element element,
+                                           char* buffer, size_t buffer_size, size_t* out_length);
 
 /**
  * @brief A rectangle in pixels.
@@ -578,8 +636,8 @@ typedef struct rkui_viewport {
  * @param context The context.
  * @param viewport The viewport. The width and the height are 0 or more and
  * at most 16777216, and the pixel ratio is 0 or more and finite.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
- * RKUI_ERROR_INVALID_STRUCT_SIZE.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT,
+ * RKUI_ERROR_INVALID_STRUCT_SIZE or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewport* viewport);
 
@@ -696,9 +754,9 @@ typedef struct rkui_draw_list {
  * @param context The context.
  * @param delta_time The time since the last update in seconds: finite and
  * not negative.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
- * RKUI_ERROR_OUT_OF_MEMORY. After RKUI_ERROR_OUT_OF_MEMORY, the draw list is
- * empty until an update works: the next update tries again.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY. After RKUI_ERROR_OUT_OF_MEMORY, the draw list is empty
+ * until an update works: the next update tries again.
  */
 RKUI_API rkui_result rkui_update(rkui_context* context, float delta_time);
 
@@ -745,7 +803,7 @@ enum {
  * when the pointer is over an element that is not html or body, or when a
  * press started on such an element. Then the host does not give the event to
  * the game. It can be null.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_pointer_move(rkui_context* context, float x, float y, uint32_t* out_used);
 
@@ -765,7 +823,7 @@ RKUI_API rkui_result rkui_pointer_move(rkui_context* context, float x, float y, 
  * @param pressed 1 for a press, 0 for a release.
  * @param out_used Gets 1 when the UI used the event, else 0 (see
  * rkui_pointer_move). It can be null.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_button_id button,
                                          uint32_t pressed, uint32_t* out_used);
@@ -779,7 +837,7 @@ RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_but
  * @param out_used Gets 1 when the pointer was over an element that the UI
  * used before it left, or when a press that started on such an element is
  * held (see rkui_pointer_move), else 0. It can be null.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);
 
@@ -829,7 +887,7 @@ enum {
  * @param direction The direction, for example RKUI_NAV_DOWN.
  * @param out_used Gets 1 when the focus moved, else 0. When the UI did not
  * use the event, the game can use it. It can be null.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction direction,
                                    uint32_t* out_used);
@@ -848,7 +906,7 @@ RKUI_API rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction dir
  * @param pressed 1 for a press, 0 for a release.
  * @param out_used Gets 1 when an element had the focus at the press, for
  * the press and for its release, else 0. It can be null.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32_t* out_used);
 
@@ -866,7 +924,7 @@ RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32
  * @param out_used Gets 1 when an element with `data-on-back` got the event,
  * else 0. Then the game can do its own back action, for example open the
  * pause menu. It can be null.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_back(rkui_context* context, uint32_t* out_used);
 
@@ -890,9 +948,9 @@ RKUI_API rkui_result rkui_get_focus(rkui_context* context, rkui_element* out_ele
  * @param context The context.
  * @param element The element, or 0 to take the focus away from all
  * elements.
- * @return RKUI_OK, RKUI_ERROR_INVALID_ARGUMENT when the element cannot get
- * the focus (the focus does not change), or RKUI_ERROR_INVALID_HANDLE when
- * the handle is not an element of a loaded document.
+ * @return RKUI_OK, RKUI_ERROR_INVALID_ARGUMENT when the element cannot get the
+ * focus (the focus does not change), or RKUI_ERROR_INVALID_HANDLE when the
+ * handle is not an element of a loaded document, or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_set_focus(rkui_context* context, rkui_element element);
 
@@ -952,17 +1010,36 @@ typedef struct rkui_call {
     const rkui_value* arguments;
     /** @brief The document of the element. */
     rkui_document document;
-    /** @brief The element with the attribute that called the function. */
+    /**
+     * @brief The element with the attribute or the text that called the
+     * function. For a call in a binding of a data-for copy, it is 0, because
+     * the library makes the copy during the update.
+     */
     rkui_element element;
+    /**
+     * @brief The result of the function, for a call in a binding expression,
+     * for example `{{format_time(seconds)}}`. The library sets it to false
+     * before the call, and the function can write another value. The library
+     * copies a text result right after the function returns, so the text
+     * must stay valid after the return, until the next call of the function:
+     * for example memory of the host, not a local array of the function.
+     */
+    rkui_value* result;
 } rkui_call;
 
 /**
  * @brief A host function that the UI can call by its name.
  *
- * The library calls it during the input call that causes it, for example
- * rkui_pointer_button, after the library has applied all other effects of
- * the event. The function can call each function of the library with the
- * same context, also rkui_document_unload, but not rkui_context_destroy.
+ * For an event, for example a click, the library calls it during the input
+ * call that causes it, for example rkui_pointer_button, after the library has
+ * applied all other effects of the event. Then the function can call each
+ * function of the library with the same context, also rkui_document_unload,
+ * but not rkui_context_destroy.
+ *
+ * For a call in a binding expression, the library calls it during
+ * rkui_update (and rkui_document_load) at each update, because the library
+ * cannot know when its result changes. Then the function can only read: the
+ * functions that change the context return RKUI_ERROR_BUSY.
  *
  * @param user_data The value from rkui_register_function.
  * @param call The name, the arguments and the element of the call.
@@ -974,8 +1051,9 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * context.
  *
  * An element with `data-on-click="name(arguments)"` calls the function with
- * that name when the player clicks it or an element in it. The arguments are
- * numbers, texts in single or double quotes, true and false. When no function
+ * that name when the player clicks it or an element in it. Each argument is
+ * an expression, as in a binding (see rkui_model_create), that the library
+ * reads at the click, with the values of the last update. When no function
  * has the name, the click gives an error to the diagnostic callback. On html
  * and body, the attribute gives a warning at load and does nothing, because
  * the UI does not use the pointer there.
@@ -986,12 +1064,215 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * @param function The function. A function with the same name before is
  * replaced. Null removes the function with the name.
  * @param user_data A value that the library gives back to the function.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
- * RKUI_ERROR_OUT_OF_MEMORY.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_OUT_OF_MEMORY
+ * or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_register_function(rkui_context* context, const char* name,
                                             size_t name_length, rkui_function function,
                                             void* user_data);
+
+/* ------------------------------------------------------------------------
+ * Data models
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief A data model of a context: named values of the host that documents
+ * show with bindings.
+ *
+ * An element with `data-model="name"` and the elements in it read the values
+ * of the model with that name: `{{name}}` in text and attribute values,
+ * `data-if`, `data-for` and `data-class-NAME`. A handle with a generation
+ * count, as rkui_document. Zero is never a valid handle.
+ */
+typedef uint64_t rkui_model;
+
+/** @brief The type of the host value of a binding. */
+typedef uint32_t rkui_binding_type;
+enum {
+    /** @brief An int32_t. */
+    RKUI_BINDING_INT32 = 0,
+    /** @brief A float. */
+    RKUI_BINDING_FLOAT = 1,
+    /** @brief A double. */
+    RKUI_BINDING_DOUBLE = 2,
+    /**
+     * @brief One byte, for example a C or C++ bool: 0 is false, all other
+     * values are true.
+     */
+    RKUI_BINDING_BOOLEAN = 3,
+    /** @brief UTF-8 text with a zero at the end. */
+    RKUI_BINDING_STRING = 4,
+    /** @brief A list for `data-for`, with the functions in `list`. */
+    RKUI_BINDING_LIST = 5
+};
+
+/** @brief Flags of a binding. */
+enum {
+    /**
+     * @brief The library does not read the value at each update. It reads it
+     * only at the next update after rkui_model_mark_dirty. Use it for values
+     * that change seldom.
+     */
+    RKUI_BINDING_MANUAL = 1
+};
+
+/** @brief The items of a list, during a call to `bind_item`. */
+typedef struct rkui_item rkui_item;
+
+/**
+ * @brief The functions of a list binding.
+ *
+ * The library calls them during rkui_update (and rkui_document_load) when it
+ * reads the list: first `count`, then `bind_item` once for each item in
+ * order. The host gives the values of each item with rkui_item_bind.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_list {
+    /** @brief A value that the library gives back to each function. */
+    void* user_data;
+    /** @brief Gives the number of items now. */
+    uint32_t (*count)(void* user_data);
+    /**
+     * @brief Binds the values of the item at `index` (from 0) with
+     * rkui_item_bind. `item` is valid only during the call.
+     */
+    void (*bind_item)(void* user_data, uint32_t index, rkui_item* item);
+} rkui_list;
+
+/**
+ * @brief A host value that a model shows.
+ *
+ * Set all fields to zero first, then set struct_size to sizeof(rkui_binding).
+ */
+typedef struct rkui_binding {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /** @brief The type of the value, for example RKUI_BINDING_FLOAT. */
+    rkui_binding_type type;
+    /** @brief 0, or RKUI_BINDING_MANUAL. */
+    uint32_t flags;
+    /**
+     * @brief The host value, for all types but RKUI_BINDING_LIST. The library
+     * reads it during rkui_update. It must stay valid until the binding is
+     * removed or replaced, or its model is destroyed.
+     */
+    const void* data;
+    /** @brief The functions of a RKUI_BINDING_LIST. */
+    rkui_list list;
+} rkui_binding;
+
+/**
+ * @brief Makes a data model with a name, for all documents of the context.
+ *
+ * Bindings in a document read the model of the nearest element with
+ * `data-model="name"` around them:
+ *
+ * - `{{expression}}` in text and in attribute values gives the value of the
+ *   expression as text. Numbers have the form of JavaScript, for example "1"
+ *   and "0.5", and booleans give "true" and "false".
+ * - `data-if="expression"` keeps the element only when the value is true.
+ * - `data-for="item in list"` repeats the element for each item of a list
+ *   binding. In it, `item` gives the item itself and `item.name` gives a
+ *   value of the item.
+ * - `data-class-NAME="expression"` adds the class NAME (in lower case) when
+ *   the value is true.
+ *
+ * In text, write `<` as `&lt;`, as in HTML, for example `{{hp &lt; 10}}`.
+ *
+ * An expression has names of values (also with dots, for example
+ * `audio.volume`), numbers, texts in single or double quotes, true, false,
+ * `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, parentheses and calls of
+ * host functions (see rkui_register_function). As in JavaScript, false, 0,
+ * NaN and an empty text are false. `==` is true only for values of the same
+ * type.
+ *
+ * The documents find the model by its name at each update, so a model can
+ * come before or after the documents that use it. A name that a binding
+ * cannot find gives one error to the diagnostic callback at the update, and
+ * the binding gives an empty text, removes its element, makes no copies or
+ * adds no class. The error comes again only after the name was found and was
+ * then lost again.
+ *
+ * @param context The context.
+ * @param name The name (UTF-8) for `data-model`. The comparison depends on
+ * case.
+ * @param name_length The length of `name` in bytes. It is not 0.
+ * @param out_model Gets the new model on success, and zero on failure.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also when a model has the
+ * name already), RKUI_ERROR_OUT_OF_MEMORY or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_model_create(rkui_context* context, const char* name, size_t name_length,
+                                       rkui_model* out_model);
+
+/**
+ * @brief Destroys a model and its bindings. The elements that use it show no
+ * values after the next update.
+ *
+ * @param context The context of the model.
+ * @param model The model, or zero. Zero does nothing.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_INVALID_HANDLE
+ * or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_model_destroy(rkui_context* context, rkui_model model);
+
+/**
+ * @brief Binds a host value to a name of a model, or removes the binding of
+ * the name.
+ *
+ * The library reads the value at each update (or, with RKUI_BINDING_MANUAL,
+ * only after rkui_model_mark_dirty). When a value changes, the documents
+ * that show it get new text, elements and styles in that update.
+ *
+ * @param context The context of the model.
+ * @param model The model.
+ * @param name The name (UTF-8), for example "score" or "audio.volume". The
+ * comparison depends on case.
+ * @param name_length The length of `name` in bytes. It is not 0.
+ * @param binding The binding. A binding with the same name before is
+ * replaced. Null removes the binding of the name.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an unknown type
+ * or flag, a null `data`, or a list with a null function),
+ * RKUI_ERROR_INVALID_STRUCT_SIZE, RKUI_ERROR_INVALID_HANDLE,
+ * RKUI_ERROR_OUT_OF_MEMORY or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_model_bind(rkui_context* context, rkui_model model, const char* name,
+                                     size_t name_length, const rkui_binding* binding);
+
+/**
+ * @brief Tells the library that a value changed, so that the next update
+ * reads it. Use it for bindings with RKUI_BINDING_MANUAL. For other
+ * bindings, it does nothing, because the library reads them at each update.
+ *
+ * @param context The context of the model.
+ * @param model The model.
+ * @param name The name of the binding (UTF-8). It can be null when
+ * `name_length` is 0.
+ * @param name_length The length of `name` in bytes. 0 marks all bindings of
+ * the model.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a name with no
+ * binding), RKUI_ERROR_INVALID_HANDLE or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_model_mark_dirty(rkui_context* context, rkui_model model,
+                                           const char* name, size_t name_length);
+
+/**
+ * @brief Binds a value of an item of a list, during the `bind_item` function
+ * of the list.
+ *
+ * @param item The item from `bind_item`.
+ * @param name The name of the value in the item (UTF-8), for example "name"
+ * for `{{slot.name}}`. An empty name binds the item itself, for example a
+ * list of texts for `{{slot}}`.
+ * @param name_length The length of `name` in bytes.
+ * @param binding The binding. Its type is not RKUI_BINDING_LIST: a list item
+ * cannot have a list. The flags have no effect: the library reads all values
+ * of a list at each update of the list.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT,
+ * RKUI_ERROR_INVALID_STRUCT_SIZE or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_item_bind(rkui_item* item, const char* name, size_t name_length,
+                                    const rkui_binding* binding);
 
 #ifdef __cplusplus
 }

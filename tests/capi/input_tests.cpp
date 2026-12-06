@@ -502,7 +502,7 @@ TEST_CASE("a data-on-click value that is not a valid call gives a warning at loa
                               "<div data-on-click=\"1go()\"></div>\n"
                               "<div data-on-click=\"go\"></div>\n"
                               "<div data-on-click=\"go(1 2)\"></div>\n"
-                              "<div data-on-click=\"go(x)\"></div>\n"
+                              "<div data-on-click=\"go(=)\"></div>\n"
                               "<div data-on-click=\"go(1px)\"></div>\n"
                               "<div data-on-click=\"go(1e)\"></div>\n"
                               "<div data-on-click=\"go('a)\"></div>\n"
@@ -510,37 +510,30 @@ TEST_CASE("a data-on-click value that is not a valid call gives a warning at loa
                               "<div data-on-click=\"go(); stop()\"></div>\n"
                               "<div data-on-click=\"go(1,)\"></div>\n"
                               "<div data-on-click=\"go(-)\"></div>\n"
-                              "<div data-on-click=\"go(truex)\"></div>\n"
+                              "<div data-on-click=\"go(1) x\"></div>\n"
                               "<div data-on-click=\" $go_1 ( 'a b' , .5 , +2E-1 ) \"></div>",
                               "div { width: 100px; height: 10px }");
     REQUIRE(screen.ok());
+    const std::string no_value = " the data-on-click value is not valid: expected a value: a name, "
+                                 "a number, a text in quotes, true, false or '('\n";
     CHECK(host.diagnostics.text() ==
-          "warning menu.html:1:67 the data-on-click value is not valid: expected a function "
-          "name, such as start(1)\n"
-          "warning menu.html:2:21 the data-on-click value is not valid: expected a function "
-          "name, such as start(1)\n"
-          "warning menu.html:3:23 the data-on-click value is not valid: expected '(' after the "
-          "function name\n"
-          "warning menu.html:4:26 the data-on-click value is not valid: expected ',' or ')' "
-          "after an argument\n"
-          "warning menu.html:5:24 the data-on-click value is not valid: expected a number, a "
-          "text in quotes, true or false\n"
-          "warning menu.html:6:25 the data-on-click value is not valid: expected a number, a "
-          "text in quotes, true or false\n"
-          "warning menu.html:7:26 the data-on-click value is not valid: expected a number, a "
-          "text in quotes, true or false\n"
-          "warning menu.html:8:24 the data-on-click value is not valid: the text has no end "
-          "quote\n"
-          "warning menu.html:9:27 the data-on-click value is not valid: a text cannot have a "
-          "backslash: use the other quote for a quote in the text\n"
-          "warning menu.html:10:25 the data-on-click value is not valid: expected nothing "
-          "after ')'\n"
-          "warning menu.html:11:26 the data-on-click value is not valid: expected a number, a "
-          "text in quotes, true or false\n"
-          "warning menu.html:12:25 the data-on-click value is not valid: expected a number, a "
-          "text in quotes, true or false\n"
-          "warning menu.html:13:24 the data-on-click value is not valid: expected a number, a "
-          "text in quotes, true or false\n");
+          "warning menu.html:1:67" + no_value + "warning menu.html:2:21" + no_value +
+              "warning menu.html:3:21 the data-on-click value is not valid: expected a function "
+              "call, such as start(1)\n"
+              "warning menu.html:4:26 the data-on-click value is not valid: expected ',' or ')' "
+              "after an argument\n"
+              "warning menu.html:5:24" +
+              no_value + "warning menu.html:6:24" + no_value + "warning menu.html:7:24" + no_value +
+              "warning menu.html:8:24 the data-on-click value is not valid: the text has no end "
+              "quote\n"
+              "warning menu.html:9:27 the data-on-click value is not valid: a text cannot have a "
+              "backslash: use the other quote for a quote in the text\n"
+              "warning menu.html:10:25 the data-on-click value is not valid: expected an operator "
+              "or the end\n"
+              "warning menu.html:11:26" +
+              no_value + "warning menu.html:12:24" + no_value +
+              "warning menu.html:13:27 the data-on-click value is not valid: expected an operator "
+              "or the end\n");
     CallRecorder calls;
     screen.record("go", calls);
     screen.record("$go_1", calls);

@@ -9,7 +9,13 @@ p { margin: 0; }
 .huge { font-size: 96px; font-weight: bold; line-height: 1.1; color: #f97316; }
 .large { font-size: 32px; }
 .small { font-size: 14px; color: #9aa0a6; }
-.menu { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: 260px; }
+.menu { display: flex; flex-direction: column; align-items: stretch; gap: 10px; width: 260px; }
+.hello { font-size: 18px; color: #f97316; }
+.count { font-size: 14px; color: #9aa0a6; margin-top: 6px; }
+.empty { font-size: 16px; font-style: italic; color: #6b7280; }
+.slot { font-family: inherit; color: inherit; border: 0; font-size: 16px; padding: 6px 12px; background-color: #23272e; text-align: left; }
+.slot:hover { background-color: #2f3640; }
+.slot.selected { background-color: #374151; color: #fdba74; }
 .item { font-family: inherit; color: inherit; border: 0; font-size: 22px; font-weight: bold; padding: 10px 24px; background-color: #2b3038; text-align: center; }
 .item:enabled:hover { background-color: #3b4452; }
 .item:enabled:active { background-color: #f97316; color: #111827; }
@@ -19,6 +25,7 @@ p { margin: 0; }
 .level:hover { background-color: #3b4452; }
 .item:enabled:focus, .level:focus { background-color: #e8eaed; color: #111827; }
 .item:focus:active, .level:active { background-color: #f97316; color: #111827; }
+.slot:focus { background-color: #e8eaed; color: #111827; }
 .panel { width: 380px; padding: 16px; background-color: #1f2937; font-size: 16px; line-height: 1.5; }
 .shadow { font-size: 24px; font-weight: bold; text-shadow: 2px 2px #000000; }
 .wrap { text-align: justify; margin: 8px 0; }

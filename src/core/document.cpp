@@ -1,12 +1,12 @@
 #include "core/document.hpp"
 
 #include "core/array.hpp"
+#include "core/binding.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
-#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
@@ -15,6 +15,7 @@
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -79,12 +80,152 @@ std::uint8_t used_states(std::span<const StyleSheetInput> sheets) noexcept {
     return static_cast<std::uint8_t>(states);
 }
 
+// An array of `count` items with the value `value`.
+template <class T>
+std::expected<Array<T>, Error> filled(std::size_t count, const T& value,
+                                      const HostAllocator& allocator) noexcept {
+    Array<T> items(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = items.reserve(count); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+        items.push_back_within_capacity(value);
+    }
+    return items;
+}
+
+// The node of the bound tree for each source node that is not in a data-for
+// copy, or no_node.
+std::expected<Array<NodeIndex>, Error> map_sources(const BoundTree& tree, std::size_t source_count,
+                                                   const HostAllocator& allocator) noexcept {
+    std::expected<Array<NodeIndex>, Error> map = filled(source_count, no_node, allocator);
+    if (!map) {
+        return map;
+    }
+    for (NodeIndex node = 0; node < tree.source.size(); ++node) {
+        if (tree.copy[node] == 0) {
+            (*map)[tree.source[node]] = node;
+        }
+    }
+    return map;
+}
+
+// A key of a node of a data-for copy: its source node and the item of each
+// data-for around it. A node of a new tree with the same key is the same
+// copy, so that a press or a hover on a list item stays on it.
+std::uint64_t copy_key(const BoundTree& tree, NodeIndex node) noexcept {
+    constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
+    constexpr std::uint64_t prime = 0x100000001B3U;
+    std::uint64_t key = offset_basis;
+    const auto mix = [&key](std::uint64_t value) noexcept { key = (key ^ value) * prime; };
+    mix(tree.source[node]);
+    for (std::uint32_t scope = tree.scope[node];
+         tree.scopes[scope].kind != BindingScope::Kind::root; scope = tree.scopes[scope].parent) {
+        const BindingScope& entry = tree.scopes[scope];
+        if (entry.kind == BindingScope::Kind::item) {
+            // The names are views of the source tree, which both trees share.
+            mix(reinterpret_cast<std::uintptr_t>(entry.name.data()));
+            mix(entry.item_index);
+        }
+    }
+    return key;
+}
+
+// A copy node of a tree with its key, for a search by key.
+struct KeyedNode {
+    std::uint64_t key;
+    NodeIndex node;
+};
+
+// Sets remap[old] for each copy node of `old_tree` that has a node with the
+// same key in `new_tree`.
+std::expected<void, Error> remap_copies(const BoundTree& old_tree, const BoundTree& new_tree,
+                                        std::span<NodeIndex> remap,
+                                        const HostAllocator& allocator) noexcept {
+    Array<KeyedNode> keys(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    for (NodeIndex node = 0; node < new_tree.copy.size(); ++node) {
+        if (new_tree.copy[node] != 0 &&
+            !keys.push_back(KeyedNode{.key = copy_key(new_tree, node), .node = node})) {
+            return std::unexpected(Error::out_of_memory);
+        }
+    }
+    std::ranges::sort(keys.span(), {}, &KeyedNode::key);
+    for (NodeIndex node = 0; node < old_tree.copy.size(); ++node) {
+        if (old_tree.copy[node] == 0) {
+            continue;
+        }
+        const std::uint64_t key = copy_key(old_tree, node);
+        const auto found = std::ranges::lower_bound(keys.span(), key, {}, &KeyedNode::key);
+        if (found != keys.span().end() && found->key == key &&
+            new_tree.source[found->node] == old_tree.source[node]) {
+            remap[node] = found->node;
+        }
+    }
+    return {};
+}
+
+// True when two bound trees have the same nodes: the same source nodes,
+// copies and links.
+bool same_structure(const BoundTree& left, const BoundTree& right) noexcept {
+    const std::span<const Node> left_nodes = left.dom.nodes();
+    const std::span<const Node> right_nodes = right.dom.nodes();
+    if (left_nodes.size() != right_nodes.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < left_nodes.size(); ++index) {
+        const Node& mine = left_nodes[index];
+        const Node& theirs = right_nodes[index];
+        if (left.source[index] != right.source[index] || left.copy[index] != right.copy[index] ||
+            mine.parent != theirs.parent || mine.first_child != theirs.first_child ||
+            mine.next_sibling != theirs.next_sibling) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True when two bound trees with the same structure have the same text and
+// attributes.
+bool same_content(const BoundTree& left, const BoundTree& right) noexcept {
+    const std::span<const Node> left_nodes = left.dom.nodes();
+    const std::span<const Node> right_nodes = right.dom.nodes();
+    for (std::size_t index = 0; index < left_nodes.size(); ++index) {
+        const Node& mine = left_nodes[index];
+        const Node& theirs = right_nodes[index];
+        if (mine.name_or_text != theirs.name_or_text) {
+            return false;
+        }
+        const std::span<const Attribute> my_attributes = left.dom.attributes(mine);
+        const std::span<const Attribute> their_attributes = right.dom.attributes(theirs);
+        if (my_attributes.size() != their_attributes.size()) {
+            return false;
+        }
+        for (std::size_t number = 0; number < my_attributes.size(); ++number) {
+            if (my_attributes[number].name != their_attributes[number].name ||
+                my_attributes[number].value != their_attributes[number].value) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 std::expected<Document*, Error>
-Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetInput> sheets,
+Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleSheetInput> sheets,
                  std::span<const FontFace> faces, const Viewport& viewport,
-                 const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept {
+                 const HostAllocator& allocator, const DiagnosticSink& diagnostics,
+                 const BindingHost& host) noexcept {
+    std::expected<BindingPlan, Error> plan = BindingPlan::create(source, allocator, diagnostics);
+    if (!plan) {
+        return std::unexpected(plan.error());
+    }
+    std::expected<BoundTree, Error> tree = plan->expand(source, host, nullptr);
+    if (!tree) {
+        return std::unexpected(tree.error());
+    }
+    const Dom& dom = tree->dom;
     std::expected<InlineStyles, Error> inline_styles =
         InlineStyles::create(dom, allocator, diagnostics);
     if (!inline_styles) {
@@ -150,28 +291,31 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (!places) {
         return std::unexpected(places.error());
     }
-    std::expected<EventHandlers, Error> handlers =
-        EventHandlers::create(dom, allocator, diagnostics);
-    if (!handlers) {
-        return std::unexpected(handlers.error());
+    std::expected<Array<NodeIndex>, Error> bound_of_source =
+        map_sources(*tree, source.nodes().size(), allocator);
+    if (!bound_of_source) {
+        return std::unexpected(bound_of_source.error());
     }
     return allocator.create<Document>(
-        RKUI_MEMORY_TAG_DOCUMENT, std::move(dom), std::move(sheet_list), std::move(quiet_sheets),
-        std::move(*inline_styles), std::move(*computed), std::move(*content), std::move(*places),
-        std::move(boxes), std::move(scratch), std::move(states), std::move(*handlers), allocator);
+        RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan), std::move(*tree),
+        std::move(sheet_list), std::move(quiet_sheets), std::move(*inline_styles),
+        std::move(*computed), std::move(*content), std::move(*places), std::move(boxes),
+        std::move(scratch), std::move(states), std::move(*bound_of_source), allocator);
 }
 
-std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
+std::expected<Document::Presentation, Error>
+Document::present(const Dom& dom, const InlineStyles& inline_styles,
+                  std::span<const std::uint8_t> states, const Viewport& viewport) const noexcept {
     std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport,
-                       allocator_, ElementStates{.bits = states_.span(), .all = 0});
+        compute_styles(dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport,
+                       allocator_, ElementStates{.bits = states, .all = 0});
     if (!computed) {
         return std::unexpected(computed.error());
     }
     // The text depends on the styles, so it gets its fonts and its shape
     // again.
     std::expected<InlineContent, Error> content = InlineContent::build(
-        dom_, computed->styles(), font_faces_.span(), allocator_, DiagnosticSink::none());
+        dom, computed->styles(), font_faces_.span(), allocator_, DiagnosticSink::none());
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -179,12 +323,153 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept 
     if (!places) {
         return std::unexpected(places.error());
     }
-    computed_ = std::move(*computed);
-    inline_content_ = std::move(*content);
-    places_ = std::move(*places);
+    return Presentation{
+        .computed = std::move(*computed),
+        .content = std::move(*content),
+        .places = std::move(*places),
+    };
+}
+
+void Document::take(Presentation presentation) noexcept {
+    computed_ = std::move(presentation.computed);
+    inline_content_ = std::move(presentation.content);
+    places_ = std::move(presentation.places);
     needs_layout_ = true;
     needs_restyle_ = false;
+}
+
+std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
+    std::expected<Presentation, Error> presentation =
+        present(tree_.dom, inline_styles_, states_.span(), viewport);
+    if (!presentation) {
+        return std::unexpected(presentation.error());
+    }
+    take(std::move(*presentation));
     return {};
+}
+
+namespace {
+
+// Sets the bit `state` of `node` and its parents in `states`. no_node does
+// nothing.
+void set_state_bits(const Dom& dom, std::span<std::uint8_t> states, NodeIndex node,
+                    std::uint8_t state) noexcept {
+    for (NodeIndex index = node; index != no_node; index = dom.nodes()[index].parent) {
+        states[index] = static_cast<std::uint8_t>(states[index] | state);
+    }
+}
+
+} // namespace
+
+std::expected<Document::NodeChange, Error>
+Document::change_nodes(const BoundTree& tree,
+                       std::span<const NodeIndex> bound_of_source) const noexcept {
+    const std::size_t count = tree.dom.nodes().size();
+    std::expected<Array<NodeIndex>, Error> remap =
+        filled(tree_.dom.nodes().size(), no_node, allocator_);
+    std::expected<Array<std::uint8_t>, Error> states = filled(count, std::uint8_t{0}, allocator_);
+    std::expected<Array<LayoutBox>, Error> boxes = filled(count, LayoutBox(), allocator_);
+    std::expected<Array<LayoutScratch>, Error> scratch = filled(count, LayoutScratch(), allocator_);
+    if (!remap || !states || !boxes || !scratch) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    for (NodeIndex node = 0; node < remap->size(); ++node) {
+        if (tree_.copy[node] == 0) {
+            (*remap)[node] = bound_of_source[tree_.source[node]];
+        }
+    }
+    if (!remap_copies(tree_, tree, remap->span(), allocator_)) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    const auto moved = [&remap](NodeIndex node) noexcept {
+        return node == no_node ? no_node : (*remap)[node];
+    };
+    // The states move before the arrays, which the struct takes.
+    const NodeIndex hover = moved(hover_node_);
+    const NodeIndex active = moved(active_node_);
+    const NodeIndex focus = moved(focus_node_);
+    const NodeIndex key_active = moved(key_active_node_);
+    NodeChange change{
+        .remap = std::move(*remap),
+        .states = std::move(*states),
+        .boxes = std::move(*boxes),
+        .scratch = std::move(*scratch),
+        .hover = hover,
+        .active = active,
+        .focus = focus,
+        .key_active = key_active,
+    };
+    set_state_bits(tree.dom, change.states.span(), change.hover, element_state_hover);
+    set_state_bits(tree.dom, change.states.span(), change.active, element_state_active);
+    // :focus and the :active of the accept key are on the element only.
+    if (change.focus != no_node) {
+        change.states[change.focus] |= element_state_focus;
+    }
+    if (change.key_active != no_node) {
+        change.states[change.key_active] |= element_state_active;
+    }
+    return change;
+}
+
+std::expected<Document::BindChange, Error>
+Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& viewport,
+               const DiagnosticSink& diagnostics) noexcept {
+    std::expected<BoundTree, Error> tree = plan_.expand(source_, host, &diagnostics);
+    if (!tree) {
+        return std::unexpected(tree.error());
+    }
+    const bool structure = same_structure(tree_, *tree);
+    if (structure && same_content(tree_, *tree)) {
+        bound_version_ = version;
+        bound_once_ = true;
+        return BindChange::none;
+    }
+    std::expected<InlineStyles, Error> inline_styles =
+        InlineStyles::create(tree->dom, allocator_, DiagnosticSink::none());
+    if (!inline_styles) {
+        return std::unexpected(inline_styles.error());
+    }
+    std::expected<Array<NodeIndex>, Error> bound_of_source =
+        map_sources(*tree, source_.nodes().size(), allocator_);
+    if (!bound_of_source) {
+        return std::unexpected(bound_of_source.error());
+    }
+    // A change of the nodes needs new arrays for them, with the pointer
+    // states on the new nodes. The context finds the hover again after the
+    // layout.
+    std::expected<NodeChange, Error> nodes =
+        std::expected<NodeChange, Error>(std::unexpected(Error::invalid_argument));
+    if (!structure) {
+        nodes = change_nodes(*tree, bound_of_source->span());
+        if (!nodes) {
+            return std::unexpected(nodes.error());
+        }
+    }
+    // The styles of the new tree come with it, so that a read of the
+    // document never sees the new nodes with the old styles.
+    std::expected<Presentation, Error> presentation = present(
+        tree->dom, *inline_styles, structure ? states_.span() : nodes->states.span(), viewport);
+    if (!presentation) {
+        return std::unexpected(presentation.error());
+    }
+    if (!structure) {
+        remap_ = std::move(nodes->remap);
+        states_ = std::move(nodes->states);
+        boxes_ = std::move(nodes->boxes);
+        scratch_ = std::move(nodes->scratch);
+        hover_node_ = nodes->hover;
+        active_node_ = nodes->active;
+        focus_node_ = nodes->focus;
+        key_active_node_ = nodes->key_active;
+        ++structure_generation_;
+    }
+    tree_ = std::move(*tree);
+    inline_styles_ = std::move(*inline_styles);
+    bound_of_source_ = std::move(*bound_of_source);
+    take(std::move(*presentation));
+    bound_version_ = version;
+    bound_once_ = true;
+    return structure ? BindChange::content : BindChange::nodes;
 }
 
 std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
@@ -199,7 +484,7 @@ std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
 
 NodeIndex Document::hit_test(float x_position, float y_position,
                              const Viewport& viewport) const noexcept {
-    const std::span<const Node> nodes = dom_.nodes();
+    const std::span<const Node> nodes = tree_.dom.nodes();
     NodeIndex root = no_node;
     for (auto index = static_cast<NodeIndex>(nodes.size()); index-- > 0;) {
         const LayoutBox& box = boxes_[index];
@@ -277,7 +562,7 @@ bool Document::move_state(NodeIndex& current, NodeIndex node, std::uint8_t state
 }
 
 void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept {
-    const std::span<const Node> nodes = dom_.nodes();
+    const std::span<const Node> nodes = tree_.dom.nodes();
     for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
         const unsigned bits = states_[index];
         states_[index] = static_cast<std::uint8_t>(set ? bits | state : bits & ~unsigned{state});
@@ -285,7 +570,7 @@ void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept 
 }
 
 void Document::layout(const Viewport& viewport) noexcept {
-    compute_layout(dom_.nodes(), computed_.styles(), &inline_content_, viewport, boxes_.span(),
+    compute_layout(tree_.dom.nodes(), computed_.styles(), &inline_content_, viewport, boxes_.span(),
                    scratch_.span(), places_.span());
     needs_layout_ = false;
 }

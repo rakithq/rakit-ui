@@ -1,17 +1,19 @@
 #pragma once
 
 #include "core/array.hpp"
+#include "core/binding.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
-#include "core/event_handlers.hpp"
+#include "core/expression.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/models.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
@@ -53,7 +55,8 @@ class Context {
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
-          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT),
+          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator),
+          call_texts_(allocator, RKUI_MEMORY_TAG_BINDING),
           font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
           line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -145,6 +148,27 @@ class Context {
     // is null. Gives Error::out_of_memory when the host has no memory.
     std::expected<void, Error> register_function(std::string_view name, rkui_function function,
                                                  void* user_data) noexcept;
+
+    // True while the library reads the bindings: then the host functions
+    // that the library calls cannot change the context.
+    [[nodiscard]] bool busy() const noexcept { return busy_; }
+
+    // The data models (see rkui_model_create).
+    std::expected<std::uint64_t, Error> create_model(std::string_view name) noexcept;
+    std::expected<void, Error> destroy_model(std::uint64_t model) noexcept;
+    std::expected<void, Error> bind_value(std::uint64_t model, std::string_view name,
+                                          const rkui_binding* binding) noexcept;
+    std::expected<void, Error> mark_dirty(std::uint64_t model, std::string_view name) noexcept;
+
+    // Writes the value of an attribute of an element into `buffer`, as
+    // computed_style() writes a value. Gives no value when the element does
+    // not have the attribute.
+    std::expected<std::expected<std::size_t, NotFound>, Error>
+    element_attribute(std::uint64_t element, std::string_view name, char* buffer,
+                      std::size_t capacity) noexcept;
+    // Writes all text of an element into `buffer`, as computed_style().
+    std::expected<std::size_t, Error> element_text(std::uint64_t element, char* buffer,
+                                                   std::size_t capacity) noexcept;
 
     // Gives the draw list of the last update. `changed` is true when it is
     // different from the draw list of the last call.
@@ -361,9 +385,37 @@ class Context {
     // primary button at `press` and its release at `release` click: the
     // nearest element that holds both, or a parent of it.
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
-    // Calls the host function of `call`, an attribute of `node` in the
-    // document in `slot`. Reports an error when no function has its name.
-    void call_function(std::uint32_t slot, NodeIndex node, const HandlerCall& call) noexcept;
+    // Calls the data-on-click function of `node` in the document in `slot`.
+    // Reports an error when no function has its name, or when an argument
+    // cannot find a name.
+    void call_function(std::uint32_t slot, NodeIndex node, const BindingPlan::Click& call) noexcept;
+
+    // The handle of a node of the bound tree of the document in `slot`.
+    [[nodiscard]] std::uint64_t element_handle(std::uint32_t slot, NodeIndex node) const noexcept;
+
+    // The bindings of the document in `slot`, for its expansion.
+    struct BindingCall {
+        Context* context;
+        std::uint32_t slot;
+    };
+    [[nodiscard]] BindingHost binding_host(BindingCall& call) noexcept;
+    static std::expected<rkui_value, NotFound>
+    call_for_binding(void* user_data, std::string_view name, std::span<const rkui_value> arguments,
+                     NodeIndex element) noexcept;
+    static void end_binding_values(void* user_data) noexcept;
+    // Keeps a copy of a text result of a host function until
+    // end_binding_values(), with U+FFFD for each bad byte.
+    std::expected<std::string_view, Error> keep_call_text(std::string_view text) noexcept;
+    // Reads the model values, as the host functions see them.
+    std::expected<void, Error> read_models() noexcept;
+    // Runs the bindings of each document that needs it. Gives true when a
+    // document changed.
+    std::expected<bool, Error> bind_documents() noexcept;
+    // Moves the pointer targets of the document in `slot` to the nodes of its
+    // new bound tree.
+    void remap_targets(std::uint32_t slot, const Document& document) noexcept;
+    // Computes the styles and boxes of the documents that need it.
+    std::expected<void, Error> style_and_layout() noexcept;
 
     // A host function that the UI can call by its name.
     struct HostFunction {
@@ -372,8 +424,23 @@ class Context {
         std::size_t name_size;
         rkui_function function;
         void* user_data;
+        // The last text result of the function in a binding was not valid
+        // UTF-8, and a warning told the host.
+        mutable bool reported_bad_text;
     };
     Array<HostFunction> functions_;
+    // The registered function with the name, or null.
+    [[nodiscard]] const HostFunction* find_function(std::string_view name) const noexcept;
+    ModelStore models_;
+    bool busy_ = false;
+    // Copies of the text results of host functions in binding expressions,
+    // each in its own block so that the views of earlier results stay valid.
+    Array<OwnedText> call_texts_;
+    std::size_t call_texts_used_ = 0;
+    // The last place of the pointer, while it is in the viewport.
+    float pointer_x_ = 0.0F;
+    float pointer_y_ = 0.0F;
+    bool pointer_inside_ = false;
 
     // A host function call that runs now. A document that the function
     // unloads stays in memory until the call returns, because the call

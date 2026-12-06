@@ -14,6 +14,7 @@ enum class Error : std::uint8_t {
     parse,
     invalid_handle,
     file_read,
+    busy,
 };
 
 } // namespace rakit::ui
