@@ -1,5 +1,5 @@
 # The third-party code of the text module: HarfBuzz for shaping, and FreeType
-# or stb_truetype for glyph images (docs/adr/0003-text-stack.md).
+# or stb_truetype for glyph outlines (docs/adr/0003-text-stack.md).
 #
 # FetchContent downloads the pinned release archives and checks their SHA-256.
 # The library builds them with its own targets and flags, not with their build
@@ -16,7 +16,7 @@ include_guard(DIRECTORY)
 include(FetchContent)
 
 set(RAKIT_UI_TEXT_RASTERIZER "freetype" CACHE STRING
-    "The code that makes glyph images: freetype or stb (stb_truetype)")
+    "The code that reads glyph outlines: freetype or stb (stb_truetype)")
 set_property(CACHE RAKIT_UI_TEXT_RASTERIZER PROPERTY STRINGS freetype stb)
 if(NOT RAKIT_UI_TEXT_RASTERIZER MATCHES "^(freetype|stb)$")
     message(FATAL_ERROR
@@ -70,7 +70,8 @@ if(MSVC)
 endif()
 
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
-    # Only the modules for TrueType and CFF fonts and the SDF renderer.
+    # Only the modules for TrueType and CFF fonts: the library reads outlines
+    # and makes its SDF images itself, so it needs no renderer.
     # src/text/freetype/ has the module list, the options and a system file
     # with no heap and no file access.
     set(_ft "${rakit_ui_freetype_SOURCE_DIR}/src")
@@ -84,9 +85,7 @@ if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
         "${_ft}/psaux/psaux.c"
         "${_ft}/pshinter/pshinter.c"
         "${_ft}/psnames/psnames.c"
-        "${_ft}/sdf/sdf.c"
         "${_ft}/sfnt/sfnt.c"
-        "${_ft}/smooth/smooth.c"
         "${_ft}/truetype/truetype.c"
         "${PROJECT_SOURCE_DIR}/src/text/freetype/system.c")
     target_include_directories(rakit_ui_freetype SYSTEM PUBLIC

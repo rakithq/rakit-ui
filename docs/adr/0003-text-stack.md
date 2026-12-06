@@ -1,4 +1,4 @@
-# 3. Shape text with HarfBuzz and make SDF glyphs with FreeType or stb_truetype
+# 3. Shape text with HarfBuzz and read glyph outlines with FreeType or stb_truetype
 
 Status: accepted (2026-12-06)
 
@@ -22,17 +22,24 @@ user data pointer for each font.
 
 1. The text module (`src/text/`) is a part of the `rakit_ui` library. It has
    an internal C++ interface and no public text interface in milestone 1.
-2. HarfBuzz shapes all text. FreeType makes the glyph images by default. The
-   build option `RAKIT_UI_TEXT_RASTERIZER=stb` uses stb_truetype in place of
-   FreeType. HarfBuzz gives all metrics, so the layout is the same with both
+2. HarfBuzz shapes all text. FreeType reads the glyph outlines by default.
+   The build option `RAKIT_UI_TEXT_RASTERIZER=stb` uses stb_truetype in place
+   of FreeType. HarfBuzz gives all metrics, so the layout is the same with
+   both options.
+3. The library makes the SDF image of each glyph from its outline itself
+   (`src/text/sdf.cpp`): the distance to the nearest edge, with the sign from
+   the non-zero winding rule. The SDF renderer of FreeType 2.14.3 does not
+   release its memory, and reads memory that it released, when an allocation
+   fails during a render; stb_truetype does not check its allocations in
+   `stbtt_GetGlyphSDF`. One generator also gives the same images with both
    options.
-3. The library builds the third-party code with its own targets
+4. The library builds the third-party code with its own targets
    (`cmake/RakitTextDependencies.cmake`): HarfBuzz 15.2.0 as its one-file
-   build, and FreeType 2.14.3 with only the TrueType, CFF, SFNT and SDF
-   modules and a system file with no heap and no file access. CMake
+   build, and FreeType 2.14.3 with only the TrueType, CFF and SFNT modules
+   and a system file with no heap and no file access. CMake
    FetchContent downloads the pinned release archives and checks their
    SHA-256. stb_truetype is one header in `third_party/stb`.
-4. Memory:
+5. Memory:
    - All memory of the text module has the tag `RKUI_MEMORY_TAG_TEXT`.
      Third-party blocks start with a header that keeps the allocator and the
      size, because these libraries release a block with no size.
@@ -45,10 +52,10 @@ user data pointer for each font.
    - This static block, its counter, the state of `prepare_harfbuzz()` and
      the `thread_local` pointer are the only exception to "no global state".
      They use `<atomic>`, which the core does not use.
-5. Fonts are only TTF and OTF files from `@font-face`. There are no OS fonts
+6. Fonts are only TTF and OTF files from `@font-face`. There are no OS fonts
    and no built-in font. WOFF and WOFF2 need decompression (zlib, Brotli)
    and give a game almost nothing, because its package is compressed already.
-6. Glyphs are one-channel signed distance fields at 48 px per em, with a
+7. Glyphs are one-channel signed distance fields at 48 px per em, with a
    spread of 6 px, in an atlas of R8 textures from the host texture
    interface. The material `RKUI_MATERIAL_GLYPH` tells the host to draw them
    with an SDF shader.

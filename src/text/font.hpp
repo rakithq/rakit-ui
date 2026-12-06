@@ -3,6 +3,8 @@
 #include "core/array.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "rakit_ui.h"
+#include "text/sdf.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,11 +20,6 @@ struct hb_font_t;
 struct hb_buffer_t;
 
 namespace rakit::ui {
-
-// The em size of the SDF glyph images, and the distance in px of the images
-// from the edge of a glyph to the value 0 or 255 (docs/adr/0003-text-stack.md).
-constexpr float sdf_em_size = 48.0F;
-constexpr int sdf_spread = 6;
 
 // The vertical metrics of a font, in em: multiply by the font size for px.
 // The descent is positive below the baseline.
@@ -44,19 +41,8 @@ struct ShapedGlyph {
     float y_offset;
 };
 
-// An SDF image of a glyph at sdf_em_size: one byte per pixel, rows from the
-// top. 128 is the edge of the glyph, and higher values are inside it.
-struct GlyphImage {
-    std::uint32_t width;
-    std::uint32_t height;
-    // The place of the left column and of the top row, in px of the image,
-    // from the origin of the glyph on the baseline. top goes up.
-    std::int32_t left;
-    std::int32_t top;
-};
-
 class TextEngine;
-// The data of the code that makes glyph images, FreeType or stb_truetype
+// The data of the code that reads glyph outlines, FreeType or stb_truetype
 // (src/text/raster.hpp).
 struct RasterLibrary;
 struct RasterFace;
@@ -118,7 +104,9 @@ class TextEngine {
     static std::expected<TextEngine*, Error> create(const HostAllocator& allocator) noexcept;
     static void destroy(TextEngine* engine) noexcept;
 
-    explicit TextEngine(const HostAllocator& allocator) noexcept : allocator_(allocator) {}
+    explicit TextEngine(const HostAllocator& allocator) noexcept
+        : allocator_(allocator), edges_(allocator, RKUI_MEMORY_TAG_TEXT),
+          crossings_(allocator, RKUI_MEMORY_TAG_TEXT) {}
     ~TextEngine();
     TextEngine(const TextEngine&) = delete;
     TextEngine& operator=(const TextEngine&) = delete;
@@ -128,11 +116,17 @@ class TextEngine {
     [[nodiscard]] const HostAllocator& allocator() const noexcept { return allocator_; }
     [[nodiscard]] hb_buffer_t* buffer() const noexcept { return buffer_; }
     [[nodiscard]] RasterLibrary* raster_library() const noexcept { return raster_library_; }
+    // Buffers for the glyph images: the edges of an outline and the
+    // crossings of a row.
+    [[nodiscard]] Array<OutlineEdge>& edges() noexcept { return edges_; }
+    [[nodiscard]] Array<EdgeCrossing>& crossings() noexcept { return crossings_; }
 
   private:
     HostAllocator allocator_;
     hb_buffer_t* buffer_ = nullptr;
     RasterLibrary* raster_library_ = nullptr;
+    Array<OutlineEdge> edges_;
+    Array<EdgeCrossing> crossings_;
 };
 
 } // namespace rakit::ui

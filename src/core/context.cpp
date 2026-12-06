@@ -7,8 +7,10 @@
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
+#include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
@@ -16,6 +18,8 @@
 #include "core/user_agent_sheet.hpp"
 #include "rakit_ui.h"
 #include "text/font.hpp"
+#include "text/glyph_atlas.hpp"
+#include "text/sdf.hpp"
 
 #include <algorithm>
 #include <array>
@@ -28,6 +32,10 @@
 
 namespace rakit::ui {
 namespace {
+
+// A glyph that ends this little past a limit only shows a rounding
+// difference, not overflow.
+constexpr float cut_slack = 0.01F;
 
 // A handle is the generation of its slot in bits 32 to 63, a tag of its
 // context in bits 16 to 31, and the slot index plus one in bits 0 to 15, so
@@ -227,6 +235,9 @@ Context::~Context() {
             allocator_.destroy(slot.document, RKUI_MEMORY_TAG_DOCUMENT);
         }
     }
+    if (atlas_ != nullptr) {
+        allocator_.destroy(atlas_, RKUI_MEMORY_TAG_TEXT);
+    }
     if (text_engine_ != nullptr) {
         TextEngine::destroy(text_engine_);
     }
@@ -321,6 +332,9 @@ void Context::release_font(Font* font) noexcept {
             continue;
         }
         if (--file.users == 0) {
+            if (atlas_ != nullptr) {
+                atlas_->forget(*file.font);
+            }
             Font::destroy(file.font);
             allocator_.deallocate_array(file.path, file.path_size, RKUI_MEMORY_TAG_TEXT);
             // The order of the files has no meaning, so the last one takes
@@ -826,40 +840,338 @@ void Context::clear_draw_list() noexcept {
 
 std::expected<void, Error> Context::build_draw_list() noexcept {
     clear_draw_list();
+    if (atlas_ == nullptr && host_.textures.create != nullptr) {
+        const std::expected<GlyphAtlas*, Error> atlas =
+            allocator_.create<GlyphAtlas>(RKUI_MEMORY_TAG_TEXT, allocator_, host_.textures);
+        if (!atlas) {
+            return std::unexpected(atlas.error());
+        }
+        atlas_ = *atlas;
+    }
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
-        const std::span<const LayoutBox> boxes = document.boxes();
-        const std::span<const Style> styles = document.styles();
-        for (std::size_t node = 0; node < boxes.size(); ++node) {
-            const LayoutBox& box = boxes[node];
-            const Color color = styles[node].background_color;
-            if (!box.displayed || box.width <= 0.0F || box.height <= 0.0F || color.alpha == 0) {
+        const std::span<const Node> nodes = document.dom().nodes();
+        for (NodeIndex node = 0; node < nodes.size(); ++node) {
+            if (nodes[node].parent != no_node) {
                 continue;
             }
-            if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
-                return added;
+            if (const std::expected<void, Error> painted = paint_box(document, node); !painted) {
+                return painted;
             }
         }
     }
     return {};
 }
 
+// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
+std::expected<void, Error> Context::paint_box(const Document& document, NodeIndex node) noexcept {
+    const LayoutBox& box = document.boxes()[node];
+    if (!box.displayed) {
+        return {};
+    }
+    const Color color = document.styles()[node].background_color;
+    if (box.width > 0.0F && box.height > 0.0F && color.alpha != 0) {
+        if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
+            return added;
+        }
+    }
+    const InlineContent& content = document.inline_content();
+    const std::span<const Node> nodes = document.dom().nodes();
+    if (nodes[node].kind == NodeKind::text) {
+        return paint_run(document, content.run_at(node));
+    }
+    for (NodeIndex child = nodes[node].first_child; child != no_node;
+         child = nodes[child].next_sibling) {
+        if (const std::uint32_t run = content.run_at(child);
+            run != no_run && content.runs()[run].container == node) {
+            if (const std::expected<void, Error> painted = paint_run(document, run); !painted) {
+                return painted;
+            }
+            child = content.runs()[run].last_node;
+            continue;
+        }
+        const Display display = document.styles()[child].display;
+        // A run paints the inline boxes.
+        if (display == Display::inline_level || display == Display::inline_block) {
+            continue;
+        }
+        if (const std::expected<void, Error> painted = paint_box(document, child); !painted) {
+            return painted;
+        }
+    }
+    return {};
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
+std::expected<void, Error> Context::paint_run(const Document& document,
+                                              std::uint32_t run_index) noexcept {
+    if (run_index == no_run) {
+        return {};
+    }
+    const InlineContent& content = document.inline_content();
+    const InlineRun& run = content.runs()[run_index];
+    const LayoutBox& container = document.boxes()[run.container];
+    if (!container.displayed) {
+        return {};
+    }
+    if (const std::expected<void, Error> found = find_line_cuts(document, run); !found) {
+        return found;
+    }
+    for (const InlineItem& item : content.items(run)) {
+        switch (item.kind) {
+        case InlineItemKind::open: {
+            const LayoutBox& box = document.boxes()[item.node];
+            const Color color = document.styles()[item.node].background_color;
+            if (box.width > 0.0F && box.height > 0.0F && color.alpha != 0) {
+                if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
+                    return added;
+                }
+            }
+            break;
+        }
+        case InlineItemKind::atomic:
+            if (const std::expected<void, Error> painted = paint_box(document, item.node);
+                !painted) {
+                return painted;
+            }
+            break;
+        case InlineItemKind::text:
+            if (const std::expected<void, Error> painted = paint_text(document, run, item);
+                !painted) {
+                return painted;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return paint_ellipses(document, run);
+}
+
+std::expected<void, Error> Context::paint_text(const Document& document, const InlineRun& run,
+                                               const InlineItem& item) noexcept {
+    const Style& style = document.styles()[item.style_node];
+    // The first shadow is on top, so the last one comes first.
+    for (std::size_t index = style.text_shadow_count; index > 0; --index) {
+        const TextShadow& shadow = std::span(style.text_shadows)[index - 1];
+        const Color color = shadow.color.is_current ? style.color : shadow.color.color;
+        if (const std::expected<void, Error> painted =
+                paint_glyphs(document, run, item, shadow.x, shadow.y, color);
+            !painted) {
+            return painted;
+        }
+    }
+    return paint_glyphs(document, run, item, 0.0F, 0.0F, style.color);
+}
+
+std::expected<void, Error> Context::paint_ellipses(const Document& document,
+                                                   const InlineRun& run) noexcept {
+    // The ellipsis of each line that overflows, in the color of the
+    // container.
+    const InlineContent& content = document.inline_content();
+    const Style& style = document.styles()[run.container];
+    for (const LineCut& cut : line_cuts_.span()) {
+        if (cut.cut < 0.0F) {
+            continue;
+        }
+        float pen = cut.ellipsis_x;
+        for (const InlineGlyph& glyph : content.ellipsis(run)) {
+            if (const std::expected<void, Error> painted =
+                    paint_glyph(document, glyph, pen, cut.baseline, style.color);
+                !painted) {
+                return painted;
+            }
+            pen += glyph.advance;
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::find_line_cuts(const Document& document,
+                                                   const InlineRun& run) noexcept {
+    line_cuts_.clear();
+    const Style& style = document.styles()[run.container];
+    const InlineContent& content = document.inline_content();
+    if (style.text_overflow != TextOverflow::ellipsis ||
+        computed_overflow(style).x == Overflow::visible || run.ellipsis_glyph_count == 0) {
+        return {};
+    }
+    const LayoutBox& container = document.boxes()[run.container];
+    const float limit =
+        container.x + container.width - container.border.right - container.padding.right;
+    float ellipsis_width = 0.0F;
+    for (const InlineGlyph& glyph : content.ellipsis(run)) {
+        ellipsis_width += glyph.advance;
+    }
+    if (const std::expected<void, Error> found =
+            find_overflow(document, run, limit - ellipsis_width, limit);
+        !found) {
+        return found;
+    }
+    place_ellipses(document, run);
+    return {};
+}
+
+std::expected<void, Error> Context::find_overflow(const Document& document, const InlineRun& run,
+                                                  float cut, float limit) noexcept {
+    const InlineContent& content = document.inline_content();
+    const LayoutBox& container = document.boxes()[run.container];
+    const std::span<const GlyphPlace> places = document.glyph_places();
+    for (const InlineItem& item : content.items(run)) {
+        for (std::uint32_t index = item.first_glyph; index < item.first_glyph + item.glyph_count;
+             ++index) {
+            const InlineGlyph& glyph = content.glyphs()[index];
+            const float x_position = container.x + places[index].x;
+            const float baseline = container.y + places[index].y;
+            if (line_cuts_.empty() || line_cuts_[line_cuts_.size() - 1].baseline != baseline) {
+                if (const std::expected<void, Error> added = line_cuts_.push_back(
+                        LineCut{.baseline = baseline, .cut = -1.0F, .ellipsis_x = 0.0F});
+                    !added) {
+                    return added;
+                }
+            }
+            if ((glyph.flags & glyph_space) == 0 &&
+                x_position + glyph.advance > limit + cut_slack) {
+                line_cuts_[line_cuts_.size() - 1].cut = cut;
+            }
+        }
+    }
+    return {};
+}
+
+void Context::place_ellipses(const Document& document, const InlineRun& run) noexcept {
+    const InlineContent& content = document.inline_content();
+    const LayoutBox& container = document.boxes()[run.container];
+    const std::span<const GlyphPlace> places = document.glyph_places();
+    // The ellipsis starts after the last glyph that ends before the cut.
+    std::size_t line = 0;
+    for (const InlineItem& item : content.items(run)) {
+        for (std::uint32_t index = item.first_glyph; index < item.first_glyph + item.glyph_count;
+             ++index) {
+            const float baseline = container.y + places[index].y;
+            while (line < line_cuts_.size() && line_cuts_[line].baseline != baseline) {
+                ++line;
+            }
+            if (line == line_cuts_.size()) {
+                return;
+            }
+            LineCut& cut = line_cuts_[line];
+            const float end = container.x + places[index].x + content.glyphs()[index].advance;
+            if (cut.cut >= 0.0F && end <= cut.cut + cut_slack) {
+                cut.ellipsis_x = std::max(cut.ellipsis_x, end);
+            }
+        }
+    }
+    for (LineCut& cut : line_cuts_.span()) {
+        if (cut.cut >= 0.0F && cut.ellipsis_x == 0.0F) {
+            cut.ellipsis_x = container.x + container.border.left + container.padding.left;
+        }
+    }
+}
+
+bool Context::glyph_visible(const Document& document, std::uint32_t index, float x_position,
+                            float baseline) const noexcept {
+    const float end = x_position + document.inline_content().glyphs()[index].advance;
+    for (const LineCut& line : line_cuts_.span()) {
+        if (line.baseline == baseline) {
+            return line.cut < 0.0F || end <= line.cut + cut_slack;
+        }
+    }
+    return true;
+}
+
+std::expected<void, Error> Context::paint_glyphs(const Document& document, const InlineRun& run,
+                                                 const InlineItem& item, float offset_x,
+                                                 float offset_y, Color color) noexcept {
+    const InlineContent& content = document.inline_content();
+    const std::span<const GlyphPlace> places = document.glyph_places();
+    if (color.alpha == 0) {
+        return {};
+    }
+    const LayoutBox& container = document.boxes()[run.container];
+    for (std::uint32_t index = item.first_glyph; index < item.first_glyph + item.glyph_count;
+         ++index) {
+        const float x_position = container.x + places[index].x;
+        const float baseline = container.y + places[index].y;
+        if (!glyph_visible(document, index, x_position, baseline)) {
+            continue;
+        }
+        if (const std::expected<void, Error> painted =
+                paint_glyph(document, content.glyphs()[index], x_position + offset_x,
+                            baseline + offset_y, color);
+            !painted) {
+            return painted;
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::paint_glyph(const Document& document, const InlineGlyph& glyph,
+                                                float x_position, float baseline,
+                                                Color color) noexcept {
+    if (atlas_ == nullptr || (glyph.flags & glyph_space) != 0) {
+        return {};
+    }
+    const std::expected<AtlasGlyph, Error> found =
+        atlas_->find(*document.font_faces()[glyph.face].font, glyph.glyph);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    if (found->texture == 0) {
+        return {};
+    }
+    const float scale = glyph.size / sdf_em_size;
+    const float left = x_position + glyph.x_offset + (static_cast<float>(found->left) * scale);
+    const float top = baseline - glyph.y_offset - (static_cast<float>(found->top) * scale);
+    const auto page = static_cast<float>(atlas_->page_size());
+    return add_quad(RKUI_MATERIAL_GLYPH, found->texture,
+                    Quad{
+                        .left = left,
+                        .top = top,
+                        .right = left + (static_cast<float>(found->width) * scale),
+                        .bottom = top + (static_cast<float>(found->height) * scale),
+                        .u0 = static_cast<float>(found->x) / page,
+                        .v0 = static_cast<float>(found->y) / page,
+                        .u1 = static_cast<float>(found->x + found->width) / page,
+                        .v1 = static_cast<float>(found->y + found->height) / page,
+                    },
+                    color);
+}
+
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
+    // Solid rectangles do not read the texture coordinates, so they are 0.
+    return add_quad(RKUI_MATERIAL_SOLID, 0,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = 0.0F,
+                        .v0 = 0.0F,
+                        .u1 = 0.0F,
+                        .v1 = 0.0F,
+                    },
+                    color);
+}
+
+std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
+                                             const Quad& quad, Color color) noexcept {
     constexpr std::uint32_t vertices_per_rectangle = 4;
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
-    if (commands_.empty() ||
+    if (commands_.empty() || commands_[commands_.size() - 1].material != material ||
+        commands_[commands_.size() - 1].texture != texture ||
         (host_.index_size == 2 &&
          vertex_count + vertices_per_rectangle - commands_[commands_.size() - 1].vertex_offset >
              max_vertices_16_bit)) {
         const auto index_count = static_cast<std::uint32_t>(
             host_.index_size == 2 ? indices16_.size() : indices32_.size());
         const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
-            .material = RKUI_MATERIAL_SOLID,
+            .material = material,
             .use_scissor = 0,
-            .texture = 0,
+            .texture = texture,
             .scissor = rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
             .index_offset = index_count,
             .index_count = 0,
@@ -870,13 +1182,13 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
         }
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];
-    const float right = box.x + box.width;
-    const float bottom = box.y + box.height;
-    // Solid rectangles do not read the texture coordinates, so they are 0.
-    const auto make_vertex = [&color](float x_position, float y_position) noexcept {
+    const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
+                                      float v_coordinate) noexcept {
         rkui_vertex vertex{};
         vertex.x = x_position;
         vertex.y = y_position;
+        vertex.u = u_coordinate;
+        vertex.v = v_coordinate;
         vertex.color[0] = color.red;
         vertex.color[1] = color.green;
         vertex.color[2] = color.blue;
@@ -884,10 +1196,10 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
         return vertex;
     };
     const std::array<rkui_vertex, vertices_per_rectangle> corners = {
-        make_vertex(box.x, box.y),
-        make_vertex(right, box.y),
-        make_vertex(right, bottom),
-        make_vertex(box.x, bottom),
+        make_vertex(quad.left, quad.top, quad.u0, quad.v0),
+        make_vertex(quad.right, quad.top, quad.u1, quad.v0),
+        make_vertex(quad.right, quad.bottom, quad.u1, quad.v1),
+        make_vertex(quad.left, quad.bottom, quad.u0, quad.v1),
     };
     for (const rkui_vertex& corner : corners) {
         if (const std::expected<void, Error> added = vertices_.push_back(corner); !added) {

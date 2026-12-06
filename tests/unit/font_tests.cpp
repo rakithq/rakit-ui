@@ -6,8 +6,11 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 #include "text/font.hpp"
+#include "text/glyph_atlas.hpp"
 #include "text/memory.hpp"
+#include "text/sdf.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -17,12 +20,18 @@
 #include <string_view>
 
 using rakit::test::CountingAllocator;
+using rakit::test::FakeTextures;
 using rakit::test::read_browser_file;
 using rakit::ui::Array;
+using rakit::ui::AtlasGlyph;
+using rakit::ui::EdgeCrossing;
 using rakit::ui::Error;
 using rakit::ui::Font;
+using rakit::ui::GlyphAtlas;
 using rakit::ui::GlyphImage;
 using rakit::ui::HostAllocator;
+using rakit::ui::OutlineEdge;
+using rakit::ui::OutlineSink;
 using rakit::ui::ShapedGlyph;
 using rakit::ui::TextEngine;
 
@@ -248,4 +257,77 @@ TEST_CASE("a font that fails at each allocation gives out of memory and no leak"
         loaded = load_and_shape(bytes, allowed);
     }
     CHECK(loaded);
+}
+
+TEST_CASE("an SDF of a square is 255 deep inside, 0 far outside and 128 at its edge") {
+    CountingAllocator counting;
+    const HostAllocator allocator(counting.interface());
+    Array<OutlineEdge> edges(allocator, RKUI_MEMORY_TAG_TEXT);
+    Array<EdgeCrossing> crossings(allocator, RKUI_MEMORY_TAG_TEXT);
+    Array<unsigned char> pixels(allocator, RKUI_MEMORY_TAG_TEXT);
+    OutlineSink sink(edges);
+    REQUIRE((sink.move_to(0.0F, 0.0F) && sink.line_to(20.0F, 0.0F) && sink.line_to(20.0F, 20.0F) &&
+             sink.line_to(0.0F, 20.0F) && sink.close()));
+    const std::expected<GlyphImage, Error> image =
+        rakit::ui::make_sdf(edges.span(), crossings, pixels);
+    REQUIRE(image.has_value());
+    // The image has the spread around the square.
+    CHECK(image->width == 20U + (2U * rakit::ui::sdf_spread));
+    CHECK(image->left == -rakit::ui::sdf_spread);
+    CHECK(image->top == 20 + rakit::ui::sdf_spread);
+    const std::size_t width = image->width;
+    CHECK(pixels[(width * (width / 2)) + (width / 2)] == 255);
+    CHECK(pixels[0] == 0);
+    // The pixel just inside the left edge: 0.5 px from it.
+    const std::size_t row = width / 2;
+    const std::size_t inside = (row * width) + rakit::ui::sdf_spread;
+    CHECK(pixels[inside] > 128);
+    CHECK(pixels[inside] < 150);
+    CHECK(pixels[inside - 1] < 128);
+}
+
+TEST_CASE("curves of an outline become short edges") {
+    CountingAllocator counting;
+    const HostAllocator allocator(counting.interface());
+    Array<OutlineEdge> edges(allocator, RKUI_MEMORY_TAG_TEXT);
+    OutlineSink sink(edges);
+    REQUIRE(sink.move_to(0.0F, 0.0F).has_value());
+    REQUIRE(sink.quad_to(10.0F, 20.0F, 20.0F, 0.0F).has_value());
+    REQUIRE(sink.cubic_to(20.0F, -20.0F, 0.0F, -20.0F, 0.0F, 0.0F).has_value());
+    REQUIRE(sink.close().has_value());
+    CHECK(edges.size() > 4);
+    // The quadratic curve reaches its top at y = 10.
+    float top = 0.0F;
+    for (const OutlineEdge& edge : edges.span()) {
+        top = std::max({top, edge.y0, edge.y1});
+    }
+    CHECK(top > 9.9F);
+    CHECK(top <= 10.0F);
+}
+
+TEST_CASE("the atlas sends each glyph once and makes a new page when one is full") {
+    CountingAllocator counting;
+    FakeTextures textures;
+    {
+        const FontFixture fixture(counting, "fonts/NotoSans-Regular.ttf");
+        REQUIRE(fixture.font != nullptr);
+        constexpr std::uint32_t small_page = 128;
+        GlyphAtlas atlas(fixture.allocator, textures.interface(), small_page);
+        const std::expected<AtlasGlyph, Error> first = atlas.find(*fixture.font, 36);
+        const std::expected<AtlasGlyph, Error> again = atlas.find(*fixture.font, 36);
+        CHECK((first && again && first->texture != 0 && first->x == again->x));
+        CHECK(textures.updates() == 1);
+        // The glyphs of the font fill more than one small page.
+        for (std::uint32_t glyph = 1; atlas.page_count() < 2 && glyph < 200; ++glyph) {
+            CHECK(atlas.find(*fixture.font, glyph).has_value());
+        }
+        CHECK(atlas.page_count() == 2);
+        CHECK(textures.textures().size() == 2);
+        CHECK(textures.errors() == 0);
+        atlas.forget(*fixture.font);
+        CHECK(atlas.find(*fixture.font, 36).has_value());
+    }
+    // The atlas destroys its pages with it.
+    CHECK(textures.textures().empty());
+    CHECK(counting.live_allocations() == 0);
 }

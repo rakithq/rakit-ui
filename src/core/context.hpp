@@ -7,7 +7,9 @@
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
+#include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
@@ -21,6 +23,7 @@
 namespace rakit::ui {
 
 class Font;
+class GlyphAtlas;
 class TextEngine;
 
 // The host callbacks of a context, other than the allocator. A field with
@@ -49,6 +52,7 @@ class Context {
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
+          line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -226,7 +230,54 @@ class Context {
     find_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
+    // A rectangle of the draw list in px, and its texture coordinates.
+    struct Quad {
+        float left;
+        float top;
+        float right;
+        float bottom;
+        float u0;
+        float v0;
+        float u1;
+        float v1;
+    };
+    // Adds a quad to the last command when it has the same material and
+    // texture, else to a new command.
+    std::expected<void, Error> add_quad(rkui_material material, std::uint64_t texture,
+                                        const Quad& quad, Color color) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
+    // Paints a box and its content in tree order: its background, then its
+    // children and its lines.
+    std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
+    // Paints the lines of a run: backgrounds of inline elements, text and
+    // inline-blocks.
+    std::expected<void, Error> paint_run(const Document& document, std::uint32_t run) noexcept;
+    // Paints the glyphs of a text item with an offset and a color, for the
+    // text or for one of its shadows.
+    std::expected<void, Error> paint_glyphs(const Document& document, const InlineRun& run,
+                                            const InlineItem& item, float offset_x, float offset_y,
+                                            Color color) noexcept;
+    std::expected<void, Error> paint_glyph(const Document& document, const InlineGlyph& glyph,
+                                           float x_position, float baseline, Color color) noexcept;
+    // Paints the text of a text item, with its shadows under it.
+    std::expected<void, Error> paint_text(const Document& document, const InlineRun& run,
+                                          const InlineItem& item) noexcept;
+    // Paints the ellipsis of each line of line_cuts_ that has a cut.
+    std::expected<void, Error> paint_ellipses(const Document& document,
+                                              const InlineRun& run) noexcept;
+    // Finds the lines of a run with text-overflow: ellipsis that overflow
+    // their container, into line_cuts_.
+    std::expected<void, Error> find_line_cuts(const Document& document,
+                                              const InlineRun& run) noexcept;
+    // Adds a line cut for each line of a run, with the cut `cut` for a line
+    // with a glyph after `limit`.
+    std::expected<void, Error> find_overflow(const Document& document, const InlineRun& run,
+                                             float cut, float limit) noexcept;
+    // Sets the start of the ellipsis of each line with a cut.
+    void place_ellipses(const Document& document, const InlineRun& run) noexcept;
+    // True when the glyph at `index` is visible: not cut by an ellipsis.
+    [[nodiscard]] bool glyph_visible(const Document& document, std::uint32_t index,
+                                     float x_position, float baseline) const noexcept;
 
     HostAllocator allocator_;
     HostInterfaces host_;
@@ -249,6 +300,18 @@ class Context {
     // The text engine, made with the first font.
     TextEngine* text_engine_ = nullptr;
     Array<FontFile> font_files_;
+    // The glyph atlas, made with the first glyph when the host has a
+    // texture interface.
+    GlyphAtlas* atlas_ = nullptr;
+    // A line of a run with text-overflow: ellipsis, during the draw of the
+    // run: the glyphs that end after `cut` are hidden, and the ellipsis
+    // starts at `ellipsis_x`. A line that fits has no cut.
+    struct LineCut {
+        float baseline;
+        float cut;
+        float ellipsis_x;
+    };
+    Array<LineCut> line_cuts_;
     Array<rkui_vertex> vertices_;
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;

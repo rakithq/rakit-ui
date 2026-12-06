@@ -30,7 +30,7 @@
 #undef FT_CONFIG_OPTION_USE_ZLIB
 #undef TT_CONFIG_OPTION_BDF
 
-/* SDF glyphs are made from outlines with no hinting. */
+/* The SDF images come from outlines with no hinting. */
 #undef TT_CONFIG_OPTION_BYTECODE_INTERPRETER
 #undef TT_CONFIG_OPTION_SUBPIXEL_HINTING
 

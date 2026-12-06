@@ -3,8 +3,8 @@
 Rakit UI has the zlib license (see `LICENSE`). The library contains the third-party code below. A program that ships Rakit UI must also follow these licenses, for example by giving this file with the program.
 
 - HarfBuzz 15.2.0 (text shaping): the "Old MIT" license.
-- FreeType 2.14.3 (glyph images, the default): the FreeType License (FTL). Its advertising clause needs a credit in the documentation of the product, for example: "Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved."
-- stb_truetype 1.28 (glyph images with the build option `RAKIT_UI_TEXT_RASTERIZER=stb`): the MIT license or public domain, at your choice.
+- FreeType 2.14.3 (glyph outlines, the default): the FreeType License (FTL). Its advertising clause needs a credit in the documentation of the product, for example: "Portions of this software are copyright © 2026 The FreeType Project (www.freetype.org). All rights reserved."
+- stb_truetype 1.28 (glyph outlines with the build option `RAKIT_UI_TEXT_RASTERIZER=stb`): the MIT license or public domain, at your choice.
 
 The tests and the samples also use cuts of the Noto Sans fonts, with the SIL Open Font License 1.1 (`tests/browser/fonts/OFL.txt`). The library does not contain them.
 

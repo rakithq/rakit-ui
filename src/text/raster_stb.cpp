@@ -2,12 +2,12 @@
 // RAKIT_UI_TEXT_RASTERIZER=stb.
 #include "text/raster.hpp"
 
-#include "core/array.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "rakit_ui.h"
 #include "text/font.hpp"
 #include "text/memory.hpp"
+#include "text/sdf.hpp"
 
 #include <stb_truetype.h>
 
@@ -17,21 +17,7 @@
 #include <span>
 
 namespace rakit::ui {
-namespace {
-
-// The memory of stb_truetype for one face. stbtt_GetGlyphSDF does not check
-// for null from its allocator, so a render gets all of its memory from the
-// host first, as one block, and stb_truetype takes its parts from it.
-struct StbMemory {
-    const rkui_allocator* allocator;
-    unsigned char* block;
-    std::size_t block_size;
-    std::size_t block_used;
-};
-
-constexpr std::size_t stb_alignment = alignof(std::max_align_t);
-
-} // namespace
+namespace {} // namespace
 
 struct RasterLibrary {
     explicit RasterLibrary(const HostAllocator& host) noexcept : allocator(host) {}
@@ -43,7 +29,8 @@ struct RasterFace {
     explicit RasterFace(const HostAllocator& host) noexcept : allocator(host) {}
 
     HostAllocator allocator;
-    StbMemory memory{};
+    // The user data of stb_truetype.
+    rkui_allocator callbacks = allocator.callbacks();
     stbtt_fontinfo info{};
     float scale = 0.0F;
 };
@@ -51,28 +38,13 @@ struct RasterFace {
 } // namespace rakit::ui
 
 // NOLINTBEGIN(misc-use-internal-linkage): src/text/stb_truetype.c calls these.
-extern "C" void* rakit_ui_stb_allocate(std::size_t size, void* user_data) {
-    auto* memory = static_cast<rakit::ui::StbMemory*>(user_data);
-    if (memory->block == nullptr) {
-        return rakit::ui::allocate_with_header(*memory->allocator, size);
-    }
-    const std::size_t rounded =
-        (size + rakit::ui::stb_alignment - 1) & ~(rakit::ui::stb_alignment - 1);
-    if (rounded > memory->block_size - memory->block_used) {
-        return nullptr;
-    }
-    unsigned char* part = memory->block + memory->block_used;
-    memory->block_used += rounded;
-    return part;
+// The user data of stb_truetype is the allocator of the face.
+extern "C" void* rakit_ui_stb_allocate(std::size_t size, const void* user_data) {
+    return rakit::ui::allocate_with_header(*static_cast<const rkui_allocator*>(user_data), size);
 }
 
 extern "C" void rakit_ui_stb_release(void* block, const void* user_data) {
-    const auto* memory = static_cast<const rakit::ui::StbMemory*>(user_data);
-    const auto* bytes = static_cast<const unsigned char*>(block);
-    if (memory->block != nullptr && bytes >= memory->block &&
-        bytes < memory->block + memory->block_size) {
-        return;
-    }
+    (void)user_data;
     rakit::ui::release_with_header(block);
 }
 // NOLINTEND(misc-use-internal-linkage)
@@ -99,13 +71,12 @@ create_raster_face(const RasterLibrary* library, const HostAllocator& allocator,
         return created;
     }
     RasterFace& face = **created;
-    face.memory.allocator = &face.allocator.callbacks();
     const int offset = stbtt_GetFontOffsetForIndex(bytes.data(), 0);
     if (offset < 0 || stbtt_InitFont(&face.info, bytes.data(), offset) == 0) {
         destroy_raster_face(*created);
         return std::unexpected(Error::parse);
     }
-    face.info.userdata = &face.memory;
+    face.info.userdata = &face.callbacks;
     face.scale = stbtt_ScaleForMappingEmToPixels(&face.info, sdf_em_size);
     return created;
 }
@@ -115,74 +86,50 @@ void destroy_raster_face(RasterFace* face) noexcept {
     allocator.destroy(face, RKUI_MEMORY_TAG_TEXT);
 }
 
-std::expected<GlyphImage, Error> render_raster_sdf(RasterFace* face, std::uint32_t glyph,
-                                                   Array<unsigned char>& pixels) noexcept {
-    pixels.clear();
-    const GlyphImage empty{.width = 0, .height = 0, .left = 0, .top = 0};
-    const auto index = static_cast<int>(glyph);
+std::expected<void, Error> raster_outline(const RasterFace* face, std::uint32_t glyph,
+                                          OutlineSink& sink) noexcept {
     stbtt_vertex* vertices = nullptr;
-    const int vertex_count = stbtt_GetGlyphShape(&face->info, index, &vertices);
-    if (vertices != nullptr) {
-        stbtt_FreeShape(&face->info, vertices);
+    const int count = stbtt_GetGlyphShape(&face->info, static_cast<int>(glyph), &vertices);
+    // stb_truetype gives no shape when it has no memory, too: Font sees
+    // that from allocation_failures().
+    if (count <= 0 || vertices == nullptr) {
+        return {};
     }
-    int box_left = 0;
-    int box_top = 0;
-    int box_right = 0;
-    int box_bottom = 0;
-    stbtt_GetGlyphBitmapBox(&face->info, index, face->scale, face->scale, &box_left, &box_top,
-                            &box_right, &box_bottom);
-    if (vertex_count <= 0 || box_left >= box_right || box_top >= box_bottom) {
-        return empty;
-    }
-    // The memory of stbtt_GetGlyphSDF: the shape (with room for the
-    // vertices of composite glyphs), one float for each vertex, and the
-    // image.
-    const std::size_t border = std::size_t{2} * sdf_spread;
-    const std::size_t width = static_cast<std::size_t>(box_right - box_left) + border;
-    const std::size_t height = static_cast<std::size_t>(box_bottom - box_top) + border;
-    const auto vertices_size = static_cast<std::size_t>(vertex_count) * 2 * sizeof(stbtt_vertex);
-    const std::size_t block_size = vertices_size +
-                                   (static_cast<std::size_t>(vertex_count) * 2 * sizeof(float)) +
-                                   (width * height) + (8 * stb_alignment);
-    auto* block =
-        static_cast<unsigned char*>(allocate_with_header(face->allocator.callbacks(), block_size));
-    if (block == nullptr) {
-        return std::unexpected(Error::out_of_memory);
-    }
-    face->memory.block = block;
-    face->memory.block_size = block_size;
-    face->memory.block_used = 0;
-    int image_width = 0;
-    int image_height = 0;
-    int left = 0;
-    int top = 0;
-    constexpr unsigned char edge_value = 128;
-    constexpr float distance_scale = 128.0F / static_cast<float>(sdf_spread);
-    unsigned char* image =
-        stbtt_GetGlyphSDF(&face->info, face->scale, index, sdf_spread, edge_value, distance_scale,
-                          &image_width, &image_height, &left, &top);
-    std::expected<GlyphImage, Error> result = empty;
-    if (image != nullptr && image_width > 0 && image_height > 0) {
-        const std::size_t size =
-            static_cast<std::size_t>(image_width) * static_cast<std::size_t>(image_height);
-        if (const std::expected<void, Error> copied =
-                pixels.append(std::span<const unsigned char>(image, size));
-            copied) {
-            // stb_truetype gives the offset of the top row down from the
-            // baseline.
-            result = GlyphImage{
-                .width = static_cast<std::uint32_t>(image_width),
-                .height = static_cast<std::uint32_t>(image_height),
-                .left = left,
-                .top = -top,
-            };
-        } else {
-            result = std::unexpected(copied.error());
+    const float scale = face->scale;
+    std::expected<void, Error> result;
+    for (const stbtt_vertex& vertex :
+         std::span<const stbtt_vertex>(vertices, static_cast<std::size_t>(count))) {
+        const float x_position = static_cast<float>(vertex.x) * scale;
+        const float y_position = static_cast<float>(vertex.y) * scale;
+        switch (vertex.type) {
+        case STBTT_vmove:
+            result = sink.move_to(x_position, y_position);
+            break;
+        case STBTT_vline:
+            result = sink.line_to(x_position, y_position);
+            break;
+        case STBTT_vcurve:
+            result = sink.quad_to(static_cast<float>(vertex.cx) * scale,
+                                  static_cast<float>(vertex.cy) * scale, x_position, y_position);
+            break;
+        case STBTT_vcubic:
+            result = sink.cubic_to(static_cast<float>(vertex.cx) * scale,
+                                   static_cast<float>(vertex.cy) * scale,
+                                   static_cast<float>(vertex.cx1) * scale,
+                                   static_cast<float>(vertex.cy1) * scale, x_position, y_position);
+            break;
+        default:
+            break;
+        }
+        if (!result) {
+            break;
         }
     }
-    face->memory.block = nullptr;
-    release_with_header(block);
-    return result;
+    stbtt_FreeShape(&face->info, vertices);
+    if (!result) {
+        return result;
+    }
+    return sink.close();
 }
 
 } // namespace rakit::ui

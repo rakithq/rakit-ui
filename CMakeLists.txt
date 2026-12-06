@@ -43,8 +43,10 @@ target_compile_definitions(rakit_ui_core PRIVATE
 include(RakitTextDependencies)
 add_library(rakit_ui_text OBJECT
     src/text/font.cpp
+    src/text/glyph_atlas.cpp
     src/text/memory.cpp
-    src/text/raster_${RAKIT_UI_TEXT_RASTERIZER}.cpp)
+    src/text/raster_${RAKIT_UI_TEXT_RASTERIZER}.cpp
+    src/text/sdf.cpp)
 target_include_directories(rakit_ui_text PUBLIC include src)
 target_link_libraries(rakit_ui_text PRIVATE rakit_ui_harfbuzz)
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")

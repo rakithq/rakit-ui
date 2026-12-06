@@ -6,6 +6,7 @@
 #include "rakit_ui.h"
 #include "text/memory.hpp"
 #include "text/raster.hpp"
+#include "text/sdf.hpp"
 
 #include <hb.h>
 
@@ -219,11 +220,14 @@ std::expected<void, Error> Font::shape(std::string_view text, std::size_t start,
 std::expected<GlyphImage, Error> Font::render_sdf(std::uint32_t glyph,
                                                   Array<unsigned char>& pixels) const noexcept {
     const std::size_t failures = allocation_failures();
-    std::expected<GlyphImage, Error> image = render_raster_sdf(raster_, glyph, pixels);
-    if (allocation_failures() != failures) {
+    Array<OutlineEdge>& edges = engine_->edges();
+    edges.clear();
+    OutlineSink sink(edges);
+    if (const std::expected<void, Error> outlined = raster_outline(raster_, glyph, sink);
+        !outlined || allocation_failures() != failures) {
         return std::unexpected(Error::out_of_memory);
     }
-    return image;
+    return make_sdf(edges.span(), engine_->crossings(), pixels);
 }
 
 } // namespace rakit::ui

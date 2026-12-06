@@ -2,18 +2,19 @@
 // RAKIT_UI_TEXT_RASTERIZER.
 #include "text/raster.hpp"
 
-#include "core/array.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "rakit_ui.h"
 #include "text/font.hpp"
 #include "text/memory.hpp"
+#include "text/sdf.hpp"
 
 // FreeType needs ft2build.h before its other headers.
 #include <ft2build.h>
 // clang-format off
 #include <freetype/freetype.h>
 #include <freetype/ftmodapi.h>
+#include <freetype/ftoutln.h>
 // clang-format on
 
 #include <cstddef>
@@ -88,8 +89,6 @@ create_raster_library(const HostAllocator& allocator) noexcept {
         return std::unexpected(Error::out_of_memory);
     }
     FT_Add_Default_Modules(library.library);
-    FT_Int spread = sdf_spread;
-    (void)FT_Property_Set(library.library, "sdf", "spread", &spread);
     return created;
 }
 
@@ -130,49 +129,73 @@ void destroy_raster_face(RasterFace* face) noexcept {
     allocator.destroy(face, RKUI_MEMORY_TAG_TEXT);
 }
 
-// NOLINTNEXTLINE(misc-const-correctness): the same signature in raster_stb.cpp changes the face.
-std::expected<GlyphImage, Error> render_raster_sdf(RasterFace* face, std::uint32_t glyph,
-                                                   Array<unsigned char>& pixels) noexcept {
-    pixels.clear();
-    const GlyphImage empty{.width = 0, .height = 0, .left = 0, .top = 0};
-    FT_Error error = FT_Load_Glyph(face->face, glyph,
-                                   FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT);
+namespace {
+
+// FreeType gives outline points in 26.6 fixed point px.
+constexpr float fixed_one = 64.0F;
+
+OutlineSink& sink_of(void* user) noexcept {
+    return *static_cast<OutlineSink*>(user);
+}
+
+float to_px(FT_Pos value) noexcept {
+    return static_cast<float>(value) / fixed_one;
+}
+
+// The callbacks of FT_Outline_Decompose give a FreeType error code: one for
+// no memory, so that the decompose stops.
+int result_of(const std::expected<void, Error>& result) noexcept {
+    return result ? 0 : static_cast<int>(FT_Err_Out_Of_Memory);
+}
+
+int outline_move(const FT_Vector* target, void* user) {
+    return result_of(sink_of(user).move_to(to_px(target->x), to_px(target->y)));
+}
+
+int outline_line(const FT_Vector* target, void* user) {
+    return result_of(sink_of(user).line_to(to_px(target->x), to_px(target->y)));
+}
+
+int outline_conic(const FT_Vector* control, const FT_Vector* target, void* user) {
+    return result_of(sink_of(user).quad_to(to_px(control->x), to_px(control->y), to_px(target->x),
+                                           to_px(target->y)));
+}
+
+int outline_cubic(const FT_Vector* control1, const FT_Vector* control2, const FT_Vector* target,
+                  void* user) {
+    return result_of(sink_of(user).cubic_to(to_px(control1->x), to_px(control1->y),
+                                            to_px(control2->x), to_px(control2->y),
+                                            to_px(target->x), to_px(target->y)));
+}
+
+} // namespace
+
+std::expected<void, Error> raster_outline(const RasterFace* face, std::uint32_t glyph,
+                                          OutlineSink& sink) noexcept {
+    const FT_Error error = FT_Load_Glyph(
+        face->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT);
     if (error != 0) {
         // A glyph that the font cannot give is drawn as nothing.
         return error == FT_Err_Out_Of_Memory
-                   ? std::expected<GlyphImage, Error>(std::unexpected(Error::out_of_memory))
-                   : empty;
+                   ? std::expected<void, Error>(std::unexpected(Error::out_of_memory))
+                   : std::expected<void, Error>();
     }
     FT_GlyphSlot slot = face->face->glyph;
-    if (slot->format != FT_GLYPH_FORMAT_OUTLINE || slot->outline.n_points == 0) {
-        return empty;
+    if (slot->format != FT_GLYPH_FORMAT_OUTLINE) {
+        return {};
     }
-    error = FT_Render_Glyph(slot, FT_RENDER_MODE_SDF);
-    if (error != 0) {
-        return error == FT_Err_Out_Of_Memory
-                   ? std::expected<GlyphImage, Error>(std::unexpected(Error::out_of_memory))
-                   : empty;
-    }
-    const FT_Bitmap& bitmap = slot->bitmap;
-    const std::size_t width = bitmap.width;
-    const std::size_t rows = bitmap.rows;
-    if (const std::expected<void, Error> reserved = pixels.reserve(width * rows); !reserved) {
-        return std::unexpected(reserved.error());
-    }
-    const auto pitch = static_cast<std::ptrdiff_t>(bitmap.pitch);
-    for (std::size_t row = 0; row < rows; ++row) {
-        // A negative pitch means that the rows go up from the bottom.
-        const std::ptrdiff_t source_row = pitch >= 0 ? static_cast<std::ptrdiff_t>(row)
-                                                     : static_cast<std::ptrdiff_t>(rows - 1 - row);
-        const unsigned char* source = bitmap.buffer + (source_row * (pitch >= 0 ? pitch : -pitch));
-        pixels.append_within_capacity(std::span<const unsigned char>(source, width));
-    }
-    return GlyphImage{
-        .width = static_cast<std::uint32_t>(width),
-        .height = static_cast<std::uint32_t>(rows),
-        .left = slot->bitmap_left,
-        .top = slot->bitmap_top,
+    const FT_Outline_Funcs functions{
+        .move_to = &outline_move,
+        .line_to = &outline_line,
+        .conic_to = &outline_conic,
+        .cubic_to = &outline_cubic,
+        .shift = 0,
+        .delta = 0,
     };
+    if (FT_Outline_Decompose(&slot->outline, &functions, &sink) != 0) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    return sink.close();
 }
 
 } // namespace rakit::ui

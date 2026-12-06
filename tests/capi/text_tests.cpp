@@ -227,3 +227,272 @@ TEST_CASE("white space between blocks makes no line and no height") {
     REQUIRE(rkui_element_get_layout(context.get(), element, &layout) == RKUI_OK);
     CHECK(layout.border_box.height == 0.0F);
 }
+
+namespace {
+
+// A host and a context with the Noto Sans fonts, a viewport of 400 x 300
+// px and one loaded document of `html` with the style sheet `css`.
+struct TextScreen {
+    TextScreen(std::string_view html, std::string_view css) : context(prepare(host, html, css)) {
+        REQUIRE(context.ok());
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(viewport);
+        viewport.width = 400.0F;
+        viewport.height = 300.0F;
+        REQUIRE(rkui_set_viewport(context.get(), &viewport) == RKUI_OK);
+        loaded = load(context.get(), "menu.html", &document);
+    }
+
+    static TestHost& prepare(TestHost& host, std::string_view html, std::string_view css) {
+        add_fonts(host);
+        host.files.add("menu.html", std::string(R"(<link rel="stylesheet" href="menu.css">)") +
+                                        std::string(html));
+        host.files.add("menu.css", std::string(noto_face) +
+                                       "body { margin: 0; font: 16px Noto Sans }\n" +
+                                       std::string(css));
+        return host;
+    }
+
+    // Runs an update and gives the draw list.
+    [[nodiscard]] rkui_draw_list draw() const {
+        CHECK(rkui_update(context.get(), 0.0F) == RKUI_OK);
+        rkui_draw_list list{};
+        list.struct_size = sizeof(list);
+        CHECK(rkui_render(context.get(), &list) == RKUI_OK);
+        return list;
+    }
+
+    TestHost host;
+    TestContext context;
+    rkui_document document = 0;
+    rkui_result loaded = RKUI_ERROR_INVALID_ARGUMENT;
+};
+
+// The quads of the commands with `material`.
+std::size_t quads_of(const rkui_draw_list& list, rkui_material material) {
+    std::size_t count = 0;
+    for (std::uint32_t index = 0; index < list.command_count; ++index) {
+        if (list.commands[index].material == material) {
+            count += list.commands[index].index_count / 6;
+        }
+    }
+    return count;
+}
+
+// The first vertex of quad `quad` of the commands with `material`.
+const rkui_vertex* quad_vertex(const rkui_draw_list& list, rkui_material material,
+                               std::size_t quad) {
+    for (std::uint32_t index = 0; index < list.command_count; ++index) {
+        const rkui_draw_command& command = list.commands[index];
+        if (command.material != material) {
+            continue;
+        }
+        const std::size_t count = command.index_count / 6;
+        if (quad < count) {
+            const auto* indices = static_cast<const std::uint16_t*>(list.indices);
+            return &list.vertices[command.vertex_offset +
+                                  indices[command.index_offset + (quad * 6)]];
+        }
+        quad -= count;
+    }
+    return nullptr;
+}
+
+} // namespace
+
+TEST_CASE("text gives glyph commands with the atlas texture of the texture interface") {
+    const TextScreen screen("<p style=\"color: #ff8000\">Play</p>", "p { margin: 0 }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    // One quad for each of the 4 glyphs, in one command.
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 4);
+    REQUIRE(list.command_count == 1);
+    const rkui_draw_command& command = list.commands[0];
+    CHECK(command.material == RKUI_MATERIAL_GLYPH);
+    CHECK(screen.host.textures.textures().size() == 1);
+    CHECK(screen.host.textures.textures().count(command.texture) == 1);
+    CHECK(screen.host.textures.created() == 1);
+    // One upload for each glyph image.
+    CHECK(screen.host.textures.updates() == 4);
+    CHECK(screen.host.textures.errors() == 0);
+    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
+    REQUIRE(first != nullptr);
+    CHECK(first->color[0] == 255);
+    CHECK(first->color[1] == 128);
+    CHECK(first->color[2] == 0);
+    CHECK(first->color[3] == 255);
+    // The texture coordinates point into the page.
+    CHECK(first->u >= 0.0F);
+    CHECK(first->u <= 1.0F);
+    // The quad of 'P' is on the first line: its top is above the baseline
+    // at 17 px.
+    CHECK(first->y < 17.0F);
+    CHECK(first->y > 0.0F);
+}
+
+TEST_CASE("the same glyph again uses its place in the atlas") {
+    const TextScreen screen("<p>aaaa</p><p>a</p>", "");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 5);
+    CHECK(screen.host.textures.updates() == 1);
+    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
+    const rkui_vertex* fifth = quad_vertex(list, RKUI_MATERIAL_GLYPH, 4);
+    REQUIRE(first != nullptr);
+    REQUIRE(fifth != nullptr);
+    CHECK(first->u == fifth->u);
+    CHECK(first->v == fifth->v);
+}
+
+TEST_CASE("spaces give no glyph quads, and the background comes before the text") {
+    const TextScreen screen("<div style=\"background-color: navy\">A b</div>", "");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    REQUIRE(list.command_count == 2);
+    CHECK(list.commands[0].material == RKUI_MATERIAL_SOLID);
+    CHECK(list.commands[1].material == RKUI_MATERIAL_GLYPH);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 2);
+}
+
+TEST_CASE("a text shadow draws the glyphs again under the text, with its offset and color") {
+    const TextScreen screen("<p style=\"text-shadow: 2px 3px red, 1px 1px blue\">A</p>",
+                            "p { margin: 0 }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    REQUIRE(quads_of(list, RKUI_MATERIAL_GLYPH) == 3);
+    const rkui_vertex* blue = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
+    const rkui_vertex* red = quad_vertex(list, RKUI_MATERIAL_GLYPH, 1);
+    const rkui_vertex* text = quad_vertex(list, RKUI_MATERIAL_GLYPH, 2);
+    REQUIRE(text != nullptr);
+    // The last shadow is drawn first.
+    CHECK(blue->color[2] == 255);
+    CHECK(red->color[0] == 255);
+    CHECK(text->color[0] == 0);
+    CHECK(red->x - text->x == 2.0F);
+    CHECK(red->y - text->y == 3.0F);
+}
+
+TEST_CASE("text-overflow ellipsis cuts a line that overflows and draws an ellipsis") {
+    const TextScreen screen("<div class=\"cut\">Settings and options</div>",
+                            ".cut { width: 60px; white-space: nowrap; overflow: hidden; "
+                            "text-overflow: ellipsis }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    const std::size_t quads = quads_of(list, RKUI_MATERIAL_GLYPH);
+    // Fewer glyphs than the 18 letters, and the last quad is the ellipsis.
+    CHECK(quads > 1);
+    CHECK(quads < 18);
+    for (std::size_t quad = 0; quad < quads; ++quad) {
+        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH, quad);
+        REQUIRE(vertex != nullptr);
+        CHECK(vertex->x < 60.0F);
+    }
+}
+
+TEST_CASE("text with no texture interface gets its place but no glyph commands") {
+    TestHost host;
+    add_fonts(host);
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><p id="p">Play</p>)");
+    host.files.add("menu.css", std::string(noto_face) + "p { font: 16px Noto Sans }");
+    rkui_context_desc desc = host.context_desc();
+    desc.textures = rkui_texture_interface{};
+    rkui_context* context = nullptr;
+    REQUIRE(rkui_context_create(&desc, &context) == RKUI_OK);
+    rkui_document document = 0;
+    CHECK(load(context, "menu.html", &document) == RKUI_OK);
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    CHECK(list.command_count == 0);
+    rkui_element element = 0;
+    CHECK(rkui_document_find_element_by_id(context, document, "p", 1, &element) == RKUI_OK);
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(layout);
+    CHECK(rkui_element_get_layout(context, element, &layout) == RKUI_OK);
+    CHECK(layout.border_box.height == 22.0F);
+    CHECK(rkui_context_destroy(context) == RKUI_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("a texture that the host cannot make gives no glyph commands and no error") {
+    TextScreen screen("<p>Play</p>", "");
+    REQUIRE(screen.loaded == RKUI_OK);
+    screen.host.textures.fail_create(true);
+    const rkui_draw_list list = screen.draw();
+
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 0);
+    CHECK(screen.host.textures.textures().empty());
+}
+
+TEST_CASE("the context destroys the atlas textures with it") {
+    TestHost host;
+    add_fonts(host);
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><p>Play</p>)");
+    host.files.add("menu.css", std::string(noto_face) + "p { font: 16px Noto Sans }");
+    {
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        rkui_document document = 0;
+        REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+        REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+        // The atlas keeps its pages when the last document goes.
+        REQUIRE(rkui_document_unload(context.get(), document) == RKUI_OK);
+        CHECK(host.textures.textures().size() == 1);
+    }
+    CHECK(host.textures.textures().empty());
+    CHECK(host.textures.destroyed() == host.textures.created());
+    CHECK(host.textures.errors() == 0);
+}
+
+namespace {
+
+// Runs the first update of a document with text with an allocator that fails
+// after `allowed` allocations. Gives true when the update drew all glyphs.
+bool update_with_failures(std::size_t allowed) {
+    TestHost host;
+    add_fonts(host);
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><p>Play game</p>)");
+    host.files.add("menu.css", std::string(noto_face) + "p { font: 16px Noto Sans }");
+    bool drawn = false;
+    {
+        const TestContext context(host);
+        rkui_document document = 0;
+        if (!context.ok() || load(context.get(), "menu.html", &document) != RKUI_OK) {
+            CHECK(false);
+            return true;
+        }
+        host.allocator.fail_after(allowed);
+        const rkui_result result = rkui_update(context.get(), 0.0F);
+        CHECK((result == RKUI_OK || result == RKUI_ERROR_OUT_OF_MEMORY));
+        host.allocator.fail_after(SIZE_MAX);
+        // After a failure, the next update tries again and works.
+        if (result != RKUI_OK) {
+            CHECK(rkui_update(context.get(), 0.0F) == RKUI_OK);
+        }
+        rkui_draw_list list{};
+        list.struct_size = sizeof(list);
+        CHECK(rkui_render(context.get(), &list) == RKUI_OK);
+        CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 8);
+        drawn = result == RKUI_OK;
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.allocator.errors() == 0);
+    CHECK(host.textures.textures().empty());
+    return drawn;
+}
+
+} // namespace
+
+TEST_CASE("an update with text reports out of memory, and keeps no memory, at each allocation") {
+    bool drawn = false;
+    for (std::size_t allowed = 0; !drawn && allowed < 2000; ++allowed) {
+        drawn = update_with_failures(allowed);
+    }
+    CHECK(drawn);
+}

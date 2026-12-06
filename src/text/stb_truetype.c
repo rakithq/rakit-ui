@@ -4,7 +4,7 @@
  */
 #include <stddef.h>
 
-void* rakit_ui_stb_allocate(size_t size, void* user_data);
+void* rakit_ui_stb_allocate(size_t size, const void* user_data);
 void rakit_ui_stb_release(void* memory, const void* user_data);
 
 #define STBTT_malloc(size, user_data) rakit_ui_stb_allocate((size_t)(size), (user_data))

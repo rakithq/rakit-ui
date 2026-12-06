@@ -1,0 +1,176 @@
+#include "text/glyph_atlas.hpp"
+
+#include "core/array.hpp"
+#include "core/error.hpp"
+#include "rakit_ui.h"
+#include "text/font.hpp"
+#include "text/sdf.hpp"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <utility>
+
+namespace rakit::ui {
+namespace {
+
+// The empty px between two images, so that linear filtering of one image
+// never reads the next one.
+constexpr std::uint32_t gap = 1;
+constexpr std::size_t first_table_capacity = 64;
+
+} // namespace
+
+GlyphAtlas::~GlyphAtlas() {
+    for (const Page& page : pages_.span()) {
+        textures_.destroy(textures_.user_data, page.texture);
+    }
+}
+
+std::size_t GlyphAtlas::slot_of(const Font* font, std::uint32_t glyph) const noexcept {
+    // Mixes the address of the font and the glyph (Fibonacci hashing).
+    constexpr std::uint64_t multiplier = 0x9E3779B97F4A7C15U;
+    constexpr unsigned address_shift = 4;
+    constexpr unsigned half_shift = 32;
+    const std::uint64_t key =
+        (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(font)) >> address_shift) ^
+        (std::uint64_t{glyph} << half_shift);
+    return static_cast<std::size_t>((key * multiplier) >> half_shift) & (table_.size() - 1);
+}
+
+std::expected<void, Error> GlyphAtlas::grow() noexcept {
+    const std::size_t capacity = table_.empty() ? first_table_capacity : table_.size() * 2;
+    Array<Entry> old = std::move(table_);
+    table_ = Array<Entry>(allocator_, RKUI_MEMORY_TAG_TEXT);
+    if (const std::expected<void, Error> reserved = table_.reserve(capacity); !reserved) {
+        table_ = std::move(old);
+        return reserved;
+    }
+    for (std::size_t index = 0; index < capacity; ++index) {
+        table_.push_back_within_capacity(Entry{.font = nullptr, .glyph = 0, .place = {}});
+    }
+    for (const Entry& entry : old.span()) {
+        if (entry.font == nullptr) {
+            continue;
+        }
+        std::size_t slot = slot_of(entry.font, entry.glyph);
+        while (table_[slot].font != nullptr) {
+            slot = (slot + 1) & (table_.size() - 1);
+        }
+        table_[slot] = entry;
+    }
+    return {};
+}
+
+std::expected<std::size_t, Error> GlyphAtlas::place(std::uint32_t width, std::uint32_t height,
+                                                    std::uint32_t& out_x,
+                                                    std::uint32_t& out_y) noexcept {
+    if (!pages_.empty()) {
+        Page& page = pages_[pages_.size() - 1];
+        if (page.row_x + width > page_size_) {
+            // A new row under the current one.
+            page.row_y += page.row_height + gap;
+            page.row_x = 0;
+            page.row_height = 0;
+        }
+        if (page.row_y + height <= page_size_) {
+            out_x = page.row_x;
+            out_y = page.row_y;
+            page.row_x += width + gap;
+            page.row_height = page.row_height > height ? page.row_height : height;
+            return pages_.size() - 1;
+        }
+    }
+    if (no_pages_) {
+        return pages_.size();
+    }
+    if (const std::expected<void, Error> reserved = pages_.reserve_one_more(); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    std::uint64_t texture = 0;
+    if (textures_.create(textures_.user_data, page_size_, page_size_, RKUI_TEXTURE_FORMAT_R8,
+                         &texture) != RKUI_OK ||
+        texture == 0) {
+        no_pages_ = true;
+        return pages_.size();
+    }
+    pages_.push_back_within_capacity(
+        Page{.texture = texture, .row_y = 0, .row_height = height, .row_x = width + gap});
+    out_x = 0;
+    out_y = 0;
+    return pages_.size() - 1;
+}
+
+std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_t glyph) noexcept {
+    // The table keeps at most half of its entries used.
+    if ((count_ + 1) * 2 > table_.size()) {
+        if (const std::expected<void, Error> grown = grow(); !grown) {
+            return std::unexpected(grown.error());
+        }
+    }
+    std::size_t slot = slot_of(&font, glyph);
+    while (table_[slot].font != nullptr) {
+        if (table_[slot].font == &font && table_[slot].glyph == glyph) {
+            return table_[slot].place;
+        }
+        slot = (slot + 1) & (table_.size() - 1);
+    }
+    const std::expected<GlyphImage, Error> image = font.render_sdf(glyph, pixels_);
+    if (!image) {
+        return std::unexpected(image.error());
+    }
+    AtlasGlyph result{
+        .texture = 0,
+        .x = 0,
+        .y = 0,
+        .width = image->width,
+        .height = image->height,
+        .left = image->left,
+        .top = image->top,
+    };
+    if (image->width != 0 && image->width <= page_size_ && image->height <= page_size_) {
+        const std::expected<std::size_t, Error> page =
+            place(image->width, image->height, result.x, result.y);
+        if (!page) {
+            return std::unexpected(page.error());
+        }
+        if (*page < pages_.size()) {
+            result.texture = pages_[*page].texture;
+            textures_.update(textures_.user_data, result.texture, result.x, result.y, image->width,
+                             image->height, pixels_.data(), image->width);
+        }
+    }
+    table_[slot] = Entry{.font = &font, .glyph = glyph, .place = result};
+    ++count_;
+    return result;
+}
+
+void GlyphAtlas::forget(const Font& font) noexcept {
+    bool found = false;
+    for (Entry& entry : table_.span()) {
+        if (entry.font == &font) {
+            entry.font = nullptr;
+            --count_;
+            found = true;
+        }
+    }
+    if (!found) {
+        return;
+    }
+    // Put the other entries again, so that no free entry breaks a chain of
+    // the open address table.
+    for (std::size_t index = 0; index < table_.size(); ++index) {
+        const Entry entry = table_[index];
+        if (entry.font == nullptr) {
+            continue;
+        }
+        table_[index].font = nullptr;
+        std::size_t slot = slot_of(entry.font, entry.glyph);
+        while (table_[slot].font != nullptr) {
+            slot = (slot + 1) & (table_.size() - 1);
+        }
+        table_[slot] = entry;
+    }
+}
+
+} // namespace rakit::ui
