@@ -1084,11 +1084,16 @@ std::expected<FontFamily, ValueResult> read_family(TokenCursor& cursor) noexcept
         return std::unexpected(ValueResult::invalid);
     }
     // The identifiers of a name are in one piece of source text.
-    if (last->text.data() < first.text.data()) {
+    // The iterators of two string views must not meet: the debug standard
+    // library of MSVC stops the program there. Pointers can.
+    const char* const begin = first.text.data();
+    const char* const end = last->text.data() + last->text.size();
+    if (end < begin) {
         return std::unexpected(ValueResult::invalid);
     }
     return FontFamily{
-        .name = std::string_view(first.text.begin(), last->text.end()),
+        // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage): the size comes with it.
+        .name = std::string_view(begin, static_cast<std::size_t>(end - begin)),
         .quoted = false,
     };
 }

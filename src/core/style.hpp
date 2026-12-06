@@ -623,15 +623,30 @@ constexpr bool is_plain_family_name(std::string_view name) noexcept {
     return true;
 }
 
+constexpr bool is_family_space(char letter) noexcept {
+    return letter == ' ' || letter == '\t' || letter == '\n' || letter == '\r' || letter == '\f';
+}
+
+// Gives each identifier of a family name with no quotes to `use`, in order.
+template <class Use> void for_each_word(std::string_view name, Use use) noexcept {
+    std::size_t start = 0;
+    for (std::size_t position = 0; position <= name.size(); ++position) {
+        if (position == name.size() || is_family_space(name[position])) {
+            if (position > start) {
+                use(name.substr(start, position - start));
+            }
+            start = position + 1;
+        }
+    }
+}
+
 // Writes a font family list as Chrome does: a name of one identifier with no
 // quotes, a generic family as its keyword, and other names in double quotes
 // with one space between their identifiers.
 template <class Writer> void write_font_families(Writer& writer, const Style& style) noexcept {
     for (std::size_t index = 0; index < style.font_family_count; ++index) {
         const FontFamily& family = std::span(style.font_families)[index];
-        if (index != 0) {
-            writer.append(", ");
-        }
+        writer.append(index != 0 ? ", " : "");
         if (family.quoted) {
             const bool plain = is_plain_family_name(family.name);
             writer.append(plain ? "" : "\"");
@@ -639,36 +654,16 @@ template <class Writer> void write_font_families(Writer& writer, const Style& st
             writer.append(plain ? "" : "\"");
             continue;
         }
-        // The identifiers of the name, with one space between them.
         std::size_t words = 0;
-        std::size_t start = 0;
-        for (std::size_t position = 0; position <= family.name.size(); ++position) {
-            const bool end = position == family.name.size();
-            const char letter = end ? ' ' : family.name[position];
-            if (letter == ' ' || letter == '\t' || letter == '\n' || letter == '\r' ||
-                letter == '\f') {
-                words += position > start ? 1 : 0;
-                start = position + 1;
-            }
-        }
-        const bool quoted = words > 1;
-        writer.append(quoted ? "\"" : "");
+        for_each_word(family.name, [&words](std::string_view) noexcept { ++words; });
+        writer.append(words > 1 ? "\"" : "");
         bool space = false;
-        start = 0;
-        for (std::size_t position = 0; position <= family.name.size(); ++position) {
-            const bool end = position == family.name.size();
-            const char letter = end ? ' ' : family.name[position];
-            if (letter == ' ' || letter == '\t' || letter == '\n' || letter == '\r' ||
-                letter == '\f') {
-                if (position > start) {
-                    writer.append(space ? " " : "");
-                    writer.append(family.name.substr(start, position - start));
-                    space = true;
-                }
-                start = position + 1;
-            }
-        }
-        writer.append(quoted ? "\"" : "");
+        for_each_word(family.name, [&](std::string_view word) noexcept {
+            writer.append(space ? " " : "");
+            writer.append(word);
+            space = true;
+        });
+        writer.append(words > 1 ? "\"" : "");
     }
 }
 
