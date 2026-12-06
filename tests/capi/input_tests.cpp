@@ -21,6 +21,8 @@ namespace {
 // "start('level 1', 2, true)", and the element of the last call.
 struct CallRecorder {
     std::vector<std::string> lines;
+    // The number arguments of all calls, in order.
+    std::vector<double> numbers;
     rkui_document document = 0;
     rkui_element element = 0;
 
@@ -34,6 +36,7 @@ struct CallRecorder {
                 line += ", ";
             }
             if (value.type == RKUI_VALUE_NUMBER) {
+                self->numbers.push_back(value.number);
                 std::array<char, 32> number{};
                 std::snprintf(number.data(), number.size(), "%g", value.number);
                 line += number.data();
@@ -1057,4 +1060,85 @@ TEST_CASE(
     screen.record("go", calls);
     screen.click(20.0F, 20.0F);
     CHECK(calls.lines == std::vector<std::string>{"go()"});
+}
+
+TEST_CASE("a number argument is the nearest double to its decimal text, as in JavaScript") {
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"html(<div id="go" data-on-click="go(0.07, 0.33, 19.99, 0.000001, 1e-7, 1.23456789,
+                 123456789012345, 9007199254740993, 1.7976931348623157e308,
+                 2.2250738585072014e-308, 5e-324, 1e400, 1e-400, 0.30000000000000004,
+                 -0.1, 000.5, 1e+3, 12345678901234567890)"></div>)html",
+        "#go { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("go", calls);
+    screen.click(20.0F, 20.0F);
+    const std::vector<double> expected = {0.07,
+                                          0.33,
+                                          19.99,
+                                          0.000001,
+                                          1e-7,
+                                          1.23456789,
+                                          123456789012345.0,
+                                          9007199254740992.0,
+                                          1.7976931348623157e308,
+                                          2.2250738585072014e-308,
+                                          5e-324,
+                                          std::numeric_limits<double>::infinity(),
+                                          0.0,
+                                          0.30000000000000004,
+                                          -0.1,
+                                          0.5,
+                                          1000.0,
+                                          12345678901234567890.0};
+    REQUIRE(calls.numbers.size() == expected.size());
+    for (std::size_t index = 0; index < expected.size(); ++index) {
+        if (calls.numbers[index] != expected[index]) {
+            std::printf("argument %zu: %.17g, expected %.17g\n", index, calls.numbers[index],
+                        expected[index]);
+        }
+        CHECK(calls.numbers[index] == expected[index]);
+    }
+}
+
+TEST_CASE("after pointer leave, a press and a release with no move give no :active and no click") {
+    TestHost host;
+    const InputFixture screen(host, R"html(<div id="play" data-on-click="play()"></div>)html",
+                              "#play { width: 100px; height: 50px }\n"
+                              "#play:active { background-color: #fff }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("play", calls);
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    std::uint32_t used = 7;
+    CHECK(rkui_pointer_leave(screen.get(), &used) == RKUI_OK);
+
+    CHECK(screen.press() == 0);
+    CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(screen.release() == 0);
+    CHECK(calls.lines.empty());
+
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(rkui_pointer_leave(screen.get(), &used) == RKUI_OK);
+    CHECK(screen.release() == 1);
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a number with more than 800 digits still rounds by its last digits") {
+    TestHost host;
+    // Halfway between two doubles, then a 1 after the first 800 digits:
+    // it rounds up. With no 1, it rounds to the even double.
+    const std::string zeros(800, '0');
+    const std::string html = "<div id=\"go\" data-on-click=\"go(9007199254740993." + zeros +
+                             "1, 9007199254740993." + zeros + ", 9007199254740995)\"></div>";
+    const InputFixture screen(host, html, "#go { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("go", calls);
+    screen.click(20.0F, 20.0F);
+    CHECK((calls.numbers ==
+           std::vector<double>{9007199254740994.0, 9007199254740992.0, 9007199254740996.0}));
 }

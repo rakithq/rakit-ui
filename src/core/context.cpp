@@ -1060,6 +1060,8 @@ bool Context::pointer_leave() noexcept {
     }
     const bool used = pointer_used_;
     pointer_used_ = false;
+    // A press or a release with no move after this is outside all elements.
+    hover_target_ = PointerTarget{};
     return used;
 }
 

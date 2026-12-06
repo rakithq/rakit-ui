@@ -1,6 +1,7 @@
 #include "core/event_handlers.hpp"
 
 #include "core/array.hpp"
+#include "core/decimal.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
@@ -197,68 +198,45 @@ class CallParser {
     }
 
     // Reads a number as JavaScript writes it in decimal: a sign, digits
-    // with a point, and an exponent.
+    // with a point, and an exponent. It gives the nearest double, as
+    // JavaScript does.
     std::expected<void, SyntaxError> read_number() noexcept {
-        constexpr double base = 10.0;
         double sign = 1.0;
         if (cursor_.peek() == '-' || cursor_.peek() == '+') {
             sign = cursor_.peek() == '-' ? -1.0 : 1.0;
             cursor_.advance();
         }
-        double digits = 0.0;
-        int scale = 0;
+        const std::string_view start = cursor_.rest();
         bool any_digit = false;
-        while (is_ascii_digit(cursor_.peek())) {
-            digits = (digits * base) + (cursor_.peek() - '0');
-            any_digit = true;
-            cursor_.advance();
-        }
-        if (cursor_.peek() == '.') {
-            cursor_.advance();
+        const auto skip_digits = [&] noexcept {
             while (is_ascii_digit(cursor_.peek())) {
-                digits = (digits * base) + (cursor_.peek() - '0');
-                --scale;
                 any_digit = true;
                 cursor_.advance();
             }
+        };
+        skip_digits();
+        if (cursor_.peek() == '.') {
+            cursor_.advance();
+            skip_digits();
         }
         if (!any_digit) {
             return std::unexpected(SyntaxError::no_argument);
         }
         if (cursor_.peek() == 'e' || cursor_.peek() == 'E') {
             cursor_.advance();
-            int exponent_sign = 1;
             if (cursor_.peek() == '-' || cursor_.peek() == '+') {
-                exponent_sign = cursor_.peek() == '-' ? -1 : 1;
                 cursor_.advance();
             }
             if (!is_ascii_digit(cursor_.peek())) {
                 return std::unexpected(SyntaxError::no_argument);
             }
-            // A larger exponent gives infinity or zero in any case.
-            constexpr int max_exponent = 1000;
-            constexpr int decimal_base = 10;
-            int exponent = 0;
-            while (is_ascii_digit(cursor_.peek())) {
-                exponent =
-                    std::min((exponent * decimal_base) + (cursor_.peek() - '0'), max_exponent);
-                cursor_.advance();
-            }
-            scale += exponent_sign * exponent;
+            skip_digits();
         }
         if (continues_name(cursor_.peek())) {
             return std::unexpected(SyntaxError::no_argument);
         }
-        // Divide by an exact power of ten where possible, so that a short
-        // decimal such as 0.3 gives the nearest double.
-        double value = digits;
-        for (int step = scale; step < 0; ++step) {
-            value /= base;
-        }
-        for (int step = 0; step < scale; ++step) {
-            value *= base;
-        }
-        return add(number_value(sign * value));
+        const std::string_view text = start.substr(0, start.size() - cursor_.rest().size());
+        return add(number_value(sign * decimal_to_double(text)));
     }
 
     SourceCursor cursor_;
