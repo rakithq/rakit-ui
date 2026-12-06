@@ -1480,3 +1480,79 @@ TEST_CASE("when a click listener changes the number of copies and updates, a cop
     CHECK(calls.lines.empty());
     CHECK(names.texts.size() == 3);
 }
+
+namespace {
+
+// Two lists: "first" with a data-on-click on each copy, and "second", with a
+// click listener on the first list that runs `change` and updates.
+class TwoLists {
+  public:
+    explicit TwoLists(TestHost& host)
+        : screen_(host,
+                  R"x(<div data-model="m"><div id="first" data-on-click="start()">)x"
+                  R"x(<button class="item" data-for="name in names" data-on-click="pick(name)">)x"
+                  R"x({{name}}</button></div><div><button class="other")x"
+                  R"x( data-for="line in lines">{{line}}</button></div></div>)x",
+                  column_css) {
+        REQUIRE(screen_.ok());
+        rkui_model menu = 0;
+        REQUIRE(rkui_model_create(screen_.get(), "m", 1, &menu) == RKUI_OK);
+        bind_list(screen_.get(), menu, "names", names_.binding());
+        bind_list(screen_.get(), menu, "lines", lines_.binding());
+        screen_.record("start", calls_);
+        screen_.record("pick", calls_);
+        REQUIRE(rkui_update(screen_.get(), 0.0F) == RKUI_OK);
+        rkui_listener listener = 0;
+        CHECK(rkui_element_add_listener(screen_.get(), screen_.element("first"), RKUI_EVENT_CLICK,
+                                        &run, this, &listener) == RKUI_OK);
+    }
+
+    // Clicks "Bo", the second item of the first list, while the listener
+    // removes `removed` items of the first list from its start and adds
+    // `added` lines to the second list.
+    std::vector<std::string> click_bo(std::size_t removed, std::size_t added) {
+        removed_ = removed;
+        added_ = added;
+        screen_.click(10.0F, 50.0F);
+        return calls_.lines;
+    }
+
+  private:
+    static void run(void* user_data, const rkui_event* /*event*/) {
+        auto* self = static_cast<TwoLists*>(user_data);
+        self->names_.texts.erase(self->names_.texts.begin(),
+                                 self->names_.texts.begin() +
+                                     static_cast<std::ptrdiff_t>(self->removed_));
+        for (std::size_t line = 0; line < self->added_; ++line) {
+            self->lines_.texts.emplace_back("line");
+        }
+        CHECK(rkui_update(self->screen_.get(), 0.0F) == RKUI_OK);
+    }
+
+    InputFixture screen_;
+    TextList names_{.texts = {"Ana", "Bo", "Cy"}};
+    TextList lines_{.texts = {"one"}};
+    rakit::test::CallRecorder calls_;
+    std::size_t removed_ = 0;
+    std::size_t added_ = 0;
+};
+
+} // namespace
+
+TEST_CASE("a click on a copy runs no function when its own list changes its count, also when "
+          "another list changes the other way") {
+    TestHost host;
+    TwoLists page(host);
+
+    CHECK(page.click_bo(1, 2).empty());
+}
+
+TEST_CASE("a click on a copy runs its own function when only another list changes its count") {
+    TestHost host;
+    TwoLists page(host);
+
+    const std::vector<std::string> calls = page.click_bo(0, 2);
+
+    REQUIRE(calls.size() == 1);
+    CHECK(same(calls[0], "pick('Bo')"));
+}

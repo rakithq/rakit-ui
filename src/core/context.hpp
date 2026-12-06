@@ -19,6 +19,7 @@
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -474,12 +475,23 @@ class Context {
     std::expected<void, Error> update_frame() noexcept;
     bool press_or_release(std::uint32_t button, bool pressed) noexcept;
     bool move_focus_in(std::uint32_t direction) noexcept;
+    // The item counts of the data-for lists around a node, from the nearest
+    // one out, and their number. A list deeper than the array counts as
+    // changed.
+    static constexpr std::size_t max_list_depth = 8;
+    struct ListSizes {
+        std::array<std::uint32_t, max_list_depth> sizes{};
+        std::uint32_t count = 0;
+        bool overflow = false;
+        bool operator==(const ListSizes&) const noexcept = default;
+    };
+    [[nodiscard]] static ListSizes list_sizes(const BoundTree& tree, NodeIndex node) noexcept;
     // A click or back event whose listeners run now. Each bind that
     // changes the nodes moves its target to the new node of the same
     // element, as for the pointer targets, so that the handler search after
     // the listeners starts at the right node. A copy keeps its place only
-    // while the copies stay the same in number: a copy has no key, so after
-    // a list change its place can show another item.
+    // while the lists around it keep their item counts: a copy has no key,
+    // so after a list change its place can show another item.
     struct EventFrame {
         PointerTarget target;
         // The generation of the document slot at the event.
@@ -487,10 +499,11 @@ class Context {
         // The source node of the target, or of its nearest parent that is
         // not in a data-for copy, or no_node.
         NodeIndex outside_source = no_node;
-        // The number of copy nodes of the document at the event, and true
+        // For a target in a data-for copy: the item counts of the lists
+        // around it, from the nearest one out (see list_sizes()), and true
         // when a copy on the way from the target to the nearest parent
         // outside the copies has a handler of the event.
-        std::size_t copy_count = 0;
+        ListSizes list_sizes{};
         bool copy_handler = false;
         EventFrame* outer = nullptr;
     };

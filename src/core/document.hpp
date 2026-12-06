@@ -15,8 +15,6 @@
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
-#include <algorithm>
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -104,10 +102,6 @@ class Document {
     [[nodiscard]] const BindingPlan::HandlerCall* find_call(NodeIndex node,
                                                             HandlerEvent event) const noexcept {
         return plan_.find_call(tree_.source[node], event);
-    }
-    // The number of nodes that data-for made.
-    [[nodiscard]] std::size_t copy_count() const noexcept {
-        return static_cast<std::size_t>(std::ranges::count(tree_.copy.span(), std::uint8_t{1}));
     }
     // True when data-for made the node or a parent of it.
     [[nodiscard]] bool is_copy(NodeIndex node) const noexcept { return tree_.copy[node] != 0; }

@@ -1100,6 +1100,30 @@ void Context::dispatch_pending() noexcept {
     }
 }
 
+// The items of one list are the item scopes with the same parent scope and
+// list name.
+Context::ListSizes Context::list_sizes(const BoundTree& tree, NodeIndex node) noexcept {
+    ListSizes result;
+    const std::span<const BindingScope> scopes = tree.scopes.span();
+    for (std::uint32_t scope = tree.scope[node]; scopes[scope].kind != BindingScope::Kind::root;
+         scope = scopes[scope].parent) {
+        const BindingScope& item = scopes[scope];
+        if (item.kind != BindingScope::Kind::item) {
+            continue;
+        }
+        if (result.count == result.sizes.size()) {
+            result.overflow = true;
+            return result;
+        }
+        result.sizes.at(result.count++) = static_cast<std::uint32_t>(
+            std::ranges::count_if(scopes, [&](const BindingScope& other) noexcept {
+                return other.kind == BindingScope::Kind::item && other.parent == item.parent &&
+                       other.name.data() == item.name.data();
+            }));
+    }
+    return result;
+}
+
 NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
                                   HandlerEvent event, bool* out_heard) noexcept {
     const Document& document = *documents_[slot].document;
@@ -1113,7 +1137,7 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
         .target = PointerTarget{.slot = slot, .node = node},
         .generation = documents_[slot].generation,
         .outside_source = outside == no_node ? no_node : document.source_of(outside),
-        .copy_count = document.copy_count(),
+        .list_sizes = list_sizes(document.tree(), node),
         .copy_handler = copy_handler,
         .outer = events_,
     };
@@ -1384,12 +1408,13 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
 void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
     for (EventFrame* frame = events_; frame != nullptr; frame = frame->outer) {
         if (frame->target.slot == slot && frame->target.node != no_node) {
-            // When the copies change in number, the target counts as gone;
-            // dispatch_event() then finds a target outside the copies again
-            // from its source node.
-            frame->target.node = document.copy_count() != frame->copy_count
-                                     ? no_node
-                                     : document.remap(frame->target.node);
+            // When a list around a copy changes its item count, the copy
+            // counts as gone: its place can show another item.
+            const NodeIndex now = document.remap(frame->target.node);
+            frame->target.node = now != no_node && !frame->list_sizes.overflow &&
+                                         list_sizes(document.tree(), now) == frame->list_sizes
+                                     ? now
+                                     : no_node;
         }
     }
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
