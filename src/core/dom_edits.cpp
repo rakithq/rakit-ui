@@ -37,25 +37,25 @@ DomEdits::DomEdits(const HostAllocator& allocator) noexcept
     : allocator_(allocator), edits_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
       text_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
-std::expected<void, Error> DomEdits::add_class(NodeIndex node, std::string_view name) noexcept {
+std::expected<bool, Error> DomEdits::add_class(NodeIndex node, std::string_view name) noexcept {
     return add(node, DomEditKind::class_added, name, {});
 }
 
-std::expected<void, Error> DomEdits::remove_class(NodeIndex node, std::string_view name) noexcept {
+std::expected<bool, Error> DomEdits::remove_class(NodeIndex node, std::string_view name) noexcept {
     return add(node, DomEditKind::class_removed, name, {});
 }
 
-std::expected<void, Error> DomEdits::set_attribute(NodeIndex node, std::string_view name,
+std::expected<bool, Error> DomEdits::set_attribute(NodeIndex node, std::string_view name,
                                                    std::string_view value) noexcept {
     return add(node, DomEditKind::attribute, name, value);
 }
 
-std::expected<void, Error> DomEdits::remove_attribute(NodeIndex node,
+std::expected<bool, Error> DomEdits::remove_attribute(NodeIndex node,
                                                       std::string_view name) noexcept {
     return add(node, DomEditKind::attribute_removed, name, {});
 }
 
-std::expected<void, Error> DomEdits::set_text(NodeIndex node, std::string_view text) noexcept {
+std::expected<bool, Error> DomEdits::set_text(NodeIndex node, std::string_view text) noexcept {
     return add(node, DomEditKind::text, {}, text);
 }
 
@@ -112,17 +112,25 @@ bool DomEdits::replaces(DomEditKind kind, std::string_view name,
     return old.kind == DomEditKind::text;
 }
 
-std::expected<void, Error> DomEdits::add(NodeIndex node, DomEditKind kind, std::string_view name,
+std::expected<bool, Error> DomEdits::add(NodeIndex node, DomEditKind kind, std::string_view name,
                                          std::string_view value) noexcept {
+    // The same change again changes nothing, as in a browser: a class or
+    // an attribute keeps its place, and the next update does not bind the
+    // document again.
+    for (const DomEdit& old : of(node)) {
+        if (old.kind == kind && replaces(kind, name, old) && value == this->value(old)) {
+            return false;
+        }
+    }
     compact();
     // Get all memory first, so that a failure changes nothing.
     if (const std::expected<void, Error> reserved = edits_.reserve_one_more(); !reserved) {
-        return reserved;
+        return std::unexpected(reserved.error());
     }
     if (const std::expected<void, Error> reserved =
             text_.reserve(text_.size() + name.size() + value.size());
         !reserved) {
-        return reserved;
+        return std::unexpected(reserved.error());
     }
     // A newer change of the same thing replaces the older one.
     remove_edits(node, [&](const DomEdit& edit) noexcept { return replaces(kind, name, edit); });
@@ -149,7 +157,7 @@ std::expected<void, Error> DomEdits::add(NodeIndex node, DomEditKind kind, std::
     edits_.push_back_within_capacity(edit);
     const std::span<DomEdit> all = edits_.span();
     std::ranges::rotate(all.subspan(index), all.end() - 1);
-    return {};
+    return true;
 }
 
 void DomEdits::compact() noexcept {

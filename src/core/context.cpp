@@ -933,12 +933,14 @@ std::expected<void, Error> Context::edit_element(std::uint64_t element, Change c
         return std::unexpected(found.error());
     }
     Document& document = *documents_[found->slot].document;
-    if (const std::expected<void, Error> changed =
-            change(document, document.source_of(found->node), found->slot);
-        !changed) {
-        return changed;
+    const std::expected<bool, Error> changed =
+        change(document, document.source_of(found->node), found->slot);
+    if (!changed) {
+        return std::unexpected(changed.error());
     }
-    document.edits_changed();
+    if (*changed) {
+        document.edits_changed();
+    }
     return {};
 }
 
@@ -994,7 +996,8 @@ std::expected<void, Error> Context::set_text(std::uint64_t element,
     }
     return edit_element(element, [this, text](Document& document, NodeIndex node,
                                               std::uint32_t slot) noexcept {
-        if (const std::expected<void, Error> set = document.edits().set_text(node, text); !set) {
+        const std::expected<bool, Error> set = document.edits().set_text(node, text);
+        if (!set) {
             return set;
         }
         // The listeners of the old children go with them.
@@ -1010,7 +1013,7 @@ std::expected<void, Error> Context::set_text(std::uint64_t element,
             }
             return false;
         });
-        return std::expected<void, Error>();
+        return set;
     });
 }
 

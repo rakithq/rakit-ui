@@ -424,8 +424,10 @@ RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document d
  * gives RKUI_ERROR_INVALID_HANDLE. Zero is never a valid handle. While
  * data-if removes the element, its handle gives RKUI_ERROR_INVALID_HANDLE,
  * and it works again when the element comes back. The handle of an element
- * in a data-for copy works until an update adds or removes elements of the
- * document (a change of text or attributes only keeps it).
+ * in a data-for copy works until an update adds or removes nodes of the
+ * document (a change of text or attributes only keeps it). Also
+ * rkui_element_set_text adds or removes nodes, except on an element with only
+ * one text in it.
  */
 typedef uint64_t rkui_element;
 
@@ -1304,7 +1306,8 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  * rkui_update, when the focused element cannot keep the focus (blur). Then
  * the listener can call each function of the library with the same context,
  * but not rkui_context_destroy. A listener that another listener adds
- * during an event gets only the next events.
+ * during an event gets only the next events. When the host allocator has no
+ * memory for a focus or blur event, the listeners do not get that event.
  *
  * @param context The context of the element.
  * @param element The element. It is not in a data-for copy: add the

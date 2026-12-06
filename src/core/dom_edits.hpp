@@ -48,17 +48,19 @@ class DomEdits {
   public:
     explicit DomEdits(const HostAllocator& allocator) noexcept;
 
-    // Each function gives Error::out_of_memory, and changes nothing, when
-    // the host has no memory.
-    std::expected<void, Error> add_class(NodeIndex node, std::string_view name) noexcept;
-    std::expected<void, Error> remove_class(NodeIndex node, std::string_view name) noexcept;
+    // Each function gives true when the edits changed, and false when the
+    // node has the same change already. It gives
+    // Error::out_of_memory, and changes nothing, when the host has no
+    // memory.
+    std::expected<bool, Error> add_class(NodeIndex node, std::string_view name) noexcept;
+    std::expected<bool, Error> remove_class(NodeIndex node, std::string_view name) noexcept;
     // `name` changes to ASCII lower case. A change of the class attribute
     // drops the class edits before it.
-    std::expected<void, Error> set_attribute(NodeIndex node, std::string_view name,
+    std::expected<bool, Error> set_attribute(NodeIndex node, std::string_view name,
                                              std::string_view value) noexcept;
 
-    std::expected<void, Error> remove_attribute(NodeIndex node, std::string_view name) noexcept;
-    std::expected<void, Error> set_text(NodeIndex node, std::string_view text) noexcept;
+    std::expected<bool, Error> remove_attribute(NodeIndex node, std::string_view name) noexcept;
+    std::expected<bool, Error> set_text(NodeIndex node, std::string_view text) noexcept;
 
     // The text edit in `edits`, or null.
     [[nodiscard]] static const DomEdit* find_text(std::span<const DomEdit> edits) noexcept;
@@ -85,7 +87,7 @@ class DomEdits {
     template <class Drop> void remove_edits(NodeIndex node, Drop drop) noexcept;
     // Adds an edit after the other edits of its node, with copies of its
     // texts.
-    std::expected<void, Error> add(NodeIndex node, DomEditKind kind, std::string_view name,
+    std::expected<bool, Error> add(NodeIndex node, DomEditKind kind, std::string_view name,
                                    std::string_view value) noexcept;
     // Copies the texts of the edits into a new text array when most of the
     // text is not used any more.

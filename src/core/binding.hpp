@@ -93,8 +93,8 @@ struct BoundTree {
     // For each node: its scope.
     Array<std::uint32_t> scope;
     // For each node: 1 when data-for made it or a parent of it, 2 for the
-    // text of a text edit of native code (its source node is the element),
-    // else 0.
+    // text of a text edit of native code that is a new node (its source node
+    // is the element), else 0.
     Array<std::uint8_t> copy;
     Array<BindingScope> scopes;
 };

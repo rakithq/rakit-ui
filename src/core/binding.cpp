@@ -1004,15 +1004,21 @@ class Expander {
     }
 
     // Adds the text of a text edit as the only child of the element `parent`.
+    // When the first child of the source element is a text, the text takes
+    // its place, so that an element with only one text keeps its nodes, as
+    // for a change of a {{ }} text; else it is a new node.
     std::expected<void, Error> add_edit_text(const Task& task, NodeIndex parent,
                                              std::uint32_t scope, const DomEdit& edit) noexcept {
         const std::string_view text = edits_->value(edit);
-        const SourcePosition position = source_->nodes()[task.source].position;
-        if (text.empty() || !has_room(position)) {
+        const Node& element = source_->nodes()[task.source];
+        const bool replaces_text = element.first_child != no_node &&
+                                   source_->nodes()[element.first_child].kind == NodeKind::text;
+        if ((text.empty() && !replaces_text) || !has_room(element.position)) {
             return {};
         }
         const auto text_node = static_cast<NodeIndex>(nodes_.size());
         const auto offset = static_cast<std::uint32_t>(text_.size());
+        const NodeIndex source = replaces_text ? element.first_child : task.source;
         if (!nodes_.push_back(Node{
                 .kind = NodeKind::text,
                 .name_or_text = {},
@@ -1021,10 +1027,11 @@ class Expander {
                 .next_sibling = no_node,
                 .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
                 .attribute_count = 0,
-                .position = position,
+                .position = source_->nodes()[source].position,
             }) ||
-            !last_child_.push_back(no_node) || !source_of_.push_back(task.source) ||
-            !scope_of_.push_back(scope) || !copy_.push_back(edit_text_copy) || !append(text) ||
+            !last_child_.push_back(no_node) || !source_of_.push_back(source) ||
+            !scope_of_.push_back(scope) ||
+            !copy_.push_back(replaces_text ? std::uint8_t{0} : edit_text_copy) || !append(text) ||
             !add_fix(FixTarget::text, text_node, offset)) {
             return std::unexpected(Error::out_of_memory);
         }

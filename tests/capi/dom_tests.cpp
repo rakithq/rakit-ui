@@ -1143,3 +1143,88 @@ TEST_CASE("the blur of a focused data-for copy has the handle of the copy after 
     CHECK(target == focused);
     CHECK(same(text_of(screen.get(), target), "Ana"));
 }
+
+namespace {
+
+// A document with a status text, an empty paragraph and a data-for list of
+// "Ana" and "Bo", after its first update.
+class StatusAndList {
+  public:
+    explicit StatusAndList(TestHost& host)
+        : screen_(host, R"(<div data-model="m"><p id="status">ready</p><p id="empty"></p>
+<ul><li data-for="name in names">{{name}}</li></ul></div>)") {
+        REQUIRE(screen_.ok());
+        const rkui_model menu = screen_.model("m");
+        bind_list(screen_.get(), menu, "names", names_.binding());
+        REQUIRE(screen_.load());
+        REQUIRE(screen_.update());
+        std::size_t count = 0;
+        CHECK(rkui_document_query_selector_all(screen_.get(), screen_.document(), "li", 2,
+                                               items_.data(), items_.size(), &count) == RKUI_OK);
+        CHECK(count == 2);
+    }
+
+    [[nodiscard]] BindingFixture& screen() noexcept { return screen_; }
+    // The handle of the second list item after the first update.
+    [[nodiscard]] rkui_element second_item() const noexcept { return items_[1]; }
+
+  private:
+    BindingFixture screen_;
+    TextList names_{.texts = {"Ana", "Bo"}};
+    std::array<rkui_element, 2> items_{};
+};
+
+} // namespace
+
+TEST_CASE("set text of an element with one text keeps the handles of data-for copies, as a "
+          "change of text does") {
+    TestHost host;
+    StatusAndList page(host);
+    BindingFixture& screen = page.screen();
+
+    CHECK(set_text(screen.get(), screen.element("status"), "one") == RKUI_OK);
+    REQUIRE(screen.update());
+    CHECK(same(text_of(screen.get(), page.second_item()), "Bo"));
+    CHECK(set_text(screen.get(), screen.element("status"), "") == RKUI_OK);
+    REQUIRE(screen.update());
+
+    CHECK(same(text_of(screen.get(), page.second_item()), "Bo"));
+    CHECK(same(screen.text("status"), ""));
+}
+
+TEST_CASE("set text of an empty element adds a node, so the handles of data-for copies stop, as "
+          "after a change of the list") {
+    TestHost host;
+    StatusAndList page(host);
+    BindingFixture& screen = page.screen();
+
+    CHECK(set_text(screen.get(), screen.element("empty"), "new") == RKUI_OK);
+    REQUIRE(screen.update());
+
+    std::size_t length = 0;
+    CHECK(rkui_element_get_text(screen.get(), page.second_item(), nullptr, 0, &length) ==
+          RKUI_ERROR_INVALID_HANDLE);
+    CHECK(same(screen.text("empty"), "new"));
+}
+
+TEST_CASE("the same change again does not bind the document again") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<p id="a" class="x">Old</p>)x", "");
+    REQUIRE(screen.ok());
+    const rkui_element element = screen.element("a");
+    CHECK(set_text(screen.get(), element, "Score: 10") == RKUI_OK);
+    CHECK(add_class(screen, element, "on") == RKUI_OK);
+    CHECK(set_attribute(screen.get(), element, "Title", "tip") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    const std::size_t allocations = host.allocator.total_allocations();
+
+    CHECK(set_text(screen.get(), element, "Score: 10") == RKUI_OK);
+    CHECK(add_class(screen, element, "on") == RKUI_OK);
+    CHECK(set_attribute(screen.get(), element, "title", "tip") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(host.allocator.total_allocations() == allocations);
+    CHECK(set_text(screen.get(), element, "Score: 11") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(same(text_of(screen.get(), element), "Score: 11"));
+}
