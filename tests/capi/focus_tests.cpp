@@ -825,3 +825,77 @@ TEST_CASE("spatial navigation never gives the focus to html or body, as in Chrom
     CHECK(navigate(screen, RKUI_NAV_UP) == 1);
     CHECK(focus(screen) == screen.element("b"));
 }
+
+TEST_CASE("the accept key :active stays when a pointer press ends on the same element") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<div id="menu"><button id="a"></button></div>)x",
+                              std::string(column_css) + "\n:active { color: #f00 }");
+    REQUIRE(screen.ok());
+    (void)screen.move(10.0F, 10.0F);
+    (void)screen.press();
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+
+    (void)screen.release();
+
+    CHECK(screen.computed("a", "color") == "rgb(255, 0, 0)");
+    CHECK(screen.computed("menu", "color") == "rgb(0, 0, 0)");
+}
+
+TEST_CASE("the pointer :active stays when the accept key ends during a pointer press") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<div id="menu"><button id="a"></button></div>)x",
+                              std::string(column_css) + "\n:active { color: #f00 }");
+    REQUIRE(screen.ok());
+    (void)screen.move(10.0F, 10.0F);
+    (void)screen.press();
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+
+    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+
+    CHECK(screen.computed("a", "color") == "rgb(255, 0, 0)");
+    CHECK(screen.computed("menu", "color") == "rgb(255, 0, 0)");
+}
+
+TEST_CASE("a second accept release after a full press is not used") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="a"></button>)x", column_css);
+    REQUIRE(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+
+    std::uint32_t used = 7;
+    CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
+
+    CHECK(used == 0);
+}
+
+// Chrome 158 with autofocus on "m" gives q for Tab and p for Shift+Tab.
+TEST_CASE("next and previous from a tabindex -1 element go on in document order, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="p" tabindex="1"></div><div id="m" tabindex="-1">)x"
+                              R"x(</div><div id="q" tabindex="2"></div><div id="z" )x"
+                              R"x(tabindex="0"></div>)x",
+                              "body { margin: 0 } div { height: 10px }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("m")) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_NEXT) == 1);
+    CHECK(focus(screen) == screen.element("q"));
+
+    CHECK(rkui_set_focus(screen.get(), screen.element("m")) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_PREVIOUS) == 1);
+    CHECK(focus(screen) == screen.element("p"));
+}
+
+TEST_CASE("next and previous from a last tabindex -1 element wrap in focus order") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="p" tabindex="1"></div><div id="z" tabindex="0">)x"
+                              R"x(</div><div id="m" tabindex="-1"></div>)x",
+                              "body { margin: 0 } div { height: 10px }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("m")) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_NEXT) == 1);
+    CHECK(focus(screen) == screen.element("p"));
+}

@@ -6,10 +6,10 @@
 #include "core/spatial_navigation.hpp"
 
 #include <algorithm>
-#include <cmath>
+#include <bit>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
-#include <span>
 
 namespace rakit::ui {
 
@@ -17,9 +17,51 @@ namespace {
 
 using Box = NavBox;
 
+// <cmath> is not one of the headers of the core, so these small helpers do
+// its work.
+
+// The size of a number with no sign.
+double magnitude(double value) noexcept {
+    return std::max(value, -value);
+}
+
+// The whole part of a number that is not negative and not too large.
+double whole_part(double value) noexcept {
+    return static_cast<double>(static_cast<std::int64_t>(value));
+}
+
+// The square root of a number that is not negative: a first value from the
+// exponent, then Newton steps.
+double square_root(double value) noexcept {
+    if (value <= 0.0) {
+        return 0.0;
+    }
+    // Half of the exponent bits, with the bias kept, is near the root.
+    constexpr std::uint64_t exponent_bias = std::uint64_t{1023} << 52U;
+    auto root =
+        std::bit_cast<double>((std::bit_cast<std::uint64_t>(value) >> 1U) + (exponent_bias >> 1U));
+    constexpr int steps = 6;
+    constexpr double half = 0.5;
+    for (int step = 0; step < steps; ++step) {
+        root = (root + (value / root)) * half;
+    }
+    return root;
+}
+
+// A value in px, rounded to 1/64 px and limited to the range of a layout
+// unit of Chrome. NaN gives 0.
 double to_layout_unit(float value) noexcept {
     constexpr double units_per_px = 64.0;
-    return std::round(static_cast<double>(value) * units_per_px) / units_per_px;
+    constexpr double limit = 2147483647.0;
+    const double units = static_cast<double>(value) * units_per_px;
+    if (!(units > -limit)) {
+        return units != units ? 0.0 : -limit / units_per_px;
+    }
+    if (units > limit) {
+        return limit / units_per_px;
+    }
+    const double rounded = whole_part(magnitude(units) + 0.5);
+    return (units < 0.0 ? -rounded : rounded) / units_per_px;
 }
 
 Box to_box(NavRect rect) noexcept {
@@ -218,9 +260,9 @@ double distance(NavDirection direction, const Box& origin, const Box& candidate)
     // distance.
     double result = 0.0;
     const EdgePoints points = edge_points(direction, origin, candidate);
-    const double x_axis = std::abs(points.exit_x - points.entry_x);
-    const double y_axis = std::abs(points.exit_y - points.entry_y);
-    result += std::sqrt((x_axis * x_axis) + (y_axis * y_axis));
+    const double x_axis = magnitude(points.exit_x - points.entry_x);
+    const double y_axis = magnitude(points.exit_y - points.entry_y);
+    result += square_root((x_axis * x_axis) + (y_axis * y_axis));
 
     // A candidate that is not on the same row or column gets a bias of half
     // the size of the origin. Left and right have a larger weight, so that
@@ -229,11 +271,11 @@ double distance(NavDirection direction, const Box& origin, const Box& candidate)
     constexpr double up_down_weight = 2.0;
     if (is_horizontal(direction)) {
         const bool aligned = origin.bottom() > candidate.y && origin.y < candidate.bottom();
-        const double bias = aligned ? 0.0 : std::trunc(origin.height / 2.0);
+        const double bias = aligned ? 0.0 : whole_part(origin.height / 2.0);
         result += x_axis + ((y_axis + bias) * left_right_weight);
     } else {
         const bool aligned = origin.right() > candidate.x && origin.x < candidate.right();
-        const double bias = aligned ? 0.0 : std::trunc(origin.width / 2.0);
+        const double bias = aligned ? 0.0 : whole_part(origin.width / 2.0);
         result += y_axis + ((x_axis + bias) * up_down_weight);
     }
     return result - alignment(direction, origin, candidate);
@@ -269,22 +311,13 @@ void NavPicker::consider(std::size_t index, NavRect box) noexcept {
     // On a tie, a container wins over the candidate in it, because focus
     // goes from the outside in.
     const bool tie =
-        std::abs(candidate_distance - best_distance_) < std::numeric_limits<double>::epsilon() &&
+        magnitude(candidate_distance - best_distance_) < std::numeric_limits<double>::epsilon() &&
         holds(candidate, best_box_);
     if (candidate_distance < best_distance_ || tie) {
         best_ = index;
         best_distance_ = candidate_distance;
         best_box_ = candidate;
     }
-}
-
-std::size_t pick_candidate(NavRect origin, NavDirection direction,
-                           std::span<const NavRect> candidates, NavRect viewport) noexcept {
-    NavPicker picker(origin, direction, viewport);
-    for (std::size_t index = 0; index < candidates.size(); ++index) {
-        picker.consider(index, candidates[index]);
-    }
-    return picker.best();
 }
 
 } // namespace rakit::ui

@@ -11,9 +11,9 @@
 #include <cstdint>
 
 using rakit::ui::NavDirection;
+using rakit::ui::NavPicker;
 using rakit::ui::NavRect;
 using rakit::ui::no_candidate;
-using rakit::ui::pick_candidate;
 using rakit::ui::search_origin;
 
 namespace {
@@ -41,7 +41,11 @@ std::size_t pick(std::size_t focus, NavDirection direction,
                  const std::array<NavRect, Size>& boxes) {
     const NavRect origin =
         search_origin(viewport, focus == no_focus ? nullptr : &boxes.at(focus), direction);
-    return pick_candidate(origin, direction, boxes, viewport);
+    NavPicker picker(origin, direction, viewport);
+    for (std::size_t index = 0; index < boxes.size(); ++index) {
+        picker.consider(index, boxes.at(index));
+    }
+    return picker.best();
 }
 
 } // namespace
@@ -479,4 +483,28 @@ TEST_CASE("down with no focus gives no priority to a box that crosses the top ed
 TEST_CASE("right with no focus gives no priority to a box that crosses the left edge") {
     const std::array boxes{rect(0, 0, 40, 400), rect(-1, 100, 100, 40)};
     CHECK(pick(no_focus, NavDirection::right, boxes) == 0);
+}
+
+TEST_CASE("right prefers a near box that overlaps the top of the focus to a far box on the row") {
+    const std::array boxes{
+        rect(100, 100, 100, 40),
+        rect(150, 80, 100, 40),
+        rect(400, 100, 100, 40),
+    };
+    CHECK(pick(0, NavDirection::right, boxes) == 1);
+}
+
+TEST_CASE(
+    "down prefers a near box that overlaps the left of the focus to a far box in the column") {
+    const std::array boxes{
+        rect(100, 100, 100, 40),
+        rect(80, 120, 100, 40),
+        rect(100, 400, 100, 40),
+    };
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
+}
+
+TEST_CASE("down picks a box that overlaps the focus and touches only its right edge") {
+    const std::array boxes{rect(100, 100, 100, 40), rect(200, 120, 100, 40)};
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
 }

@@ -85,6 +85,24 @@ class Dom {
         return is_form_control(node) && find_attribute(node, "disabled") == nullptr;
     }
 
+    // The first element in document order with the id `element_id`, or
+    // no_node. An empty id is not an id, so no element has it, as in a
+    // browser.
+    [[nodiscard]] NodeIndex find_by_id(std::string_view element_id) const noexcept {
+        if (element_id.empty()) {
+            return no_node;
+        }
+        const std::span<const Node> all = nodes();
+        for (NodeIndex index = 0; index < all.size(); ++index) {
+            if (const Attribute* attribute = find_attribute(all[index], "id");
+                all[index].kind == NodeKind::element && attribute != nullptr &&
+                attribute->value == element_id) {
+                return index;
+            }
+        }
+        return no_node;
+    }
+
     // The value of the tabindex attribute of `node`, or no_tab_index when it
     // has none or the value is not an integer, with the HTML rules for
     // integers: spaces first, a sign, then digits; the text after them does

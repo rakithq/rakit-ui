@@ -2,7 +2,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <span>
 
 namespace rakit::ui {
 
@@ -22,7 +21,7 @@ struct NavRect {
     float bottom;
 };
 
-// The result of pick_candidate() when no candidate is in the direction.
+// The result of NavPicker::best() when no candidate is in the direction.
 constexpr std::size_t no_candidate = SIZE_MAX;
 
 // Gives the rectangle that a search in `direction` starts from: the part of
@@ -72,10 +71,5 @@ class NavPicker {
     double best_distance_;
     NavBox best_box_{};
 };
-
-// Gives the index of the candidate in `candidates` that a NavPicker picks, or
-// no_candidate.
-std::size_t pick_candidate(NavRect origin, NavDirection direction,
-                           std::span<const NavRect> candidates, NavRect viewport) noexcept;
 
 } // namespace rakit::ui

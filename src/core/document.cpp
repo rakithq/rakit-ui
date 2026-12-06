@@ -58,9 +58,8 @@ std::expected<Array<GlyphPlace>, Error> make_places(const InlineContent& content
     return places;
 }
 
-// True when a rule of the sheets has :hover or :active, which no element has
-// at the load.
-// The state bits of the pseudo-classes that the sheets use.
+// The state bits of the pseudo-classes that the sheets use. No element has
+// these states at the load.
 std::uint8_t used_states(std::span<const StyleSheetInput> sheets) noexcept {
     unsigned states = 0;
     for (const StyleSheetInput& input : sheets) {

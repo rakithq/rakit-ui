@@ -272,6 +272,7 @@ class Context {
     // An element of a loaded document of this context.
     struct ElementRef {
         const Document* document;
+        std::uint32_t slot;
         NodeIndex node;
     };
     [[nodiscard]] std::expected<ElementRef, Error>
@@ -419,6 +420,10 @@ class Context {
     // no_node, or no_node when the document has none.
     [[nodiscard]] NodeIndex next_in_order(std::uint32_t slot, NodeIndex node,
                                           bool forward) const noexcept;
+    // Gives the nearest element after (or before) `node` in document order
+    // that navigation can move the focus to, or no_node.
+    [[nodiscard]] NodeIndex next_in_document(std::uint32_t slot, NodeIndex node,
+                                             bool forward) const noexcept;
     // Takes the focus away when its element cannot have it any more. Gives
     // true when it did: then the document needs a restyle.
     bool drop_lost_focus() noexcept;

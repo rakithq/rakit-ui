@@ -748,23 +748,12 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
     if (slot == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
-    // An empty id is not an id, so no element has it, as in a browser.
-    if (element_id.empty()) {
+    const NodeIndex node = slot->document->dom().find_by_id(element_id);
+    if (node == no_node) {
         return 0;
     }
-    const Dom& dom = slot->document->dom();
-    const std::span<const Node> nodes = dom.nodes();
-    for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if (nodes[index].kind != NodeKind::element) {
-            continue;
-        }
-        if (const Attribute* attribute = dom.find_attribute(nodes[index], "id");
-            attribute != nullptr && attribute->value == element_id) {
-            return make_element_handle(static_cast<std::size_t>(slot - documents_.data()),
-                                       slot->generation, context_tag(this), index);
-        }
-    }
-    return 0;
+    return make_element_handle(static_cast<std::size_t>(slot - documents_.data()), slot->generation,
+                               context_tag(this), node);
 }
 
 std::expected<Context::ElementRef, Error>
@@ -785,7 +774,11 @@ Context::find_element(std::uint64_t handle) const noexcept {
         document.dom().nodes()[node].kind != NodeKind::element) {
         return std::unexpected(Error::invalid_handle);
     }
-    return ElementRef{.document = &document, .node = node};
+    return ElementRef{
+        .document = &document,
+        .slot = static_cast<std::uint32_t>(slot_index),
+        .node = node,
+    };
 }
 
 std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
@@ -1152,20 +1145,10 @@ bool Context::navigate_spatially(NavDirection direction) noexcept {
     // A -rk-nav-* property with an id wins over the automatic choice.
     const auto property = static_cast<Property>(static_cast<std::size_t>(Property::rk_nav_up) +
                                                 static_cast<std::size_t>(direction));
-    if (const std::string_view target_id = nav_target(document.styles()[focus], property);
-        !target_id.empty()) {
-        const std::span<const Node> nodes = document.dom().nodes();
-        for (NodeIndex index = 0; index < nodes.size(); ++index) {
-            const Attribute* attribute = document.dom().find_attribute(nodes[index], "id");
-            if (nodes[index].kind != NodeKind::element || attribute == nullptr ||
-                attribute->value != target_id) {
-                continue;
-            }
-            if (can_focus(slot, index)) {
-                return move_focus(PointerTarget{.slot = slot, .node = index});
-            }
-            break;
-        }
+    if (const NodeIndex target =
+            document.dom().find_by_id(nav_target(document.styles()[focus], property));
+        target != no_node && can_focus(slot, target)) {
+        return move_focus(PointerTarget{.slot = slot, .node = target});
     }
     const NavRect focus_rect = border_rect(document.boxes()[focus]);
     const NodeIndex node =
@@ -1232,6 +1215,18 @@ NodeIndex Context::next_in_order(std::uint32_t slot, NodeIndex node, bool forwar
             .index = static_cast<std::int64_t>(index),
         };
     };
+    // An element with a negative tabindex is not in focus order. As in
+    // Chrome, the search from it goes on in document order to the nearest
+    // element that is in focus order.
+    if (node != no_node) {
+        const std::int64_t tab_index = dom.tab_index(nodes[node]);
+        if (const NodeIndex next = tab_index != no_tab_index && tab_index < 0
+                                       ? next_in_document(slot, node, forward)
+                                       : no_node;
+            next != no_node) {
+            return next;
+        }
+    }
     const bool has_current = node != no_node;
     const OrderKey current = has_current ? key_of(node) : OrderKey{};
     // The nearest element after the current one, and the first one for the
@@ -1261,6 +1256,17 @@ NodeIndex Context::next_in_order(std::uint32_t slot, NodeIndex node, bool forwar
         }
     }
     return next != no_node ? next : first;
+}
+
+NodeIndex Context::next_in_document(std::uint32_t slot, NodeIndex node,
+                                    bool forward) const noexcept {
+    const std::size_t size = documents_[slot].document->dom().nodes().size();
+    for (NodeIndex index = node; forward ? ++index < size : index-- > 0;) {
+        if (can_navigate_to(slot, index)) {
+            return index;
+        }
+    }
+    return no_node;
 }
 
 bool Context::accept(bool pressed) noexcept {
@@ -1349,12 +1355,10 @@ std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
     if (!found) {
         return std::unexpected(found.error());
     }
-    const auto slot =
-        static_cast<std::uint32_t>((element >> element_slot_shift) & element_slot_mask);
-    if (!can_focus(slot, found->node)) {
+    if (!can_focus(found->slot, found->node)) {
         return std::unexpected(Error::invalid_argument);
     }
-    move_focus(PointerTarget{.slot = slot, .node = found->node});
+    move_focus(PointerTarget{.slot = found->slot, .node = found->node});
     return {};
 }
 
