@@ -10,7 +10,6 @@
 #include "core/layout.hpp"
 #include "core/style.hpp"
 
-#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -164,28 +163,23 @@ struct ElementStates {
     // The state bits of each node (element_state_hover), or empty when no
     // element has a state.
     std::span<const std::uint8_t> bits;
-    // True to give all states to each element, so that each rule with
-    // :hover or :active applies once and gives its warnings.
-    bool all = false;
+    // State bits that each element gets, so that the rules with :hover or
+    // :active can apply and give their warnings.
+    std::uint8_t all = 0;
 };
-
-// The number of declarations of the sheets and the style attributes: the
-// size of the warning flags of compute_styles().
-std::size_t declaration_count(std::span<const StyleSheetInput> sheets,
-                              const InlineStyles& inline_styles) noexcept;
 
 // Computes the style of each element from the style sheets (in cascade
 // order) and the style attributes. The viewport gives vw and vh. Reports a
 // warning for each declaration that does not give a value after var()
-// substitution. `reported` has one flag for each declaration
-// (declaration_count()), so that more than one call reports each warning
-// once; when it is empty, the call has its own flags. Gives
+// substitution. `reported` keeps one flag for each declaration, so that
+// more than one call with the same array reports each warning once: the
+// first call makes the flags. Null: the call has its own flags. Gives
 // Error::out_of_memory when the host has no memory.
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
                const ElementStates& states = ElementStates(),
-               std::span<std::uint8_t> reported = std::span<std::uint8_t>()) noexcept;
+               Array<std::uint8_t>* reported = nullptr) noexcept;
 
 } // namespace rakit::ui

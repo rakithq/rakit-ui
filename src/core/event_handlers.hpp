@@ -31,8 +31,8 @@ struct HandlerCall {
 class EventHandlers {
   public:
     // Reads the data-on-click attribute of each element. An attribute that is
-    // not a valid call gives a warning and no call. Gives Error::out_of_memory
-    // when the host has no memory.
+    // not a valid call, or that is on html or body, gives a warning and no
+    // call. Gives Error::out_of_memory when the host has no memory.
     static std::expected<EventHandlers, Error> create(const Dom& dom,
                                                       const HostAllocator& allocator,
                                                       const DiagnosticSink& diagnostics) noexcept;

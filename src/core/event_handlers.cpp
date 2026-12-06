@@ -262,8 +262,7 @@ EventHandlers::create(const Dom& dom, const HostAllocator& allocator,
         }
         // The UI does not use a pointer over html or body (see
         // rkui_pointer_move), so a click there must not run a function too.
-        if (const std::string_view name = nodes[index].name_or_text;
-            name == "html" || name == "body") {
+        if (Dom::is_html_or_body(nodes[index])) {
             diagnostics.report(Severity::warning, attribute->value_position,
                                "data-on-click on html or body has no effect: the UI does not use "
                                "the pointer there, so put it on an element that covers the screen");

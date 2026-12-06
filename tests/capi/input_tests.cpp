@@ -1283,3 +1283,37 @@ TEST_CASE("data-on-click on body or html gives a warning at load and calls nothi
     screen.click(20.0F, 20.0F);
     CHECK(calls.lines.empty());
 }
+
+TEST_CASE("an :active rule alone also gives its var() warning at load") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:active { color: var(--pressed) }");
+    REQUIRE(screen.ok());
+    CHECK(host.diagnostics.text() ==
+          "warning menu.css:2:21 the variable '--pressed' in the value of 'color' has no value\n");
+}
+
+TEST_CASE("a :hover rule that an :active rule overrides still gives its var() warning at load") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:hover { color: var(--hover) }\n"
+                              "div:active { color: var(--pressed) }");
+    REQUIRE(screen.ok());
+    const std::string text = host.diagnostics.text();
+    CHECK(text.contains("'--hover' in the value of 'color' has no value"));
+    CHECK(text.contains("'--pressed' in the value of 'color' has no value"));
+}
+
+TEST_CASE("a number with a very long run of zeros and a large exponent keeps its size") {
+    TestHost host;
+    const std::string html = R"x(<div id="go" data-on-click="go(1)x" + std::string(400000, '0') +
+                             "e-399990, 0." + std::string(400000, '0') + R"x(1e400000)"></div>)x";
+    const InputFixture screen(host, html, "#go { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("go", calls);
+    screen.click(20.0F, 20.0F);
+    CHECK((calls.numbers == std::vector<double>{1e10, 0.1}));
+}

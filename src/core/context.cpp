@@ -192,13 +192,6 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
     return true;
 }
 
-// True when a pointer over `node` is for the UI: the node is not html or
-// body, so that a document over the game does not take all of its input.
-bool uses_pointer(const Dom& dom, NodeIndex node) noexcept {
-    const std::string_view name = dom.nodes()[node].name_or_text;
-    return name != "html" && name != "body";
-}
-
 // True for a path relative to a folder: not a URL, and not a path from a
 // root or a drive.
 bool is_relative_path(std::string_view path) noexcept {
@@ -881,7 +874,7 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
     for (std::size_t order = draw_order_.size(); order-- > 0 && !used;) {
         const Document& document = *documents_[draw_order_[order]].document;
         const NodeIndex node = document.hit_test(x_position, y_position, viewport_);
-        used = node != no_node && uses_pointer(document.dom(), node);
+        used = node != no_node && !Dom::is_html_or_body(document.dom().nodes()[node]);
         if (used || target == no_node) {
             target_order = order;
             target = node;
@@ -895,7 +888,7 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
                         ? PointerTarget{.slot = draw_order_[target_order], .node = target}
                         : PointerTarget{};
     pointer_used_ = used;
-    return used || (buttons_held_ != 0 && press_used_);
+    return pointer_or_press_used();
 }
 
 bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
@@ -911,7 +904,7 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
         }
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = hover_target_;
-        press_used_ = pointer_used_ || (buttons_held_ != 0 && press_used_);
+        press_used_ = pointer_or_press_used();
         set_target_state(press_target_, &Document::set_active, press_target_.node);
         buttons_held_ |= bit;
     } else if (!pressed && (buttons_held_ & bit) != 0) {
@@ -928,7 +921,7 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
         }
         return used;
     }
-    return pointer_used_ || (buttons_held_ != 0 && press_used_);
+    return pointer_or_press_used();
 }
 
 void Context::click(const PointerTarget& press, const PointerTarget& release) noexcept {
@@ -1058,7 +1051,7 @@ bool Context::pointer_leave() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         dirty_ = documents_[index].document->set_hover(no_node) || dirty_;
     }
-    const bool used = pointer_used_ || (buttons_held_ != 0 && press_used_);
+    const bool used = pointer_or_press_used();
     pointer_used_ = false;
     // A press or a release with no move after this is outside all elements.
     hover_target_ = PointerTarget{};

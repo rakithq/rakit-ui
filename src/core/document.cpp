@@ -15,6 +15,7 @@
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -84,29 +85,30 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (!inline_styles) {
         return std::unexpected(inline_styles.error());
     }
-    // The warning flags are shared by two cascades: the second one gives
-    // all states to each element, so that the rules with :hover and :active
+    // The warning flags are shared by more cascades: the later ones give
+    // states to each element, so that the rules with :hover and :active
     // give their warnings at the load too.
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    const std::size_t declarations = declaration_count(sheets, *inline_styles);
-    if (const std::expected<void, Error> reserved = reported.reserve(declarations); !reserved) {
-        return std::unexpected(reserved.error());
-    }
-    for (std::size_t index = 0; index < declarations; ++index) {
-        reported.push_back_within_capacity(0);
-    }
-    std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
-                       ElementStates(), reported.span());
+    std::expected<ComputedStyles, Error> computed = compute_styles(
+        dom, *inline_styles, sheets, diagnostics, viewport, allocator, ElementStates(), &reported);
     if (!computed) {
         return std::unexpected(computed.error());
     }
+    // An :active rule can override a :hover rule, so each state alone and
+    // both together get a cascade.
     if (uses_states(sheets)) {
-        if (const std::expected<ComputedStyles, Error> checked =
-                compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
-                               ElementStates{.bits = {}, .all = true}, reported.span());
-            !checked) {
-            return std::unexpected(checked.error());
+        constexpr std::array<std::uint8_t, 3> check_states = {
+            element_state_hover,
+            element_state_active,
+            static_cast<std::uint8_t>(element_state_hover | element_state_active),
+        };
+        for (const std::uint8_t states : check_states) {
+            if (const std::expected<ComputedStyles, Error> checked =
+                    compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
+                                   ElementStates{.bits = {}, .all = states}, &reported);
+                !checked) {
+                return std::unexpected(checked.error());
+            }
         }
     }
     Array<StyleSheetInput> quiet_sheets(allocator, RKUI_MEMORY_TAG_DOCUMENT);
@@ -163,7 +165,7 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
 std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
     std::expected<ComputedStyles, Error> computed =
         compute_styles(dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport,
-                       allocator_, ElementStates{.bits = states_.span(), .all = false});
+                       allocator_, ElementStates{.bits = states_.span(), .all = 0});
     if (!computed) {
         return std::unexpected(computed.error());
     }

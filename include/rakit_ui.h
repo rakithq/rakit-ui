@@ -863,7 +863,9 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * An element with `data-on-click="name(arguments)"` calls the function with
  * that name when the player clicks it or an element in it. The arguments are
  * numbers, texts in single or double quotes, true and false. When no function
- * has the name, the click gives an error to the diagnostic callback.
+ * has the name, the click gives an error to the diagnostic callback. On html
+ * and body, the attribute gives a warning at load and does nothing, because
+ * the UI does not use the pointer there.
  *
  * @param context The context.
  * @param name The name (UTF-8). The comparison depends on case.

@@ -362,6 +362,12 @@ class Context {
     };
     CallFrame* calls_ = nullptr;
 
+    // True when the pointer is over an element that the UI uses, or a press
+    // that started on such an element is held.
+    [[nodiscard]] bool pointer_or_press_used() const noexcept {
+        return pointer_used_ || (buttons_held_ != 0 && press_used_);
+    }
+
     // The pointer is over an element that the UI uses.
     bool pointer_used_ = false;
     // The element with :hover that the pointer is over.
