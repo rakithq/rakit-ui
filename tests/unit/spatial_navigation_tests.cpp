@@ -540,10 +540,12 @@ TEST_CASE("a box that starts far outside the layout range is cut to the range") 
 
 TEST_CASE("a box with a position that is not a number starts at 0") {
     const std::array boxes{
-        NavRect{.left = std::numeric_limits<float>::quiet_NaN(),
-                .top = 100.0F,
-                .right = 100.0F,
-                .bottom = 140.0F},
+        NavRect{
+            .left = std::numeric_limits<float>::quiet_NaN(),
+            .top = 100.0F,
+            .right = 100.0F,
+            .bottom = 140.0F,
+        },
         rect(300, 100, 100, 40),
     };
     CHECK(pick(no_focus, NavDirection::right, boxes) == 0);
