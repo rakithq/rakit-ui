@@ -404,14 +404,30 @@ std::expected<Font*, Context::FaceFailure> Context::load_face(const FontFaceRule
     return std::unexpected(failure);
 }
 
+void Context::keep_first_failure(std::expected<void, Error>& first_failure,
+                                 FaceFailure failure) noexcept {
+    if (first_failure) {
+        first_failure =
+            std::unexpected(failure == FaceFailure::no_file ? Error::file_read : Error::parse);
+    }
+}
+
 std::expected<Array<FontFace>, Error> Context::load_fonts(const LoadedSheets& sheets) noexcept {
     Array<FontFace> faces(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
     Array<char> path(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
     std::expected<void, Error> first_failure;
-    for (std::size_t number = 0; number < sheets.inputs.size(); ++number) {
+    bool full = false;
+    for (std::size_t number = 0; number < sheets.inputs.size() && !full; ++number) {
         const StyleSheetInput& input = sheets.inputs[number];
         const std::string_view folder = folder_of(sheets.diagnostics[number].path);
         for (const FontFaceRule& rule : input.sheet->font_faces()) {
+            if (faces.size() == max_font_faces) {
+                input.diagnostics.report(Severity::warning, rule.position,
+                                         "the document has more than 1024 @font-face rules: the "
+                                         "library uses only the first ones");
+                full = true;
+                break;
+            }
             const std::expected<Font*, FaceFailure> font = load_face(rule, input, folder, path);
             if (!font && font.error() == FaceFailure::out_of_memory) {
                 release_fonts(faces.span());
@@ -420,10 +436,7 @@ std::expected<Array<FontFace>, Error> Context::load_fonts(const LoadedSheets& sh
             // Try the other faces too, so that one load reports each one
             // that has no font.
             if (!font) {
-                if (first_failure) {
-                    first_failure = std::unexpected(
-                        font.error() == FaceFailure::no_file ? Error::file_read : Error::parse);
-                }
+                keep_first_failure(first_failure, font.error());
                 continue;
             }
             if (const std::expected<void, Error> added = faces.push_back(FontFace{

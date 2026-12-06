@@ -136,6 +136,30 @@ TEST_CASE("a face with no source that loads stops the document load with an erro
     CHECK(host.files.live_files() == 0);
 }
 
+TEST_CASE("a document uses its first 1024 @font-face rules, with a warning") {
+    TestHost host;
+    add_fonts(host);
+    std::string css;
+    for (int rule = 0; rule < 1026; ++rule) {
+        css += "@font-face { font-family: F" + std::to_string(rule) +
+               "; src: url(fonts/NotoSans-Regular.ttf) }\n";
+    }
+    css += "p { font-family: F1025 }";
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><p>Play</p>)");
+    host.files.add("menu.css", css);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(host.diagnostics.text() ==
+          "warning menu.css:1025:1 the document has more than 1024 @font-face rules: the library "
+          "uses only the first ones\n"
+          "warning menu.html:1:43 no @font-face rule matches the font-family 'F1025': the text "
+          "uses the font of the first @font-face rule\n");
+    CHECK(host.files.loads("fonts/NotoSans-Regular.ttf") == 1);
+}
+
 TEST_CASE("a face whose only source is not a font gives a parse error") {
     TestHost host;
     host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css">)");
