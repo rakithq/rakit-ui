@@ -123,9 +123,8 @@ bool wraps(WhiteSpace mode) noexcept {
 constexpr char32_t zero_width_space = 0x200B;
 constexpr char32_t hyphen = 0x2010;
 constexpr char32_t ellipsis_character = 0x2026;
-// A tab has the width of 8 spaces, the initial tab-size. The library does not
-// align tabs to tab stops.
-constexpr std::size_t tab_spaces = 8;
+// The distance between two tab stops in spaces: the initial tab-size.
+constexpr float tab_spaces = 8.0F;
 
 } // namespace
 
@@ -480,14 +479,6 @@ class InlineBuilder {
         if (keeps_spaces(mode)) {
             last_space_ = false;
             line_start_ = false;
-            if (letter == '\t') {
-                for (std::size_t count = 0; count < tab_spaces; ++count) {
-                    if (const std::expected<void, Error> added = text_.push_back(' '); !added) {
-                        return added;
-                    }
-                }
-                return {};
-            }
             return letter == '\r' ? std::expected<void, Error>() : text_.push_back(letter);
         }
         if (is_collapsible_space(letter)) {
@@ -534,13 +525,17 @@ class InlineBuilder {
             std::uint8_t flags = 0;
             if (character == U' ') {
                 flags = collapses ? glyph_space | glyph_collapsible : glyph_space;
+            } else if (character == U'\t') {
+                // Only white-space that keeps spaces keeps tabs.
+                flags = glyph_space | glyph_tab;
             }
             // A small part of UAX #14: breaks after a space, a zero width
             // space, and a hyphen between letters that is not before a digit.
             const bool hyphen_break = (character == U'-' || character == hyphen) &&
                                       is_letter_or_digit(previous) && is_letter_or_digit(next) &&
                                       !is_digit(next);
-            if (may_wrap && (character == U' ' || character == zero_width_space || hyphen_break)) {
+            if (may_wrap && (character == U' ' || character == U'\t' ||
+                             character == zero_width_space || hyphen_break)) {
                 flags |= glyph_break_after;
             }
             for (std::size_t byte = 0; byte < length; ++byte) {
@@ -548,7 +543,8 @@ class InlineBuilder {
                 flags_.push_back_within_capacity(
                     byte + 1 == length
                         ? flags
-                        : static_cast<std::uint8_t>(flags & (glyph_space | glyph_collapsible)));
+                        : static_cast<std::uint8_t>(
+                              flags & (glyph_space | glyph_collapsible | glyph_tab)));
             }
             previous = character;
             offset = next_offset;
@@ -665,11 +661,15 @@ class InlineBuilder {
                     }
                 }
             }
+            float advance = (glyph.advance * size) + (last_of_cluster ? spacing : 0.0F);
+            if ((flags & glyph_tab) != 0) {
+                advance = tab_interval(font, size, spacing);
+            }
             out_->glyphs_.push_back_within_capacity(InlineGlyph{
                 .glyph = glyph.glyph,
                 .face = face,
                 .flags = flags,
-                .advance = (glyph.advance * size) + (last_of_cluster ? spacing : 0.0F),
+                .advance = advance,
                 .x_offset = glyph.x_offset * size,
                 .y_offset = glyph.y_offset * size,
                 .size = size,
@@ -682,6 +682,18 @@ class InlineBuilder {
         item.ascent = std::max(item.ascent, round_pixels(metrics.ascent * size));
         item.descent = std::max(item.descent, round_pixels(metrics.descent * size));
         return {};
+    }
+
+    // The distance between two tab stops: tab-size spaces of the font, each
+    // with its letter-spacing (CSS Text 3, section 4.2).
+    [[nodiscard]] float tab_interval(const Font& font, float size, float spacing) noexcept {
+        Array<ShapedGlyph> space(allocator_, RKUI_MEMORY_TAG_TEXT);
+        float advance = 0.0F;
+        // Without memory for the space, a tab has no width.
+        if (font.shape(" ", 0, 1, true, space) && !space.empty()) {
+            advance = space[0].advance * size;
+        }
+        return tab_spaces * (advance + spacing);
     }
 
     // Shapes the ellipsis of a container with text-overflow: ellipsis: U+2026

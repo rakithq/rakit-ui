@@ -66,6 +66,9 @@ constexpr std::uint8_t glyph_break_after = 1U;
 constexpr std::uint8_t glyph_space = 2U;
 // A space that white-space collapses: it goes away at the start of a line.
 constexpr std::uint8_t glyph_collapsible = 4U;
+// A tab that white-space keeps: it goes to the next tab stop, and its
+// advance is the distance between two tab stops.
+constexpr std::uint8_t glyph_tab = 8U;
 
 struct InlineGlyph {
     std::uint32_t glyph;

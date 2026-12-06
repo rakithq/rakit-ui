@@ -585,3 +585,17 @@ TEST_CASE("a flex container in a flex row aligns on the baseline of its first it
     // baseline of the big "x" is 34 px below its top.
     CHECK(box_of(screen, "column").y - box_of(screen, "x").y == 34.0F - 17.0F);
 }
+
+TEST_CASE("a tab in pre text goes to the next tab stop") {
+    const TextScreen screen("<div><pre id=\"one\" class=\"ib\">a\tb</pre></div>"
+                            "<div><pre id=\"three\" class=\"ib\">abc\tb</pre></div>",
+                            ".ib { display: inline-block; margin: 0 }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    // A tab stop is 8 spaces of 4.16 px, so "b" starts at 33.28 px after
+    // "a" and after "abc", as in Chrome (43.13 px).
+    CHECK(box_of(screen, "one").width == box_of(screen, "three").width);
+    CHECK(box_of(screen, "one").width > 42.9F);
+    CHECK(box_of(screen, "one").width < 43.4F);
+}

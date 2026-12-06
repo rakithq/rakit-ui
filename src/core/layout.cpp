@@ -715,6 +715,27 @@ class LayoutEngine {
         return 0.0F;
     }
 
+    // The width of a unit that starts `position` px after the start of its
+    // line: a tab goes to the next tab stop, or to the one after it when the
+    // next one is closer than half a space (CSS Text 3, section 4.2).
+    [[nodiscard]] float unit_width_at(Cursor unit, float position) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind != InlineItemKind::text) {
+            return unit_width(unit);
+        }
+        const InlineGlyph& glyph = content_->glyphs()[item.first_glyph + unit.glyph];
+        if ((glyph.flags & glyph_tab) == 0 || glyph.advance <= 0.0F) {
+            return glyph.advance;
+        }
+        constexpr float spaces_per_tab = 8.0F;
+        const float stops = floor_pixels(position / glyph.advance) + 1.0F;
+        float width = (stops * glyph.advance) - position;
+        if (width < glyph.advance / spaces_per_tab * half) {
+            width += glyph.advance;
+        }
+        return width;
+    }
+
     // The flags of a unit: a glyph has its own; an atomic box has soft wrap
     // opportunities on both sides when its line can wrap.
     [[nodiscard]] std::uint8_t unit_flags(Cursor unit) const noexcept {
@@ -912,7 +933,7 @@ class LayoutEngine {
                     LineState{.start = start, .end = unit, .width = solid_width, .forced = false};
                 has_break = true;
             }
-            const float size = unit_width(unit);
+            const float size = unit_width_at(unit, width);
             const bool space = is_hanging_space(unit);
             width += size;
             if (!space) {
@@ -1206,7 +1227,7 @@ class LayoutEngine {
             if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
                 continue;
             }
-            const float width = unit_width(unit);
+            const float width = unit_width_at(unit, pen - placement.pen);
             if (item.kind == InlineItemKind::open) {
                 const bool has_part = before_solid || placement.empty_break;
                 open_boxes.push(item.node, has_part);
@@ -1362,12 +1383,12 @@ class LayoutEngine {
     // The width that a unit adds to the intrinsic width of a run, where the
     // width of the container is not known: percentages are 0.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    float intrinsic_unit_width(Cursor unit, bool max_content) noexcept {
+    float intrinsic_unit_width(Cursor unit, bool max_content, float position) noexcept {
         const InlineItem& item = item_at(unit.item);
         const Style& style = styles_[item.node];
         switch (item.kind) {
         case InlineItemKind::text:
-            return content_->glyphs()[item.first_glyph + unit.glyph].advance;
+            return unit_width_at(unit, position);
         case InlineItemKind::open:
             return resolve(style.margin[side_left], indefinite) + style.border_width(side_left) +
                    resolve(style.padding[side_left], indefinite);
@@ -1416,7 +1437,7 @@ class LayoutEngine {
                 width = 0.0F;
                 solid = 0.0F;
             }
-            width += intrinsic_unit_width(unit, max_content);
+            width += intrinsic_unit_width(unit, max_content, width);
             if (!space) {
                 solid = width;
                 line_start = false;
