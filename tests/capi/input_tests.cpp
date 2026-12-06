@@ -1033,3 +1033,22 @@ TEST_CASE("a data-on-click warning is at the start of a value with a character r
     CHECK(host.diagnostics.text() == "warning menu.html:1:60 the data-on-click value is not "
                                      "valid: the text has no end quote\n");
 }
+
+TEST_CASE(
+    ":enabled and :disabled match only buttons, and a disabled attribute elsewhere does nothing") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div id="box" disabled data-on-click="go()"></div>
+                                     <span id="label"></span>)html",
+                              "#box { width: 100px; height: 50px }\n"
+                              ":enabled { color: #fff }\n"
+                              ":disabled { background-color: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(screen.computed("box", "color") == "rgb(0, 0, 0)");
+    CHECK(screen.computed("box", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(screen.computed("label", "color") == "rgb(0, 0, 0)");
+    CallRecorder calls;
+    screen.record("go", calls);
+    screen.click(20.0F, 20.0F);
+    CHECK(calls.lines == std::vector<std::string>{"go()"});
+}
