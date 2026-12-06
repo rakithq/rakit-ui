@@ -76,5 +76,9 @@ user data pointer for each font.
   library.
 - HarfBuzz compiles as one large file, which adds about two minutes to a
   clean build.
+- stb_truetype does not check the tables of a font: its own documentation
+  says not to use it on font files from an untrusted source, and a broken
+  font can make it read out of bounds. FreeType checks them. So the stb
+  option is only for fonts that ship with the game.
 - One-channel SDF glyphs get round corners at very large sizes. A
   multi-channel SDF can fix this later, with its own glyph generator.

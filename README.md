@@ -20,7 +20,8 @@ The first configure downloads the pinned releases of HarfBuzz and FreeType
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
 releases. `-DRAKIT_UI_TEXT_RASTERIZER=stb` uses stb_truetype in place of
-FreeType. A program that ships Rakit UI also gives the notices in
+FreeType; stb_truetype does not check font files, so use it only with fonts
+that ship with the game. A program that ships Rakit UI also gives the notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ```sh

@@ -16,7 +16,7 @@ include_guard(DIRECTORY)
 include(FetchContent)
 
 set(RAKIT_UI_TEXT_RASTERIZER "freetype" CACHE STRING
-    "The code that reads glyph outlines: freetype or stb (stb_truetype)")
+    "The code that reads glyph outlines: freetype, or stb (stb_truetype, for trusted fonts only)")
 set_property(CACHE RAKIT_UI_TEXT_RASTERIZER PROPERTY STRINGS freetype stb)
 if(NOT RAKIT_UI_TEXT_RASTERIZER MATCHES "^(freetype|stb)$")
     message(FATAL_ERROR
