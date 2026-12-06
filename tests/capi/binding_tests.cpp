@@ -1296,7 +1296,7 @@ TEST_CASE("the library copies a text result, so a host can use its buffer again"
     REQUIRE(screen.ok());
     (void)screen.model("m");
     struct Label {
-        std::array<char, 8> buffer{};
+        std::array<char, 32> buffer{};
         static void label(void* user_data, const rkui_call* call) {
             auto* self = static_cast<Label*>(user_data);
             std::snprintf(self->buffer.data(), self->buffer.size(), "n%g",
