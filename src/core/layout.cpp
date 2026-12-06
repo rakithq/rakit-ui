@@ -827,7 +827,11 @@ class LayoutEngine {
             default:
                 break;
             }
-            scratch_[item.node].offset_node = run.container;
+            // A text item has no box of its own. The node of an item can be
+            // the container itself: a text node that is a flex item.
+            if (item.kind != InlineItemKind::text && item.node != run.container) {
+                scratch_[item.node].offset_node = run.container;
+            }
         }
     }
 

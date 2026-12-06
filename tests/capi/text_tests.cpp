@@ -496,3 +496,27 @@ TEST_CASE("an update with text reports out of memory, and keeps no memory, at ea
     }
     CHECK(drawn);
 }
+
+TEST_CASE("text in a flex row is drawn in its anonymous flex item") {
+    const TextScreen screen(R"(<body><div class="row">Loose <span>span</span> more</div></body>)",
+                            "body { margin: 8px } .row { display: flex }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    // "Loose" starts at the left edge of the row, on its first line. The
+    // quad of a glyph starts a little to the left of its origin: the SDF
+    // image has a border.
+    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
+    REQUIRE(first != nullptr);
+    CHECK(first->x >= 6.0F);
+    CHECK(first->x < 12.0F);
+    CHECK(first->y > 8.0F);
+    CHECK(first->y < 30.0F);
+    // "more" comes after "span", on the same line.
+    const rkui_vertex* span_start = quad_vertex(list, RKUI_MATERIAL_GLYPH, 5);
+    const rkui_vertex* more = quad_vertex(list, RKUI_MATERIAL_GLYPH, 9);
+    REQUIRE(more != nullptr);
+    CHECK(more->x > span_start->x);
+    CHECK(more->y > 8.0F);
+    CHECK(more->y < 30.0F);
+}
