@@ -67,7 +67,7 @@ static void report(void* user_data, const rkui_diagnostic* diagnostic) {
 }
 
 /* Writes a call of a function from the UI to the log, for example
- * "start_game('new', 1)". */
+ * "start_game('new', 1)" from a click or "go_back()" from the back key. */
 static void log_call(void* user_data, const rkui_call* call) {
     char text[256];
     size_t length = 0;
@@ -88,7 +88,7 @@ static void log_call(void* user_data, const rkui_call* call) {
                                            value->boolean ? "true" : "false");
         }
     }
-    SDL_Log("click: %s)", text);
+    SDL_Log("call: %s)", text);
 }
 
 /* Makes a context that uses the textures of `renderer`, registers the
@@ -382,7 +382,8 @@ static void repeat_stick(rkui_context* context, stick_state* stick, float delta_
     }
     stick->wait -= delta_time;
     if (stick->wait <= 0.0f) {
-        stick->wait += REPEAT_INTERVAL;
+        /* One move per frame at most, also after a long frame. */
+        stick->wait = REPEAT_INTERVAL;
         navigate(context, stick->direction);
     }
 }
