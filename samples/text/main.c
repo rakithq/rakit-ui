@@ -408,8 +408,8 @@ static void handle_buttons(rkui_context* context, const SDL_Event* event) {
         } else if (key == SDLK_RIGHT) {
             navigate(context, RKUI_NAV_RIGHT);
         } else if (key == SDLK_TAB) {
-            navigate(context, (event->key.mod & SDL_KMOD_SHIFT) != 0 ? RKUI_NAV_PREVIOUS
-                                                                     : RKUI_NAV_NEXT);
+            navigate(context,
+                     (event->key.mod & SDL_KMOD_SHIFT) != 0 ? RKUI_NAV_PREVIOUS : RKUI_NAV_NEXT);
         } else if ((key == SDLK_ESCAPE || key == SDLK_BACKSPACE) && !event->key.repeat) {
             go_back(context);
         }
