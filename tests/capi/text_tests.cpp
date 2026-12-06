@@ -186,6 +186,17 @@ TEST_CASE("text with no font gives one warning and has no size") {
     CHECK(host.diagnostics.text() ==
           "warning menu.html:1:13 the text has no font: add an @font-face rule for its "
           "font-family; the text is not drawn\n");
+    CHECK(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    for (const char* name : {"a", "b"}) {
+        rkui_element element = 0;
+        REQUIRE(rkui_document_find_element_by_id(context.get(), document, name, 1, &element) ==
+                RKUI_OK);
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(layout);
+        REQUIRE(rkui_element_get_layout(context.get(), element, &layout) == RKUI_OK);
+        CHECK(layout.has_box == 1);
+        CHECK(layout.border_box.height == 0.0F);
+    }
 }
 
 TEST_CASE("text with a family that has no face uses the first face, with one warning") {
@@ -398,22 +409,45 @@ TEST_CASE("a text shadow draws the glyphs again under the text, with its offset 
     CHECK(red->y - text->y == 3.0F);
 }
 
+namespace {
+
+// True when the first `count` glyph quads start left of `limit`.
+bool quads_start_before(const rkui_draw_list& list, std::size_t count, float limit) {
+    for (std::size_t quad = 0; quad < count; ++quad) {
+        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH, quad);
+        if (vertex == nullptr || vertex->x >= limit) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
 TEST_CASE("text-overflow ellipsis cuts a line that overflows and draws an ellipsis") {
-    const TextScreen screen("<div class=\"cut\">Settings and options</div>",
+    // The second div holds only an ellipsis character, to compare its quad.
+    const TextScreen screen("<div class=\"cut\">Settings and options</div>"
+                            "<div>\xE2\x80\xA6</div>",
                             ".cut { width: 60px; white-space: nowrap; overflow: hidden; "
                             "text-overflow: ellipsis }");
     REQUIRE(screen.loaded == RKUI_OK);
     const rkui_draw_list list = screen.draw();
 
     const std::size_t quads = quads_of(list, RKUI_MATERIAL_GLYPH);
-    // Fewer glyphs than the 18 letters, and the last quad is the ellipsis.
-    CHECK(quads > 1);
-    CHECK(quads < 18);
-    for (std::size_t quad = 0; quad < quads; ++quad) {
-        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH, quad);
-        REQUIRE(vertex != nullptr);
-        CHECK(vertex->x < 60.0F);
-    }
+    // Fewer glyphs than the 18 letters, then the ellipsis of the cut line,
+    // then the ellipsis of the second div.
+    REQUIRE(quads > 2);
+    CHECK(quads < 18 + 1);
+    CHECK(quads_start_before(list, quads - 1, 60.0F));
+    const rkui_vertex* last_letter = quad_vertex(list, RKUI_MATERIAL_GLYPH, quads - 3);
+    const rkui_vertex* ellipsis = quad_vertex(list, RKUI_MATERIAL_GLYPH, quads - 2);
+    const rkui_vertex* alone = quad_vertex(list, RKUI_MATERIAL_GLYPH, quads - 1);
+    REQUIRE((last_letter != nullptr && ellipsis != nullptr && alone != nullptr));
+    // The same glyph has the same place in the atlas.
+    CHECK(ellipsis->u == alone->u);
+    CHECK(ellipsis->v == alone->v);
+    CHECK(ellipsis->x > last_letter->x);
+    CHECK(ellipsis->y == alone->y - 22.0F);
 }
 
 TEST_CASE("text with no texture interface gets its place but no glyph commands") {
