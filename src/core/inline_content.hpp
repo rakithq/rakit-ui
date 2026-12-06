@@ -69,6 +69,8 @@ constexpr std::uint8_t glyph_collapsible = 4U;
 // A tab that white-space keeps: it goes to the next tab stop, and its
 // advance is the distance between two tab stops.
 constexpr std::uint8_t glyph_tab = 8U;
+// The distance between two tab stops in spaces: the initial tab-size.
+constexpr float tab_size_spaces = 8.0F;
 
 struct InlineGlyph {
     std::uint32_t glyph;

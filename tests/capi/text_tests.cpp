@@ -654,3 +654,15 @@ TEST_CASE("a tab in pre text goes to the next tab stop") {
     CHECK(box_of(screen, "one").width > 42.9F);
     CHECK(box_of(screen, "one").width < 43.4F);
 }
+
+TEST_CASE("the tab stops of a line come from the font of its block") {
+    const TextScreen screen("<pre>x<span id=\"big\" class=\"big\">\t</span></pre>"
+                            "<pre>x<span id=\"small\">\t</span></pre>",
+                            "pre { margin: 0 } .big { font-size: 32px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    const rkui_rect big = box_of(screen, "big");
+    const rkui_rect small = box_of(screen, "small");
+    CHECK(big.x + big.width == small.x + small.width);
+}

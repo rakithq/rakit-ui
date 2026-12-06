@@ -727,10 +727,9 @@ class LayoutEngine {
         if ((glyph.flags & glyph_tab) == 0 || glyph.advance <= 0.0F) {
             return glyph.advance;
         }
-        constexpr float spaces_per_tab = 8.0F;
         const float stops = floor_pixels(position / glyph.advance) + 1.0F;
         float width = (stops * glyph.advance) - position;
-        if (width < glyph.advance / spaces_per_tab * half) {
+        if (width < glyph.advance / tab_size_spaces * half) {
             width += glyph.advance;
         }
         return width;

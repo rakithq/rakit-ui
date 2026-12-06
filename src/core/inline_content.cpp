@@ -123,8 +123,6 @@ bool wraps(WhiteSpace mode) noexcept {
 constexpr char32_t zero_width_space = 0x200B;
 constexpr char32_t hyphen = 0x2010;
 constexpr char32_t ellipsis_character = 0x2026;
-// The distance between two tab stops in spaces: the initial tab-size.
-constexpr float tab_spaces = 8.0F;
 
 } // namespace
 
@@ -647,7 +645,7 @@ class InlineBuilder {
             }
             float advance = (glyph.advance * size) + (last_of_cluster ? spacing : 0.0F);
             if ((flags & glyph_tab) != 0) {
-                advance = tab_interval(font, size, spacing);
+                advance = tab_interval();
             }
             out_->glyphs_.push_back_within_capacity(InlineGlyph{
                 .glyph = glyph.glyph,
@@ -668,16 +666,24 @@ class InlineBuilder {
         return {};
     }
 
-    // The distance between two tab stops: tab-size spaces of the font, each
-    // with its letter-spacing (CSS Text 3, section 4.2).
-    [[nodiscard]] float tab_interval(const Font& font, float size, float spacing) noexcept {
+    // The distance between two tab stops: tab-size spaces of the first font
+    // of the block of the run, each with the letter-spacing of the block
+    // (CSS Text 3, section 4.2), as in Chrome.
+    [[nodiscard]] float tab_interval() noexcept {
+        const FaceList& list = lists_[run_.container];
+        const Style& style = styles_[run_.container];
+        if (list.count == 0) {
+            return 0.0F;
+        }
         Array<ShapedGlyph> space(allocator_, RKUI_MEMORY_TAG_TEXT);
         float advance = 0.0F;
         // Without memory for the space, a tab has no width.
-        if (font.shape(" ", 0, 1, true, space) && !space.empty()) {
-            advance = space[0].advance * size;
+        if (faces_[list.faces[0]].font->shape(" ", 0, 1, true, space) && !space.empty()) {
+            advance = space[0].advance * style.font_size;
         }
-        return tab_spaces * (advance + spacing);
+        const float spacing =
+            style.letter_spacing.type == LengthType::pixels ? style.letter_spacing.value : 0.0F;
+        return tab_size_spaces * (advance + spacing);
     }
 
     // Shapes the ellipsis of a container with text-overflow: ellipsis: U+2026
