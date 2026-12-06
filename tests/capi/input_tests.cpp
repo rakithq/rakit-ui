@@ -1317,3 +1317,13 @@ TEST_CASE("a number with a very long run of zeros and a large exponent keeps its
     screen.click(20.0F, 20.0F);
     CHECK((calls.numbers == std::vector<double>{1e10, 0.1}));
 }
+
+TEST_CASE("an :active rule whose variable only a :hover rule sets warns at load") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:active { color: var(--from-hover) }\n"
+                              "div:hover { --from-hover: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(host.diagnostics.text().contains("'--from-hover' in the value of 'color' has no value"));
+}
