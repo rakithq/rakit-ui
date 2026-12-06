@@ -550,3 +550,14 @@ TEST_CASE("a box with a position that is not a number starts at 0") {
     };
     CHECK(pick(no_focus, NavDirection::right, boxes) == 0);
 }
+
+// The two distances differ by 0.011 px, so the root of the gap must be
+// exact.
+TEST_CASE("down prefers a diagonal box that is 0.011 px nearer than a box in the column") {
+    const std::array boxes{
+        rect(0, 0, 100, 40),
+        rect(0, 158.71875F, 100, 40),
+        rect(130, 70, 100, 40),
+    };
+    CHECK(pick(0, NavDirection::down, boxes) == 2);
+}
