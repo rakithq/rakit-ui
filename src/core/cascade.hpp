@@ -10,6 +10,7 @@
 #include "core/layout.hpp"
 #include "core/style.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
