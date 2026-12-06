@@ -1,14 +1,98 @@
 # Rakit UI
 
-A retained-mode game UI library in C++23 with a stable C API. A UI author
-writes HTML and CSS; the game engine loads the files, binds game data and
-functions by name, sends input, and draws the draw list that the library
-returns.
+**Game UI in HTML and CSS. No browser and no JavaScript.**
 
-Status: early work on milestone 1 (see
-[docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md)). Today a host can
-load an HTML document with its CSS files and fonts, lay out blocks, flexbox
-and lines of text, and get a draw list of solid rectangles and SDF glyphs.
+Rakit UI is a retained-mode UI library for game engines, in C++23 with a
+stable C API. A UI author writes menus and HUDs in HTML and CSS. The engine
+loads the files, binds game data and functions by name, sends input, and
+draws the draw list that the library returns, with its own renderer.
+
+![The same HTML and CSS in Chrome (left) and in Rakit UI on the GPU (right)](docs/images/text-chrome-vs-rakit.png)
+
+*The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
+sample (right).*
+
+> **Status: pre-alpha.** Milestone 1 (a main menu and a settings screen) is
+> in progress. The API changes often, and it is not ready for a game yet.
+> See [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for the plan.
+
+## Why
+
+- **Skills that UI authors have.** Screens are HTML and CSS files, so a
+  browser can show a preview of the work.
+- **Same layout as a browser.** Tests compare the boxes of each layout
+  with headless Chrome.
+- **No JavaScript.** Game code does the logic. In milestone 1, the UI
+  calls game functions by name, for example
+  `<button data-on-click="start_game()">`.
+- **Fits into an engine.** No global state, all memory through your
+  allocator, all files through your file interface, and no OS calls in the
+  core.
+- **Your renderer.** The library gives flat vertex, index and command
+  arrays. An optional SDL3 GPU backend draws them for you.
+- **C API.** Other languages can bind it. Structs tell their size, so a
+  new field does not break an old program, and CI checks the ABI.
+
+## What works today
+
+- HTML: errors give the file, line and column, and the parser continues
+  after an error, as a browser does.
+- CSS files with the cascade, specificity, `!important`, custom
+  properties and `var()`, and `@media`.
+- Layout: the box model, block flow and flexbox.
+- Text: `@font-face` with TTF and OTF fonts, HarfBuzz shaping, line
+  breaks, `text-align: justify`, `text-overflow: ellipsis` and font
+  fallback. Glyphs are SDF images, so text stays sharp at all sizes.
+- Next: pointer input and buttons, then images, borders, gradients, data
+  binding, gamepad navigation and hot reload.
+
+![Flexbox layout in Rakit UI (left) and in Chrome (right)](docs/images/flex-rakit-vs-chrome.png)
+
+## Example
+
+A UI file:
+
+```html
+<link rel="stylesheet" href="menu.css">
+<div class="menu">
+  <button class="item">Play</button>
+  <button class="item">Options</button>
+  <button class="item">Quit game</button>
+</div>
+```
+
+The host, in C:
+
+```c
+#include "rakit_ui.h"
+#include "rakit_ui_desktop.h"
+
+/* At start: one context holds all state of the library. */
+rkui_context_desc desc = {0};
+desc.struct_size = sizeof(desc);
+desc.version = RKUI_VERSION;
+desc.allocator.allocate = my_allocate;
+desc.allocator.deallocate = my_deallocate;
+rkui_desktop_get_file_interface(&desc.files);
+my_get_texture_interface(&desc.textures); /* for the glyph atlas */
+
+rkui_context* ui = NULL;
+rkui_document menu = 0;
+rkui_context_create(&desc, &ui);
+rkui_document_load(ui, "menu.html", 9, &menu);
+
+/* Each frame: */
+rkui_viewport viewport = {.struct_size = sizeof(viewport), .width = 1280.0f,
+                          .height = 720.0f, .pixel_ratio = 1.0f};
+rkui_draw_list draw_list = {.struct_size = sizeof(draw_list)};
+rkui_set_viewport(ui, &viewport);
+rkui_update(ui, delta_time);
+rkui_render(ui, &draw_list);
+my_draw(&draw_list); /* vertices, indices and draw commands */
+```
+
+Each function gives an `rkui_result`; the example does not check them. For
+a full program, see [samples/text/main.c](samples/text/main.c).
 
 ## Build
 
