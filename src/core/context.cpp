@@ -408,18 +408,12 @@ std::expected<Font*, Context::FaceFailure> Context::load_face(const FontFaceRule
     return std::unexpected(failure);
 }
 
-void Context::keep_first_failure(std::expected<void, Error>& first_failure,
-                                 FaceFailure failure) noexcept {
-    if (first_failure) {
-        first_failure =
-            std::unexpected(failure == FaceFailure::no_file ? Error::file_read : Error::parse);
-    }
-}
-
 std::expected<Array<FontFace>, Error> Context::load_fonts(const LoadedSheets& sheets) noexcept {
     Array<FontFace> faces(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
     Array<char> path(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
-    std::expected<void, Error> first_failure;
+    // The error of the first face with no font.
+    bool failed = false;
+    Error failure = Error::parse;
     bool full = false;
     for (std::size_t number = 0; number < sheets.inputs.size() && !full; ++number) {
         const StyleSheetInput& input = sheets.inputs[number];
@@ -440,7 +434,8 @@ std::expected<Array<FontFace>, Error> Context::load_fonts(const LoadedSheets& sh
             // Try the other faces too, so that one load reports each one
             // that has no font.
             if (!font) {
-                keep_first_failure(first_failure, font.error());
+                failure = failed ? failure : load_error(font.error());
+                failed = true;
                 continue;
             }
             if (const std::expected<void, Error> added = faces.push_back(FontFace{
@@ -457,9 +452,9 @@ std::expected<Array<FontFace>, Error> Context::load_fonts(const LoadedSheets& sh
             }
         }
     }
-    if (!first_failure) {
+    if (failed) {
         release_fonts(faces.span());
-        return std::unexpected(first_failure.error());
+        return std::unexpected(failure);
     }
     return faces;
 }

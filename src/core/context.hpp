@@ -200,9 +200,10 @@ class Context {
         not_a_font,
         out_of_memory,
     };
-    // Keeps the error of the first face with no font in `first_failure`.
-    static void keep_first_failure(std::expected<void, Error>& first_failure,
-                                   FaceFailure failure) noexcept;
+    // The error of a document load for a face with no font.
+    static Error load_error(FaceFailure failure) noexcept {
+        return failure == FaceFailure::no_file ? Error::file_read : Error::parse;
+    }
     // Loads the font of one @font-face rule of `input` from its first source
     // that loads. `folder` is the folder of the style sheet, and `path` is a
     // buffer for the paths of the sources. Reports a warning for each source
