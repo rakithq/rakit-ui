@@ -608,6 +608,7 @@ TEST_CASE("an inline box gets no part on a line where it has nothing") {
     const TextScreen screen("<pre><span id=\"newline\">x\n</span></pre>"
                             "<div><span id=\"br\">x<br></span></div>"
                             "<div><span id=\"only-br\"><br></span></div>"
+                            "<div><span id=\"br-first\"><br>x</span></div>"
                             "<div><span id=\"empty\"></span></div>"
                             "<div>x <span id=\"trail\">ab </span></div>"
                             "<div>x <span id=\"no-space\">ab</span></div>",
@@ -620,6 +621,10 @@ TEST_CASE("an inline box gets no part on a line where it has nothing") {
     CHECK(box_of(screen, "newline").height == 22.0F);
     CHECK(box_of(screen, "br").height == 22.0F);
     CHECK(box_of(screen, "only-br").height == 22.0F);
+    // A box with text after a first line with only a break is on the line
+    // of the text only, as in Chrome.
+    CHECK(box_of(screen, "br-first").height == 22.0F);
+    CHECK(box_of(screen, "br-first").y == box_of(screen, "only-br").y + 44.0F);
     CHECK(box_of(screen, "empty").height == 0.0F);
     // The empty block has no height, so the next block starts at the same y.
     CHECK(box_of(screen, "empty").y == box_of(screen, "trail").y);
@@ -667,6 +672,49 @@ TEST_CASE("a tab in pre text goes to the next tab stop") {
     CHECK(box_of(screen, "one").width == box_of(screen, "three").width);
     CHECK(box_of(screen, "one").width > 42.9F);
     CHECK(box_of(screen, "one").width < 43.4F);
+}
+
+TEST_CASE("the end of a box after a space at the end of a line stays on that line") {
+    const TextScreen screen(
+        R"(<div class="w80">xx <span id="pad" class="pad">yyyy </span><span id="next">zzzz</span></div>)"
+        R"(<div class="w60"><span id="word">aaaa</span> <span id="empty" class="left"></span>)"
+        R"(<span id="after">b</span>)"
+        "bbbbb</div>",
+        ".w80 { width: 80px } .w60 { width: 60px } .pad { padding-right: 10px } "
+        ".left { padding-left: 8px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    // As in Chrome, the padding stays on the first line, and the next line
+    // starts with the text.
+    CHECK(box_of(screen, "pad").height == 22.0F);
+    CHECK(box_of(screen, "next").x == 0.0F);
+    CHECK(box_of(screen, "next").y == 22.0F);
+    // An empty box with padding after the space stays on the first line,
+    // after the last text.
+    const rkui_rect word = box_of(screen, "word");
+    CHECK(box_of(screen, "empty").x == word.x + word.width);
+    CHECK(box_of(screen, "empty").y == 44.0F);
+    CHECK(box_of(screen, "after").x == 0.0F);
+    CHECK(box_of(screen, "after").y == 66.0F);
+}
+
+TEST_CASE("a space at the end of a box at the end of a line has no part in text-align") {
+    const TextScreen screen(R"(<div class="right"><span id="span">right </span></div>)"
+                            R"(<div class="right"><span id="pad" class="pad">pad </span></div>)"
+                            R"(<div class="center"><span id="mid">mid </span></div>)"
+                            R"(<div class="center"><span id="no-space">mid</span></div>)",
+                            ".right { text-align: right; width: 100px } "
+                            ".center { text-align: center; width: 100px } "
+                            ".pad { padding-right: 5px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    const rkui_rect span = box_of(screen, "span");
+    CHECK(span.x + span.width == 100.0F);
+    const rkui_rect pad = box_of(screen, "pad");
+    CHECK(pad.x + pad.width == 100.0F);
+    CHECK(box_of(screen, "mid").x == box_of(screen, "no-space").x);
 }
 
 TEST_CASE("the tab stops of a line come from the font of its block") {

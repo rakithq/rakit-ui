@@ -756,6 +756,25 @@ class LayoutEngine {
                (content_->glyphs()[item.first_glyph + unit.glyph].flags & glyph_space) != 0;
     }
 
+    // How a unit counts at the end of a line.
+    enum class LineEnd : std::uint8_t {
+        // Text or an atomic box: the spaces before it do not hang.
+        solid,
+        // A space that hangs.
+        hanging,
+        // The edge of a box. At the end of a line, it goes after the last
+        // solid unit, and the spaces before it hang, as in Chrome.
+        edge,
+    };
+
+    [[nodiscard]] LineEnd line_end_of(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close) {
+            return LineEnd::edge;
+        }
+        return is_hanging_space(unit) ? LineEnd::hanging : LineEnd::solid;
+    }
+
     // A space that collapses at the start of a line.
     [[nodiscard]] bool is_collapsible_space(Cursor unit) const noexcept {
         const InlineItem& item = item_at(unit.item);
@@ -933,12 +952,14 @@ class LayoutEngine {
                 has_break = true;
             }
             const float size = unit_width_at(unit, width);
-            const bool space = is_hanging_space(unit);
+            const LineEnd role = line_end_of(unit);
             width += size;
-            if (!space) {
+            if (role == LineEnd::solid) {
                 solid_width = width;
+            } else if (role == LineEnd::edge) {
+                solid_width += size;
             }
-            if (!space && solid_width > available && has_break) {
+            if (role == LineEnd::solid && solid_width > available && has_break) {
                 return best;
             }
             const std::uint8_t flags = unit_flags(unit);
@@ -950,12 +971,37 @@ class LayoutEngine {
                     .width = solid_width,
                     .forced = false,
                 };
+                take_edges(best, end);
                 has_break = true;
             }
         }
         line.end = Cursor{.item = end, .glyph = 0};
         line.width = solid_width;
         return line;
+    }
+
+    // Moves the end of a line that ends at a soft wrap opportunity past the
+    // edges after it: the ends of boxes, and boxes with no content, stay on
+    // the line, as in Chrome.
+    void take_edges(LineState& line, std::uint32_t end) const noexcept {
+        std::size_t open = 0;
+        float solid_width = line.width;
+        for (Cursor unit = skip_empty(line.end, end); unit.item < end;
+             unit = skip_empty(next(unit), end)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::open) {
+                ++open;
+            } else if (item.kind == InlineItemKind::close) {
+                open -= open != 0 ? 1 : 0;
+            } else {
+                return;
+            }
+            solid_width += unit_width(unit);
+            if (open == 0) {
+                line.end = next(unit);
+                line.width = solid_width;
+            }
+        }
     }
 
     // The horizontal offset of the content of a line: text-align with the
@@ -991,6 +1037,7 @@ class LayoutEngine {
         for (const InlineItem& item : content_->items(run)) {
             if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::line_break) {
                 boxes_[item.node].width = -1.0F;
+                scratch_[item.node].break_line_part = false;
             }
         }
         const std::uint32_t end = run.first_item + run.item_count;
@@ -1111,20 +1158,18 @@ class LayoutEngine {
         }
     };
 
-    // The last unit of a line that does not hang: the spaces after it hang.
-    // The edges of boxes do not count: a space before the end of a box at
-    // the end of a line hangs too.
+    // The last solid unit of a line: the spaces after it hang. A space
+    // before the end of a box at the end of a line hangs too.
     [[nodiscard]] Cursor last_solid(const InlineRun& run, const LineState& line) const noexcept {
         Cursor last = line.start;
         bool found = false;
         const std::uint32_t end = run.first_item + run.item_count;
         for (Cursor unit = line.start; !(unit == line.end) && unit.item < end; unit = next(unit)) {
             const InlineItem& item = item_at(unit.item);
-            if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close ||
-                (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count)) {
+            if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
                 continue;
             }
-            if (!is_hanging_space(unit)) {
+            if (line_end_of(unit) == LineEnd::solid) {
                 last = unit;
                 found = true;
             }
@@ -1157,8 +1202,13 @@ class LayoutEngine {
         // when it has text or boxes.
         for (std::size_t index = 0; index < open_boxes.count; ++index) {
             open_boxes.placed.at(index) = has_solid;
+            const NodeIndex node = open_boxes.nodes.at(index);
+            if (has_solid && scratch_[node].break_line_part) {
+                boxes_[node].width = -1.0F;
+                scratch_[node].break_line_part = false;
+            }
             if (has_solid) {
-                add_line_part(open_boxes.nodes.at(index), pen, baseline);
+                add_line_part(node, pen, baseline);
             }
         }
         const float solid_end = place_units(
@@ -1230,13 +1280,14 @@ class LayoutEngine {
             if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close) {
                 const float end = place_edge(item, placement, open_boxes,
                                              BoxEdgePlace{
+                                                 .unit = unit,
                                                  .pen = pen,
                                                  .solid_end = solid_end,
                                                  .width = width,
                                                  .before_solid = before_solid,
                                                  .hanging = hanging,
                                              });
-                solid_end = item.kind == InlineItemKind::close ? end : solid_end;
+                solid_end = end;
             } else {
                 place_unit(unit, pen, placement.baseline);
             }
@@ -1256,6 +1307,7 @@ class LayoutEngine {
 
     // The place of the edge of a box on a line.
     struct BoxEdgePlace {
+        Cursor unit;
         float pen;
         // The end of the last text that does not hang.
         float solid_end;
@@ -1271,20 +1323,46 @@ class LayoutEngine {
     float place_edge(const InlineItem& item, const LinePlacement& placement, OpenBoxes& open_boxes,
                      const BoxEdgePlace& place) noexcept {
         const LayoutBox& box = boxes_[item.node];
+        // An edge after the spaces that hang goes after the last text.
+        const bool trailing = place.hanging && !placement.empty_break;
+        const float start = trailing ? place.solid_end : place.pen;
         if (item.kind == InlineItemKind::open) {
-            const bool has_part = place.before_solid || placement.empty_break;
+            // A box with no content after the last text still gets a part,
+            // as in Chrome.
+            const bool has_part = place.before_solid || placement.empty_break ||
+                                  (placement.has_solid && is_empty_box(place.unit, placement));
             open_boxes.push(item.node, has_part);
             if (has_part) {
-                add_line_part(item.node, place.pen + box.margin.left, placement.baseline);
+                add_line_part(item.node, start + box.margin.left, placement.baseline);
+                scratch_[item.node].break_line_part = !placement.has_solid;
             }
-            return place.solid_end;
+            return trailing ? start + place.width : place.solid_end;
         }
-        const float start = (place.hanging && !placement.empty_break) ? place.solid_end : place.pen;
         if (open_boxes.pop()) {
             add_line_part(item.node, start + box.padding.right + box.border.right,
                           placement.baseline);
         }
         return start + place.width;
+    }
+
+    // True when the box that opens at `open` has only edges of boxes before
+    // its end, and ends on the line.
+    [[nodiscard]] bool is_empty_box(Cursor open, const LinePlacement& placement) const noexcept {
+        std::size_t depth = 0;
+        for (Cursor unit = open; !(unit == placement.line.end) && unit.item < placement.end;
+             unit = next(unit)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::open) {
+                ++depth;
+            } else if (item.kind == InlineItemKind::close) {
+                if (--depth == 0) {
+                    return true;
+                }
+            } else if (item.kind != InlineItemKind::text || unit.glyph < item.glyph_count) {
+                return false;
+            }
+        }
+        return false;
     }
 
     // Adds the part of an open inline box at `x` on a line to its box.

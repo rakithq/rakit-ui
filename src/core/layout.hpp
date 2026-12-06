@@ -99,6 +99,10 @@ struct LayoutScratch {
     // negative value before this layout needs them.
     float max_content_width = -1.0F;
     float min_content_width = -1.0F;
+    // True for an inline box whose only part is on a line with only a
+    // forced break: a part on a later line with content replaces it, as in
+    // Chrome.
+    bool break_line_part = false;
     // The last layout of the content, which the boxes of the children show
     // now: the same input again does no work.
     bool has_layout = false;
