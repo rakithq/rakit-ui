@@ -26,6 +26,7 @@ struct HostInterfaces {
     rkui_diagnostic_callback diagnostics;
     // The size of each index of the draw list: 2 or 4.
     std::uint32_t index_size = 2;
+    rkui_texture_interface textures;
 };
 
 // All state of the library for one host. There is no global state.

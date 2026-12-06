@@ -76,6 +76,37 @@ TEST_CASE("context create rejects a file interface with release and no load") {
     check_create_fails(host, desc, RKUI_ERROR_INVALID_ARGUMENT);
 }
 
+TEST_CASE("context create rejects a texture interface with only some functions") {
+    {
+        TestHost host;
+        rkui_context_desc desc = host.context_desc();
+        desc.textures.create = nullptr;
+        check_create_fails(host, desc, RKUI_ERROR_INVALID_ARGUMENT);
+    }
+    {
+        TestHost host;
+        rkui_context_desc desc = host.context_desc();
+        desc.textures.update = nullptr;
+        check_create_fails(host, desc, RKUI_ERROR_INVALID_ARGUMENT);
+    }
+    {
+        TestHost host;
+        rkui_context_desc desc = host.context_desc();
+        desc.textures.destroy = nullptr;
+        check_create_fails(host, desc, RKUI_ERROR_INVALID_ARGUMENT);
+    }
+}
+
+TEST_CASE("context create accepts a description with no texture interface") {
+    TestHost host;
+    rkui_context_desc desc = host.context_desc();
+    desc.textures = rkui_texture_interface{};
+    rkui_context* context = nullptr;
+    CHECK(rkui_context_create(&desc, &context) == RKUI_OK);
+    CHECK(rkui_context_destroy(context) == RKUI_OK);
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
 TEST_CASE("context create rejects a struct_size larger than the library knows") {
     TestHost host;
     rkui_context_desc desc = host.context_desc();

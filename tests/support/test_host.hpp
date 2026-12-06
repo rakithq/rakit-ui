@@ -8,6 +8,7 @@
 #include "rakit_ui.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <string>
 #include <string_view>
@@ -88,6 +89,50 @@ class MemoryFiles {
     std::size_t errors_ = 0;
 };
 
+// A texture interface that keeps each texture in memory and checks each call.
+class FakeTextures {
+  public:
+    struct Texture {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        rkui_texture_format format = RKUI_TEXTURE_FORMAT_R8;
+        // One byte for each pixel, rows from the top.
+        std::vector<unsigned char> pixels;
+    };
+
+    // The C API view of these textures.
+    rkui_texture_interface interface() noexcept;
+
+    // The textures that exist now, by handle.
+    [[nodiscard]] const std::map<std::uint64_t, Texture>& textures() const noexcept {
+        return textures_;
+    }
+    [[nodiscard]] std::size_t created() const noexcept { return created_; }
+    [[nodiscard]] std::size_t updates() const noexcept { return updates_; }
+    [[nodiscard]] std::size_t destroyed() const noexcept { return destroyed_; }
+    // Calls with an unknown handle, a format that is not R8, or a rectangle
+    // outside the texture.
+    [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
+    // When true, create() fails.
+    void fail_create(bool fail) noexcept { fail_create_ = fail; }
+
+  private:
+    static rkui_result create(void* user_data, std::uint32_t width, std::uint32_t height,
+                              rkui_texture_format format, std::uint64_t* out_texture) noexcept;
+    static void update(void* user_data, std::uint64_t texture, std::uint32_t left,
+                       std::uint32_t top, std::uint32_t width, std::uint32_t height,
+                       const void* data, std::size_t row_pitch) noexcept;
+    static void destroy(void* user_data, std::uint64_t texture) noexcept;
+
+    std::map<std::uint64_t, Texture> textures_;
+    std::uint64_t next_handle_ = 1;
+    std::size_t created_ = 0;
+    std::size_t updates_ = 0;
+    std::size_t destroyed_ = 0;
+    std::size_t errors_ = 0;
+    bool fail_create_ = false;
+};
+
 // Records each diagnostic as one line of text:
 // "<severity> <file>:<line>:<column> <message>".
 class DiagnosticsRecorder {
@@ -110,6 +155,7 @@ class TestHost {
     CountingAllocator allocator;
     MemoryFiles files;
     DiagnosticsRecorder diagnostics;
+    FakeTextures textures;
 
     // A valid context description that uses the objects of this host.
     rkui_context_desc context_desc() noexcept;

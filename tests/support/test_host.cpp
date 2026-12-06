@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace rakit::test {
 namespace {
@@ -182,6 +183,66 @@ void DiagnosticsRecorder::report(void* user_data, const rkui_diagnostic* diagnos
     self->lines_.push_back(std::move(line));
 }
 
+rkui_texture_interface FakeTextures::interface() noexcept {
+    return rkui_texture_interface{
+        .user_data = this,
+        .create = &FakeTextures::create,
+        .update = &FakeTextures::update,
+        .destroy = &FakeTextures::destroy,
+    };
+}
+
+rkui_result FakeTextures::create(void* user_data, std::uint32_t width, std::uint32_t height,
+                                 rkui_texture_format format, std::uint64_t* out_texture) noexcept {
+    auto* self = static_cast<FakeTextures*>(user_data);
+    if (self->fail_create_) {
+        return RKUI_ERROR_OUT_OF_MEMORY;
+    }
+    if (format != RKUI_TEXTURE_FORMAT_R8 || width == 0 || height == 0) {
+        ++self->errors_;
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::uint64_t handle = self->next_handle_++;
+    self->textures_[handle] = Texture{
+        .width = width,
+        .height = height,
+        .format = format,
+        .pixels = std::vector<unsigned char>(std::size_t{width} * height, 0),
+    };
+    ++self->created_;
+    *out_texture = handle;
+    return RKUI_OK;
+}
+
+void FakeTextures::update(void* user_data, std::uint64_t texture, std::uint32_t left,
+                          std::uint32_t top, std::uint32_t width, std::uint32_t height,
+                          const void* data, std::size_t row_pitch) noexcept {
+    auto* self = static_cast<FakeTextures*>(user_data);
+    ++self->updates_;
+    const auto found = self->textures_.find(texture);
+    if (found == self->textures_.end() || data == nullptr || row_pitch < width ||
+        std::uint64_t{left} + width > found->second.width ||
+        std::uint64_t{top} + height > found->second.height) {
+        ++self->errors_;
+        return;
+    }
+    Texture& target = found->second;
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (std::uint32_t row = 0; row < height; ++row) {
+        std::memcpy(&target.pixels[(std::size_t{top + row} * target.width) + left],
+                    bytes + (row * row_pitch), width);
+    }
+}
+
+void FakeTextures::destroy(void* user_data, std::uint64_t texture) noexcept {
+    auto* self = static_cast<FakeTextures*>(user_data);
+    if (self->textures_.erase(texture) == 0) {
+        ++self->errors_;
+        return;
+    }
+    ++self->destroyed_;
+}
+
 rkui_context_desc TestHost::context_desc() noexcept {
     rkui_context_desc desc;
     std::memset(&desc, 0, sizeof(desc));
@@ -190,6 +251,7 @@ rkui_context_desc TestHost::context_desc() noexcept {
     desc.allocator = allocator.interface();
     desc.files = files.interface();
     desc.diagnostics = diagnostics.interface();
+    desc.textures = textures.interface();
     return desc;
 }
 

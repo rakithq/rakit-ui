@@ -16,6 +16,9 @@ std::string material_name(rkui_material material) {
     if (material == RKUI_MATERIAL_SOLID) {
         return "solid";
     }
+    if (material == RKUI_MATERIAL_GLYPH) {
+        return "glyph";
+    }
     return "material(" + std::to_string(material) + ")";
 }
 
