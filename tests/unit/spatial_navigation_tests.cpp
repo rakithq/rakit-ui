@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 
 using rakit::ui::NavDirection;
 using rakit::ui::NavPicker;
@@ -289,7 +290,7 @@ TEST_CASE("fractions of px give the same pick as in Chrome") {
     CHECK(pick(0, NavDirection::down, boxes) == 1);
 }
 
-TEST_CASE("positions are rounded to 1/64 px before the distances, so a tiny offset still ties") {
+TEST_CASE("positions are cut to 1/64 px before the distances, so a tiny offset still ties") {
     const std::array boxes{
         rect(300, 100, 100, 40),
         rect(450, 200, 100, 40),
@@ -507,4 +508,43 @@ TEST_CASE(
 TEST_CASE("down picks a box that overlaps the focus and touches only its right edge") {
     const std::array boxes{rect(100, 100, 100, 40), rect(200, 120, 100, 40)};
     CHECK(pick(0, NavDirection::down, boxes) == 1);
+}
+
+TEST_CASE("positions are cut down to 1/64 px as in Chrome, not rounded up") {
+    const std::array boxes{
+        rect(300, 100, 100, 40),
+        rect(450, 200, 100, 40),
+        rect(150.012F, 200, 100, 40),
+    };
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
+}
+
+TEST_CASE("down prefers a box with no gap to a box with a gap of half a px") {
+    const std::array boxes{
+        rect(100, 100, 100, 40),
+        rect(100, 140.5F, 100, 40),
+        rect(100, 140, 100, 40),
+    };
+    CHECK(pick(0, NavDirection::down, boxes) == 2);
+}
+
+// Chrome keeps layout positions in 32-bit units of 1/64 px; a position
+// past that range stops at its end.
+TEST_CASE("a box that starts far outside the layout range is cut to the range") {
+    const std::array boxes{
+        NavRect{.left = -1.0e30F, .top = 100.0F, .right = 100.0F, .bottom = 140.0F},
+        rect(300, 100, 100, 40),
+    };
+    CHECK(pick(no_focus, NavDirection::right, boxes) == 1);
+}
+
+TEST_CASE("a box with a position that is not a number starts at 0") {
+    const std::array boxes{
+        NavRect{.left = std::numeric_limits<float>::quiet_NaN(),
+                .top = 100.0F,
+                .right = 100.0F,
+                .bottom = 140.0F},
+        rect(300, 100, 100, 40),
+    };
+    CHECK(pick(no_focus, NavDirection::right, boxes) == 0);
 }

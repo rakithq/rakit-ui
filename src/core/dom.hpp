@@ -92,11 +92,11 @@ class Dom {
         if (element_id.empty()) {
             return no_node;
         }
+        // Only elements have attributes.
         const std::span<const Node> all = nodes();
         for (NodeIndex index = 0; index < all.size(); ++index) {
             if (const Attribute* attribute = find_attribute(all[index], "id");
-                all[index].kind == NodeKind::element && attribute != nullptr &&
-                attribute->value == element_id) {
+                attribute != nullptr && attribute->value == element_id) {
                 return index;
             }
         }

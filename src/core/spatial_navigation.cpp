@@ -48,8 +48,9 @@ double square_root(double value) noexcept {
     return root;
 }
 
-// A value in px, rounded to 1/64 px and limited to the range of a layout
-// unit of Chrome. NaN gives 0.
+// A value in px, cut to 1/64 px toward zero and limited to the range of a
+// layout unit, as Chrome does. A value a little below a whole 1/64 px, from
+// float arithmetic, counts as that 1/64 px. NaN gives 0.
 double to_layout_unit(float value) noexcept {
     constexpr double units_per_px = 64.0;
     constexpr double limit = 2147483647.0;
@@ -60,8 +61,9 @@ double to_layout_unit(float value) noexcept {
     if (units > limit) {
         return limit / units_per_px;
     }
-    const double rounded = whole_part(magnitude(units) + 0.5);
-    return (units < 0.0 ? -rounded : rounded) / units_per_px;
+    constexpr double float_error = 0.001;
+    const double cut = whole_part(magnitude(units) + float_error);
+    return (units < 0.0 ? -cut : cut) / units_per_px;
 }
 
 Box to_box(NavRect rect) noexcept {
