@@ -260,6 +260,15 @@ EventHandlers::create(const Dom& dom, const HostAllocator& allocator,
         if (attribute == nullptr) {
             continue;
         }
+        // The UI does not use a pointer over html or body (see
+        // rkui_pointer_move), so a click there must not run a function too.
+        if (const std::string_view name = nodes[index].name_or_text;
+            name == "html" || name == "body") {
+            diagnostics.report(Severity::warning, attribute->value_position,
+                               "data-on-click on html or body has no effect: the UI does not use "
+                               "the pointer there, so put it on an element that covers the screen");
+            continue;
+        }
         const auto first_argument = static_cast<std::uint32_t>(arguments.size());
         CallParser parser(attribute->value, attribute->value_position,
                           attribute->value_is_source_text, arguments);

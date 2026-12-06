@@ -1264,3 +1264,22 @@ TEST_CASE("a :hover or :active rule gives its var() warning at load, once") {
     CHECK(screen.computed("play", "color") == "rgb(0, 0, 0)");
     CHECK(host.diagnostics.text() == expected);
 }
+
+TEST_CASE("data-on-click on body or html gives a warning at load and calls nothing") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<html data-on-click="close()"><body data-on-click="close()">
+                                     <div id="play"></div></body></html>)html",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:1:61 data-on-click on html or body has no effect: the UI does not "
+          "use the pointer there, so put it on an element that covers the screen\n"
+          "warning menu.html:1:91 data-on-click on html or body has no effect: the UI does not "
+          "use the pointer there, so put it on an element that covers the screen\n");
+    CallRecorder calls;
+    screen.record("close", calls);
+    screen.click(400.0F, 30.0F);
+    screen.click(20.0F, 20.0F);
+    CHECK(calls.lines.empty());
+}
