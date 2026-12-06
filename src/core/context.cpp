@@ -1100,33 +1100,42 @@ void Context::dispatch_pending() noexcept {
     }
 }
 
-Context::EventStart Context::event_start(std::uint32_t slot, NodeIndex node) const noexcept {
+NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                                  bool* out_heard) noexcept {
     const Document& document = *documents_[slot].document;
     NodeIndex outside = node;
     while (outside != no_node && document.is_copy(outside)) {
         outside = document.dom().nodes()[outside].parent;
     }
-    return EventStart{
-        .target = element_handle(slot, node),
+    EventFrame frame{
+        .target = PointerTarget{.slot = slot, .node = node},
         .generation = documents_[slot].generation,
         .outside_source = outside == no_node ? no_node : document.source_of(outside),
+        .outer = events_,
     };
-}
-
-NodeIndex Context::node_after_listeners(std::uint32_t slot,
-                                        const EventStart& start) const noexcept {
+    events_ = &frame;
+    const bool heard = dispatch(type, slot, document.source_of(node), element_handle(slot, node));
+    events_ = frame.outer;
+    if (out_heard != nullptr) {
+        *out_heard = heard;
+    }
+    // The listeners can unload the document, or change its nodes.
     const DocumentSlot& entry = documents_[slot];
-    if (entry.document == nullptr || entry.generation != start.generation) {
+    if (entry.document == nullptr || entry.generation != frame.generation) {
         return no_node;
     }
-    if (const std::expected<ElementRef, Error> found = find_element(start.target); found) {
-        return found->node;
+    if (frame.target.node != no_node) {
+        return frame.target.node;
     }
-    // The handle of a data-for copy stops when the listeners change the
-    // nodes and update: the handlers of the elements around the list still
+    // The element is gone: the handlers of the elements around it still
     // run, as in a browser.
-    return start.outside_source == no_node ? no_node
-                                           : entry.document->bound_of_source(start.outside_source);
+    const std::span<const Node> source = entry.document->source().nodes();
+    for (NodeIndex up = frame.outside_source; up != no_node; up = source[up].parent) {
+        if (const NodeIndex now = entry.document->bound_of_source(up); now != no_node) {
+            return now;
+        }
+    }
+    return no_node;
 }
 
 std::uint64_t Context::source_element_handle(std::uint32_t slot, NodeIndex node) const noexcept {
@@ -1366,6 +1375,11 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
 }
 
 void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
+    for (EventFrame* frame = events_; frame != nullptr; frame = frame->outer) {
+        if (frame->target.slot == slot && frame->target.node != no_node) {
+            frame->target.node = document.remap(frame->target.node);
+        }
+    }
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
     for (PointerTarget* target :
          {&hover_target_, &press_target_, &click_target_, &focus_target_, &accept_target_}) {
@@ -1575,10 +1589,7 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
-    const EventStart start = event_start(press.slot, first);
-    dispatch(RKUI_EVENT_CLICK, press.slot, document.source_of(first), start.target);
-    // The listeners can change the document, or unload it.
-    const NodeIndex from = node_after_listeners(press.slot, start);
+    const NodeIndex from = dispatch_event(RKUI_EVENT_CLICK, press.slot, first);
     if (from == no_node) {
         return;
     }
@@ -2153,11 +2164,8 @@ bool Context::back() noexcept {
 }
 
 bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
-    const EventStart start = event_start(slot, node);
-    const bool heard =
-        dispatch(RKUI_EVENT_BACK, slot, documents_[slot].document->source_of(node), start.target);
-    // The listeners can change the document, or unload it.
-    const NodeIndex from = node_after_listeners(slot, start);
+    bool heard = false;
+    const NodeIndex from = dispatch_event(RKUI_EVENT_BACK, slot, node, &heard);
     if (from == no_node) {
         return heard;
     }

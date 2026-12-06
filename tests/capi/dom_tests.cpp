@@ -1097,6 +1097,7 @@ TEST_CASE("a context can add and remove listeners again and again, more than the
     const rkui_element play = screen.element("play");
     rkui_listener handle = 0;
     bool all_ok = true;
+    const std::size_t bytes = host.allocator.live_bytes();
 
     for (int round = 0; round < 70000 && all_ok; ++round) {
         all_ok = rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK,
@@ -1104,6 +1105,7 @@ TEST_CASE("a context can add and remove listeners again and again, more than the
                  rkui_listener_remove(screen.get(), handle) == RKUI_OK;
     }
     CHECK(all_ok);
+    CHECK(host.allocator.live_bytes() < bytes + 1024);
     CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
                                     &named, &handle) == RKUI_OK);
     screen.click(10.0F, 10.0F);
@@ -1274,38 +1276,101 @@ TEST_CASE("a class that code removed and then adds again goes to the end, as wit
     CHECK(same(attribute_of(screen, element, "class"), "y x"));
 }
 
+namespace {
+
+// A list of the buttons "Ana" and "Bo" in a div with data-on-click and
+// data-on-back, with the attributes `item_attributes` on the buttons, and a
+// listener of `type` on the div that adds a node and updates, so that the
+// handles of the copies stop during the event.
+class UpdatingListener {
+  public:
+    UpdatingListener(TestHost& host, std::string_view item_attributes, rkui_event_type type)
+        : screen_(host,
+                  R"x(<div id="list" data-model="m" data-on-click="start()")x"
+                  R"x( data-on-back="leave()"><p id="empty"></p><button class="item")x"
+                  R"x( data-for="name in names" )x" +
+                      std::string(item_attributes) + R"x(>{{name}}</button></div>)x",
+                  column_css) {
+        REQUIRE(screen_.ok());
+        rkui_model menu = 0;
+        REQUIRE(rkui_model_create(screen_.get(), "m", 1, &menu) == RKUI_OK);
+        bind_list(screen_.get(), menu, "names", names_.binding());
+        for (const std::string_view name : {"start", "leave", "pick", "back"}) {
+            screen_.record(name, calls_);
+        }
+        REQUIRE(rkui_update(screen_.get(), 0.0F) == RKUI_OK);
+        rkui_listener listener = 0;
+        CHECK(rkui_element_add_listener(screen_.get(), screen_.element("list"), type, &run, this,
+                                        &listener) == RKUI_OK);
+    }
+
+    [[nodiscard]] const InputFixture& screen() const noexcept { return screen_; }
+    [[nodiscard]] const std::vector<std::string>& calls() const noexcept { return calls_.lines; }
+
+    // Gives the focus to the second button and presses back.
+    void back_on_second() const {
+        rkui_element second = 0;
+        std::array<rkui_element, 2> items{};
+        std::size_t count = 0;
+        CHECK(rkui_document_query_selector_all(screen_.get(), screen_.document(), ".item", 5,
+                                               items.data(), items.size(), &count) == RKUI_OK);
+        second = items[1];
+        REQUIRE(rkui_set_focus(screen_.get(), second) == RKUI_OK);
+        std::uint32_t used = 0;
+        CHECK(rkui_back(screen_.get(), &used) == RKUI_OK);
+        CHECK(used == 1);
+    }
+
+  private:
+    static void run(void* user_data, const rkui_event* /*event*/) {
+        const auto* self = static_cast<UpdatingListener*>(user_data);
+        CHECK(set_text(self->screen_.get(), self->screen_.element("empty"), "new") == RKUI_OK);
+        CHECK(rkui_update(self->screen_.get(), 0.0F) == RKUI_OK);
+    }
+
+    InputFixture screen_;
+    TextList names_{.texts = {"Ana", "Bo"}};
+    rakit::test::CallRecorder calls_;
+};
+
+} // namespace
+
 TEST_CASE("the data-on-click function of a parent runs also when a click listener changed the "
           "nodes and updated") {
     TestHost host;
-    const InputFixture screen(host,
-                              R"x(<div id="list" data-model="m" data-on-click="start()">)x"
-                              R"x(<p id="empty"></p><button class="item")x"
-                              R"x( data-for="name in names">{{name}}</button></div>)x",
-                              column_css);
-    REQUIRE(screen.ok());
-    rkui_model menu = 0;
-    REQUIRE(rkui_model_create(screen.get(), "m", 1, &menu) == RKUI_OK);
-    TextList names{.texts = {"Ana", "Bo"}};
-    bind_list(screen.get(), menu, "names", names.binding());
-    rakit::test::CallRecorder calls;
-    screen.record("start", calls);
-    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
-    struct AddAndUpdate {
-        const InputFixture* screen;
-        static void run(void* user_data, const rkui_event* /*event*/) {
-            const auto* self = static_cast<AddAndUpdate*>(user_data);
-            CHECK(set_text(self->screen->get(), self->screen->element("empty"), "new") == RKUI_OK);
-            CHECK(rkui_update(self->screen->get(), 0.0F) == RKUI_OK);
-        }
-    } add_and_update{.screen = &screen};
-    rkui_listener listener = 0;
-    CHECK(rkui_element_add_listener(screen.get(), screen.element("list"), RKUI_EVENT_CLICK,
-                                    &AddAndUpdate::run, &add_and_update, &listener) == RKUI_OK);
+    const UpdatingListener page(host, "", RKUI_EVENT_CLICK);
 
-    screen.click(10.0F, 50.0F);
+    page.screen().click(10.0F, 50.0F);
 
-    REQUIRE(calls.lines.size() == 1);
-    CHECK(same(calls.lines[0], "start()"));
+    REQUIRE(page.calls().size() == 1);
+    CHECK(same(page.calls()[0], "start()"));
+}
+
+TEST_CASE("the data-on-click function of a data-for copy runs with its item also when a click "
+          "listener changed the nodes and updated") {
+    TestHost host;
+    const UpdatingListener page(host, R"x(data-on-click="pick(name)")x", RKUI_EVENT_CLICK);
+
+    // The margins of the empty paragraph put "Bo" from 56 to 96 px.
+    page.screen().click(10.0F, 70.0F);
+
+    REQUIRE(page.calls().size() == 1);
+    CHECK(same(page.calls()[0], "pick('Bo')"));
+}
+
+TEST_CASE("the data-on-back functions of a data-for copy and of a parent run also when a back "
+          "listener changed the nodes and updated") {
+    TestHost host;
+    const UpdatingListener own(host, R"x(data-on-back="back(name)")x", RKUI_EVENT_BACK);
+    own.back_on_second();
+    TestHost parent_host;
+    const UpdatingListener parent(parent_host, "", RKUI_EVENT_BACK);
+    parent.back_on_second();
+
+    REQUIRE(own.calls().size() == 1);
+    CHECK(same(own.calls()[0], "back('Bo')"));
+    REQUIRE(parent.calls().size() == 1);
+    CHECK(same(parent.calls()[0], "leave()"));
 }
 
 TEST_CASE("a context holds at most 65535 listeners, and a removed one makes room") {
@@ -1333,4 +1398,50 @@ TEST_CASE("a context holds at most 65535 listeners, and a removed one makes room
                                     &named, &extra) == RKUI_OK);
     screen.click(10.0F, 10.0F);
     CHECK(log.size() == 65535);
+}
+
+TEST_CASE("when a click listener removes the clicked copy and updates, the data-on-click "
+          "function of the nearest parent that is still there runs") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="outer" data-on-click="start()"><div data-model="m">)x"
+                              R"x(<div id="list" data-if="names_shown"><button class="item")x"
+                              R"x( data-for="name in names" data-on-click="pick(name)">)x"
+                              R"x({{name}}</button></div></div></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    rkui_model menu = 0;
+    REQUIRE(rkui_model_create(screen.get(), "m", 1, &menu) == RKUI_OK);
+    TextList names{.texts = {"Ana", "Bo"}};
+    bind_list(screen.get(), menu, "names", names.binding());
+    bool shown = true;
+    const rkui_binding binding{
+        .struct_size = sizeof(rkui_binding),
+        .type = RKUI_BINDING_BOOLEAN,
+        .flags = 0,
+        .data = &shown,
+        .list = {},
+    };
+    REQUIRE(rkui_model_bind(screen.get(), menu, "names_shown", 11, &binding) == RKUI_OK);
+    rakit::test::CallRecorder calls;
+    screen.record("start", calls);
+    screen.record("pick", calls);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    struct HideAndUpdate {
+        rkui_context* context;
+        bool* shown;
+        static void run(void* user_data, const rkui_event* /*event*/) {
+            const auto* self = static_cast<HideAndUpdate*>(user_data);
+            *self->shown = false;
+            CHECK(rkui_update(self->context, 0.0F) == RKUI_OK);
+        }
+    } hide{.context = screen.get(), .shown = &shown};
+    rkui_listener listener = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("outer"), RKUI_EVENT_CLICK,
+                                    &HideAndUpdate::run, &hide, &listener) == RKUI_OK);
+
+    screen.click(10.0F, 10.0F);
+
+    REQUIRE(calls.lines.size() == 1);
+    CHECK(same(calls.lines[0], "start()"));
 }

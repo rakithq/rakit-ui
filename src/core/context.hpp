@@ -474,22 +474,27 @@ class Context {
     std::expected<void, Error> update_frame() noexcept;
     bool press_or_release(std::uint32_t button, bool pressed) noexcept;
     bool move_focus_in(std::uint32_t direction) noexcept;
-    // The target of a click or back event, kept before its listeners run.
-    struct EventStart {
-        std::uint64_t target;
-        // The generation of the document slot.
-        std::uint32_t generation;
+    // A click or back event whose listeners run now. Each bind that
+    // changes the nodes moves its target to the new node of the same
+    // element, as for the pointer targets, so that the handler search after
+    // the listeners starts at the right node.
+    struct EventFrame {
+        PointerTarget target;
+        // The generation of the document slot at the event.
+        std::uint32_t generation = 0;
         // The source node of the target, or of its nearest parent that is
         // not in a data-for copy, or no_node.
-        NodeIndex outside_source;
+        NodeIndex outside_source = no_node;
+        EventFrame* outer = nullptr;
     };
-    [[nodiscard]] EventStart event_start(std::uint32_t slot, NodeIndex node) const noexcept;
-    // The node of the bound tree where the handler search of an event starts
-    // after its listeners: the target, or, when the listeners changed the
-    // nodes of a data-for copy, the nearest parent outside the copy. Gives
-    // no_node when the document or that element is gone.
-    [[nodiscard]] NodeIndex node_after_listeners(std::uint32_t slot,
-                                                 const EventStart& start) const noexcept;
+    EventFrame* events_ = nullptr;
+    // Calls the listeners of `type` for an event on the node `node` of the
+    // document in `slot`, and gives the node where the handler search
+    // starts after them: the same element in the tree of now, or, when it
+    // is gone, its nearest parent that is still there. Gives no_node when
+    // the document is gone.
+    NodeIndex dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                             bool* out_heard = nullptr) noexcept;
     // The handle of the element of a source node, which is not in a data-for
     // copy, of the document in `slot`.
     [[nodiscard]] std::uint64_t source_element_handle(std::uint32_t slot,
