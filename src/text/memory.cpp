@@ -33,8 +33,8 @@ void* after_header(BlockHeader* header) noexcept {
 }
 
 // The static block for the process-wide objects of HarfBuzz. They live
-// until the process ends, so their memory is never released. These two
-// variables are the only state of the library that is not in a context
+// until the process ends, so their memory is never released. The variables
+// of this file are the only state of the library that is not in a context
 // (docs/adr/0003-text-stack.md).
 constexpr std::size_t static_block_size = std::size_t{64} * 1024;
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-non-const-global-variables): see above.

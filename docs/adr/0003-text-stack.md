@@ -49,9 +49,13 @@ user data pointer for each font.
    - `prepare_harfbuzz()` makes the shared objects of HarfBuzz once per
      process, from a fixed static block of 64 KB. So they never come from the
      allocator of a context, which can be gone before the process ends.
-   - This static block, its counter, the state of `prepare_harfbuzz()` and
-     the `thread_local` pointer are the only exception to "no global state".
+   - This static block, its counter, the state of `prepare_harfbuzz()`, the
+     `thread_local` scope pointer and the `thread_local` count of failed
+     allocations (it tells an out-of-memory failure of a third-party library
+     from a parse failure) are the only exception to "no global state".
      They use `<atomic>`, which the core does not use.
+   - The text module also uses `<cmath>` for the SDF images and the curves
+     of glyph outlines. Its functions do not allocate.
 6. Fonts are only TTF and OTF files from `@font-face`. There are no OS fonts
    and no built-in font. WOFF and WOFF2 need decompression (zlib, Brotli)
    and give a game almost nothing, because its package is compressed already.
