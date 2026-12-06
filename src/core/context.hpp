@@ -7,7 +7,9 @@
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
+#include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
@@ -15,9 +17,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 
 namespace rakit::ui {
+
+class Font;
+class GlyphAtlas;
+class TextEngine;
 
 // The host callbacks of a context, other than the allocator. A field with
 // null functions means that the host does not give it.
@@ -26,6 +33,7 @@ struct HostInterfaces {
     rkui_diagnostic_callback diagnostics;
     // The size of each index of the draw list: 2 or 4.
     std::uint32_t index_size = 2;
+    rkui_texture_interface textures;
 };
 
 // All state of the library for one host. There is no global state.
@@ -43,6 +51,8 @@ class Context {
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
+          font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
+          line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -158,6 +168,56 @@ class Context {
                                                 const Attribute* media,
                                                 const DiagnosticSink& html_diagnostics,
                                                 LoadedSheets& sheets) noexcept;
+    // A font file that documents of the context use. The context keeps one
+    // copy of each file for all documents.
+    struct FontFile {
+        // The path of the file, from the allocator.
+        char* path;
+        std::size_t path_size;
+        Font* font;
+        std::uint32_t users;
+    };
+
+    // Why the context could not give a font.
+    enum class FontFailure : std::uint8_t {
+        not_given,
+        not_a_font,
+        out_of_memory,
+    };
+
+    // Gives the font at `path`, from the file interface or from the fonts
+    // of other documents, and counts one more user of it.
+    std::expected<Font*, FontFailure> acquire_font(std::string_view path) noexcept;
+    // Counts one user less of a font from acquire_font(). The last user
+    // destroys the font.
+    void release_font(Font* font) noexcept;
+    void release_fonts(std::span<const FontFace> faces) noexcept;
+    // Releases the fonts of a document and destroys it.
+    void destroy_document(Document* document) noexcept;
+    // How the load of the font of one face failed.
+    enum class FaceFailure : std::uint8_t {
+        no_file,
+        not_a_font,
+        out_of_memory,
+    };
+    // The error of a document load for a face with no font.
+    static Error load_error(FaceFailure failure) noexcept {
+        return failure == FaceFailure::no_file ? Error::file_read : Error::parse;
+    }
+    // Loads the font of one @font-face rule of `input` from its first source
+    // that loads. `folder` is the folder of the style sheet, and `path` is a
+    // buffer for the paths of the sources. Reports a warning for each source
+    // that does not load.
+    std::expected<Font*, FaceFailure> load_face(const FontFaceRule& rule,
+                                                const StyleSheetInput& input,
+                                                std::string_view folder,
+                                                Array<char>& path) noexcept;
+    // Loads the font of each @font-face rule of `sheets`. Reports each
+    // problem to the sink of its sheet. When no source of a face loads,
+    // gives Error::file_read, Error::parse or Error::out_of_memory, and no
+    // faces.
+    std::expected<Array<FontFace>, Error> load_fonts(const LoadedSheets& sheets) noexcept;
+
     // Loads the style sheets that the stylesheet links of `dom` name, in
     // document order. `html_path` is the path of the document. Reports
     // each error and warning. After a style sheet that cannot load, it tries
@@ -176,7 +236,54 @@ class Context {
     find_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
+    // A rectangle of the draw list in px, and its texture coordinates.
+    struct Quad {
+        float left;
+        float top;
+        float right;
+        float bottom;
+        float u0;
+        float v0;
+        float u1;
+        float v1;
+    };
+    // Adds a quad to the last command when it has the same material and
+    // texture, else to a new command.
+    std::expected<void, Error> add_quad(rkui_material material, std::uint64_t texture,
+                                        const Quad& quad, Color color) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
+    // Paints a box and its content in tree order: its background, then its
+    // children and its lines.
+    std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
+    // Paints the lines of a run: backgrounds of inline elements, text and
+    // inline-blocks.
+    std::expected<void, Error> paint_run(const Document& document, std::uint32_t run) noexcept;
+    // Paints the glyphs of a text item with an offset and a color, for the
+    // text or for one of its shadows.
+    std::expected<void, Error> paint_glyphs(const Document& document, const InlineRun& run,
+                                            const InlineItem& item, float offset_x, float offset_y,
+                                            Color color) noexcept;
+    std::expected<void, Error> paint_glyph(const Document& document, const InlineGlyph& glyph,
+                                           float x_position, float baseline, Color color) noexcept;
+    // Paints the text of a text item, with its shadows under it.
+    std::expected<void, Error> paint_text(const Document& document, const InlineRun& run,
+                                          const InlineItem& item) noexcept;
+    // Paints the ellipsis of each line of line_cuts_ that has a cut.
+    std::expected<void, Error> paint_ellipses(const Document& document,
+                                              const InlineRun& run) noexcept;
+    // Finds the lines of a run with text-overflow: ellipsis that overflow
+    // their container, into line_cuts_.
+    std::expected<void, Error> find_line_cuts(const Document& document,
+                                              const InlineRun& run) noexcept;
+    // Adds a line cut for each line of a run, with the cut `cut` for a line
+    // with a glyph after `limit`.
+    std::expected<void, Error> find_overflow(const Document& document, const InlineRun& run,
+                                             float cut, float limit) noexcept;
+    // Sets the start of the ellipsis of each line with a cut.
+    void place_ellipses(const Document& document, const InlineRun& run) noexcept;
+    // True when the glyph at `index` is visible: not cut by an ellipsis.
+    [[nodiscard]] bool glyph_visible(const Document& document, std::uint32_t index,
+                                     float x_position, float baseline) const noexcept;
 
     HostAllocator allocator_;
     HostInterfaces host_;
@@ -196,6 +303,21 @@ class Context {
     bool dirty_ = false;
     // The draw list changed after the last render.
     bool draw_list_changed_ = false;
+    // The text engine, made with the first font.
+    TextEngine* text_engine_ = nullptr;
+    Array<FontFile> font_files_;
+    // The glyph atlas, made with the first glyph when the host has a
+    // texture interface.
+    GlyphAtlas* atlas_ = nullptr;
+    // A line of a run with text-overflow: ellipsis, during the draw of the
+    // run: the glyphs that end after `cut` are hidden, and the ellipsis
+    // starts at `ellipsis_x`. A line that fits has no cut.
+    struct LineCut {
+        float baseline;
+        float cut;
+        float ellipsis_x;
+    };
+    Array<LineCut> line_cuts_;
     Array<rkui_vertex> vertices_;
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;

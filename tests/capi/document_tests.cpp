@@ -100,7 +100,7 @@ TEST_CASE("document load reports a script element as an error") {
 
 TEST_CASE("document load gives warnings and loads the document") {
     TestHost host;
-    host.files.add("menu.html", "<div>\n<marquee>Hi</marquee></div>");
+    host.files.add("menu.html", "<div>\n<marquee></marquee></div>");
     const TestContext context(host);
     REQUIRE(context.ok());
     rkui_document document = 0;

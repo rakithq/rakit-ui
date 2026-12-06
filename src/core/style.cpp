@@ -22,6 +22,18 @@ struct PropertyInfo {
 
 constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "font-size", .property = Property::font_size},
+    PropertyInfo{.name = "color", .property = Property::color},
+    PropertyInfo{.name = "font-family", .property = Property::font_family},
+    PropertyInfo{.name = "font-weight", .property = Property::font_weight},
+    PropertyInfo{.name = "font-style", .property = Property::font_style},
+    PropertyInfo{.name = "line-height", .property = Property::line_height},
+    PropertyInfo{.name = "letter-spacing", .property = Property::letter_spacing},
+    PropertyInfo{.name = "text-align", .property = Property::text_align},
+    PropertyInfo{.name = "white-space", .property = Property::white_space},
+    PropertyInfo{.name = "text-overflow", .property = Property::text_overflow},
+    PropertyInfo{.name = "text-shadow", .property = Property::text_shadow},
+    PropertyInfo{.name = "overflow-x", .property = Property::overflow_x},
+    PropertyInfo{.name = "overflow-y", .property = Property::overflow_y},
     PropertyInfo{.name = "display", .property = Property::display},
     PropertyInfo{.name = "box-sizing", .property = Property::box_sizing},
     PropertyInfo{.name = "width", .property = Property::width},
@@ -79,6 +91,8 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "flex", .property = Property::flex},
     PropertyInfo{.name = "flex-flow", .property = Property::flex_flow},
     PropertyInfo{.name = "gap", .property = Property::gap},
+    PropertyInfo{.name = "font", .property = Property::font},
+    PropertyInfo{.name = "overflow", .property = Property::overflow},
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -159,6 +173,11 @@ constexpr std::array<Property, 2> flex_flow_longhands = {
     Property::flex_wrap,
 };
 constexpr std::array<Property, 2> gap_longhands = {Property::row_gap, Property::column_gap};
+constexpr std::array<Property, 5> font_longhands = {
+    Property::font_style,  Property::font_weight, Property::font_size,
+    Property::line_height, Property::font_family,
+};
+constexpr std::array<Property, 2> overflow_longhands = {Property::overflow_x, Property::overflow_y};
 
 std::size_t offset_from(Property property, Property first) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(first);
@@ -666,14 +685,14 @@ std::expected<ColorValue, ValueResult> parse_color(const Token& token) noexcept 
     };
 }
 
-// The background color has no currentcolor yet: the library has no color
-// property.
-std::expected<Color, ValueResult> parse_background_color(const Token& token) noexcept {
+// A color in which currentcolor is `current`: the color of the element, or
+// of its parent for the color property itself.
+std::expected<Color, ValueResult> parse_resolved_color(const Token& token, Color current) noexcept {
     const std::expected<ColorValue, ValueResult> color = parse_color(token);
-    if (!color || color->is_current) {
-        return std::unexpected(ValueResult::invalid);
+    if (!color) {
+        return std::unexpected(color.error());
     }
-    return color->color;
+    return color->is_current ? current : color->color;
 }
 
 // The target of a -rk-nav-* property: auto (an empty id) or an id selector.
@@ -788,9 +807,7 @@ constexpr std::array<std::pair<std::string_view, Alignment>, 11> align_content_w
 
 // The display values of CSS Display 3 that the library does not support
 // yet. They give display: block with a warning.
-constexpr std::array<std::string_view, 21> block_display_words = {
-    "inline",
-    "inline-block",
+constexpr std::array<std::string_view, 19> block_display_words = {
     "inline-flex",
     "grid",
     "inline-grid",
@@ -821,6 +838,12 @@ std::expected<Display, ValueResult> parse_display(const Token& token) noexcept {
     }
     if (is_ident(token, "none")) {
         return Display::none;
+    }
+    if (is_ident(token, "inline")) {
+        return Display::inline_level;
+    }
+    if (is_ident(token, "inline-block")) {
+        return Display::inline_block;
     }
     if (std::ranges::any_of(block_display_words, [&](std::string_view word) noexcept {
             return is_ident(token, word);
@@ -864,6 +887,391 @@ parse_alignment(const Components& parts,
         }
     }
     return std::unexpected(ValueResult::invalid);
+}
+
+constexpr std::array<std::pair<std::string_view, FontStyle>, 3> font_style_words = {
+    std::pair<std::string_view, FontStyle>{"normal", FontStyle::normal},
+    {"italic", FontStyle::italic},
+    {"oblique", FontStyle::oblique},
+};
+
+constexpr std::array<std::pair<std::string_view, TextAlign>, 6> text_align_words = {
+    std::pair<std::string_view, TextAlign>{"start", TextAlign::start},
+    {"end", TextAlign::end},
+    {"left", TextAlign::left},
+    {"right", TextAlign::right},
+    {"center", TextAlign::center},
+    {"justify", TextAlign::justify},
+};
+
+constexpr std::array<std::pair<std::string_view, WhiteSpace>, 5> white_space_words = {
+    std::pair<std::string_view, WhiteSpace>{"normal", WhiteSpace::normal},
+    {"nowrap", WhiteSpace::nowrap},
+    {"pre", WhiteSpace::pre},
+    {"pre-wrap", WhiteSpace::pre_wrap},
+    {"pre-line", WhiteSpace::pre_line},
+};
+
+constexpr std::array<std::pair<std::string_view, TextOverflow>, 2> text_overflow_words = {
+    std::pair<std::string_view, TextOverflow>{"clip", TextOverflow::clip},
+    {"ellipsis", TextOverflow::ellipsis},
+};
+
+constexpr std::array<std::pair<std::string_view, Overflow>, 5> overflow_words = {
+    std::pair<std::string_view, Overflow>{"visible", Overflow::visible},
+    {"hidden", Overflow::hidden},
+    {"clip", Overflow::clip},
+    {"scroll", Overflow::scroll},
+    {"auto", Overflow::auto_value},
+};
+
+// A font weight: normal, bold, bolder, lighter, or a number from 1 to 1000.
+// bolder and lighter change the weight of the parent (CSS Fonts 4, section
+// 2.2).
+std::expected<float, ValueResult> parse_font_weight(const Token& token,
+                                                    const ValueContext& context) noexcept {
+    const float parent = context.parent_font_weight;
+    if (is_ident(token, "normal")) {
+        return normal_font_weight;
+    }
+    if (is_ident(token, "bold")) {
+        return bold_font_weight;
+    }
+    if (is_ident(token, "bolder")) {
+        constexpr float thin_limit = 350.0F;
+        constexpr float bold_limit = 550.0F;
+        constexpr float black_limit = 900.0F;
+        if (parent < thin_limit) {
+            return normal_font_weight;
+        }
+        if (parent < bold_limit) {
+            return bold_font_weight;
+        }
+        return parent < black_limit ? black_limit : parent;
+    }
+    if (is_ident(token, "lighter")) {
+        constexpr float thin = 100.0F;
+        constexpr float bold_limit = 550.0F;
+        constexpr float black_limit = 750.0F;
+        if (parent < thin) {
+            return parent;
+        }
+        if (parent < bold_limit) {
+            return thin;
+        }
+        return parent < black_limit ? normal_font_weight : bold_font_weight;
+    }
+    if (token.type == TokenType::number && token.number >= static_cast<double>(min_font_weight) &&
+        token.number <= static_cast<double>(max_font_weight)) {
+        return static_cast<float>(token.number);
+    }
+    return std::unexpected(ValueResult::invalid);
+}
+
+// A font style: normal, italic, or oblique with an angle that the library
+// does not use.
+std::expected<FontStyle, ValueResult> parse_font_style(const Components& parts) noexcept {
+    const Token* first = parts.single(0);
+    if (first == nullptr || parts.size() > 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (parts.size() == 2) {
+        const Token* angle = parts.single(1);
+        if (!is_ident(*first, "oblique") || angle == nullptr ||
+            angle->type != TokenType::dimension ||
+            !equals_ignoring_ascii_case(angle->value, "deg")) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return FontStyle::oblique;
+    }
+    return parse_keyword(*first, font_style_words);
+}
+
+// A line height: normal, a factor of 0 or more, or a length or percentage of
+// 0 or more. A percentage is a part of the font size of the element.
+std::expected<LineHeight, ValueResult> parse_line_height(const Token& token,
+                                                         const ValueContext& context) noexcept {
+    constexpr double hundred = 100.0;
+    if (is_ident(token, "normal")) {
+        return LineHeight{.value = 0.0F, .type = LineHeightType::normal};
+    }
+    if (token.type == TokenType::number) {
+        if (token.number < 0.0) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<float, ValueResult> factor = limited(token.number);
+        if (!factor) {
+            return std::unexpected(factor.error());
+        }
+        return LineHeight{.value = *factor, .type = LineHeightType::number};
+    }
+    const LengthResult length =
+        parse_length(token, context, LengthRules{.allow_negative = false, .allow_percent = true});
+    if (!length) {
+        return std::unexpected(length.error());
+    }
+    if (length->type == LengthType::percent) {
+        const std::expected<float, ValueResult> pixels = limited(
+            static_cast<double>(context.font_size) * static_cast<double>(length->value) / hundred);
+        if (!pixels) {
+            return std::unexpected(pixels.error());
+        }
+        return LineHeight{.value = *pixels, .type = LineHeightType::pixels};
+    }
+    return LineHeight{.value = length->value, .type = LineHeightType::pixels};
+}
+
+// A letter spacing: normal or a length, which can be negative.
+LengthResult parse_letter_spacing(const Token& token, const ValueContext& context) noexcept {
+    if (is_ident(token, "normal")) {
+        return keyword_length(LengthType::normal);
+    }
+    return parse_length(token, context,
+                        LengthRules{.allow_negative = true, .allow_percent = false});
+}
+
+// The tokens of a value with no white space, so that a parser of a list can
+// step over them.
+class TokenCursor {
+  public:
+    explicit TokenCursor(std::span<const Token> tokens) noexcept : tokens_(tokens) { skip(); }
+
+    [[nodiscard]] bool done() const noexcept { return index_ >= tokens_.size(); }
+    [[nodiscard]] const Token& peek() const noexcept { return tokens_[index_]; }
+    const Token& next() noexcept {
+        const Token& token = tokens_[index_++];
+        skip();
+        return token;
+    }
+    // The tokens that are left, with no white space at the start.
+    [[nodiscard]] std::span<const Token> rest() const noexcept { return tokens_.subspan(index_); }
+
+  private:
+    void skip() noexcept {
+        while (index_ < tokens_.size() && tokens_[index_].type == TokenType::whitespace) {
+            ++index_;
+        }
+    }
+
+    std::span<const Token> tokens_;
+    std::size_t index_ = 0;
+};
+
+// A family name with no quotes cannot be one of these words alone.
+bool is_reserved_family(const Token& token) noexcept {
+    return is_ident(token, "inherit") || is_ident(token, "initial") || is_ident(token, "unset") ||
+           is_ident(token, "default");
+}
+
+// Reads one name of a font-family list: a string, or one or more
+// identifiers. The name keeps the value of each identifier, with no
+// comments and no escapes.
+std::expected<FontFamily, ValueResult> read_family(TokenCursor& cursor) noexcept {
+    if (cursor.done()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const Token& first = cursor.next();
+    FontFamily family;
+    family.words[0] = first.value;
+    family.word_count = 1;
+    family.quoted = first.type == TokenType::string;
+    if (family.quoted) {
+        return family;
+    }
+    if (first.type != TokenType::ident) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    while (!cursor.done() && cursor.peek().type == TokenType::ident) {
+        if (family.word_count == family.words.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        family.words.at(family.word_count++) = cursor.next().value;
+    }
+    if (family.word_count == 1 && is_reserved_family(first)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return family;
+}
+
+// A font-family list: names separated by commas.
+std::expected<void, ValueResult> apply_font_family(std::span<const Token> value,
+                                                   Style& style) noexcept {
+    std::array<FontFamily, max_font_families> families{};
+    std::size_t count = 0;
+    bool too_long = false;
+    TokenCursor cursor(value);
+    while (true) {
+        const std::expected<FontFamily, ValueResult> family = read_family(cursor);
+        if (!family) {
+            return std::unexpected(family.error());
+        }
+        if (count < families.size()) {
+            families.at(count++) = *family;
+        } else {
+            too_long = true;
+        }
+        if (cursor.done()) {
+            break;
+        }
+        if (cursor.next().type != TokenType::comma) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    style.font_families = families;
+    style.font_family_count = static_cast<std::uint8_t>(count);
+    if (too_long) {
+        return std::unexpected(ValueResult::list_too_long);
+    }
+    return {};
+}
+
+// Reads one shadow of a text-shadow list, up to the next comma: two or
+// three lengths (x, y and a blur of 0 or more) and a color before or after
+// them, or currentcolor.
+std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
+                                                   const ValueContext& context) noexcept {
+    constexpr std::size_t max_lengths = 3;
+    std::array<float, max_lengths> lengths{};
+    std::size_t length_count = 0;
+    bool has_color = false;
+    ColorValue color{.color = {}, .is_current = true};
+    while (!cursor.done() && cursor.peek().type != TokenType::comma) {
+        const Token& token = cursor.next();
+        // A color comes before all lengths or after all of them.
+        const bool color_place =
+            !has_color &&
+            (length_count == 0 ||
+             (length_count >= 2 && (cursor.done() || cursor.peek().type == TokenType::comma)));
+        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(token);
+            parsed && color_place) {
+            color = *parsed;
+            has_color = true;
+            continue;
+        }
+        if (length_count == max_lengths) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const LengthResult length =
+            parse_length(token, context,
+                         LengthRules{.allow_negative = length_count < 2, .allow_percent = false});
+        if (!length) {
+            return std::unexpected(length.error());
+        }
+        lengths.at(length_count++) = length->value;
+    }
+    if (length_count < 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return TextShadow{.x = lengths[0], .y = lengths[1], .blur = lengths[2], .color = color};
+}
+
+// A text-shadow list: none, or shadows separated by commas.
+std::expected<void, ValueResult> apply_text_shadow(std::span<const Token> value,
+                                                   const ValueContext& context,
+                                                   Style& style) noexcept {
+    TokenCursor cursor(value);
+    if (!cursor.done() && is_ident(cursor.peek(), "none")) {
+        cursor.next();
+        if (!cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.text_shadow_count = 0;
+        return {};
+    }
+    std::array<TextShadow, max_text_shadows> shadows{};
+    std::size_t count = 0;
+    bool too_long = false;
+    bool blur = false;
+    while (true) {
+        const std::expected<TextShadow, ValueResult> shadow = read_shadow(cursor, context);
+        if (!shadow) {
+            return std::unexpected(shadow.error());
+        }
+        blur = blur || shadow->blur > 0.0F;
+        if (count < shadows.size()) {
+            shadows.at(count++) = *shadow;
+        } else {
+            too_long = true;
+        }
+        if (cursor.done()) {
+            break;
+        }
+        cursor.next();
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    style.text_shadows = shadows;
+    style.text_shadow_count = static_cast<std::uint8_t>(count);
+    if (too_long) {
+        return std::unexpected(ValueResult::list_too_long);
+    }
+    if (blur) {
+        return std::unexpected(ValueResult::shadow_blur);
+    }
+    return {};
+}
+
+// The font shorthand: optional style and weight, a size, an optional line
+// height after '/', and a family list. The longhands that the value does not
+// give get their initial values.
+std::expected<void, ValueResult> apply_font(std::span<const Token> value,
+                                            const ValueContext& context, Style& style) noexcept {
+    TokenCursor cursor(value);
+    style.font_style = FontStyle::normal;
+    style.font_weight = normal_font_weight;
+    style.line_height = LineHeight{.value = 0.0F, .type = LineHeightType::normal};
+    bool has_style = false;
+    bool has_weight = false;
+    // At most a style, a weight and normal come before the size.
+    constexpr int max_before_size = 3;
+    for (int before = 0; before <= max_before_size; ++before) {
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const Token& token = cursor.peek();
+        if (is_ident(token, "normal")) {
+            cursor.next();
+            continue;
+        }
+        if (const std::expected<FontStyle, ValueResult> font_style =
+                parse_keyword(token, font_style_words);
+            font_style && !has_style) {
+            style.font_style = *font_style;
+            has_style = true;
+            cursor.next();
+            continue;
+        }
+        if (const std::expected<float, ValueResult> weight = parse_font_weight(token, context);
+            weight && !has_weight) {
+            style.font_weight = *weight;
+            has_weight = true;
+            cursor.next();
+            continue;
+        }
+        break;
+    }
+    if (cursor.done()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::expected<float, ValueResult> size = parse_font_size(cursor.next(), context);
+    if (!size) {
+        return std::unexpected(size.error());
+    }
+    style.font_size = *size;
+    if (!cursor.done() && cursor.peek().type == TokenType::delim && cursor.peek().value == "/") {
+        cursor.next();
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<LineHeight, ValueResult> line_height =
+            parse_line_height(cursor.next(), context);
+        if (!line_height) {
+            return std::unexpected(line_height.error());
+        }
+        style.line_height = *line_height;
+    }
+    return apply_font_family(cursor.rest(), style);
 }
 
 template <class S> auto* length_slot(Property property, S& style) noexcept {
@@ -1161,6 +1569,23 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
         return apply_flex_flow(parts, style);
     case Property::gap:
         return apply_gap(parts, context, style);
+    case Property::overflow: {
+        const Token* first = parts.single(0);
+        const Token* second = parts.size() == 2 ? parts.single(1) : first;
+        if (first == nullptr || second == nullptr || parts.size() > 2) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<Overflow, ValueResult> horizontal =
+            parse_keyword(*first, overflow_words);
+        const std::expected<Overflow, ValueResult> vertical =
+            parse_keyword(*second, overflow_words);
+        if (!horizontal || !vertical) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.overflow_x = *horizontal;
+        style.overflow_y = *vertical;
+        return {};
+    }
     default:
         return std::unexpected(ValueResult::invalid);
     }
@@ -1189,6 +1614,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_items_words, true), style.align_self);
     case Property::align_content:
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
+    case Property::font_style:
+        return use_value(parse_font_style(parts), style.font_style);
     default:
         break;
     }
@@ -1203,6 +1630,24 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     switch (property) {
     case Property::font_size:
         return use_value(parse_font_size(*token, context), style.font_size);
+    case Property::color:
+        return use_value(parse_resolved_color(*token, context.parent_color), style.color);
+    case Property::font_weight:
+        return use_value(parse_font_weight(*token, context), style.font_weight);
+    case Property::line_height:
+        return use_value(parse_line_height(*token, context), style.line_height);
+    case Property::letter_spacing:
+        return use_value(parse_letter_spacing(*token, context), style.letter_spacing);
+    case Property::text_align:
+        return use_value(parse_keyword(*token, text_align_words), style.text_align);
+    case Property::white_space:
+        return use_value(parse_keyword(*token, white_space_words), style.white_space);
+    case Property::text_overflow:
+        return use_value(parse_keyword(*token, text_overflow_words), style.text_overflow);
+    case Property::overflow_x:
+        return use_value(parse_keyword(*token, overflow_words), style.overflow_x);
+    case Property::overflow_y:
+        return use_value(parse_keyword(*token, overflow_words), style.overflow_y);
     case Property::display: {
         const std::expected<Display, ValueResult> display = parse_display(*token);
         style.display = display.value_or(Display::block);
@@ -1265,7 +1710,7 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     case Property::column_gap:
         return use_value(parse_gap(*token, context), style.column_gap);
     case Property::background_color:
-        return use_value(parse_background_color(*token), style.background_color);
+        return use_value(parse_resolved_color(*token, context.color), style.background_color);
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -1303,6 +1748,10 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return flex_flow_longhands;
     case Property::gap:
         return gap_longhands;
+    case Property::font:
+        return font_longhands;
+    case Property::overflow:
+        return overflow_longhands;
     default:
         return std::span(all_longhands).subspan(static_cast<std::size_t>(property), 1);
     }
@@ -1321,8 +1770,35 @@ std::string_view expected_value(Property property) noexcept {
     switch (property) {
     case Property::font_size:
         return "a length or percentage of 0 or more, or a size keyword such as medium";
+    case Property::color:
+        return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
+    case Property::font_family:
+        return "font family names, as strings or up to 6 identifiers, separated by commas";
+    case Property::font_weight:
+        return "normal, bold, bolder, lighter, or a number from 1 to 1000";
+    case Property::font_style:
+        return "normal, italic or oblique";
+    case Property::line_height:
+        return "normal, or a number, length or percentage of 0 or more";
+    case Property::letter_spacing:
+        return "normal or a length";
+    case Property::text_align:
+        return "start, end, left, right, center or justify";
+    case Property::white_space:
+        return "normal, nowrap, pre, pre-wrap or pre-line";
+    case Property::text_overflow:
+        return "clip or ellipsis";
+    case Property::text_shadow:
+        return "none, or shadows of 2 or 3 lengths and a color, separated by commas";
+    case Property::overflow_x:
+    case Property::overflow_y:
+        return "visible, hidden, clip, scroll or auto";
+    case Property::font:
+        return "a style and a weight, a size, '/' and a line height, and font families";
+    case Property::overflow:
+        return "1 or 2 values of visible, hidden, clip, scroll or auto";
     case Property::display:
-        return "block, flex or none";
+        return "inline, block, inline-block, flex or none";
     case Property::box_sizing:
         return "content-box or border-box";
     case Property::width:
@@ -1378,7 +1854,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::align_content:
         return "a value such as stretch, flex-start or space-between";
     case Property::background_color:
-        return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa or transparent";
+        return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -1412,6 +1888,24 @@ std::string_view expected_value(Property property) noexcept {
 
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept {
+    // Lists with commas can have more parts than Components holds.
+    switch (property) {
+    case Property::font_family:
+        return apply_font_family(value, style);
+    case Property::text_shadow:
+        return apply_text_shadow(value, context, style);
+    case Property::font: {
+        // A shorthand sets all of its longhands or none of them.
+        Style result = style;
+        const std::expected<void, ValueResult> applied = apply_font(value, context, result);
+        if (applied || applied.error() == ValueResult::list_too_long) {
+            style = result;
+        }
+        return applied;
+    }
+    default:
+        break;
+    }
     Components parts;
     if (!parts.split(value) || parts.size() == 0) {
         return std::unexpected(ValueResult::invalid);
@@ -1445,6 +1939,44 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     switch (property) {
     case Property::font_size:
         target.font_size = from.font_size;
+        return;
+    case Property::color:
+        target.color = from.color;
+        return;
+    case Property::font_family:
+        target.font_families = from.font_families;
+        target.font_family_count = from.font_family_count;
+        return;
+    case Property::font_weight:
+        target.font_weight = from.font_weight;
+        return;
+    case Property::font_style:
+        target.font_style = from.font_style;
+        return;
+    case Property::line_height:
+        target.line_height = from.line_height;
+        return;
+    case Property::letter_spacing:
+        target.letter_spacing = from.letter_spacing;
+        return;
+    case Property::text_align:
+        target.text_align = from.text_align;
+        return;
+    case Property::white_space:
+        target.white_space = from.white_space;
+        return;
+    case Property::text_overflow:
+        target.text_overflow = from.text_overflow;
+        return;
+    case Property::text_shadow:
+        target.text_shadows = from.text_shadows;
+        target.text_shadow_count = from.text_shadow_count;
+        return;
+    case Property::overflow_x:
+        target.overflow_x = from.overflow_x;
+        return;
+    case Property::overflow_y:
+        target.overflow_y = from.overflow_y;
         return;
     case Property::display:
         target.display = from.display;
@@ -1516,6 +2048,10 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
 
 std::string_view keyword_name(Display value) noexcept {
     switch (value) {
+    case Display::inline_level:
+        return "inline";
+    case Display::inline_block:
+        return "inline-block";
     case Display::block:
         return "block";
     case Display::flex:
@@ -1524,6 +2060,105 @@ std::string_view keyword_name(Display value) noexcept {
         return "none";
     }
     return {};
+}
+
+namespace {
+
+template <class T, std::size_t Count>
+std::string_view name_of(T value,
+                         const std::array<std::pair<std::string_view, T>, Count>& words) noexcept {
+    for (const auto& [name, word] : words) {
+        if (word == value) {
+            return name;
+        }
+    }
+    return {};
+}
+
+} // namespace
+
+std::string_view keyword_name(FontStyle value) noexcept {
+    return name_of(value, font_style_words);
+}
+
+std::string_view keyword_name(TextAlign value) noexcept {
+    return name_of(value, text_align_words);
+}
+
+std::string_view keyword_name(WhiteSpace value) noexcept {
+    return name_of(value, white_space_words);
+}
+
+std::string_view keyword_name(TextOverflow value) noexcept {
+    return name_of(value, text_overflow_words);
+}
+
+std::string_view keyword_name(Overflow value) noexcept {
+    return name_of(value, overflow_words);
+}
+
+namespace {
+
+// The letters of a family name: the content of a string, or the identifiers
+// of a name with no quotes with one space between them.
+class FamilyLetters {
+  public:
+    explicit FamilyLetters(const FontFamily& family) noexcept : words_(family.name_words()) {}
+
+    // The next letter, or false at the end of the name.
+    bool next(char& out) noexcept {
+        while (word_ < words_.size()) {
+            const std::string_view word = words_[word_];
+            if (letter_ < word.size()) {
+                out = word[letter_++];
+                return true;
+            }
+            ++word_;
+            letter_ = 0;
+            if (word_ < words_.size()) {
+                out = ' ';
+                return true;
+            }
+        }
+        return false;
+    }
+
+  private:
+    std::span<const std::string_view> words_;
+    std::size_t word_ = 0;
+    std::size_t letter_ = 0;
+};
+
+} // namespace
+
+bool same_family_name(const FontFamily& family, std::string_view name) noexcept {
+    FontFamily other;
+    other.words[0] = name;
+    other.word_count = 1;
+    other.quoted = true;
+    return same_family_name(family, other);
+}
+
+bool same_family_name(const FontFamily& first, const FontFamily& second) noexcept {
+    FamilyLetters first_letters(first);
+    FamilyLetters second_letters(second);
+    char first_letter = 0;
+    char second_letter = 0;
+    while (true) {
+        const bool first_more = first_letters.next(first_letter);
+        const bool second_more = second_letters.next(second_letter);
+        if (!first_more || !second_more) {
+            return first_more == second_more;
+        }
+        if (to_ascii_lower(first_letter) != to_ascii_lower(second_letter)) {
+            return false;
+        }
+    }
+}
+
+bool is_generic_family(const FontFamily& family) noexcept {
+    return !family.quoted && family.word_count == 1 &&
+           detail::is_generic_family_word(family.words[0]);
 }
 
 std::string_view keyword_name(BoxSizing value) noexcept {

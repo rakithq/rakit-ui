@@ -87,13 +87,16 @@ char32_t decode_reference(std::string_view body) noexcept {
     return no_code_point;
 }
 
-// The elements of docs/specs/m1-main-menu.md, and the elements of the frame of
-// an HTML document.
+// The elements of docs/specs/m1-main-menu.md, the elements of the frame of an
+// HTML document, the sections that the user agent sheet makes block, and the
+// text elements that it makes bold or italic.
 bool is_known_element(std::string_view name) noexcept {
-    constexpr std::array<std::string_view, 25> known = {
-        "html",  "head", "body", "title", "meta",  "link",     "div",  "span", "p",
-        "h1",    "h2",   "h3",   "h4",    "h5",    "h6",       "img",  "br",   "button",
-        "label", "ul",   "ol",   "li",    "input", "template", "slot",
+    constexpr std::array<std::string_view, 37> known = {
+        "html", "head",    "body",   "title", "meta", "link",   "div",     "span",
+        "p",    "h1",      "h2",     "h3",    "h4",   "h5",     "h6",      "img",
+        "br",   "button",  "label",  "ul",    "ol",   "li",     "input",   "template",
+        "slot", "section", "header", "nav",   "main", "footer", "article", "aside",
+        "pre",  "b",       "strong", "i",     "em",
     };
     return std::ranges::find(known, name) != known.end();
 }

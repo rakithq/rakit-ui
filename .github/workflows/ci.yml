@@ -36,11 +36,13 @@ jobs:
             cxx: clang++-19
             preset: ci-sanitize
             clang-tidy: true
+          # This job also builds with stb_truetype in place of FreeType.
           - name: Linux GCC (release)
             os: ubuntu-24.04
             cc: gcc-14
             cxx: g++-14
             preset: ci-release
+            extra-preset: ci-release-stb
           - name: macOS Apple Clang (sanitizers)
             os: macos-15
             cc: clang
@@ -92,6 +94,10 @@ jobs:
 
       - name: Configure, build and test
         run: cmake --workflow --preset ${{ matrix.preset }}
+
+      - name: Configure, build and test (${{ matrix.extra-preset }})
+        if: matrix.extra-preset
+        run: cmake --workflow --preset ${{ matrix.extra-preset }}
 
       - name: Install clang-tidy
         if: matrix.clang-tidy

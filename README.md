@@ -7,13 +7,22 @@ returns.
 
 Status: early work on milestone 1 (see
 [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md)). Today a host can
-load an HTML document with `div` elements, give each a size and a background
-color in a `style` attribute, and get a draw list of solid rectangles.
+load an HTML document with its CSS files and fonts, lay out blocks, flexbox
+and lines of text, and get a draw list of solid rectangles and SDF glyphs.
 
 ## Build
 
 Needs CMake 3.28 or later, Ninja, and a C++23 compiler with `std::expected`
 (MSVC 2022 17.3, GCC 13, Clang 19, Apple Clang 15, or later).
+
+The first configure downloads the pinned releases of HarfBuzz and FreeType
+(`cmake/RakitTextDependencies.cmake`). For a build with no network, set
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
+releases. `-DRAKIT_UI_TEXT_RASTERIZER=stb` uses stb_truetype in place of
+FreeType; stb_truetype does not check font files, so use it only with fonts
+that ship with the game. A program that ships Rakit UI also gives the notices in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ```sh
 cmake --workflow --preset ci-sanitize       # Linux and macOS
@@ -34,6 +43,7 @@ cmake --preset samples
 cmake --build build/samples
 build/samples/samples/first_box                      # opens a window
 build/samples/samples/first_box --screenshot box.bmp # saves one frame
+build/samples/samples/text                           # text at three sizes
 ```
 
 ## Layout
@@ -45,6 +55,9 @@ build/samples/samples/first_box --screenshot box.bmp # saves one frame
 - `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
 - `src/core/`: the core, in C++ (no exceptions, no RTTI, no OS calls).
+- `src/text/`: fonts, shaping and SDF glyph images, over HarfBuzz and
+  FreeType or stb_truetype ([docs/adr/0003-text-stack.md](docs/adr/0003-text-stack.md)).
+- `third_party/`: stb_truetype.
 - `src/capi/`: the C API over the core.
 - `tests/capi/`: tests through the C API, with the headless test host in
   `tests/support/`.

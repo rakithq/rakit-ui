@@ -124,11 +124,18 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
     if ((settings->files.load == nullptr) != (settings->files.release == nullptr)) {
         return std::unexpected(Error::invalid_argument);
     }
+    // A texture interface needs all three functions, or none.
+    const rkui_texture_interface& textures = settings->textures;
+    if ((textures.create == nullptr) != (textures.update == nullptr) ||
+        (textures.create == nullptr) != (textures.destroy == nullptr)) {
+        return std::unexpected(Error::invalid_argument);
+    }
     return Context::create(HostAllocator(settings->allocator),
                            HostInterfaces{
                                .files = settings->files,
                                .diagnostics = settings->diagnostics,
                                .index_size = settings->index_size == 0 ? 2 : settings->index_size,
+                               .textures = settings->textures,
                            });
 }
 

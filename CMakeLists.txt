@@ -29,6 +29,7 @@ add_library(rakit_ui_core OBJECT
     src/core/css_tokenizer.cpp
     src/core/document.cpp
     src/core/html_parser.cpp
+    src/core/inline_content.cpp
     src/core/layout.cpp
     src/core/media_query.cpp
     src/core/style.cpp
@@ -37,11 +38,42 @@ target_include_directories(rakit_ui_core PUBLIC include src)
 target_compile_definitions(rakit_ui_core PRIVATE
     $<$<BOOL:${BUILD_SHARED_LIBS}>:RKUI_SHARED RKUI_BUILD>)
 
+# The text module: fonts, shaping and glyph images, over HarfBuzz and FreeType
+# or stb_truetype (docs/adr/0003-text-stack.md). Internal, as the core.
+include(RakitTextDependencies)
+add_library(rakit_ui_text OBJECT
+    src/text/font.cpp
+    src/text/glyph_atlas.cpp
+    src/text/memory.cpp
+    src/text/raster_${RAKIT_UI_TEXT_RASTERIZER}.cpp
+    src/text/sdf.cpp)
+target_include_directories(rakit_ui_text PUBLIC include src)
+target_link_libraries(rakit_ui_text PRIVATE rakit_ui_harfbuzz)
+if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
+    target_link_libraries(rakit_ui_text PRIVATE rakit_ui_freetype)
+    set(RAKIT_UI_RASTER_OBJECTS $<TARGET_OBJECTS:rakit_ui_freetype>)
+    # Not built: it only gives clang-tidy the compile command of the other
+    # rasterizer, which needs no download.
+    add_library(rakit_ui_text_stb_commands OBJECT EXCLUDE_FROM_ALL src/text/raster_stb.cpp)
+    target_include_directories(rakit_ui_text_stb_commands PRIVATE include src)
+    target_include_directories(rakit_ui_text_stb_commands SYSTEM PRIVATE third_party/stb
+        "${rakit_ui_harfbuzz_SOURCE_DIR}/src")
+else()
+    target_link_libraries(rakit_ui_text PRIVATE rakit_ui_stb)
+    set(RAKIT_UI_RASTER_OBJECTS $<TARGET_OBJECTS:rakit_ui_stb>)
+endif()
+# The objects of the text module and of its third-party code.
+set(RAKIT_UI_TEXT_OBJECTS
+    $<TARGET_OBJECTS:rakit_ui_text>
+    $<TARGET_OBJECTS:rakit_ui_harfbuzz>
+    ${RAKIT_UI_RASTER_OBJECTS})
+
 # The public library: the stable C API over the core.
 add_library(rakit_ui
     src/capi/context.cpp
     src/capi/version.cpp
-    $<TARGET_OBJECTS:rakit_ui_core>)
+    $<TARGET_OBJECTS:rakit_ui_core>
+    ${RAKIT_UI_TEXT_OBJECTS})
 add_library(rakit::ui ALIAS rakit_ui)
 target_include_directories(rakit_ui PRIVATE src)
 rakit_configure_library(rakit_ui PREFIX RKUI VERSION ${PROJECT_VERSION})

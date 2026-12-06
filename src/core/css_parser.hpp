@@ -92,6 +92,29 @@ struct MediaBlock {
     std::uint32_t parent;
 };
 
+// One source of an @font-face rule that the library can use: a url() with no
+// format(), or with the format truetype or opentype.
+struct FontSource {
+    // The path in the url(), relative to the style sheet.
+    std::string_view url;
+    // The place of the url() in the style sheet.
+    SourcePosition position;
+};
+
+// An @font-face rule: a font file for a family, a weight range and a style.
+struct FontFaceRule {
+    FontFamily family{};
+    float min_weight = normal_font_weight;
+    float max_weight = normal_font_weight;
+    FontStyle style = FontStyle::normal;
+    // The sources of the rule, in the source list of the sheet. A rule with
+    // no source that the library can use has a count of 0.
+    std::uint32_t first_source = 0;
+    std::uint32_t source_count = 0;
+    // The place of the @font-face keyword.
+    SourcePosition position{};
+};
+
 // The keywords that each property accepts as its full value.
 enum class CssWideKeyword : std::uint8_t {
     none,
@@ -132,6 +155,12 @@ class StyleSheet {
         return declarations_.span();
     }
     [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+    [[nodiscard]] std::span<const FontFaceRule> font_faces() const noexcept {
+        return font_faces_.span();
+    }
+    [[nodiscard]] std::span<const FontSource> sources(const FontFaceRule& face) const noexcept {
+        return font_sources_.span().subspan(face.first_source, face.source_count);
+    }
 
     // True when the viewport matches the media block `block` (its index plus
     // one) and the blocks around it. Block 0 matches all viewports.
@@ -164,6 +193,8 @@ class StyleSheet {
     Array<Rule> rules_;
     Array<MediaNode> media_nodes_;
     Array<MediaBlock> media_blocks_;
+    Array<FontFaceRule> font_faces_;
+    Array<FontSource> font_sources_;
     Array<char> link_media_text_;
     Array<char> link_media_decoded_;
     Array<Token> link_media_tokens_;

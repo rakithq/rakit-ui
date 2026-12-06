@@ -106,6 +106,15 @@ template <class T> class Array {
         }
     }
 
+    // Adds all `items` when the capacity has room for them, with no
+    // allocation. Does nothing when it has no room.
+    void append_within_capacity(std::span<const T> items) noexcept {
+        if (!items.empty() && items.size() <= capacity_ - size_) {
+            std::memcpy(items_ + size_, items.data(), items.size() * sizeof(T));
+            size_ += items.size();
+        }
+    }
+
     // Removes the first item that is equal to `item`, and moves the items
     // after it one place to the front. Does nothing when no item is equal.
     void erase_first(const T& item) noexcept {

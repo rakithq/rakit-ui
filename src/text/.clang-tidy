@@ -1,0 +1,8 @@
+# clang-tidy configuration for the text module: the configuration of the
+# library root, with options for the third-party headers.
+InheritParentConfig: true
+CheckOptions:
+  # FreeType names its headers with macros (FT_FREETYPE_H), and hb.h and the
+  # FreeType headers include the headers that declare each symbol. The text
+  # module includes only these entry headers, as the libraries tell users to.
+  misc-include-cleaner.IgnoreHeaders: 'freetype/.*;ft2build\.h;hb.*\.h;stb_truetype\.h'

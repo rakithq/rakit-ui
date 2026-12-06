@@ -1,8 +1,10 @@
 #pragma once
 
 #include "core/css_tokenizer.hpp"
+#include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -55,7 +57,9 @@ constexpr Length keyword_length(LengthType type) noexcept {
 }
 
 enum class Display : std::uint8_t {
+    inline_level,
     block,
+    inline_block,
     flex,
     none,
 };
@@ -113,6 +117,95 @@ enum class Alignment : std::uint8_t {
     space_evenly,
 };
 
+enum class FontStyle : std::uint8_t {
+    normal,
+    italic,
+    oblique,
+};
+
+enum class TextAlign : std::uint8_t {
+    start,
+    end,
+    left,
+    right,
+    center,
+    justify,
+};
+
+enum class WhiteSpace : std::uint8_t {
+    normal,
+    nowrap,
+    pre,
+    pre_wrap,
+    pre_line,
+};
+
+enum class TextOverflow : std::uint8_t {
+    clip,
+    ellipsis,
+};
+
+enum class Overflow : std::uint8_t {
+    visible,
+    hidden,
+    clip,
+    scroll,
+    auto_value,
+};
+
+enum class LineHeightType : std::uint8_t {
+    normal,
+    // A factor of the font size, which children inherit as a factor.
+    number,
+    pixels,
+};
+
+struct LineHeight {
+    // The factor or the px. 0 for normal.
+    float value;
+    LineHeightType type;
+};
+
+// The most identifiers of a family name with no quotes that the library
+// reads. A longer name makes the font-family value not valid.
+constexpr std::size_t max_family_words = 6;
+
+// One name of a font-family list.
+struct FontFamily {
+    // The content of a string, or the identifiers of a name with no quotes,
+    // in order. Compare names with same_family_name().
+    std::array<std::string_view, max_family_words> words{};
+    std::uint8_t word_count = 0;
+    bool quoted = false;
+
+    [[nodiscard]] std::span<const std::string_view> name_words() const noexcept {
+        return std::span(words).first(word_count);
+    }
+};
+
+// The most names of a font-family list that the library keeps. A browser
+// keeps all; the library warns about the others.
+constexpr std::size_t max_font_families = 4;
+
+struct TextShadow {
+    float x;
+    float y;
+    float blur;
+    ColorValue color;
+};
+
+// The most shadows of a text-shadow list that the library keeps.
+constexpr std::size_t max_text_shadows = 4;
+
+// True when two font family names are the same name: equal in any ASCII
+// case, with one space between the identifiers of a name with no quotes.
+bool same_family_name(const FontFamily& family, std::string_view name) noexcept;
+bool same_family_name(const FontFamily& first, const FontFamily& second) noexcept;
+
+// True for a family name with no quotes that is a generic family, such as
+// serif. A generic family matches no @font-face rule.
+bool is_generic_family(const FontFamily& family) noexcept;
+
 // The indices of the four sides in the arrays of a style.
 constexpr std::size_t side_top = 0;
 constexpr std::size_t side_right = 1;
@@ -125,6 +218,18 @@ constexpr std::size_t side_count = 4;
 // in the other properties uses it.
 enum class Property : std::uint8_t {
     font_size,
+    color,
+    font_family,
+    font_weight,
+    font_style,
+    line_height,
+    letter_spacing,
+    text_align,
+    white_space,
+    text_overflow,
+    text_shadow,
+    overflow_x,
+    overflow_y,
     display,
     box_sizing,
     width,
@@ -183,10 +288,12 @@ enum class Property : std::uint8_t {
     flex,
     flex_flow,
     gap,
+    font,
+    overflow,
 };
 
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::rk_nav_right) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::gap) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::overflow) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
 constexpr bool is_shorthand(Property property) noexcept {
@@ -200,13 +307,35 @@ std::span<const Property> longhands_of(const Property& property) noexcept;
 // True for a property that inherits: an element with no declaration for it
 // gets the value of its parent.
 constexpr bool inherits(Property property) noexcept {
-    return property == Property::font_size;
+    switch (property) {
+    case Property::font_size:
+    case Property::color:
+    case Property::font_family:
+    case Property::font_weight:
+    case Property::font_style:
+    case Property::line_height:
+    case Property::letter_spacing:
+    case Property::text_align:
+    case Property::white_space:
+    case Property::text_shadow:
+        return true;
+    default:
+        return false;
+    }
 }
 
 // The font size of the root when no style sets it.
 constexpr float initial_font_size = 16.0F;
 // The initial border width, medium.
 constexpr float medium_border_width = 3.0F;
+// font-weight: normal and bold.
+constexpr float normal_font_weight = 400.0F;
+constexpr float bold_font_weight = 700.0F;
+// The range of a font-weight number.
+constexpr float min_font_weight = 1.0F;
+constexpr float max_font_weight = 1000.0F;
+// The initial color, opaque black.
+constexpr Color black{.red = 0, .green = 0, .blue = 0, .alpha = 0xFF};
 
 // The size of the screen in CSS px, and the device pixels in one CSS px.
 struct Viewport {
@@ -224,13 +353,34 @@ struct ValueContext {
     // The computed font-size of the root element, for rem.
     float root_font_size = initial_font_size;
     Viewport viewport{.width = 0.0F, .height = 0.0F, .pixel_ratio = 1.0F};
+    // The computed color of the parent, for color: currentcolor, and of the
+    // element, for currentcolor in the other properties.
+    Color parent_color = black;
+    Color color = black;
+    // The computed font-weight of the parent, for bolder and lighter.
+    float parent_font_weight = normal_font_weight;
 };
 
 // The computed values of an element. A value that the cascade does not set
 // has its initial value.
 struct Style {
     float font_size = initial_font_size;
-    Display display = Display::block;
+    Color color = black;
+    std::array<FontFamily, max_font_families> font_families{};
+    std::uint8_t font_family_count = 0;
+    FontStyle font_style = FontStyle::normal;
+    TextAlign text_align = TextAlign::start;
+    WhiteSpace white_space = WhiteSpace::normal;
+    float font_weight = normal_font_weight;
+    LineHeight line_height{.value = 0.0F, .type = LineHeightType::normal};
+    // normal or px.
+    Length letter_spacing = keyword_length(LengthType::normal);
+    std::array<TextShadow, max_text_shadows> text_shadows{};
+    std::uint8_t text_shadow_count = 0;
+    TextOverflow text_overflow = TextOverflow::clip;
+    Overflow overflow_x = Overflow::visible;
+    Overflow overflow_y = Overflow::visible;
+    Display display = Display::inline_level;
     BoxSizing box_sizing = BoxSizing::content_box;
     Length width = keyword_length(LengthType::auto_value);
     Length height = keyword_length(LengthType::auto_value);
@@ -293,7 +443,51 @@ enum class ValueResult : std::uint8_t {
     // A display value that the library does not support yet. The style gets
     // display: block, with a warning.
     display_as_block,
+    // A list with more items than the library keeps: more than
+    // max_font_families or max_text_shadows. The style keeps the first
+    // items, with a warning.
+    list_too_long,
+    // A text-shadow with a blur. The draw list draws it with no blur yet,
+    // with a warning.
+    shadow_blur,
 };
+
+// True for a result that still applies the value, with a warning.
+constexpr bool keeps_value(ValueResult result) noexcept {
+    return result == ValueResult::display_as_block || result == ValueResult::list_too_long ||
+           result == ValueResult::shadow_blur;
+}
+
+// The used overflow of each axis: when one axis is neither visible nor clip,
+// visible acts as auto and clip as hidden on the other (CSS Overflow 3,
+// section 3.1).
+struct OverflowAxes {
+    Overflow x;
+    Overflow y;
+};
+
+constexpr OverflowAxes computed_overflow(const Style& style) noexcept {
+    const auto scrolls = [](Overflow value) noexcept {
+        return value != Overflow::visible && value != Overflow::clip;
+    };
+    if (!scrolls(style.overflow_x) && !scrolls(style.overflow_y)) {
+        return OverflowAxes{.x = style.overflow_x, .y = style.overflow_y};
+    }
+    const auto adjust = [](Overflow value) noexcept {
+        if (value == Overflow::visible) {
+            return Overflow::auto_value;
+        }
+        return value == Overflow::clip ? Overflow::hidden : value;
+    };
+    return OverflowAxes{.x = adjust(style.overflow_x), .y = adjust(style.overflow_y)};
+}
+
+// The used line height in px of a style whose line-height is not normal.
+constexpr float line_height_pixels(const Style& style) noexcept {
+    return style.line_height.type == LineHeightType::number
+               ? style.line_height.value * style.font_size
+               : style.line_height.value;
+}
 
 // Finds a property by its name, in any ASCII case. Gives
 // ValueResult::unknown_property for a name that the library does not
@@ -329,6 +523,11 @@ constexpr float max_length = 16777216.0F;
 
 // The name of a keyword value, as a browser gives it.
 std::string_view keyword_name(Display value) noexcept;
+std::string_view keyword_name(FontStyle value) noexcept;
+std::string_view keyword_name(TextAlign value) noexcept;
+std::string_view keyword_name(WhiteSpace value) noexcept;
+std::string_view keyword_name(TextOverflow value) noexcept;
+std::string_view keyword_name(Overflow value) noexcept;
 std::string_view keyword_name(BoxSizing value) noexcept;
 std::string_view keyword_name(BorderStyle value) noexcept;
 std::string_view keyword_name(FlexDirection value) noexcept;
@@ -405,6 +604,59 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
     }
 }
 
+// True for an identifier that is a generic family.
+inline bool is_generic_family_word(std::string_view word) noexcept {
+    constexpr std::array<std::string_view, 9> generic = {
+        "serif",     "sans-serif", "monospace", "cursive",  "fantasy",
+        "system-ui", "math",       "emoji",     "fangsong",
+    };
+    return std::ranges::any_of(generic, [word](std::string_view name) noexcept {
+        return equals_ignoring_ascii_case(word, name);
+    });
+}
+
+// True for a family name that a browser writes with no quotes: one
+// identifier that is not a generic family or a CSS-wide keyword.
+inline bool is_plain_family_name(std::string_view name) noexcept {
+    if (name.empty() || (name[0] >= '0' && name[0] <= '9') || name[0] == '-') {
+        return false;
+    }
+    for (const char letter : name) {
+        const bool plain = (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') ||
+                           (letter >= '0' && letter <= '9') || letter == '-' || letter == '_';
+        if (!plain) {
+            return false;
+        }
+    }
+    constexpr std::array<std::string_view, 4> keywords = {"inherit", "initial", "unset", "default"};
+    return !is_generic_family_word(name) &&
+           std::ranges::none_of(keywords, [name](std::string_view keyword) {
+               return equals_ignoring_ascii_case(name, keyword);
+           });
+}
+
+// Writes a font family list as Chrome does: a name of one identifier with no
+// quotes, a generic family as its keyword, and other names in double quotes
+// with one space between their identifiers.
+template <class Writer> void write_font_families(Writer& writer, const Style& style) noexcept {
+    for (std::size_t index = 0; index < style.font_family_count; ++index) {
+        const FontFamily& family = std::span(style.font_families)[index];
+        writer.append(index != 0 ? ", " : "");
+        const std::span<const std::string_view> words = family.name_words();
+        // A generic family with no quotes is its keyword.
+        const bool plain =
+            words.size() == 1 && (is_plain_family_name(words[0]) || is_generic_family(family));
+        writer.append(plain ? "" : "\"");
+        bool space = false;
+        for (const std::string_view word : words) {
+            writer.append(space ? " " : "");
+            writer.append(word);
+            space = true;
+        }
+        writer.append(plain ? "" : "\"");
+    }
+}
+
 template <class Writer> void write_byte(Writer& writer, std::uint8_t value) noexcept {
     write_decimal(writer, value, 0, 0);
 }
@@ -460,6 +712,61 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::font_size:
         detail::write_length(writer, style.font_size);
         return;
+    case Property::color:
+        detail::write_color(writer, style.color);
+        return;
+    case Property::font_family:
+        detail::write_font_families(writer, style);
+        return;
+    case Property::font_weight:
+        detail::write_number(writer, style.font_weight);
+        return;
+    case Property::font_style:
+        writer.append(keyword_name(style.font_style));
+        return;
+    case Property::line_height:
+        if (style.line_height.type == LineHeightType::normal) {
+            writer.append("normal");
+        } else {
+            detail::write_length(writer, line_height_pixels(style));
+        }
+        return;
+    case Property::letter_spacing:
+        detail::write_length(writer, style.letter_spacing);
+        return;
+    case Property::text_align:
+        writer.append(keyword_name(style.text_align));
+        return;
+    case Property::white_space:
+        writer.append(keyword_name(style.white_space));
+        return;
+    case Property::text_overflow:
+        writer.append(keyword_name(style.text_overflow));
+        return;
+    case Property::text_shadow:
+        if (style.text_shadow_count == 0) {
+            writer.append("none");
+        }
+        for (std::size_t index = 0; index < style.text_shadow_count; ++index) {
+            const TextShadow& shadow = std::span(style.text_shadows)[index];
+            if (index != 0) {
+                writer.append(", ");
+            }
+            detail::write_color(writer, shadow.color.is_current ? style.color : shadow.color.color);
+            writer.append(" ");
+            detail::write_length(writer, shadow.x);
+            writer.append(" ");
+            detail::write_length(writer, shadow.y);
+            writer.append(" ");
+            detail::write_length(writer, shadow.blur);
+        }
+        return;
+    case Property::overflow_x:
+        writer.append(keyword_name(computed_overflow(style).x));
+        return;
+    case Property::overflow_y:
+        writer.append(keyword_name(computed_overflow(style).y));
+        return;
     case Property::display:
         writer.append(keyword_name(style.display));
         return;
@@ -485,12 +792,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::border_left_color: {
         const ColorValue& color =
             std::span(style.border_color)[side_of(Property::border_top_color)];
-        // The library has no color property yet, so currentcolor is its
-        // initial value, opaque black.
-        constexpr std::uint8_t opaque = 0xFF;
-        detail::write_color(writer, color.is_current
-                                        ? Color{.red = 0, .green = 0, .blue = 0, .alpha = opaque}
-                                        : color.color);
+        detail::write_color(writer, color.is_current ? style.color : color.color);
         return;
     }
     case Property::flex_direction:

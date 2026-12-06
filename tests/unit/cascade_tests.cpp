@@ -621,7 +621,7 @@ TEST_CASE("cascade gives computed values in the form of a browser") {
     CHECK(cascade.value("c", "background-color") == "rgba(0, 0, 0, 0)");
     CHECK(cascade.value("d", "width") == "100px");
     CHECK(cascade.value("d", "background-color") == "rgba(18, 52, 86, 0.47)");
-    CHECK(cascade.value("d", "color") == "<not supported>");
+    CHECK(cascade.value("d", "float") == "<not supported>");
 }
 
 TEST_CASE("cascade accepts important only after a '!' and rejects a negative length") {
@@ -773,9 +773,11 @@ TEST_CASE("cascade computes the box model properties in px, as a browser does") 
 }
 
 TEST_CASE("cascade gives the initial values of the box model properties") {
-    const Cascade cascade(R"(<div id="a"></div>)", {});
+    const Cascade cascade(R"(<div><div id="a"></div></div>)", {});
 
-    CHECK(cascade.value("a", "display") == "block");
+    // With no user agent sheet, a div in another element has the initial
+    // display of CSS.
+    CHECK(cascade.value("a", "display") == "inline");
     CHECK(cascade.value("a", "box-sizing") == "content-box");
     CHECK(cascade.value("a", "min-width") == "0px");
     CHECK(cascade.value("a", "max-height") == "none");
@@ -939,14 +941,14 @@ TEST_CASE("cascade expands the flex, flex-flow and gap shorthands") {
 TEST_CASE("cascade gives a warning for a display value that it does not support, and uses "
           "block") {
     const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
-                          {"#a { display: inline-block } #b { display: grid; display: flex }"});
+                          {"#a { display: inline-flex } #b { display: grid; display: flex }"});
 
     CHECK(cascade.value("a", "display") == "block");
     CHECK(cascade.value("b", "display") == "flex");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:15 the display value 'inline-block' is not supported yet: the "
+          "warning a.css 1:15 the display value 'inline-flex' is not supported yet: the "
           "element is a block\n"
-          "warning a.css 1:44 the display value 'grid' is not supported yet: the element is a "
+          "warning a.css 1:43 the display value 'grid' is not supported yet: the element is a "
           "block\n");
 }
 
@@ -1127,7 +1129,7 @@ TEST_CASE("cascade makes a media query with an unknown feature or a bad syntax f
                               "@media (orientation: landscape) { div { width: 1px } }\n"
                               "@media screen and and (width) { div { width: 2px } }\n"
                               "@media (width: red), (width > 1px) { div { height: 3px } }\n"
-                              "@media (width) { @font-face { src: x } div { min-width: 4px } }",
+                              "@media (width) { @page { margin: 0 } div { min-width: 4px } }",
                           });
 
     CHECK(cascade.value("a", "width") == "auto");
@@ -1139,7 +1141,7 @@ TEST_CASE("cascade makes a media query with an unknown feature or a bad syntax f
         "warning a.css 2:8 the media query 'screen and and (width)' is not valid: it never "
         "matches\n"
         "warning a.css 3:8 the value of the media feature 'width' is not valid: it never matches\n"
-        "warning a.css 4:18 the at-rule '@font-face' is not supported\n");
+        "warning a.css 4:18 the at-rule '@page' is not supported\n");
 }
 
 TEST_CASE("cascade gives a warning for an empty query in a media query list") {
@@ -1208,4 +1210,311 @@ TEST_CASE("cascade skips an @media rule with no block and one that is nested too
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:1 the @media rule has no block: it has no effect\n"
           "warning b.css 1:209 the @media rule is nested too deep: it has no effect\n");
+}
+
+TEST_CASE("cascade gives the initial values of the text properties") {
+    const Cascade cascade(R"(<div id="a"></div>)", {});
+
+    CHECK(cascade.value("a", "color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("a", "font-family").empty());
+    CHECK(cascade.value("a", "font-weight") == "400");
+    CHECK(cascade.value("a", "font-style") == "normal");
+    CHECK(cascade.value("a", "line-height") == "normal");
+    CHECK(cascade.value("a", "letter-spacing") == "normal");
+    CHECK(cascade.value("a", "text-align") == "start");
+    CHECK(cascade.value("a", "white-space") == "normal");
+    CHECK(cascade.value("a", "text-overflow") == "clip");
+    CHECK(cascade.value("a", "text-shadow") == "none");
+    CHECK(cascade.value("a", "overflow-x") == "visible");
+    CHECK(cascade.value("a", "overflow-y") == "visible");
+}
+
+TEST_CASE("cascade computes the text properties and children inherit them") {
+    const Cascade cascade(R"(<div id="a"><div id="b"></div></div><div id="c"></div>)",
+                          {
+                              "#a { color: #f80; font-family: 'Noto Sans',  Fancy   Serif , serif;"
+                              "  font-weight: bold; font-style: oblique 10deg; line-height: 1.5;"
+                              "  letter-spacing: 0.5em; text-align: center; white-space: pre-wrap;"
+                              "  text-overflow: ellipsis; overflow: hidden;"
+                              "  text-shadow: 1px 2px red, #00f -1px 0 }"
+                              "#b { font-size: 20px }",
+                          });
+
+    CHECK(cascade.value("a", "color") == "rgb(255, 136, 0)");
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", \"Fancy Serif\", serif");
+    CHECK(cascade.value("a", "font-weight") == "700");
+    CHECK(cascade.value("a", "font-style") == "oblique");
+    CHECK(cascade.value("a", "line-height") == "24px");
+    CHECK(cascade.value("a", "letter-spacing") == "8px");
+    CHECK(cascade.value("a", "text-align") == "center");
+    CHECK(cascade.value("a", "white-space") == "pre-wrap");
+    CHECK(cascade.value("a", "text-overflow") == "ellipsis");
+    CHECK(cascade.value("a", "overflow-x") == "hidden");
+    CHECK(cascade.value("a", "text-shadow") ==
+          "rgb(255, 0, 0) 1px 2px 0px, rgb(0, 0, 255) -1px 0px 0px");
+    // A factor inherits as a factor; a length in em inherits in px.
+    CHECK(cascade.value("b", "color") == "rgb(255, 136, 0)");
+    CHECK(cascade.value("b", "font-family") == "\"Noto Sans\", \"Fancy Serif\", serif");
+    CHECK(cascade.value("b", "line-height") == "30px");
+    CHECK(cascade.value("b", "letter-spacing") == "8px");
+    CHECK(cascade.value("b", "text-shadow") ==
+          "rgb(255, 0, 0) 1px 2px 0px, rgb(0, 0, 255) -1px 0px 0px");
+    CHECK(cascade.value("b", "text-overflow") == "clip");
+    CHECK(cascade.value("b", "overflow-x") == "visible");
+    CHECK(cascade.value("c", "color") == "rgb(0, 0, 0)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade resolves currentcolor to the color of the element") {
+    const Cascade cascade(
+        R"(<div id="a"><div id="b"></div></div>)",
+        {
+            "#a { color: red; border-top-style: solid; background-color: currentcolor }"
+            "#b { color: currentcolor; text-shadow: 1px 1px; border-left-color: blue; color: lime "
+            "}",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("a", "border-top-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("b", "text-shadow") == "rgb(0, 255, 0) 1px 1px 0px");
+    CHECK(cascade.value("b", "border-left-color") == "rgb(0, 0, 255)");
+}
+
+TEST_CASE("cascade gives bolder and lighter weights from the weight of the parent") {
+    const Cascade cascade(R"(<div id="a"><div id="b"><div id="c"></div></div></div>)"
+                          R"(<div id="d"><div id="e"></div></div>)",
+                          {
+                              "#a { font-weight: 300 } #b, #c { font-weight: bolder }"
+                              "#d { font-weight: 600 } #e { font-weight: lighter }",
+                          });
+
+    CHECK(cascade.value("b", "font-weight") == "400");
+    CHECK(cascade.value("c", "font-weight") == "700");
+    CHECK(cascade.value("e", "font-weight") == "400");
+}
+
+TEST_CASE("cascade sets the font longhands from the font shorthand") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                          {
+                              "#a { font: italic bold 20px/1.25 Noto Sans, sans-serif }"
+                              "#b { font-weight: 900; line-height: 3; font: 12px serif }"
+                              "#c { font-style: italic; font: 12px }",
+                          });
+
+    CHECK(cascade.value("a", "font-style") == "italic");
+    CHECK(cascade.value("a", "font-weight") == "700");
+    CHECK(cascade.value("a", "font-size") == "20px");
+    CHECK(cascade.value("a", "line-height") == "25px");
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", sans-serif");
+    // The shorthand resets the longhands that it does not give.
+    CHECK(cascade.value("b", "font-weight") == "400");
+    CHECK(cascade.value("b", "line-height") == "normal");
+    CHECK(cascade.value("b", "font-size") == "12px");
+    // A font with no family is not valid, so the longhands stay.
+    CHECK(cascade.value("c", "font-style") == "italic");
+    CHECK(cascade.value("c", "font-size") == "16px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:145 the value '12px' of 'font' is not supported: use a style and a "
+          "weight, a size, '/' and a line height, and font families\n");
+}
+
+TEST_CASE("cascade writes font family names as Chrome does") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-family: 'Arial', 'serif', My  Font, x_1 }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "Arial, \"serif\", \"My Font\", x_1");
+}
+
+TEST_CASE("cascade reads a family name from its identifiers, not from the source text") {
+    // The identifiers of the name in #b come from two style sheets.
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                          {
+                              "#b { --first: Noto }",
+                              "#b { --second: Sans }\n"
+                              "#a { font-family: Noto /* a comment */ Sans, Big\\ Font }\n"
+                              "#b { font-family: var(--second) var(--first) }\n"
+                              "#c { font-family: \"inherit\", \"My\\ Font\", A B C D E F G }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", \"Big Font\"");
+    CHECK(cascade.value("b", "font-family") == "\"Sans Noto\"");
+    CHECK(cascade.value("c", "font-family").empty());
+    CHECK(cascade.diagnostics() ==
+          "warning b.css 4:19 the value '\"inherit\", \"My\\ Font\", A B C D E F G' of "
+          "'font-family' is not supported: use font family names, as strings or up to 6 "
+          "identifiers, separated by commas\n");
+}
+
+TEST_CASE("cascade writes a family name in quotes that is a CSS-wide keyword with its quotes") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"#a { font-family: \"inherit\", 'unset' }"});
+
+    CHECK(cascade.value("a", "font-family") == "\"inherit\", \"unset\"");
+}
+
+TEST_CASE("cascade keeps the first font families and shadows of a long list, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-family: a, b, c, d, e; text-shadow: 1px 1px, 2px 2px, "
+                              "3px 3px, 4px 4px, 5px 5px }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "a, b, c, d");
+    CHECK(cascade.value("a", "text-shadow") ==
+          "rgb(0, 0, 0) 1px 1px 0px, rgb(0, 0, 0) 2px 2px 0px, rgb(0, 0, 0) 3px 3px 0px, "
+          "rgb(0, 0, 0) 4px 4px 0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:19 the value of 'font-family' has more than 4 font families: the "
+          "library uses only the first ones\n"
+          "warning a.css 1:47 the value of 'text-shadow' has more than 4 shadows: the library "
+          "uses only the first ones\n");
+}
+
+TEST_CASE("cascade draws a text shadow with a blur as a sharp shadow, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)", {
+                                                       "#a { text-shadow: 1px 1px 3px red }",
+                                                   });
+
+    CHECK(cascade.value("a", "text-shadow") == "rgb(255, 0, 0) 1px 1px 3px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:19 the blur of 'text-shadow' is not drawn yet: the shadow is sharp\n");
+}
+
+TEST_CASE("cascade rejects text property values that are not valid, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-weight: 1001; font-weight: 0; font-family: inherit, a;"
+                              " font-family: a,, b; line-height: -1; text-align: middle;"
+                              " text-shadow: 1px; text-shadow: red 1px 1px blue;"
+                              " text-shadow: 1px 1px -2px; overflow: hidden scroll auto }",
+                          });
+
+    CHECK(cascade.value("a", "font-weight") == "400");
+    CHECK(cascade.value("a", "font-family").empty());
+    CHECK(cascade.value("a", "line-height") == "normal");
+    CHECK(cascade.value("a", "text-shadow") == "none");
+    CHECK(cascade.value("a", "overflow-x") == "visible");
+    // One warning for each declaration.
+    std::size_t count = 0;
+    for (const char letter : cascade.diagnostics()) {
+        count += letter == '\n' ? 1 : 0;
+    }
+    CHECK(count == 10);
+}
+
+TEST_CASE("cascade gives auto for visible overflow next to a scrolling axis") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+                          {
+                              "#a { overflow-x: scroll } #b { overflow: clip visible }",
+                          });
+
+    CHECK(cascade.value("a", "overflow-x") == "scroll");
+    CHECK(cascade.value("a", "overflow-y") == "auto");
+    CHECK(cascade.value("b", "overflow-x") == "clip");
+    CHECK(cascade.value("b", "overflow-y") == "visible");
+}
+
+TEST_CASE("cascade accepts inline and inline-block display values") {
+    const Cascade cascade(R"(<div><div id="a"></div><div id="b"></div></div>)",
+                          {
+                              "#a { display: inline-block } #b { display: block; display: inline }",
+                          });
+
+    CHECK(cascade.value("a", "display") == "inline-block");
+    CHECK(cascade.value("b", "display") == "inline");
+    CHECK(cascade.diagnostics().empty());
+}
+
+namespace {
+
+// Parses one style sheet and records its warnings.
+struct ParsedSheet {
+    explicit ParsedSheet(std::string_view text) {
+        recorder = FileRecorder{.file = "a.css", .out = &diagnostics};
+        const HostAllocator allocator(counting.interface());
+        const DiagnosticSink sink(&FileRecorder::report, &recorder);
+        const std::expected<StyleSheet*, Error> created = StyleSheet::create(text, allocator, sink);
+        REQUIRE(created.has_value());
+        sheet = *created;
+    }
+    ~ParsedSheet() {
+        if (sheet != nullptr) {
+            HostAllocator(counting.interface()).destroy(sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        }
+    }
+    ParsedSheet(const ParsedSheet&) = delete;
+    ParsedSheet& operator=(const ParsedSheet&) = delete;
+    ParsedSheet(ParsedSheet&&) = delete;
+    ParsedSheet& operator=(ParsedSheet&&) = delete;
+
+    rakit::test::CountingAllocator counting;
+    std::string diagnostics;
+    FileRecorder recorder;
+    StyleSheet* sheet = nullptr;
+};
+
+} // namespace
+
+TEST_CASE("the CSS parser reads the descriptors of @font-face rules") {
+    const ParsedSheet parsed(
+        "@font-face { font-family: 'Noto Sans'; src: url(fonts/a.woff2) format('woff2'),"
+        "  local(Arial), url(\"fonts/a.ttf\") format(truetype), url(b.otf);"
+        "  font-weight: 300 700; font-style: italic; font-display: swap }\n"
+        "@font-face { font-family: Menu Font; src: url(c.ttf) }");
+
+    REQUIRE(parsed.sheet->font_faces().size() == 2);
+    const rakit::ui::FontFaceRule& first = parsed.sheet->font_faces()[0];
+    CHECK(rakit::ui::same_family_name(first.family, "noto sans"));
+    CHECK(first.min_weight == 300.0F);
+    CHECK(first.max_weight == 700.0F);
+    CHECK(first.style == rakit::ui::FontStyle::italic);
+    const std::span<const rakit::ui::FontSource> sources = parsed.sheet->sources(first);
+    REQUIRE(sources.size() == 2);
+    CHECK(sources[0].url == "fonts/a.ttf");
+    CHECK(sources[1].url == "b.otf");
+    const rakit::ui::FontFaceRule& second = parsed.sheet->font_faces()[1];
+    CHECK(rakit::ui::same_family_name(second.family, "Menu  Font") == false);
+    CHECK(rakit::ui::same_family_name(second.family, "menu font"));
+    CHECK(second.min_weight == 400.0F);
+    CHECK(second.style == rakit::ui::FontStyle::normal);
+    CHECK(parsed.diagnostics.empty());
+}
+
+TEST_CASE("the CSS parser warns about @font-face rules that it cannot use") {
+    const ParsedSheet parsed(
+        "@font-face { src: url(a.ttf) }\n"
+        "@font-face { font-family: a, b; unicode-range: U+0-7F; font-weight: heavy; src: x }\n"
+        "@media (width) { @font-face { font-family: c; src: url(c.ttf) } }\n"
+        "@font-face;\n");
+
+    CHECK(parsed.sheet->font_faces().empty());
+    CHECK(parsed.diagnostics ==
+          "warning a.css 1:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 2:27 the value 'a, b' of the @font-face descriptor 'font-family' is not "
+          "valid\n"
+          "warning a.css 2:33 the @font-face descriptor 'unicode-range' is not supported\n"
+          "warning a.css 2:69 the value 'heavy' of the @font-face descriptor 'font-weight' is not "
+          "valid\n"
+          "warning a.css 2:81 an src entry of the @font-face rule must start with url()\n"
+          "warning a.css 2:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 3:18 an @font-face rule in an @media rule is not supported: put it at "
+          "the top of the style sheet\n"
+          "warning a.css 4:1 the @font-face rule has no block: it has no effect\n");
+}
+
+TEST_CASE("cascade makes top-level elements and flex items block-level") {
+    const Cascade cascade(
+        R"(<span id="a"><span id="b"></span></span><div id="c"><span id="d"></span>)"
+        R"(<span id="e"></span><span id="f"></span></div>)",
+        {
+            "#c { display: flex } #e { display: inline-block } #f { display: none }",
+        });
+
+    CHECK(cascade.value("a", "display") == "block");
+    CHECK(cascade.value("b", "display") == "inline");
+    CHECK(cascade.value("d", "display") == "block");
+    CHECK(cascade.value("e", "display") == "block");
+    CHECK(cascade.value("f", "display") == "none");
 }

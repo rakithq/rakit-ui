@@ -2,7 +2,8 @@
 # Records the boxes of the browser fixtures from headless Chrome. For each
 # tests/browser/NAME.html, it writes tests/browser/NAME.boxes.txt: the size
 # of the viewport, then one line for each element with an id, with its border
-# box from getBoundingClientRect, or "none" when it has no box. The browser
+# box from getBoundingClientRect, or "none" when it has no box, then one
+# "#text" line for each rectangle of text in the body. The browser
 # test of the C API compares the boxes of the library with these files.
 #
 #   scripts/record-browser-boxes.sh [NAME...]
@@ -51,16 +52,29 @@ trap 'rm -rf "$work"' EXIT INT TERM
 # new element that the script reads back from the DOM.
 cat >"$work/measure.html" <<'EOF'
 <script>
+// The boxes of text depend on the fonts, so measure after they load.
+document.fonts.ready.then(() => {
 const lines = ['viewport ' + innerWidth + ' ' + innerHeight];
 for (const element of document.querySelectorAll('[id]')) {
   const box = element.getBoundingClientRect();
   lines.push(element.id + ' ' + (element.getClientRects().length === 0 ? 'none'
     : [box.x, box.y, box.width, box.height].join(' ')));
 }
+// The rectangles of the text, for the places of the glyphs.
+const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  if (node.textContent.trim() === '') continue;
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  for (const rect of range.getClientRects()) {
+    if (rect.width > 0) lines.push('#text ' + [rect.x, rect.y, rect.width, rect.height].join(' '));
+  }
+}
 const out = document.createElement('pre');
 out.id = 'rakit-boxes';
 out.textContent = lines.join('\n') + '\n';
 document.documentElement.appendChild(out);
+});
 </script>
 EOF
 
@@ -75,8 +89,12 @@ for name in "$@"; do
     rm -rf "$work/page"
     mkdir "$work/page"
     cp ./*.css "$work/page/" 2>/dev/null || true
+    cp -R fonts "$work/page/" 2>/dev/null || true
     cat "$name.html" "$work/measure.html" >"$work/page/$name.html"
+    # The fonts load from file URLs, and the virtual time budget lets Chrome
+    # finish their load before it gives the DOM.
     if ! "$chrome" --headless --disable-gpu --hide-scrollbars --no-first-run \
+        --allow-file-access-from-files --virtual-time-budget=10000 \
         --window-size=800,600 --user-data-dir="$work/profile" \
         --dump-dom "file://$work/page/$name.html" >"$work/dom.html" 2>/dev/null; then
         echo "record-browser-boxes: Chrome failed for $name.html" >&2

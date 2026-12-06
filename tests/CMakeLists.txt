@@ -42,7 +42,13 @@ endif()
 
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
 # and a self-test shows that the check finds heap calls.
-rakit_add_heap_check(rakit_ui_heap_check TARGETS rakit_ui_core rakit_ui)
+set(_text_targets rakit_ui_text rakit_ui_harfbuzz)
+foreach(_target rakit_ui_freetype rakit_ui_stb)
+    if(TARGET ${_target})
+        list(APPEND _text_targets ${_target})
+    endif()
+endforeach()
+rakit_add_heap_check(rakit_ui_heap_check TARGETS rakit_ui_core ${_text_targets} rakit_ui)
 add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
 rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
     EXPECT_HEAP_CALLS)
@@ -56,6 +62,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/frame_tests.cpp
         capi/layout_tests.cpp
         capi/style_tests.cpp
+        capi/text_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
 
@@ -65,10 +72,11 @@ rakit_add_test(rakit_ui_unit_tests
         unit/unit_tests.cpp
         unit/cascade_tests.cpp
         unit/context_tests.cpp
+        unit/font_tests.cpp
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
         unit/layout_tests.cpp
-    LIBRARIES rakit_ui_core rakit_ui_test_host)
+    LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_test_host)
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_ui_desktop_tests

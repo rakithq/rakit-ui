@@ -33,6 +33,28 @@ inline std::size_t utf8_form_length(std::string_view text, std::size_t offset) n
     return end - offset;
 }
 
+// The code point of the UTF-8 form at `offset` of valid UTF-8 text.
+inline char32_t decode_utf8(std::string_view text, std::size_t offset) noexcept {
+    constexpr std::uint32_t two_byte_payload = 0x1FU;
+    constexpr std::uint32_t three_byte_payload = 0x0FU;
+    constexpr std::uint32_t four_byte_payload = 0x07U;
+    const std::size_t length = utf8_form_length(text, offset);
+    const auto lead = static_cast<unsigned char>(text[offset]);
+    std::uint32_t code_point = lead;
+    if (length == 2) {
+        code_point = lead & two_byte_payload;
+    } else if (length == 3) {
+        code_point = lead & three_byte_payload;
+    } else if (length >= 4) {
+        code_point = lead & four_byte_payload;
+    }
+    for (std::size_t index = offset + 1; index < offset + length; ++index) {
+        code_point = (code_point << utf8_continuation_bits) |
+                     (static_cast<unsigned char>(text[index]) & utf8_continuation_payload);
+    }
+    return code_point;
+}
+
 // Gives each byte of the UTF-8 form of `code_point` to `store`, in order.
 template <class Store> void encode_utf8(char32_t code_point, Store store) noexcept {
     // The first code point that needs 2, 3 or 4 bytes, and the tag of the

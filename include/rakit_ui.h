@@ -118,7 +118,12 @@ enum {
     /** @brief The data of a loaded document: its tree, names and text. */
     RKUI_MEMORY_TAG_DOCUMENT = 1,
     /** @brief The vertex, index and command arrays of the draw list. */
-    RKUI_MEMORY_TAG_DRAW_LIST = 2
+    RKUI_MEMORY_TAG_DRAW_LIST = 2,
+    /**
+     * @brief Fonts, text shaping and the glyph atlas: the font files, the
+     * data of the shaping and glyph libraries, and the shaped text.
+     */
+    RKUI_MEMORY_TAG_TEXT = 3
 };
 
 /**
@@ -170,6 +175,57 @@ typedef struct rkui_file_interface {
      */
     void (*release)(void* user_data, const void* data, size_t size);
 } rkui_file_interface;
+
+/* ------------------------------------------------------------------------
+ * Textures
+ * ------------------------------------------------------------------------ */
+
+/** @brief The pixel format of a texture. */
+typedef uint32_t rkui_texture_format;
+enum {
+    /**
+     * @brief One byte for each pixel, in the red channel, from 0 to 255. The
+     * glyph atlas uses it.
+     */
+    RKUI_TEXTURE_FORMAT_R8 = 0
+};
+
+/**
+ * @brief The host texture interface. The library makes its textures, for
+ * example the glyph atlas, through it, so that they use the GPU code of the
+ * host.
+ *
+ * The library calls these functions only during rkui_update and
+ * rkui_context_destroy. A texture handle of the host is a number that is
+ * not zero.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_texture_interface {
+    /** @brief A value that the library gives back to each callback. */
+    void* user_data;
+    /**
+     * @brief Makes a texture of `width` x `height` pixels in `format`, with
+     * all pixels 0, and gives its handle in `out_texture`.
+     *
+     * Returns RKUI_OK, or another result when the host cannot make the
+     * texture. Then the library does not draw what needs the texture.
+     */
+    rkui_result (*create)(void* user_data, uint32_t width, uint32_t height,
+                          rkui_texture_format format, uint64_t* out_texture);
+    /**
+     * @brief Copies pixels into a rectangle of a texture. `data` has `height`
+     * rows of `width` pixels, from the top. Each row starts `row_pitch` bytes
+     * after the row before it. The data is valid only during the call.
+     */
+    void (*update)(void* user_data, uint64_t texture, uint32_t x, uint32_t y, uint32_t width,
+                   uint32_t height, const void* data, size_t row_pitch);
+    /**
+     * @brief Destroys a texture from `create`. After this call, no draw
+     * command of the library uses it.
+     */
+    void (*destroy)(void* user_data, uint64_t texture);
+} rkui_texture_interface;
 
 /* ------------------------------------------------------------------------
  * Diagnostics
@@ -271,6 +327,11 @@ typedef struct rkui_context_desc {
      * (uint32_t). 0 means 2.
      */
     uint32_t index_size;
+    /**
+     * @brief The texture interface for the glyph atlas. All zero: text gets
+     * its place in the layout, but the draw list has no glyphs.
+     */
+    rkui_texture_interface textures;
 } rkui_context_desc;
 
 /**
@@ -530,7 +591,20 @@ RKUI_API rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewpor
 typedef uint32_t rkui_material;
 enum {
     /** @brief Fill with the vertex color. The command has no texture. */
-    RKUI_MATERIAL_SOLID = 0
+    RKUI_MATERIAL_SOLID = 0,
+    /**
+     * @brief Glyphs of text from a glyph atlas: an RKUI_TEXTURE_FORMAT_R8
+     * texture of signed distance fields.
+     *
+     * The texture of the command is the atlas page, and u and v of each
+     * vertex point into it. Sample it with linear filtering. The value d is
+     * 0.5 at the edge of a glyph, and higher inside. The distance from the
+     * edge to 0 or 1 is 6 pixels of the atlas, where a glyph is 48 px per em.
+     * A reference shader takes w = fwidth(d) (the change of d over one screen
+     * pixel) and gives the vertex color with its alpha multiplied by
+     * smoothstep(0.5 - w, 0.5 + w, d). See backends/sdl3_gpu/shaders/glyph.frag.
+     */
+    RKUI_MATERIAL_GLYPH = 1
 };
 
 /**

@@ -68,6 +68,11 @@
     { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
     { "name": "ci-release", "inherits": ["ci", "release"] },
     {
+      "name": "ci-release-stb",
+      "inherits": ["ci", "release"],
+      "cacheVariables": { "RAKIT_UI_TEXT_RASTERIZER": "stb" }
+    },
+    {
       "name": "ci-samples",
       "inherits": ["ci", "release"],
       "cacheVariables": { "RAKIT_UI_BUILD_SAMPLES": "ON" }
@@ -82,6 +87,7 @@
     { "name": "ci-sanitize", "configurePreset": "ci-sanitize" },
     { "name": "ci-sanitize-msvc", "configurePreset": "ci-sanitize-msvc" },
     { "name": "ci-release", "configurePreset": "ci-release" },
+    { "name": "ci-release-stb", "configurePreset": "ci-release-stb" },
     { "name": "samples", "configurePreset": "samples" },
     { "name": "ci-samples", "configurePreset": "ci-samples" }
   ],
@@ -99,6 +105,7 @@
     { "name": "ci-sanitize", "inherits": "base", "configurePreset": "ci-sanitize" },
     { "name": "ci-sanitize-msvc", "inherits": "base", "configurePreset": "ci-sanitize-msvc" },
     { "name": "ci-release", "inherits": "base", "configurePreset": "ci-release" },
+    { "name": "ci-release-stb", "inherits": "base", "configurePreset": "ci-release-stb" },
     { "name": "samples", "inherits": "base", "configurePreset": "samples" },
     { "name": "ci-samples", "inherits": "base", "configurePreset": "ci-samples" }
   ],
@@ -125,6 +132,14 @@
         { "type": "configure", "name": "ci-release" },
         { "type": "build", "name": "ci-release" },
         { "type": "test", "name": "ci-release" }
+      ]
+    },
+    {
+      "name": "ci-release-stb",
+      "steps": [
+        { "type": "configure", "name": "ci-release-stb" },
+        { "type": "build", "name": "ci-release-stb" },
+        { "type": "test", "name": "ci-release-stb" }
       ]
     },
     {

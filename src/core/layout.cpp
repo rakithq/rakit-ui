@@ -1,9 +1,11 @@
 #include "core/layout.hpp"
 
 #include "core/dom.hpp"
+#include "core/inline_content.hpp"
 #include "core/style.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -67,6 +69,20 @@ bool is_definite(Length length, float basis) noexcept {
 float magnitude(float value) noexcept {
     return std::max(value, -value);
 }
+
+// The largest whole number that is not larger than `value`, for lengths
+// inside max_length.
+float floor_pixels(float value) noexcept {
+    const auto whole = static_cast<float>(static_cast<std::int64_t>(value));
+    return whole > value ? whole - 1.0F : whole;
+}
+
+// The ascent and the descent of a box on a line, with the half-leading of
+// its line-height, from the baseline.
+struct LineMetrics {
+    float ascent;
+    float descent;
+};
 
 float horizontal(const Edges& edges) noexcept {
     return edges.left + edges.right;
@@ -170,9 +186,10 @@ Alignment main_alignment(Alignment alignment, bool row, bool reverse) noexcept {
 class LayoutEngine {
   public:
     LayoutEngine(std::span<const Node> nodes, std::span<const Style> styles,
-                 const Viewport& viewport, std::span<LayoutBox> boxes,
-                 std::span<LayoutScratch> scratch) noexcept
-        : nodes_(nodes), styles_(styles), viewport_(viewport), boxes_(boxes), scratch_(scratch) {}
+                 const InlineContent* content, const Viewport& viewport, std::span<LayoutBox> boxes,
+                 std::span<LayoutScratch> scratch, std::span<GlyphPlace> places) noexcept
+        : nodes_(nodes), styles_(styles), content_(content), viewport_(viewport), boxes_(boxes),
+          scratch_(scratch), places_(places) {}
 
     void run() noexcept {
         mark_boxes();
@@ -193,9 +210,12 @@ class LayoutEngine {
             boxes_[index] = LayoutBox{};
             // The content of a template has no box, as in a browser, also
             // when the template itself has one.
+            // A text node has a box when it is a flex item with text.
+            const bool has_kind = node.kind == NodeKind::element
+                                      ? styles_[index].display != Display::none
+                                      : own_run(index) != no_run;
             boxes_[index].displayed =
-                node.kind == NodeKind::element && styles_[index].display != Display::none &&
-                depth <= max_layout_depth &&
+                has_kind && depth <= max_layout_depth &&
                 (top_level ||
                  (boxes_[node.parent].displayed && nodes_[node.parent].name_or_text != "template"));
         }
@@ -248,13 +268,40 @@ class LayoutEngine {
     // adds the place of the parent.
     void to_viewport_coordinates() noexcept {
         for (NodeIndex index = 0; index < nodes_.size(); ++index) {
-            const NodeIndex parent = nodes_[index].parent;
+            const NodeIndex offset = scratch_[index].offset_node;
+            const NodeIndex parent = offset != no_node ? offset : nodes_[index].parent;
             if (!boxes_[index].displayed || parent == no_node) {
                 continue;
             }
             boxes_[index].x += boxes_[parent].x;
             boxes_[index].y += boxes_[parent].y;
         }
+    }
+
+    // The run of a text node that is a flex item, or no_run.
+    [[nodiscard]] std::uint32_t own_run(NodeIndex index) const noexcept {
+        if (content_ == nullptr) {
+            return no_run;
+        }
+        const std::uint32_t run = content_->run_at(index);
+        return run != no_run && content_->runs()[run].container == index ? run : no_run;
+    }
+
+    // The run that starts at the child `child` of `container`, or no_run.
+    [[nodiscard]] std::uint32_t run_from(NodeIndex container, NodeIndex child) const noexcept {
+        if (content_ == nullptr) {
+            return no_run;
+        }
+        const std::uint32_t run = content_->run_at(child);
+        return run != no_run && content_->runs()[run].container == container ? run : no_run;
+    }
+
+    // True for a box that a line holds: an inline element, an inline-block
+    // or a br. With no inline content, these act as blocks.
+    [[nodiscard]] bool is_inline_box(NodeIndex index) const noexcept {
+        const Display display = styles_[index].display;
+        return content_ != nullptr &&
+               (display == Display::inline_level || display == Display::inline_block);
     }
 
     [[nodiscard]] static Edges border_of(const Style& style) noexcept {
@@ -315,7 +362,8 @@ class LayoutEngine {
     [[nodiscard]] bool is_formatting_root(NodeIndex index) const noexcept {
         const NodeIndex parent = nodes_[index].parent;
         return parent == no_node || styles_[parent].display == Display::flex ||
-               styles_[index].display == Display::flex;
+               styles_[index].display == Display::flex ||
+               styles_[index].display == Display::inline_block;
     }
 
     // Sets the width and the horizontal margins of a block in block flow
@@ -464,6 +512,7 @@ class LayoutEngine {
             result.content_height = layout_flex(index, content_width, content_height, limits);
             result.top = strut_of(box.margin.top);
             result.has_content = true;
+            set_flex_baselines(index, result);
         } else {
             const bool root = is_formatting_root(index);
             const bool collapse_top = !root && box.border.top == 0.0F && box.padding.top == 0.0F;
@@ -505,45 +554,886 @@ class LayoutEngine {
         const float offset_y = container.border.top + container.padding.top;
         ContentResult result{
             .content_height = 0.0F,
+            .first_baseline = -1.0F,
+            .last_baseline = -1.0F,
             .top = strut_of(container.margin.top),
             .bottom = MarginStrut(),
             .has_content = false,
         };
+        // A text node that is a flex item holds only its own run.
+        if (nodes_[index].kind == NodeKind::text) {
+            const RunResult run = layout_run(own_run(index), content_width, offset_x, offset_y);
+            result.content_height = run.height;
+            result.has_content = run.has_lines;
+            result.first_baseline = run.first_baseline;
+            result.last_baseline = run.last_baseline;
+            return result;
+        }
+        Flow flow{
+            .cursor = 0.0F,
+            .pending = MarginStrut(),
+            .offset_x = offset_x,
+            .offset_y = offset_y,
+            .collapse_top = collapse_top,
+        };
+        for (NodeIndex child = nodes_[index].first_child; child != no_node;
+             child = nodes_[child].next_sibling) {
+            if (const std::uint32_t run = run_from(index, child); run != no_run) {
+                // An anonymous block box: margins do not collapse through
+                // it, and it has none of its own.
+                const float top =
+                    result.has_content || !collapse_top ? flow.cursor + flow.pending.size() : 0.0F;
+                const RunResult lines = layout_run(run, content_width, offset_x, offset_y + top);
+                if (add_lines(lines, result)) {
+                    flow.cursor = top + lines.height;
+                    flow.pending = MarginStrut();
+                }
+                child = content_->runs()[run].last_node;
+                continue;
+            }
+            if (boxes_[child].displayed && !is_inline_box(child)) {
+                place_block_child(child, content_width, content_height, flow, result);
+            }
+        }
+        result.content_height = flow.cursor;
+        result.bottom = flow.pending;
+        return result;
+    }
+
+    // The state of block flow in a container.
+    struct Flow {
+        // The bottom of the last box with content, and the margins after it.
         float cursor = 0.0F;
         MarginStrut pending;
-        for (NodeIndex child = first_box(index); child != no_node; child = following_box(child)) {
-            const BlockResult block = layout_block_level(child, content_width, content_height);
-            LayoutBox& box = boxes_[child];
-            box.x = offset_x + box.margin.left;
-            float top = 0.0F;
-            if (!result.has_content && collapse_top) {
-                // The margins go through the top of the container.
-                result.top.add(block.top);
-                if (block.through) {
-                    result.top.add(block.bottom);
-                } else {
-                    result.has_content = true;
-                    cursor = block.border_height;
-                    pending = block.bottom;
-                }
+        // The top left corner of the content box in the border box.
+        float offset_x = 0.0F;
+        float offset_y = 0.0F;
+        // True when the margins at the top of the children collapse with the
+        // top margin of the container.
+        bool collapse_top = false;
+    };
+
+    // Lays out a block-level child of a container in block flow, and
+    // collapses its margins.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void place_block_child(NodeIndex child, float content_width, float content_height, Flow& flow,
+                           ContentResult& result) noexcept {
+        const BlockResult block = layout_block_level(child, content_width, content_height);
+        LayoutBox& box = boxes_[child];
+        box.x = flow.offset_x + box.margin.left;
+        float top = 0.0F;
+        if (!result.has_content && flow.collapse_top) {
+            // The margins go through the top of the container.
+            result.top.add(block.top);
+            if (block.through) {
+                result.top.add(block.bottom);
             } else {
-                MarginStrut before = pending;
-                before.add(block.top);
-                top = cursor + before.size();
-                if (block.through) {
-                    pending = before;
-                    pending.add(block.bottom);
-                } else {
-                    result.has_content = true;
-                    cursor = top + block.border_height;
-                    pending = block.bottom;
-                }
+                result.has_content = true;
+                flow.cursor = block.border_height;
+                flow.pending = block.bottom;
             }
-            box.y = offset_y + top;
+        } else {
+            MarginStrut before = flow.pending;
+            before.add(block.top);
+            top = flow.cursor + before.size();
+            if (block.through) {
+                flow.pending = before;
+                flow.pending.add(block.bottom);
+            } else {
+                result.has_content = true;
+                flow.cursor = top + block.border_height;
+                flow.pending = block.bottom;
+            }
         }
-        result.content_height = cursor;
-        result.bottom = pending;
+        box.y = flow.offset_y + top;
+        const ContentResult& inner = scratch_[child].layout_result;
+        if (inner.first_baseline >= 0.0F) {
+            if (result.first_baseline < 0.0F) {
+                result.first_baseline = box.y + inner.first_baseline;
+            }
+            result.last_baseline = box.y + inner.last_baseline;
+        }
+    }
+
+    // The result of the layout of a run, in px of the border box of its
+    // container.
+    struct RunResult {
+        float height = 0.0F;
+        float first_baseline = -1.0F;
+        float last_baseline = -1.0F;
+        bool has_lines = false;
+    };
+
+    // Adds the baselines of a run to the result of its container. Gives
+    // false for a run with no line.
+    static bool add_lines(const RunResult& lines, ContentResult& result) noexcept {
+        if (!lines.has_lines) {
+            return false;
+        }
+        if (result.first_baseline < 0.0F) {
+            result.first_baseline = lines.first_baseline;
+        }
+        result.last_baseline = lines.last_baseline;
+        result.has_content = true;
+        return true;
+    }
+
+    // One unit of the content of a run, as the line layout steps over it: a
+    // glyph of a text item, or one other item.
+    struct Cursor {
+        std::uint32_t item;
+        std::uint32_t glyph;
+
+        bool operator==(const Cursor&) const = default;
+    };
+
+    [[nodiscard]] const InlineItem& item_at(std::uint32_t item) const noexcept {
+        return content_->items()[item];
+    }
+
+    // The width that a unit adds to a line.
+    [[nodiscard]] float unit_width(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        switch (item.kind) {
+        case InlineItemKind::text:
+            return content_->glyphs()[item.first_glyph + unit.glyph].advance;
+        case InlineItemKind::open: {
+            const LayoutBox& box = boxes_[item.node];
+            return box.margin.left + box.border.left + box.padding.left;
+        }
+        case InlineItemKind::close: {
+            const LayoutBox& box = boxes_[item.node];
+            return box.margin.right + box.border.right + box.padding.right;
+        }
+        case InlineItemKind::atomic: {
+            const LayoutBox& box = boxes_[item.node];
+            return box.margin.left + box.width + box.margin.right;
+        }
+        case InlineItemKind::line_break:
+            return 0.0F;
+        }
+        return 0.0F;
+    }
+
+    // The width of a unit that starts `position` px after the start of its
+    // line: a tab goes to the next tab stop, or to the one after it when the
+    // next one is closer than half a space (CSS Text 3, section 4.2).
+    [[nodiscard]] float unit_width_at(Cursor unit, float position) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind != InlineItemKind::text) {
+            return unit_width(unit);
+        }
+        const InlineGlyph& glyph = content_->glyphs()[item.first_glyph + unit.glyph];
+        if ((glyph.flags & glyph_tab) == 0 || glyph.advance <= 0.0F) {
+            return glyph.advance;
+        }
+        const float stops = floor_pixels(position / glyph.advance) + 1.0F;
+        float width = (stops * glyph.advance) - position;
+        if (width < glyph.advance / tab_size_spaces * half) {
+            width += glyph.advance;
+        }
+        return width;
+    }
+
+    // The flags of a unit: a glyph has its own; an atomic box has soft wrap
+    // opportunities on both sides when its line can wrap.
+    [[nodiscard]] std::uint8_t unit_flags(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind == InlineItemKind::text) {
+            const std::uint8_t flags = content_->glyphs()[item.first_glyph + unit.glyph].flags;
+            return item.wraps
+                       ? flags
+                       : static_cast<std::uint8_t>(flags & ~std::uint32_t{glyph_break_after});
+        }
+        return 0;
+    }
+
+    // A space that hangs at the end of a line or that collapses at its start:
+    // a space glyph of text that wraps.
+    [[nodiscard]] bool is_hanging_space(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        return item.kind == InlineItemKind::text && item.wraps &&
+               (content_->glyphs()[item.first_glyph + unit.glyph].flags & glyph_space) != 0;
+    }
+
+    // How a unit counts at the end of a line.
+    enum class LineEnd : std::uint8_t {
+        // Text or an atomic box: the spaces before it do not hang.
+        solid,
+        // A space that hangs.
+        hanging,
+        // The edge of a box. At the end of a line, it goes after the last
+        // solid unit, and the spaces before it hang, as in Chrome.
+        edge,
+    };
+
+    [[nodiscard]] LineEnd line_end_of(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close) {
+            return LineEnd::edge;
+        }
+        return is_hanging_space(unit) ? LineEnd::hanging : LineEnd::solid;
+    }
+
+    // A space that collapses at the start of a line.
+    [[nodiscard]] bool is_collapsible_space(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        return item.kind == InlineItemKind::text &&
+               (content_->glyphs()[item.first_glyph + unit.glyph].flags & glyph_collapsible) != 0;
+    }
+
+    // True when a soft wrap opportunity comes before an atomic unit.
+    [[nodiscard]] bool breaks_before(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        return item.kind == InlineItemKind::atomic && item.wraps;
+    }
+
+    [[nodiscard]] Cursor next(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind == InlineItemKind::text && unit.glyph + 1 < item.glyph_count) {
+            return Cursor{.item = unit.item, .glyph = unit.glyph + 1};
+        }
+        return Cursor{.item = unit.item + 1, .glyph = 0};
+    }
+
+    // The first unit at or after `unit` that exists: text items with no glyphs
+    // have no units.
+    [[nodiscard]] Cursor skip_empty(Cursor unit, std::uint32_t end) const noexcept {
+        while (unit.item < end && item_at(unit.item).kind == InlineItemKind::text &&
+               unit.glyph >= item_at(unit.item).glyph_count) {
+            unit = Cursor{.item = unit.item + 1, .glyph = 0};
+        }
+        return unit;
+    }
+
+    // The ascent and descent of a box with the font metrics `metrics` and
+    // the line-height of `style`, with its half-leading (CSS 2, section
+    // 10.8.1). As in Chrome, the top gets the smaller half in whole px.
+    [[nodiscard]] static LineMetrics leading(float ascent, float descent, float line_gap,
+                                             const Style& style) noexcept {
+        float height = ascent + descent + line_gap;
+        if (style.line_height.type != LineHeightType::normal) {
+            height = line_height_pixels(style);
+        }
+        const float top = floor_pixels((height - (ascent + descent)) * half);
+        return LineMetrics{.ascent = ascent + top, .descent = height - (ascent + top)};
+    }
+
+    // The line metrics of the inline box of an element on a line, with the
+    // fonts of its text item when it has one.
+    [[nodiscard]] LineMetrics box_metrics(NodeIndex element,
+                                          const InlineItem* text) const noexcept {
+        const FontBoxMetrics metrics = content_->metrics(element);
+        float ascent = metrics.ascent;
+        float descent = metrics.descent;
+        // With line-height: normal, fallback fonts can make the box taller.
+        if (text != nullptr && styles_[element].line_height.type == LineHeightType::normal) {
+            ascent = std::max(ascent, text->ascent);
+            descent = std::max(descent, text->descent);
+        }
+        return leading(ascent, descent, metrics.line_gap, styles_[element]);
+    }
+
+    // The baseline of an inline-block from the top of its border box: the
+    // last line in it, else the bottom margin edge (CSS 2, section 10.8.1).
+    [[nodiscard]] float atomic_baseline(NodeIndex atomic) const noexcept {
+        const LayoutBox& box = boxes_[atomic];
+        const ContentResult& inner = scratch_[atomic].layout_result;
+        const OverflowAxes overflow = computed_overflow(styles_[atomic]);
+        if (inner.last_baseline >= 0.0F && overflow.x == Overflow::visible &&
+            overflow.y == Overflow::visible) {
+            return inner.last_baseline;
+        }
+        return box.height + box.margin.bottom;
+    }
+
+    // Lays out the inline-blocks of a run, so that their sizes are known
+    // before the lines.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void prepare_run(const InlineRun& run, float content_width) noexcept {
+        for (const InlineItem& item : content_->items(run)) {
+            if (!boxes_[item.node].displayed) {
+                continue;
+            }
+            const Style& style = styles_[item.node];
+            LayoutBox& box = boxes_[item.node];
+            switch (item.kind) {
+            case InlineItemKind::open:
+                box.border = border_of(style);
+                box.padding = padding_of(style, content_width);
+                box.margin = margin_of(style, content_width);
+                break;
+            case InlineItemKind::atomic:
+                layout_atomic(item.node, content_width);
+                break;
+            case InlineItemKind::line_break:
+                box.border = Edges{};
+                box.padding = Edges{};
+                box.margin = Edges{};
+                break;
+            default:
+                break;
+            }
+            // A text item has no box of its own. The node of an item can be
+            // the container itself: a text node that is a flex item.
+            if (item.kind != InlineItemKind::text && item.node != run.container) {
+                scratch_[item.node].offset_node = run.container;
+            }
+        }
+    }
+
+    // Lays out an inline-block: its width is its width property, else the
+    // fit-content width (CSS 2, section 10.3.9).
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void layout_atomic(NodeIndex index, float containing_width) noexcept {
+        const Style& style = styles_[index];
+        LayoutBox& box = boxes_[index];
+        box.border = border_of(style);
+        box.padding = padding_of(style, containing_width);
+        box.margin = margin_of(style, containing_width);
+        const float edges = horizontal(box.border) + horizontal(box.padding);
+        const SizeLimits width_limits =
+            limits_of(style.min_width, style.max_width, containing_width, edges, style);
+        float content_width = 0.0F;
+        if (is_definite(style.width, containing_width)) {
+            content_width = specified_content(style.width, containing_width, edges, style);
+        } else {
+            const float available = containing_width - horizontal(box.margin) - edges;
+            content_width = std::min(intrinsic_width(index, true),
+                                     std::max(intrinsic_width(index, false), available));
+        }
+        content_width = std::max(width_limits.clamp(content_width), 0.0F);
+        box.width = content_width + edges;
+        const float vertical_edges = vertical(box.border) + vertical(box.padding);
+        const SizeLimits limits =
+            limits_of(style.min_height, style.max_height, indefinite, vertical_edges, style);
+        const bool has_height = is_definite(style.height, indefinite);
+        const float height =
+            has_height
+                ? limits.clamp(specified_content(style.height, indefinite, vertical_edges, style))
+                : indefinite;
+        const ContentResult content = layout_content(index, content_width, height, limits);
+        box.height = (has_height ? height : limits.clamp(content.content_height)) + vertical_edges;
+    }
+
+    // The state of the line breaking of a run.
+    struct LineState {
+        Cursor start;
+        Cursor end;
+        // The width of the line up to `end`, with no spaces that hang at its
+        // end.
+        float width;
+        // True when the line ends at a forced break.
+        bool forced;
+    };
+
+    // Finds the end of the line that starts at `start`: the last soft wrap
+    // opportunity where the line fits `available`, or the first one when
+    // nothing fits (CSS Text 3, section 5).
+    [[nodiscard]] LineState find_line(Cursor start, std::uint32_t end,
+                                      float available) const noexcept {
+        LineState line{.start = start, .end = start, .width = 0.0F, .forced = false};
+        float width = 0.0F;
+        float solid_width = 0.0F;
+        bool has_break = false;
+        LineState best = line;
+        for (Cursor unit = skip_empty(start, end); unit.item < end;
+             unit = skip_empty(next(unit), end)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::line_break) {
+                line.end = next(unit);
+                line.width = solid_width;
+                line.forced = true;
+                return line;
+            }
+            if (breaks_before(unit) && solid_width > 0.0F) {
+                best =
+                    LineState{.start = start, .end = unit, .width = solid_width, .forced = false};
+                has_break = true;
+            }
+            const float size = unit_width_at(unit, width);
+            const LineEnd role = line_end_of(unit);
+            width += size;
+            if (role == LineEnd::solid) {
+                solid_width = width;
+            } else if (role == LineEnd::edge) {
+                solid_width += size;
+            }
+            if (role == LineEnd::solid && solid_width > available && has_break) {
+                return best;
+            }
+            const std::uint8_t flags = unit_flags(unit);
+            if ((flags & glyph_break_after) != 0 ||
+                (item.kind == InlineItemKind::atomic && item.wraps)) {
+                best = LineState{
+                    .start = start,
+                    .end = next(unit),
+                    .width = solid_width,
+                    .forced = false,
+                };
+                take_edges(best, end);
+                has_break = true;
+            }
+        }
+        line.end = Cursor{.item = end, .glyph = 0};
+        line.width = solid_width;
+        return line;
+    }
+
+    // Moves the end of a line that ends at a soft wrap opportunity past the
+    // edges after it: the ends of boxes, and boxes with no content, stay on
+    // the line, as in Chrome.
+    void take_edges(LineState& line, std::uint32_t end) const noexcept {
+        std::size_t open = 0;
+        float solid_width = line.width;
+        for (Cursor unit = skip_empty(line.end, end); unit.item < end;
+             unit = skip_empty(next(unit), end)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::open) {
+                ++open;
+            } else if (item.kind == InlineItemKind::close) {
+                open -= open != 0 ? 1 : 0;
+            } else {
+                return;
+            }
+            solid_width += unit_width(unit);
+            if (open == 0) {
+                line.end = next(unit);
+                line.width = solid_width;
+            }
+        }
+    }
+
+    // The horizontal offset of the content of a line: text-align with the
+    // free space of the line. A line that overflows starts at the left.
+    [[nodiscard]] static float align_offset(const Style& style, float free) noexcept {
+        if (free <= 0.0F) {
+            return 0.0F;
+        }
+        switch (style.text_align) {
+        case TextAlign::end:
+        case TextAlign::right:
+            return free;
+        case TextAlign::center:
+            return free * half;
+        default:
+            return 0.0F;
+        }
+    }
+
+    // Lays out the lines of a run in `content_width`, from (offset_x,
+    // offset_y) in the border box of the container. Sets the boxes of its
+    // inline elements, inline-blocks and br elements, and the places of its
+    // glyphs.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    RunResult layout_run(std::uint32_t run_index, float content_width, float offset_x,
+                         float offset_y) noexcept {
+        RunResult result;
+        if (run_index == no_run) {
+            return result;
+        }
+        const InlineRun& run = content_->runs()[run_index];
+        prepare_run(run, content_width);
+        for (const InlineItem& item : content_->items(run)) {
+            if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::line_break) {
+                boxes_[item.node].width = -1.0F;
+                scratch_[item.node].break_line_part = false;
+            }
+        }
+        const std::uint32_t end = run.first_item + run.item_count;
+        Cursor unit = skip_empty(Cursor{.item = run.first_item, .glyph = 0}, end);
+        float top = 0.0F;
+        OpenBoxes open_boxes;
+        while (unit.item < end) {
+            // A collapsible space at the start of a line goes away.
+            while (unit.item < end && is_collapsible_space(unit)) {
+                place_glyph(unit, offset_x, offset_y + top);
+                unit = skip_empty(next(unit), end);
+            }
+            if (unit.item >= end) {
+                break;
+            }
+            const LineState line = find_line(unit, end, content_width);
+            top +=
+                place_line(run, line, content_width, offset_x, offset_y + top, open_boxes, result);
+            unit = skip_empty(line.end, end);
+        }
+        // A box with no part, for example in a run of only white space, gets
+        // an empty box at the start of the run.
+        for (const InlineItem& item : content_->items(run)) {
+            LayoutBox& box = boxes_[item.node];
+            if ((item.kind == InlineItemKind::open || item.kind == InlineItemKind::line_break) &&
+                box.width < 0.0F) {
+                box.x = offset_x;
+                box.y = offset_y;
+                box.width = 0.0F;
+                box.height = 0.0F;
+            }
+        }
+        result.height = top;
         return result;
+    }
+
+    void place_glyph(Cursor unit, float x_position, float baseline) noexcept {
+        const InlineItem& item = item_at(unit.item);
+        if (item.kind == InlineItemKind::text) {
+            places_[item.first_glyph + unit.glyph] = GlyphPlace{.x = x_position, .y = baseline};
+        }
+    }
+
+    // The ascent and descent of the line from `line.start` to `line.end`,
+    // from the strut of the container and the boxes on the line. Gives false
+    // in `has_solid` for a line with no text that does not hang, no box and
+    // no edges. Such a line has no height, unless it ends at a forced break.
+    [[nodiscard]] LineMetrics line_metrics(const InlineRun& run, const LineState& line,
+                                           std::span<const NodeIndex> open_boxes,
+                                           bool& has_solid) const noexcept {
+        LineMetrics extent = box_metrics(run.container, nullptr);
+        const auto add = [&extent](LineMetrics box) noexcept {
+            extent.ascent = std::max(extent.ascent, box.ascent);
+            extent.descent = std::max(extent.descent, box.descent);
+        };
+        has_solid = false;
+        // The boxes that continue from the line before are on this line too.
+        for (const NodeIndex open : open_boxes) {
+            add(box_metrics(open, nullptr));
+        }
+        const std::uint32_t end = run.first_item + run.item_count;
+        for (Cursor unit = line.start; !(unit == line.end) && unit.item < end; unit = next(unit)) {
+            const InlineItem& item = item_at(unit.item);
+            switch (item.kind) {
+            case InlineItemKind::text:
+                if (unit.glyph < item.glyph_count) {
+                    add(box_metrics(item.style_node, &item));
+                    has_solid = has_solid || !is_hanging_space(unit);
+                }
+                break;
+            case InlineItemKind::open:
+            case InlineItemKind::close:
+            case InlineItemKind::line_break:
+                add(box_metrics(item.node, nullptr));
+                has_solid = has_solid || unit_width(unit) != 0.0F;
+                break;
+            case InlineItemKind::atomic: {
+                const LayoutBox& atomic = boxes_[item.node];
+                const float baseline = atomic.margin.top + atomic_baseline(item.node);
+                add(LineMetrics{
+                    .ascent = baseline,
+                    .descent = atomic.margin.top + atomic.height + atomic.margin.bottom - baseline,
+                });
+                has_solid = true;
+                break;
+            }
+            }
+        }
+        return extent;
+    }
+
+    // The inline elements that are open at a place of a run, outermost
+    // first. The layout calls itself for each level of the tree, so the
+    // depth of the tree limits their count.
+    struct OpenBoxes {
+        std::array<NodeIndex, max_layout_depth> nodes{};
+        // True when the box has a part on the current line: a box gets no
+        // part on a line where it holds only spaces that hang, or nothing.
+        std::array<bool, max_layout_depth> placed{};
+        std::size_t count = 0;
+
+        [[nodiscard]] std::span<const NodeIndex> span() const noexcept {
+            return std::span(nodes).first(count);
+        }
+        void push(NodeIndex node, bool has_part) noexcept {
+            if (count < nodes.size()) {
+                placed.at(count) = has_part;
+                nodes.at(count++) = node;
+            }
+        }
+        // Gives true when the box that closes had a part on the line.
+        bool pop() noexcept {
+            if (count == 0) {
+                return false;
+            }
+            --count;
+            return placed.at(count);
+        }
+    };
+
+    // The last solid unit of a line: the spaces after it hang. A space
+    // before the end of a box at the end of a line hangs too.
+    [[nodiscard]] Cursor last_solid(const InlineRun& run, const LineState& line) const noexcept {
+        Cursor last = line.start;
+        bool found = false;
+        const std::uint32_t end = run.first_item + run.item_count;
+        for (Cursor unit = line.start; !(unit == line.end) && unit.item < end; unit = next(unit)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
+                continue;
+            }
+            if (line_end_of(unit) == LineEnd::solid) {
+                last = unit;
+                found = true;
+            }
+        }
+        return found ? last : line.end;
+    }
+
+    // Places the units of one line, and gives its height.
+    float place_line(const InlineRun& run, const LineState& line, float content_width,
+                     float offset_x, float top, OpenBoxes& open_boxes, RunResult& result) noexcept {
+        bool has_solid = false;
+        const LineMetrics extent = line_metrics(run, line, open_boxes.span(), has_solid);
+        const bool has_content = has_solid || line.forced;
+        const float height = has_content ? extent.ascent + extent.descent : 0.0F;
+        const float baseline = top + (has_content ? extent.ascent : 0.0F);
+        const Style& style = styles_[run.container];
+        const std::uint32_t end = run.first_item + run.item_count;
+        const float free = content_width - line.width;
+        const float pen = offset_x + align_offset(style, free);
+        // justify stretches the spaces of each line but the last one and the
+        // lines that end at a forced break.
+        const Cursor solid = last_solid(run, line);
+        float expansion = 0.0F;
+        if (style.text_align == TextAlign::justify && !line.forced && free > 0.0F &&
+            line.end.item < end) {
+            const std::uint32_t spaces = count_spaces(line, solid);
+            expansion = spaces == 0 ? 0.0F : free / static_cast<float>(spaces);
+        }
+        // The boxes that go on from the line before get a part on this line
+        // when it has text or boxes.
+        for (std::size_t index = 0; index < open_boxes.count; ++index) {
+            open_boxes.placed.at(index) = has_solid;
+            const NodeIndex node = open_boxes.nodes.at(index);
+            if (has_solid && scratch_[node].break_line_part) {
+                boxes_[node].width = -1.0F;
+                scratch_[node].break_line_part = false;
+            }
+            if (has_solid) {
+                add_line_part(node, pen, baseline);
+            }
+        }
+        const float solid_end = place_units(
+            LinePlacement{
+                .line = line,
+                .solid = has_solid ? solid : line.end,
+                .end = end,
+                .pen = pen,
+                .baseline = baseline,
+                .expansion = expansion,
+                .empty_break = !has_solid && line.forced,
+                .has_solid = has_solid,
+            },
+            open_boxes);
+        // The boxes that go on to the next line end at the last text of this
+        // one.
+        for (std::size_t index = 0; index < open_boxes.count; ++index) {
+            if (open_boxes.placed.at(index)) {
+                add_line_part(open_boxes.nodes.at(index), solid_end, baseline);
+            }
+        }
+        if (has_content) {
+            if (result.first_baseline < 0.0F) {
+                result.first_baseline = baseline;
+            }
+            result.last_baseline = baseline;
+            result.has_lines = true;
+        }
+        return height;
+    }
+
+    // The values for the placement of the units of a line.
+    struct LinePlacement {
+        LineState line;
+        // The last unit that does not hang, or line.end for a line with no
+        // such unit.
+        Cursor solid;
+        // The end of the items of the run.
+        std::uint32_t end;
+        float pen;
+        float baseline;
+        // The px that justify adds after each space before `solid`.
+        float expansion;
+        // True for a line with only a forced break: a box that starts on it
+        // gets a part, as for <span><br></span>.
+        bool empty_break;
+        // True when the line has text, boxes or edges that do not hang.
+        bool has_solid;
+    };
+
+    // Places the units of a line, and gives the end of its last unit that
+    // does not hang. The edges of boxes after that unit, in the spaces that
+    // hang, give no parts: the boxes end at the last text.
+    float place_units(const LinePlacement& placement, OpenBoxes& open_boxes) noexcept {
+        float pen = placement.pen;
+        float solid_end = pen;
+        // A line with only edges of boxes has no trailing spaces.
+        bool before_solid = placement.has_solid;
+        // True after a space that hangs, past the last text that does not
+        // hang: the end of a box there goes to the end of the text.
+        bool hanging = false;
+        for (Cursor unit = placement.line.start;
+             !(unit == placement.line.end) && unit.item < placement.end; unit = next(unit)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
+                continue;
+            }
+            const float width = unit_width_at(unit, pen - placement.pen);
+            if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close) {
+                const float end = place_edge(item, placement, open_boxes,
+                                             BoxEdgePlace{
+                                                 .unit = unit,
+                                                 .pen = pen,
+                                                 .solid_end = solid_end,
+                                                 .width = width,
+                                                 .before_solid = before_solid,
+                                                 .hanging = hanging,
+                                             });
+                solid_end = end;
+            } else {
+                place_unit(unit, pen, placement.baseline);
+            }
+            pen += width;
+            const bool space = is_hanging_space(unit);
+            if (before_solid && space) {
+                pen += placement.expansion;
+            }
+            if (before_solid && !space && item.kind != InlineItemKind::close) {
+                solid_end = pen;
+            }
+            hanging = hanging || (!before_solid && space);
+            before_solid = before_solid && !(unit == placement.solid);
+        }
+        return solid_end;
+    }
+
+    // The place of the edge of a box on a line.
+    struct BoxEdgePlace {
+        Cursor unit;
+        float pen;
+        // The end of the last text that does not hang.
+        float solid_end;
+        float width;
+        bool before_solid;
+        // True after a space that hangs.
+        bool hanging;
+    };
+
+    // Places the start or the end edge of an inline box. Gives the end of the
+    // text that does not hang after the edge: the edges at the end of a box
+    // count as text for the boxes around it.
+    float place_edge(const InlineItem& item, const LinePlacement& placement, OpenBoxes& open_boxes,
+                     const BoxEdgePlace& place) noexcept {
+        const LayoutBox& box = boxes_[item.node];
+        // An edge after the spaces that hang goes after the last text.
+        const bool trailing = place.hanging && !placement.empty_break;
+        const float start = trailing ? place.solid_end : place.pen;
+        if (item.kind == InlineItemKind::open) {
+            // A box with no content after the last text still gets a part,
+            // as in Chrome.
+            const bool has_part = place.before_solid || placement.empty_break ||
+                                  (placement.has_solid && is_empty_box(place.unit, placement));
+            open_boxes.push(item.node, has_part);
+            if (has_part) {
+                add_line_part(item.node, start + box.margin.left, placement.baseline);
+                scratch_[item.node].break_line_part = !placement.has_solid;
+            }
+            return trailing ? start + place.width : place.solid_end;
+        }
+        if (open_boxes.pop()) {
+            add_line_part(item.node, start + box.padding.right + box.border.right,
+                          placement.baseline);
+        }
+        return start + place.width;
+    }
+
+    // True when the box that opens at `open` has only edges of boxes before
+    // its end, and ends on the line.
+    [[nodiscard]] bool is_empty_box(Cursor open, const LinePlacement& placement) const noexcept {
+        std::size_t depth = 0;
+        for (Cursor unit = open; !(unit == placement.line.end) && unit.item < placement.end;
+             unit = next(unit)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::open) {
+                ++depth;
+            } else if (item.kind == InlineItemKind::close) {
+                if (--depth == 0) {
+                    return true;
+                }
+            } else if (item.kind != InlineItemKind::text || unit.glyph < item.glyph_count) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    // Adds the part of an open inline box at `x` on a line to its box.
+    void add_line_part(NodeIndex node, float x_position, float baseline) noexcept {
+        const LayoutBox& box = boxes_[node];
+        const FontBoxMetrics metrics = content_->metrics(node);
+        add_fragment(node, x_position, x_position,
+                     baseline - metrics.ascent - box.padding.top - box.border.top,
+                     baseline + metrics.descent + box.padding.bottom + box.border.bottom);
+    }
+
+    // The spaces of a line that justify stretches: the spaces before its
+    // last at that does not hang.
+    [[nodiscard]] std::uint32_t count_spaces(const LineState& line, Cursor solid) const noexcept {
+        std::uint32_t spaces = 0;
+        for (Cursor unit = line.start; !(unit == line.end) && !(unit == solid); unit = next(unit)) {
+            const InlineItem& item = item_at(unit.item);
+            if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
+                continue;
+            }
+            if (is_hanging_space(unit)) {
+                ++spaces;
+            }
+        }
+        return spaces;
+    }
+
+    // Places one unit at `pen` on the baseline: a glyph, or the edge of a box.
+    void place_unit(Cursor unit, float pen, float baseline) noexcept {
+        const InlineItem& item = item_at(unit.item);
+        LayoutBox& box = boxes_[item.node];
+        switch (item.kind) {
+        case InlineItemKind::text:
+            place_glyph(unit, pen, baseline);
+            return;
+        case InlineItemKind::open:
+        case InlineItemKind::close:
+            // place_units gives the parts of the edges of boxes.
+            return;
+        case InlineItemKind::line_break:
+            add_line_part(item.node, pen, baseline);
+            return;
+        case InlineItemKind::atomic:
+            box.x = pen + box.margin.left;
+            box.y = baseline - atomic_baseline(item.node);
+            return;
+        }
+    }
+
+    // Adds a part of an inline box to its box: the box of an inline element
+    // is the box around all of its parts, as getBoundingClientRect gives it.
+    // A width of -1 marks a box with no part yet. The parts of a line extend
+    // from the open item to the close item; a box on more than one line
+    // gets the line ends from the glyphs between.
+    void add_fragment(NodeIndex node, float left, float right, float top, float bottom) noexcept {
+        LayoutBox& box = boxes_[node];
+        if (box.width < 0.0F) {
+            box.x = left;
+            box.y = top;
+            box.width = right - left;
+            box.height = bottom - top;
+            return;
+        }
+        const float new_left = std::min(box.x, left);
+        const float new_top = std::min(box.y, top);
+        const float new_right = std::max(box.x + box.width, right);
+        const float new_bottom = std::max(box.y + box.height, bottom);
+        box.x = new_left;
+        box.y = new_top;
+        box.width = new_right - new_left;
+        box.height = new_bottom - new_top;
     }
 
     // The max-content or min-content width of the content box of a box with
@@ -558,21 +1448,112 @@ class LayoutEngine {
             return cached;
         }
         const Style& style = styles_[index];
-        const bool row = style.display == Display::flex && is_row(style.flex_direction);
-        const bool side_by_side = row && (max_content || style.flex_wrap == FlexWrap::nowrap);
         float result = 0.0F;
-        std::uint32_t count = 0;
-        for (NodeIndex child = first_box(index); child != no_node; child = following_box(child)) {
-            const float width = outer_intrinsic_width(child, max_content);
-            result = side_by_side ? result + width : std::max(result, width);
-            ++count;
-        }
-        if (side_by_side && count > 1 && style.column_gap.type == LengthType::pixels) {
-            result += style.column_gap.value * static_cast<float>(count - 1);
+        if (nodes_[index].kind == NodeKind::text) {
+            result = run_intrinsic_width(own_run(index), max_content);
+        } else if (style.display == Display::flex) {
+            const bool side_by_side = is_row(style.flex_direction) &&
+                                      (max_content || style.flex_wrap == FlexWrap::nowrap);
+            std::uint32_t count = 0;
+            for (NodeIndex child = first_box(index); child != no_node;
+                 child = following_box(child)) {
+                const float width = outer_intrinsic_width(child, max_content);
+                result = side_by_side ? result + width : std::max(result, width);
+                ++count;
+            }
+            if (side_by_side && count > 1 && style.column_gap.type == LengthType::pixels) {
+                result += style.column_gap.value * static_cast<float>(count - 1);
+            }
+        } else {
+            for (NodeIndex child = nodes_[index].first_child; child != no_node;
+                 child = nodes_[child].next_sibling) {
+                if (const std::uint32_t run = run_from(index, child); run != no_run) {
+                    result = std::max(result, run_intrinsic_width(run, max_content));
+                    child = content_->runs()[run].last_node;
+                    continue;
+                }
+                if (boxes_[child].displayed && !is_inline_box(child)) {
+                    result = std::max(result, outer_intrinsic_width(child, max_content));
+                }
+            }
         }
         (max_content ? scratch_[index].max_content_width : scratch_[index].min_content_width) =
             result;
         return result;
+    }
+
+    // The width that a unit adds to the intrinsic width of a run, where the
+    // width of the container is not known: percentages are 0.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float intrinsic_unit_width(Cursor unit, bool max_content, float position) noexcept {
+        const InlineItem& item = item_at(unit.item);
+        const Style& style = styles_[item.node];
+        switch (item.kind) {
+        case InlineItemKind::text:
+            return unit_width_at(unit, position);
+        case InlineItemKind::open:
+            return resolve(style.margin[side_left], indefinite) + style.border_width(side_left) +
+                   resolve(style.padding[side_left], indefinite);
+        case InlineItemKind::close:
+            return resolve(style.margin[side_right], indefinite) + style.border_width(side_right) +
+                   resolve(style.padding[side_right], indefinite);
+        case InlineItemKind::atomic:
+            return outer_intrinsic_width(item.node, max_content);
+        case InlineItemKind::line_break:
+            return 0.0F;
+        }
+        return 0.0F;
+    }
+
+    // The max-content width of a run: its widest line with no soft wraps;
+    // or its min-content width: its widest part between two soft wrap
+    // opportunities (CSS Sizing 3, section 5). Spaces that hang do not
+    // count.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float run_intrinsic_width(std::uint32_t run_index, bool max_content) noexcept {
+        if (run_index == no_run) {
+            return 0.0F;
+        }
+        const InlineRun& run = content_->runs()[run_index];
+        const std::uint32_t end = run.first_item + run.item_count;
+        float result = 0.0F;
+        float width = 0.0F;
+        float solid = 0.0F;
+        bool line_start = true;
+        for (Cursor unit = skip_empty(Cursor{.item = run.first_item, .glyph = 0}, end);
+             unit.item < end; unit = skip_empty(next(unit), end)) {
+            const InlineItem& item = item_at(unit.item);
+            const bool space = is_hanging_space(unit);
+            if (item.kind == InlineItemKind::line_break) {
+                result = std::max(result, solid);
+                width = 0.0F;
+                solid = 0.0F;
+                line_start = true;
+                continue;
+            }
+            if (line_start && is_collapsible_space(unit)) {
+                continue;
+            }
+            if (!max_content && breaks_before(unit)) {
+                result = std::max(result, solid);
+                width = 0.0F;
+                solid = 0.0F;
+            }
+            width += intrinsic_unit_width(unit, max_content, width);
+            if (!space) {
+                solid = width;
+                line_start = false;
+            }
+            const bool opportunity = (unit_flags(unit) & glyph_break_after) != 0 ||
+                                     (item.kind == InlineItemKind::atomic && item.wraps);
+            if (!max_content && opportunity) {
+                result = std::max(result, solid);
+                width = 0.0F;
+                solid = 0.0F;
+                line_start = true;
+            }
+        }
+        return std::max(result, solid);
     }
 
     // The width that a child adds to the intrinsic width of its parent:
@@ -640,6 +1621,44 @@ class LayoutEngine {
         const Style& style = styles_[item];
         return flex.row && item_alignment(flex, item) == alignment &&
                !style.margin[side_top].is_auto() && !style.margin[side_bottom].is_auto();
+    }
+
+    // The baselines of a flex container: the first baseline of its first
+    // item and the last baseline of its last item, from the top of its
+    // border box (CSS Flexbox 1, section 8.5).
+    void set_flex_baselines(NodeIndex container, ContentResult& result) const noexcept {
+        // In a column, the first item is the top one and the last item is
+        // the bottom one, also in column-reverse, as in Chrome.
+        const FlexDirection direction = styles_[container].flex_direction;
+        const bool column =
+            direction == FlexDirection::column || direction == FlexDirection::column_reverse;
+        NodeIndex first = no_node;
+        NodeIndex last = no_node;
+        for (NodeIndex item = first_box(container); item != no_node; item = following_box(item)) {
+            if (first == no_node || (column && boxes_[item].y < boxes_[first].y)) {
+                first = item;
+            }
+            if (last == no_node || !column || boxes_[item].y >= boxes_[last].y) {
+                last = item;
+            }
+        }
+        if (first != no_node) {
+            result.first_baseline = boxes_[first].y + first_baseline_of(first);
+            result.last_baseline = boxes_[last].y + last_baseline_of(last);
+        }
+    }
+
+    // The first and the last baseline of a flex item from the top of its
+    // border box: the baselines of its lines, else the bottom of the border
+    // box (CSS Flexbox 1, section 8.5).
+    [[nodiscard]] float first_baseline_of(NodeIndex item) const noexcept {
+        const float baseline = scratch_[item].layout_result.first_baseline;
+        return baseline >= 0.0F ? baseline : boxes_[item].height;
+    }
+
+    [[nodiscard]] float last_baseline_of(NodeIndex item) const noexcept {
+        const float baseline = scratch_[item].layout_result.last_baseline;
+        return baseline >= 0.0F ? baseline : boxes_[item].height;
     }
 
     // The edges of a box on the main and the cross axis.
@@ -977,8 +1996,9 @@ class LayoutEngine {
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
             const LayoutBox& box = boxes_[item];
             if (aligns_baseline(flex, item, Alignment::baseline)) {
-                ascent = std::max(ascent, box.margin.top + box.height);
-                descent = std::max(descent, box.margin.bottom);
+                const float baseline = first_baseline_of(item);
+                ascent = std::max(ascent, box.margin.top + baseline);
+                descent = std::max(descent, box.height - baseline + box.margin.bottom);
                 continue;
             }
             cross = std::max(cross, scratch_[item].cross + cross_edges(flex, box) +
@@ -1182,10 +2202,10 @@ class LayoutEngine {
             return 0.0F;
         }
         if (aligns_baseline(flex, item, Alignment::baseline)) {
-            return scratch_[line].line_baseline - box.margin.top - size;
+            return scratch_[line].line_baseline - box.margin.top - first_baseline_of(item);
         }
         if (aligns_baseline(flex, item, Alignment::last_baseline)) {
-            return line_cross - last_descent - box.margin.top - size;
+            return line_cross - last_descent - box.margin.top - last_baseline_of(item);
         }
         // start, end, self-start and self-end follow the writing mode, so
         // wrap-reverse does not change their side.
@@ -1218,7 +2238,9 @@ class LayoutEngine {
         float last_descent = 0.0F;
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
             if (aligns_baseline(flex, item, Alignment::last_baseline)) {
-                last_descent = std::max(last_descent, boxes_[item].margin.bottom);
+                const LayoutBox& box = boxes_[item];
+                last_descent =
+                    std::max(last_descent, box.height - last_baseline_of(item) + box.margin.bottom);
             }
         }
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
@@ -1238,17 +2260,20 @@ class LayoutEngine {
 
     std::span<const Node> nodes_;
     std::span<const Style> styles_;
+    const InlineContent* content_;
     Viewport viewport_;
     std::span<LayoutBox> boxes_;
     std::span<LayoutScratch> scratch_;
+    std::span<GlyphPlace> places_;
 };
 
 } // namespace
 
 void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
-                    const Viewport& viewport, std::span<LayoutBox> boxes,
-                    std::span<LayoutScratch> scratch) noexcept {
-    LayoutEngine(nodes, styles, viewport, boxes, scratch).run();
+                    const InlineContent* content, const Viewport& viewport,
+                    std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
+                    std::span<GlyphPlace> places) noexcept {
+    LayoutEngine(nodes, styles, content, viewport, boxes, scratch, places).run();
 }
 
 } // namespace rakit::ui

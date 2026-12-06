@@ -45,9 +45,9 @@ class Tree {
     void layout(float width = 800.0F, float height = 600.0F) {
         boxes_.assign(nodes_.size(), LayoutBox{});
         scratch_.assign(nodes_.size(), LayoutScratch{});
-        rakit::ui::compute_layout(nodes_, styles_,
+        rakit::ui::compute_layout(nodes_, styles_, nullptr,
                                   Viewport{.width = width, .height = height, .pixel_ratio = 1.0F},
-                                  boxes_, scratch_);
+                                  boxes_, scratch_, {});
     }
 
     // The border box of a node as "x y width height", or "no box".
