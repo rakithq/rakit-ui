@@ -107,6 +107,10 @@ bool matches_browser_text(const char* name) {
 
 } // namespace
 
+TEST_CASE("text in flex containers gives the boxes of Chrome") {
+    CHECK(matches_browser_text("text_flex"));
+}
+
 TEST_CASE("lines of text give the boxes of Chrome") {
     CHECK(matches_browser_text("text_lines"));
 }

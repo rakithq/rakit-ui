@@ -1442,6 +1442,19 @@ class LayoutEngine {
                !style.margin[side_top].is_auto() && !style.margin[side_bottom].is_auto();
     }
 
+    // The first and the last baseline of a flex item from the top of its
+    // border box: the baselines of its lines, else the bottom of the border
+    // box (CSS Flexbox 1, section 8.5).
+    [[nodiscard]] float first_baseline_of(NodeIndex item) const noexcept {
+        const float baseline = scratch_[item].layout_result.first_baseline;
+        return baseline >= 0.0F ? baseline : boxes_[item].height;
+    }
+
+    [[nodiscard]] float last_baseline_of(NodeIndex item) const noexcept {
+        const float baseline = scratch_[item].layout_result.last_baseline;
+        return baseline >= 0.0F ? baseline : boxes_[item].height;
+    }
+
     // The edges of a box on the main and the cross axis.
     [[nodiscard]] static float main_edges(const FlexContext& flex, const LayoutBox& box) noexcept {
         return flex.row ? horizontal(box.border) + horizontal(box.padding)
@@ -1777,8 +1790,9 @@ class LayoutEngine {
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
             const LayoutBox& box = boxes_[item];
             if (aligns_baseline(flex, item, Alignment::baseline)) {
-                ascent = std::max(ascent, box.margin.top + box.height);
-                descent = std::max(descent, box.margin.bottom);
+                const float baseline = first_baseline_of(item);
+                ascent = std::max(ascent, box.margin.top + baseline);
+                descent = std::max(descent, box.height - baseline + box.margin.bottom);
                 continue;
             }
             cross = std::max(cross, scratch_[item].cross + cross_edges(flex, box) +
@@ -1982,10 +1996,10 @@ class LayoutEngine {
             return 0.0F;
         }
         if (aligns_baseline(flex, item, Alignment::baseline)) {
-            return scratch_[line].line_baseline - box.margin.top - size;
+            return scratch_[line].line_baseline - box.margin.top - first_baseline_of(item);
         }
         if (aligns_baseline(flex, item, Alignment::last_baseline)) {
-            return line_cross - last_descent - box.margin.top - size;
+            return line_cross - last_descent - box.margin.top - last_baseline_of(item);
         }
         // start, end, self-start and self-end follow the writing mode, so
         // wrap-reverse does not change their side.
@@ -2018,7 +2032,9 @@ class LayoutEngine {
         float last_descent = 0.0F;
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
             if (aligns_baseline(flex, item, Alignment::last_baseline)) {
-                last_descent = std::max(last_descent, boxes_[item].margin.bottom);
+                const LayoutBox& box = boxes_[item];
+                last_descent =
+                    std::max(last_descent, box.height - last_baseline_of(item) + box.margin.bottom);
             }
         }
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
