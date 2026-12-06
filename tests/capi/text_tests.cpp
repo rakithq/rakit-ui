@@ -547,3 +547,27 @@ TEST_CASE("pre-wrap keeps the spaces at the start of a line") {
     CHECK(box_of(screen, "wrap").width > 35.0F);
     CHECK(box_of(screen, "wrap").width == box_of(screen, "pre").width);
 }
+
+TEST_CASE("an inline box gets no part on a line where it has nothing") {
+    const TextScreen screen(
+        "<pre><span id=\"newline\">x\n</span></pre>"
+        "<div><span id=\"br\">x<br></span></div>"
+        "<div><span id=\"only-br\"><br></span></div>"
+        "<div><span id=\"empty\"></span></div>"
+        "<div>x <span id=\"trail\">ab </span></div>"
+        "<div>x <span id=\"no-space\">ab</span></div>",
+        "pre { margin: 0 }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    // The line after the last break has no text, so the box stays on its
+    // first line, as in Chrome.
+    CHECK(box_of(screen, "newline").height == 22.0F);
+    CHECK(box_of(screen, "br").height == 22.0F);
+    CHECK(box_of(screen, "only-br").height == 22.0F);
+    CHECK(box_of(screen, "empty").height == 0.0F);
+    // The empty block has no height, so the next block starts at the same y.
+    CHECK(box_of(screen, "empty").y == box_of(screen, "trail").y);
+    // The space at the end of the line hangs out of the box.
+    CHECK(box_of(screen, "trail").width == box_of(screen, "no-space").width);
+}

@@ -1015,17 +1015,17 @@ class LayoutEngine {
 
     // The ascent and descent of the line from `line.start` to `line.end`,
     // from the strut of the container and the boxes on the line. Gives false
-    // in `has_content` for a line with no text, no box and no edges, which
-    // has no height.
+    // in `has_solid` for a line with no text that does not hang, no box and
+    // no edges. Such a line has no height, unless it ends at a forced break.
     [[nodiscard]] LineMetrics line_metrics(const InlineRun& run, const LineState& line,
                                            std::span<const NodeIndex> open_boxes,
-                                           bool& has_content) const noexcept {
+                                           bool& has_solid) const noexcept {
         LineMetrics extent = box_metrics(run.container, nullptr);
         const auto add = [&extent](LineMetrics box) noexcept {
             extent.ascent = std::max(extent.ascent, box.ascent);
             extent.descent = std::max(extent.descent, box.descent);
         };
-        has_content = line.forced;
+        has_solid = false;
         // The boxes that continue from the line before are on this line too.
         for (const NodeIndex open : open_boxes) {
             add(box_metrics(open, nullptr));
@@ -1037,14 +1037,14 @@ class LayoutEngine {
             case InlineItemKind::text:
                 if (unit.glyph < item.glyph_count) {
                     add(box_metrics(item.style_node, &item));
-                    has_content = has_content || !is_hanging_space(unit);
+                    has_solid = has_solid || !is_hanging_space(unit);
                 }
                 break;
             case InlineItemKind::open:
             case InlineItemKind::close:
             case InlineItemKind::line_break:
                 add(box_metrics(item.node, nullptr));
-                has_content = has_content || unit_width(unit) != 0.0F;
+                has_solid = has_solid || unit_width(unit) != 0.0F;
                 break;
             case InlineItemKind::atomic: {
                 const LayoutBox& atomic = boxes_[item.node];
@@ -1053,7 +1053,7 @@ class LayoutEngine {
                     .ascent = baseline,
                     .descent = atomic.margin.top + atomic.height + atomic.margin.bottom - baseline,
                 });
-                has_content = true;
+                has_solid = true;
                 break;
             }
             }
@@ -1066,31 +1066,41 @@ class LayoutEngine {
     // depth of the tree limits their count.
     struct OpenBoxes {
         std::array<NodeIndex, max_layout_depth> nodes{};
+        // True when the box has a part on the current line: a box gets no
+        // part on a line where it holds only spaces that hang, or nothing.
+        std::array<bool, max_layout_depth> placed{};
         std::size_t count = 0;
 
         [[nodiscard]] std::span<const NodeIndex> span() const noexcept {
             return std::span(nodes).first(count);
         }
-        void push(NodeIndex node) noexcept {
+        void push(NodeIndex node, bool has_part) noexcept {
             if (count < nodes.size()) {
+                placed.at(count) = has_part;
                 nodes.at(count++) = node;
             }
         }
-        void pop() noexcept {
-            if (count > 0) {
-                --count;
+        // Gives true when the box that closes had a part on the line.
+        bool pop() noexcept {
+            if (count == 0) {
+                return false;
             }
+            --count;
+            return placed.at(count);
         }
     };
 
     // The last unit of a line that does not hang: the spaces after it hang.
+    // The edges of boxes do not count: a space before the end of a box at
+    // the end of a line hangs too.
     [[nodiscard]] Cursor last_solid(const InlineRun& run, const LineState& line) const noexcept {
         Cursor last = line.start;
         bool found = false;
         const std::uint32_t end = run.first_item + run.item_count;
         for (Cursor unit = line.start; !(unit == line.end) && unit.item < end; unit = next(unit)) {
             const InlineItem& item = item_at(unit.item);
-            if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
+            if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close ||
+                (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count)) {
                 continue;
             }
             if (!is_hanging_space(unit)) {
@@ -1104,8 +1114,9 @@ class LayoutEngine {
     // Places the units of one line, and gives its height.
     float place_line(const InlineRun& run, const LineState& line, float content_width,
                      float offset_x, float top, OpenBoxes& open_boxes, RunResult& result) noexcept {
-        bool has_content = false;
-        const LineMetrics extent = line_metrics(run, line, open_boxes.span(), has_content);
+        bool has_solid = false;
+        const LineMetrics extent = line_metrics(run, line, open_boxes.span(), has_solid);
+        const bool has_content = has_solid || line.forced;
         const float height = has_content ? extent.ascent + extent.descent : 0.0F;
         const float baseline = top + (has_content ? extent.ascent : 0.0F);
         const Style& style = styles_[run.container];
@@ -1121,23 +1132,32 @@ class LayoutEngine {
             const std::uint32_t spaces = count_spaces(line, solid);
             expansion = spaces == 0 ? 0.0F : free / static_cast<float>(spaces);
         }
-        for (const NodeIndex open : open_boxes.span()) {
-            add_line_part(open, pen, baseline);
+        // The boxes that go on from the line before get a part on this line
+        // when it has text or boxes.
+        for (std::size_t index = 0; index < open_boxes.count; ++index) {
+            open_boxes.placed.at(index) = has_solid;
+            if (has_solid) {
+                add_line_part(open_boxes.nodes.at(index), pen, baseline);
+            }
         }
         const float solid_end = place_units(
             LinePlacement{
                 .line = line,
-                .solid = solid,
+                .solid = has_solid ? solid : line.end,
                 .end = end,
                 .pen = pen,
                 .baseline = baseline,
                 .expansion = expansion,
+                .empty_break = !has_solid && line.forced,
+                .has_solid = has_solid,
             },
             open_boxes);
         // The boxes that go on to the next line end at the last text of this
         // one.
-        for (const NodeIndex open : open_boxes.span()) {
-            add_line_part(open, solid_end, baseline);
+        for (std::size_t index = 0; index < open_boxes.count; ++index) {
+            if (open_boxes.placed.at(index)) {
+                add_line_part(open_boxes.nodes.at(index), solid_end, baseline);
+            }
         }
         if (has_content) {
             if (result.first_baseline < 0.0F) {
@@ -1152,7 +1172,8 @@ class LayoutEngine {
     // The values for the placement of the units of a line.
     struct LinePlacement {
         LineState line;
-        // The last unit that does not hang.
+        // The last unit that does not hang, or line.end for a line with no
+        // such unit.
         Cursor solid;
         // The end of the items of the run.
         std::uint32_t end;
@@ -1160,35 +1181,62 @@ class LayoutEngine {
         float baseline;
         // The px that justify adds after each space before `solid`.
         float expansion;
+        // True for a line with only a forced break: a box that starts on it
+        // gets a part, as for <span><br></span>.
+        bool empty_break;
+        // True when the line has text, boxes or edges that do not hang.
+        bool has_solid;
     };
 
     // Places the units of a line, and gives the end of its last unit that
-    // does not hang.
+    // does not hang. The edges of boxes after that unit, in the spaces that
+    // hang, give no parts: the boxes end at the last text.
     float place_units(const LinePlacement& placement, OpenBoxes& open_boxes) noexcept {
         float pen = placement.pen;
         float solid_end = pen;
-        bool before_solid = !(placement.solid == placement.line.end);
+        // A line with only edges of boxes has no trailing spaces.
+        bool before_solid = placement.has_solid;
+        // True after a space that hangs, past the last text that does not
+        // hang: the end of a box there goes to the end of the text.
+        bool hanging = false;
         for (Cursor unit = placement.line.start;
              !(unit == placement.line.end) && unit.item < placement.end; unit = next(unit)) {
             const InlineItem& item = item_at(unit.item);
             if (item.kind == InlineItemKind::text && unit.glyph >= item.glyph_count) {
                 continue;
             }
-            place_unit(unit, pen, placement.baseline);
-            pen += unit_width(unit);
+            const float width = unit_width(unit);
             if (item.kind == InlineItemKind::open) {
-                open_boxes.push(item.node);
+                const bool has_part = before_solid || placement.empty_break;
+                open_boxes.push(item.node, has_part);
+                if (has_part) {
+                    add_line_part(item.node, pen + boxes_[item.node].margin.left,
+                                  placement.baseline);
+                }
             } else if (item.kind == InlineItemKind::close) {
-                open_boxes.pop();
+                const LayoutBox& box = boxes_[item.node];
+                const float start =
+                    (hanging && !placement.empty_break) ? solid_end : pen;
+                if (open_boxes.pop()) {
+                    add_line_part(item.node, start + box.padding.right + box.border.right,
+                                  placement.baseline);
+                }
+                // The edges at the end of a box count as text for the boxes
+                // around it.
+                solid_end = start + width;
+            } else {
+                place_unit(unit, pen, placement.baseline);
             }
+            pen += width;
             const bool space = is_hanging_space(unit);
             if (before_solid && space) {
                 pen += placement.expansion;
             }
-            before_solid = before_solid && !(unit == placement.solid);
-            if (!space) {
+            if (before_solid && !space && item.kind != InlineItemKind::close) {
                 solid_end = pen;
             }
+            hanging = hanging || (!before_solid && space);
+            before_solid = before_solid && !(unit == placement.solid);
         }
         return solid_end;
     }
@@ -1227,10 +1275,8 @@ class LayoutEngine {
             place_glyph(unit, pen, baseline);
             return;
         case InlineItemKind::open:
-            add_line_part(item.node, pen + box.margin.left, baseline);
-            return;
         case InlineItemKind::close:
-            add_line_part(item.node, pen + box.padding.right + box.border.right, baseline);
+            // place_units gives the parts of the edges of boxes.
             return;
         case InlineItemKind::line_break:
             add_line_part(item.node, pen, baseline);
