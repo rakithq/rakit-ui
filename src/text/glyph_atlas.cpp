@@ -62,11 +62,10 @@ std::expected<void, Error> GlyphAtlas::grow() noexcept {
     return {};
 }
 
-std::expected<std::size_t, Error> GlyphAtlas::place(std::uint32_t width, std::uint32_t height,
-                                                    std::uint32_t& out_x,
-                                                    std::uint32_t& out_y) noexcept {
-    if (!pages_.empty()) {
-        Page& page = pages_[pages_.size() - 1];
+std::expected<GlyphAtlas::Spot, Error> GlyphAtlas::place(std::uint32_t width,
+                                                         std::uint32_t height) noexcept {
+    while (current_ < pages_.size()) {
+        Page& page = pages_[current_];
         if (page.row_x + width > page_size_) {
             // A new row under the current one.
             page.row_y += page.row_height + gap;
@@ -74,15 +73,24 @@ std::expected<std::size_t, Error> GlyphAtlas::place(std::uint32_t width, std::ui
             page.row_height = 0;
         }
         if (page.row_y + height <= page_size_) {
-            out_x = page.row_x;
-            out_y = page.row_y;
+            const Spot spot{
+                .found = true,
+                .texture = page.texture,
+                .x = page.row_x,
+                .y = page.row_y,
+            };
             page.row_x += width + gap;
             page.row_height = page.row_height > height ? page.row_height : height;
-            return pages_.size() - 1;
+            return spot;
+        }
+        // A page after the current one holds no glyphs: it is empty again.
+        if (++current_ < pages_.size()) {
+            pages_[current_].clear();
         }
     }
+    const Spot none{.found = false, .texture = 0, .x = 0, .y = 0};
     if (no_pages_) {
-        return pages_.size();
+        return none;
     }
     if (const std::expected<void, Error> reserved = pages_.reserve_one_more(); !reserved) {
         return std::unexpected(reserved.error());
@@ -92,13 +100,12 @@ std::expected<std::size_t, Error> GlyphAtlas::place(std::uint32_t width, std::ui
                          &texture) != RKUI_OK ||
         texture == 0) {
         no_pages_ = true;
-        return pages_.size();
+        return none;
     }
     pages_.push_back_within_capacity(
         Page{.texture = texture, .row_y = 0, .row_height = height, .row_x = width + gap});
-    out_x = 0;
-    out_y = 0;
-    return pages_.size() - 1;
+    current_ = pages_.size() - 1;
+    return Spot{.found = true, .texture = texture, .x = 0, .y = 0};
 }
 
 std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_t glyph) noexcept {
@@ -129,13 +136,14 @@ std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_
         .top = image->top,
     };
     if (image->width != 0 && image->width <= page_size_ && image->height <= page_size_) {
-        const std::expected<std::size_t, Error> page =
-            place(image->width, image->height, result.x, result.y);
-        if (!page) {
-            return std::unexpected(page.error());
+        const std::expected<Spot, Error> spot = place(image->width, image->height);
+        if (!spot) {
+            return std::unexpected(spot.error());
         }
-        if (*page < pages_.size()) {
-            result.texture = pages_[*page].texture;
+        if (spot->found) {
+            result.texture = spot->texture;
+            result.x = spot->x;
+            result.y = spot->y;
             textures_.update(textures_.user_data, result.texture, result.x, result.y, image->width,
                              image->height, pixels_.data(), image->width);
         }
@@ -155,6 +163,11 @@ void GlyphAtlas::forget(const Font& font) noexcept {
         }
     }
     if (!found) {
+        return;
+    }
+    if (count_ == 0 && !pages_.empty()) {
+        current_ = 0;
+        pages_[0].clear();
         return;
     }
     // Put the other entries again, so that no free entry breaks a chain of

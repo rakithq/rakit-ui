@@ -333,6 +333,48 @@ TEST_CASE("the atlas sends each glyph once and makes a new page when one is full
     CHECK(counting.live_allocations() == 0);
 }
 
+namespace {
+
+// Finds the glyphs 1 to count - 1 of a font in an atlas.
+bool find_glyphs(GlyphAtlas& atlas, const rakit::ui::Font& font, std::uint32_t count) {
+    for (std::uint32_t glyph = 1; glyph < count; ++glyph) {
+        if (!atlas.find(font, glyph)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("the atlas uses its pages again when no glyph is left") {
+    CountingAllocator counting;
+    FakeTextures textures;
+    {
+        const FontFixture fixture(counting, "fonts/NotoSans-Regular.ttf");
+        REQUIRE(fixture.font != nullptr);
+        constexpr std::uint32_t small_page = 128;
+        GlyphAtlas atlas(fixture.allocator, textures.interface(), small_page);
+        // A document that loads again forgets its fonts and finds the same
+        // glyphs again: the atlas must not grow each time.
+        std::size_t pages = 0;
+        for (int load = 0; load < 3; ++load) {
+            const std::expected<AtlasGlyph, Error> first = atlas.find(*fixture.font, 36);
+            REQUIRE(first.has_value());
+            CHECK(first->x == 0);
+            CHECK(first->y == 0);
+            CHECK(find_glyphs(atlas, *fixture.font, 120));
+            pages = load == 0 ? atlas.page_count() : pages;
+            CHECK(pages > 1);
+            CHECK(atlas.page_count() == pages);
+            atlas.forget(*fixture.font);
+        }
+        CHECK(textures.textures().size() == pages);
+        CHECK(textures.errors() == 0);
+    }
+    CHECK(counting.live_allocations() == 0);
+}
+
 TEST_CASE("an outline larger than an atlas page gives an empty SDF image at once") {
     CountingAllocator counting;
     const HostAllocator allocator(counting.interface());

@@ -56,7 +56,8 @@ class GlyphAtlas {
     std::expected<AtlasGlyph, Error> find(const Font& font, std::uint32_t glyph) noexcept;
 
     // Forgets the glyphs of a font that goes. Their places in the pages stay
-    // used.
+    // used until no glyph is left: then the atlas uses its pages again from
+    // the start.
     void forget(const Font& font) noexcept;
 
     [[nodiscard]] std::uint32_t page_size() const noexcept { return page_size_; }
@@ -71,6 +72,13 @@ class GlyphAtlas {
         std::uint32_t row_y;
         std::uint32_t row_height;
         std::uint32_t row_x;
+
+        // Makes the page empty: the next image goes to its top left.
+        void clear() noexcept {
+            row_y = 0;
+            row_height = 0;
+            row_x = 0;
+        }
     };
 
     struct Entry {
@@ -80,18 +88,27 @@ class GlyphAtlas {
         AtlasGlyph place;
     };
 
+    // The place of an image in a page.
+    struct Spot {
+        // False when the host cannot make a page.
+        bool found;
+        std::uint64_t texture;
+        std::uint32_t x;
+        std::uint32_t y;
+    };
+
     [[nodiscard]] std::size_t slot_of(const Font* font, std::uint32_t glyph) const noexcept;
     std::expected<void, Error> grow() noexcept;
-    // Finds room for an image, and makes a new page when the last one has
-    // none. Gives the page index, or pages_.size() when the host cannot make
-    // a page.
-    std::expected<std::size_t, Error> place(std::uint32_t width, std::uint32_t height,
-                                            std::uint32_t& out_x, std::uint32_t& out_y) noexcept;
+    // Finds room for an image in the current page or the pages after it, and
+    // makes a new page when no page has room.
+    std::expected<Spot, Error> place(std::uint32_t width, std::uint32_t height) noexcept;
 
     HostAllocator allocator_;
     rkui_texture_interface textures_;
     std::uint32_t page_size_;
     Array<Page> pages_;
+    // The page that gets the next images. The pages before it are full.
+    std::size_t current_ = 0;
     // An open address table of the glyphs, with a capacity that is a power
     // of two.
     Array<Entry> table_;
