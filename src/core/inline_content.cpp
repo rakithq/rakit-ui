@@ -543,8 +543,8 @@ class InlineBuilder {
                 flags_.push_back_within_capacity(
                     byte + 1 == length
                         ? flags
-                        : static_cast<std::uint8_t>(
-                              flags & (glyph_space | glyph_collapsible | glyph_tab)));
+                        : static_cast<std::uint8_t>(flags &
+                                                    (glyph_space | glyph_collapsible | glyph_tab)));
             }
             previous = character;
             offset = next_offset;

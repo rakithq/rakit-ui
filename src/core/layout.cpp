@@ -1237,8 +1237,7 @@ class LayoutEngine {
                 }
             } else if (item.kind == InlineItemKind::close) {
                 const LayoutBox& box = boxes_[item.node];
-                const float start =
-                    (hanging && !placement.empty_break) ? solid_end : pen;
+                const float start = (hanging && !placement.empty_break) ? solid_end : pen;
                 if (open_boxes.pop()) {
                     add_line_part(item.node, start + box.padding.right + box.border.right,
                                   placement.baseline);

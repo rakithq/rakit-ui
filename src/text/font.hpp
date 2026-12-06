@@ -106,8 +106,8 @@ class TextEngine {
 
     explicit TextEngine(const HostAllocator& allocator) noexcept
         : allocator_(allocator), edges_(allocator, RKUI_MEMORY_TAG_TEXT),
-          crossings_(allocator, RKUI_MEMORY_TAG_TEXT),
-          distances_(allocator, RKUI_MEMORY_TAG_TEXT) {}
+          crossings_(allocator, RKUI_MEMORY_TAG_TEXT), distances_(allocator, RKUI_MEMORY_TAG_TEXT) {
+    }
     ~TextEngine();
     TextEngine(const TextEngine&) = delete;
     TextEngine& operator=(const TextEngine&) = delete;

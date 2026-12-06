@@ -549,14 +549,13 @@ TEST_CASE("pre-wrap keeps the spaces at the start of a line") {
 }
 
 TEST_CASE("an inline box gets no part on a line where it has nothing") {
-    const TextScreen screen(
-        "<pre><span id=\"newline\">x\n</span></pre>"
-        "<div><span id=\"br\">x<br></span></div>"
-        "<div><span id=\"only-br\"><br></span></div>"
-        "<div><span id=\"empty\"></span></div>"
-        "<div>x <span id=\"trail\">ab </span></div>"
-        "<div>x <span id=\"no-space\">ab</span></div>",
-        "pre { margin: 0 }");
+    const TextScreen screen("<pre><span id=\"newline\">x\n</span></pre>"
+                            "<div><span id=\"br\">x<br></span></div>"
+                            "<div><span id=\"only-br\"><br></span></div>"
+                            "<div><span id=\"empty\"></span></div>"
+                            "<div>x <span id=\"trail\">ab </span></div>"
+                            "<div>x <span id=\"no-space\">ab</span></div>",
+                            "pre { margin: 0 }");
     REQUIRE(screen.loaded == RKUI_OK);
     (void)screen.draw();
 

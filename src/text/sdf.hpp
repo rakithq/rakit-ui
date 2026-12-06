@@ -80,8 +80,7 @@ struct EdgeCrossing {
 // `distances` are buffers for the work. An outline with no edges, or larger
 // than max_sdf_size or max_sdf_edges, gives an empty image.
 std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
-                                          Array<EdgeCrossing>& crossings,
-                                          Array<float>& distances,
+                                          Array<EdgeCrossing>& crossings, Array<float>& distances,
                                           Array<unsigned char>& pixels) noexcept;
 
 } // namespace rakit::ui

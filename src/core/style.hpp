@@ -589,8 +589,43 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
     }
 }
 
-// Writes a font family list: names with quotes in double quotes, names with
-// no quotes with one space between identifiers.
+// True for a family name that a browser writes with no quotes: one
+// identifier that is not a generic family.
+constexpr bool is_plain_family_name(std::string_view name) noexcept {
+    if (name.empty() || (name[0] >= '0' && name[0] <= '9') || name[0] == '-') {
+        return false;
+    }
+    for (const char letter : name) {
+        const bool plain = (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z') ||
+                           (letter >= '0' && letter <= '9') || letter == '-' || letter == '_';
+        if (!plain) {
+            return false;
+        }
+    }
+    constexpr std::array<std::string_view, 9> generic = {
+        "serif",     "sans-serif", "monospace", "cursive",  "fantasy",
+        "system-ui", "math",       "emoji",     "fangsong",
+    };
+    for (const std::string_view word : generic) {
+        if (word.size() == name.size()) {
+            bool same = true;
+            for (std::size_t index = 0; index < word.size(); ++index) {
+                const char letter = name[index];
+                const char lower =
+                    letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
+                same = same && lower == word[index];
+            }
+            if (same) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Writes a font family list as Chrome does: a name of one identifier with no
+// quotes, a generic family as its keyword, and other names in double quotes
+// with one space between their identifiers.
 template <class Writer> void write_font_families(Writer& writer, const Style& style) noexcept {
     for (std::size_t index = 0; index < style.font_family_count; ++index) {
         const FontFamily& family = std::span(style.font_families)[index];
@@ -598,28 +633,42 @@ template <class Writer> void write_font_families(Writer& writer, const Style& st
             writer.append(", ");
         }
         if (family.quoted) {
-            writer.append("\"");
+            const bool plain = is_plain_family_name(family.name);
+            writer.append(plain ? "" : "\"");
             writer.append(family.name);
-            writer.append("\"");
+            writer.append(plain ? "" : "\"");
             continue;
         }
+        // The identifiers of the name, with one space between them.
+        std::size_t words = 0;
         std::size_t start = 0;
-        bool space = false;
-        for (std::size_t at = 0; at <= family.name.size(); ++at) {
-            const bool end = at == family.name.size();
-            const char letter = end ? ' ' : family.name[at];
+        for (std::size_t position = 0; position <= family.name.size(); ++position) {
+            const bool end = position == family.name.size();
+            const char letter = end ? ' ' : family.name[position];
             if (letter == ' ' || letter == '\t' || letter == '\n' || letter == '\r' ||
                 letter == '\f') {
-                if (at > start) {
-                    if (space) {
-                        writer.append(" ");
-                    }
-                    writer.append(family.name.substr(start, at - start));
-                    space = true;
-                }
-                start = at + 1;
+                words += position > start ? 1 : 0;
+                start = position + 1;
             }
         }
+        const bool quoted = words > 1;
+        writer.append(quoted ? "\"" : "");
+        bool space = false;
+        start = 0;
+        for (std::size_t position = 0; position <= family.name.size(); ++position) {
+            const bool end = position == family.name.size();
+            const char letter = end ? ' ' : family.name[position];
+            if (letter == ' ' || letter == '\t' || letter == '\n' || letter == '\r' ||
+                letter == '\f') {
+                if (position > start) {
+                    writer.append(space ? " " : "");
+                    writer.append(family.name.substr(start, position - start));
+                    space = true;
+                }
+                start = position + 1;
+            }
+        }
+        writer.append(quoted ? "\"" : "");
     }
 }
 

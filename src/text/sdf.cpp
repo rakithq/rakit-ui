@@ -146,12 +146,12 @@ void update_distances(const OutlineEdge& edge, const ImageArea& area,
         0.0F, std::floor(std::min(edge.x0, edge.x1) - spread - static_cast<float>(area.left))));
     const auto last_column = std::min(
         area.width, static_cast<std::size_t>(std::ceil(std::max(edge.x0, edge.x1) + spread -
-                                                         static_cast<float>(area.left))));
+                                                       static_cast<float>(area.left))));
     const auto first_row = static_cast<std::size_t>(std::max(
         0.0F, std::floor(static_cast<float>(area.top) - std::max(edge.y0, edge.y1) - spread)));
     const auto last_row = std::min(
         area.height, static_cast<std::size_t>(std::ceil(static_cast<float>(area.top) -
-                                                         std::min(edge.y0, edge.y1) + spread)));
+                                                        std::min(edge.y0, edge.y1) + spread)));
     for (std::size_t row = first_row; row < last_row; ++row) {
         const float y_position = static_cast<float>(area.top) - static_cast<float>(row) - half;
         for (std::size_t column = first_column; column < last_column; ++column) {
@@ -206,8 +206,7 @@ unsigned char sdf_value(float squared, std::span<const EdgeCrossing> crossings,
 } // namespace
 
 std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
-                                          Array<EdgeCrossing>& crossings,
-                                          Array<float>& distances,
+                                          Array<EdgeCrossing>& crossings, Array<float>& distances,
                                           Array<unsigned char>& pixels) noexcept {
     const GlyphImage empty{.width = 0, .height = 0, .left = 0, .top = 0};
     pixels.clear();
@@ -244,16 +243,15 @@ std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
     const auto spread = static_cast<float>(sdf_spread);
     const float far = (spread + 1.0F) * (spread + 1.0F);
     distances.clear();
-    if (const std::expected<void, Error> reserved = distances.reserve(width * height);
-        !reserved) {
+    if (const std::expected<void, Error> reserved = distances.reserve(width * height); !reserved) {
         return std::unexpected(reserved.error());
     }
     for (std::size_t index = 0; index < width * height; ++index) {
         distances.push_back_within_capacity(far);
     }
     for (const OutlineEdge& edge : edges) {
-        update_distances(edge, ImageArea{.left = left, .top = top, .width = width,
-                                         .height = height},
+        update_distances(edge,
+                         ImageArea{.left = left, .top = top, .width = width, .height = height},
                          distances.span());
     }
     for (std::size_t row = 0; row < height; ++row) {

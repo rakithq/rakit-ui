@@ -1241,7 +1241,7 @@ TEST_CASE("cascade computes the text properties and children inherit them") {
                           });
 
     CHECK(cascade.value("a", "color") == "rgb(255, 136, 0)");
-    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", Fancy Serif, serif");
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", \"Fancy Serif\", serif");
     CHECK(cascade.value("a", "font-weight") == "700");
     CHECK(cascade.value("a", "font-style") == "oblique");
     CHECK(cascade.value("a", "line-height") == "24px");
@@ -1254,7 +1254,7 @@ TEST_CASE("cascade computes the text properties and children inherit them") {
           "rgb(255, 0, 0) 1px 2px 0px, rgb(0, 0, 255) -1px 0px 0px");
     // A factor inherits as a factor; a length in em inherits in px.
     CHECK(cascade.value("b", "color") == "rgb(255, 136, 0)");
-    CHECK(cascade.value("b", "font-family") == "\"Noto Sans\", Fancy Serif, serif");
+    CHECK(cascade.value("b", "font-family") == "\"Noto Sans\", \"Fancy Serif\", serif");
     CHECK(cascade.value("b", "line-height") == "30px");
     CHECK(cascade.value("b", "letter-spacing") == "8px");
     CHECK(cascade.value("b", "text-shadow") ==
@@ -1306,7 +1306,7 @@ TEST_CASE("cascade sets the font longhands from the font shorthand") {
     CHECK(cascade.value("a", "font-weight") == "700");
     CHECK(cascade.value("a", "font-size") == "20px");
     CHECK(cascade.value("a", "line-height") == "25px");
-    CHECK(cascade.value("a", "font-family") == "Noto Sans, sans-serif");
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", sans-serif");
     // The shorthand resets the longhands that it does not give.
     CHECK(cascade.value("b", "font-weight") == "400");
     CHECK(cascade.value("b", "line-height") == "normal");
@@ -1317,6 +1317,15 @@ TEST_CASE("cascade sets the font longhands from the font shorthand") {
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:145 the value '12px' of 'font' is not supported: use a style and a "
           "weight, a size, '/' and a line height, and font families\n");
+}
+
+TEST_CASE("cascade writes font family names as Chrome does") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-family: 'Arial', 'serif', My  Font, x_1 }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "Arial, \"serif\", \"My Font\", x_1");
 }
 
 TEST_CASE("cascade keeps the first font families and shadows of a long list, with a warning") {

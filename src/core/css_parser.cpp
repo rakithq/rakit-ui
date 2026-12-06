@@ -487,7 +487,8 @@ class StyleSheetParser {
                 weight = normal_font_weight;
             } else if (is_ident(token, "bold")) {
                 weight = bold_font_weight;
-            } else if (token.type == TokenType::number && token.number >= static_cast<double>(min_font_weight) &&
+            } else if (token.type == TokenType::number &&
+                       token.number >= static_cast<double>(min_font_weight) &&
                        token.number <= static_cast<double>(max_font_weight)) {
                 weight = static_cast<float>(token.number);
             } else {
