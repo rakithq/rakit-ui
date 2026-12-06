@@ -1,6 +1,8 @@
 // Unit tests of the spatial navigation picker: boxes and a direction in, the
 // chosen box out. The expected choices come from Chrome with the
-// --enable-spatial-navigation flag, for the same boxes.
+// --enable-spatial-navigation flag, for the same boxes in normal flow (in
+// one grid cell, placed with margins): positioned boxes have their own paint
+// layers, and Chrome measures them in another way.
 #include "core/spatial_navigation.hpp"
 #include "rakit_test.hpp"
 
@@ -292,13 +294,13 @@ TEST_CASE("positions are rounded to 1/64 px before the distances, so a tiny offs
     CHECK(pick(0, NavDirection::down, boxes) == 1);
 }
 
-TEST_CASE("down prefers a box that touches a corner of the focus") {
+TEST_CASE("down measures a box that touches a corner of the focus like any other box") {
     const std::array boxes{
         rect(200, 100, 100, 40),
         rect(100, 140, 100, 40),
         rect(200, 150, 100, 40),
     };
-    CHECK(pick(0, NavDirection::down, boxes) == 1);
+    CHECK(pick(0, NavDirection::down, boxes) == 2);
 }
 
 TEST_CASE("down goes into a box that the focus holds, also at its top edge") {
@@ -400,13 +402,13 @@ TEST_CASE("a box that only touches the bottom edge is not on the row") {
     CHECK(pick(0, NavDirection::right, boxes) == 2);
 }
 
-TEST_CASE("the distance to a box that overlaps starts at the far edge of the focus") {
+TEST_CASE("down measures a box that overlaps the focus from the bottom edge of the focus") {
     const std::array boxes{
         rect(100, 100, 100, 40),
         rect(100, 135, 100, 40),
         rect(100, 110, 100, 40),
     };
-    CHECK(pick(0, NavDirection::down, boxes) == 2);
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
 }
 
 TEST_CASE("a box that only touches the right edge is not in the column") {
@@ -418,38 +420,63 @@ TEST_CASE("a box that only touches the right edge is not in the column") {
     CHECK(pick(0, NavDirection::down, boxes) == 2);
 }
 
-TEST_CASE("right gives no gap on the other axis to a box that overlaps the top of the focus") {
+TEST_CASE("right prefers a box on the row to a box that overlaps the top of the focus") {
     const std::array boxes{
         rect(100, 100, 100, 40),
         rect(180, 100, 100, 40),
         rect(150, 80, 100, 40),
     };
-    CHECK(pick(0, NavDirection::right, boxes) == 2);
+    CHECK(pick(0, NavDirection::right, boxes) == 1);
 }
 
-TEST_CASE("right gives no gap on the other axis to a box that overlaps the bottom of the focus") {
+TEST_CASE("right prefers a box on the row to a box that overlaps the bottom of the focus") {
     const std::array boxes{
         rect(100, 100, 100, 40),
         rect(180, 100, 100, 40),
         rect(150, 120, 100, 40),
     };
-    CHECK(pick(0, NavDirection::right, boxes) == 2);
+    CHECK(pick(0, NavDirection::right, boxes) == 1);
 }
 
-TEST_CASE("down gives no gap on the other axis to a box that overlaps the left of the focus") {
+TEST_CASE("down prefers a box in the column to a box that overlaps the left of the focus") {
     const std::array boxes{
         rect(100, 100, 100, 40),
         rect(100, 135, 100, 40),
         rect(80, 120, 100, 40),
     };
-    CHECK(pick(0, NavDirection::down, boxes) == 2);
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
 }
 
-TEST_CASE("down gives no gap on the other axis to a box that overlaps the right of the focus") {
+TEST_CASE("down prefers a box in the column to a box that overlaps the right of the focus") {
     const std::array boxes{
         rect(100, 100, 100, 40),
         rect(100, 135, 100, 40),
         rect(120, 120, 100, 40),
     };
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
+}
+
+TEST_CASE("down prefers a box under the focus to a box that overlaps its bottom edge") {
+    const std::array boxes{rect(0, 0, 200, 100), rect(150, 90, 50, 50), rect(0, 100, 200, 30)};
     CHECK(pick(0, NavDirection::down, boxes) == 2);
+}
+
+TEST_CASE("down from a container prefers the widest box in it") {
+    const std::array boxes{rect(0, 0, 300, 200), rect(20, 20, 100, 40), rect(20, 80, 260, 40)};
+    CHECK(pick(0, NavDirection::down, boxes) == 2);
+}
+
+TEST_CASE("down from a container prefers the box nearest to its top when it is wide too") {
+    const std::array boxes{rect(0, 0, 300, 200), rect(20, 60, 260, 40), rect(20, 20, 100, 40)};
+    CHECK(pick(0, NavDirection::down, boxes) == 1);
+}
+
+TEST_CASE("down with no focus gives no priority to a box that crosses the top edge") {
+    const std::array boxes{rect(0, 1, 800, 40), rect(100, -1, 100, 40)};
+    CHECK(pick(no_focus, NavDirection::down, boxes) == 0);
+}
+
+TEST_CASE("right with no focus gives no priority to a box that crosses the left edge") {
+    const std::array boxes{rect(0, 0, 40, 400), rect(-1, 100, 100, 40)};
+    CHECK(pick(no_focus, NavDirection::right, boxes) == 0);
 }

@@ -1,9 +1,8 @@
 // The rules and the constants come from spatial navigation in Chrome
 // (third_party/blink/renderer/core/page/spatial_navigation.cc), so that
-// focus moves as in a browser with spatial navigation on. Chrome also gives
-// a priority to pop-ups in their own paint layer, skips candidates that
-// other elements hide and searches in scroll containers; the library has no
-// paint layers and no scrolling yet.
+// focus moves as in a browser with spatial navigation on, for a page with
+// no positioned elements. Chrome also skips candidates that other elements
+// hide and searches in scroll containers; the library has no scrolling yet.
 #include "core/spatial_navigation.hpp"
 
 #include <algorithm>
@@ -165,68 +164,59 @@ struct EdgePoints {
 };
 
 EdgePoints edge_points(NavDirection direction, const Box& origin, const Box& candidate) noexcept {
-    // A candidate in the direction never starts before the exit edge, also
-    // when it overlaps: then the origin is the edge on the other side.
+    // A candidate that overlaps the origin has no distance on that axis.
     EdgePoints points;
     switch (direction) {
     case NavDirection::left:
         points.exit_x = origin.x;
-        points.entry_x = candidate.right();
+        points.entry_x = std::min(candidate.right(), origin.x);
         break;
     case NavDirection::up:
         points.exit_y = origin.y;
-        points.entry_y = candidate.bottom();
+        points.entry_y = std::min(candidate.bottom(), origin.y);
         break;
     case NavDirection::right:
         points.exit_x = origin.right();
-        points.entry_x = candidate.x;
+        points.entry_x = std::max(candidate.x, origin.right());
         break;
     case NavDirection::down:
         points.exit_y = origin.bottom();
-        points.entry_y = candidate.y;
+        points.entry_y = std::max(candidate.y, origin.bottom());
         break;
     }
     // On the other axis, a candidate that overlaps the origin there has no
-    // distance: the points stay at zero. A candidate beyond the origin on
-    // that axis never touches it, because the distance to a candidate that
-    // touches starts at the edge on the other side.
+    // distance either: the points stay at zero.
     if (is_horizontal(direction)) {
         if (below(origin, candidate)) {
             points.exit_y = origin.y;
-            points.entry_y = candidate.bottom();
+            points.entry_y = std::min(candidate.bottom(), origin.y);
         } else if (below(candidate, origin)) {
             points.exit_y = origin.bottom();
-            points.entry_y = candidate.y;
+            points.entry_y = std::max(candidate.y, origin.bottom());
         }
     } else {
         if (right_of(origin, candidate)) {
             points.exit_x = origin.x;
-            points.entry_x = candidate.right();
+            points.entry_x = std::min(candidate.right(), origin.x);
         } else if (right_of(candidate, origin)) {
             points.exit_x = origin.right();
-            points.entry_x = candidate.x;
+            points.entry_x = std::max(candidate.x, origin.right());
         }
     }
     return points;
 }
 
 constexpr double max_distance = std::numeric_limits<double>::max();
-// A distance below all real distances, for candidates that overlap the
-// origin. It is a small number, so that the distance added to it stays
-// exact.
-constexpr double overlap_priority = static_cast<double>(std::numeric_limits<int>::lowest()) / 4.0;
-
-double distance(NavDirection direction, Box origin, const Box& candidate) noexcept {
+double distance(NavDirection direction, const Box& origin, const Box& candidate) noexcept {
     if (!is_in_direction(direction, origin, candidate)) {
         return max_distance;
     }
+    // Chrome gives a priority to candidates in the paint layer of the focus,
+    // and to candidates that overlap the origin when they are in another
+    // layer. The library has no positioned elements, so all elements are in
+    // one paint layer, and that priority adds the same amount to each
+    // distance.
     double result = 0.0;
-    if (touches(origin, candidate)) {
-        // The distance to a candidate that overlaps starts at the edge of
-        // the origin on the other side.
-        result = overlap_priority;
-        origin = opposite_edge(direction, origin);
-    }
     const EdgePoints points = edge_points(direction, origin, candidate);
     const double x_axis = std::abs(points.exit_x - points.entry_x);
     const double y_axis = std::abs(points.exit_y - points.entry_y);

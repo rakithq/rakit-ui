@@ -48,9 +48,9 @@ struct NavBox {
 // direction and in the viewport, then the smallest distance. The distance
 // adds the distance between the nearest edges, the distance on the axis of
 // the direction and a weighted distance on the other axis, and removes a
-// part for the overlap on the other axis. A candidate that overlaps the
-// origin comes before all others. On equal distances, the first candidate
-// wins, but a candidate that holds it wins over it.
+// part for the overlap on the other axis. On equal distances, the first
+// candidate wins, but a candidate that holds it wins over it. As in Chrome
+// for elements in one paint layer: the library has no positioned elements.
 //
 // It takes one candidate at a time, in document order, so that the caller
 // needs no list.
