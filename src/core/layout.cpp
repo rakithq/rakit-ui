@@ -393,14 +393,23 @@ class LayoutEngine {
         return strut;
     }
 
+    // What a caller needs from a layout of content.
+    enum class Pass : std::uint8_t {
+        // Only the size: an earlier result for the same input is enough.
+        measure,
+        // The size and the boxes of the children.
+        final_layout,
+    };
+
     // Lays out the content of a box whose edges are known: block flow or
     // flex layout. `content_height` is the definite content height, or
-    // indefinite. `limits` limit an auto content height. The last input and
-    // result stay in the scratch, so that the same layout again (as a flex
-    // container measures and then places its items) does no work.
+    // indefinite. `limits` limit an auto content height. The scratch keeps
+    // the results, so that the same input again does no work. Then each box
+    // gets a full layout at most a few times more than its parent, and
+    // nested flex containers do not take exponential time.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     ContentResult layout_content(NodeIndex index, float content_width, float content_height,
-                                 SizeLimits limits) noexcept {
+                                 SizeLimits limits, Pass pass = Pass::final_layout) noexcept {
         const LayoutScratch& scratch = scratch_[index];
         const LayoutBox& box = boxes_[index];
         const ContentInput input{
@@ -412,8 +421,15 @@ class LayoutEngine {
             .border = box.border,
             .padding = box.padding,
         };
-        if (scratch.has_cache && same_input(scratch.cache_input, input)) {
-            return scratch.cache_result;
+        if (scratch.has_layout && same_input(scratch.layout_input, input)) {
+            return scratch.layout_result;
+        }
+        if (pass == Pass::measure) {
+            for (std::size_t entry = 0; entry < scratch.measure_count; ++entry) {
+                if (same_input(scratch.measure_inputs.at(entry), input)) {
+                    return scratch.measure_results.at(entry);
+                }
+            }
         }
         ContentResult result{};
         if (styles_[index].display == Display::flex) {
@@ -424,11 +440,18 @@ class LayoutEngine {
                 !is_formatting_root(index) && box.border.top == 0.0F && box.padding.top == 0.0F;
             result = layout_block_children(index, content_width, content_height, collapse_top);
         }
-        // A layout of a child can overwrite the scratch of this box only
-        // through its own entry, so the reference is still valid.
-        scratch_[index].has_cache = true;
-        scratch_[index].cache_input = input;
-        scratch_[index].cache_result = result;
+        // The layout of the children changes only their own entries, so the
+        // reference is still valid.
+        LayoutScratch& saved = scratch_[index];
+        saved.has_layout = true;
+        saved.layout_input = input;
+        saved.layout_result = result;
+        saved.measure_inputs.at(saved.next_measure) = input;
+        saved.measure_results.at(saved.next_measure) = result;
+        saved.next_measure =
+            static_cast<std::uint8_t>((saved.next_measure + 1U) % saved.measure_inputs.size());
+        saved.measure_count = static_cast<std::uint8_t>(
+            std::min<std::size_t>(saved.measure_count + 1U, saved.measure_inputs.size()));
         return result;
     }
 
@@ -622,7 +645,8 @@ class LayoutEngine {
     // height.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     float content_height_at(NodeIndex item, float width) noexcept {
-        return layout_content(item, width, indefinite, SizeLimits{.min = 0.0F, .max = no_limit})
+        return layout_content(item, width, indefinite, SizeLimits{.min = 0.0F, .max = no_limit},
+                              Pass::measure)
             .content_height;
     }
 
@@ -882,7 +906,10 @@ class LayoutEngine {
                     ? limits.clamp(specified_content(style.height, flex.content_height,
                                                      vertical_edges, style))
                     : indefinite;
-            const ContentResult content = layout_content(item, target, height, limits);
+            // A stretched item gets its final layout after the lines.
+            const ContentResult content =
+                layout_content(item, target, height, limits,
+                               stretches(flex, item) ? Pass::measure : Pass::final_layout);
             scratch.cross = height >= 0.0F ? height : limits.clamp(content.content_height);
             box.width = target + horizontal_edges;
             box.height = scratch.cross + vertical_edges;
@@ -892,7 +919,9 @@ class LayoutEngine {
         // container is definite. Else the limits keep the content of the
         // item, such as a nested flex column, at the target size.
         layout_content(item, scratch.cross, definite_main ? target : indefinite,
-                       SizeLimits{.min = target, .max = target});
+                       SizeLimits{.min = target, .max = target},
+                       stretches(flex, item) && !flex.single_line ? Pass::measure
+                                                                  : Pass::final_layout);
         box.width = scratch.cross + horizontal_edges;
         box.height = target + vertical_edges;
     }

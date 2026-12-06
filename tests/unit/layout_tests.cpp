@@ -439,3 +439,21 @@ TEST_CASE("flex layout does not shrink an item below its min-content width") {
     CHECK(tree.box(item) == "0 0 80 10");
     CHECK(tree.box(other) == "80 0 0 10");
 }
+
+TEST_CASE("flex layout of deeply nested flex containers does each measure once") {
+    // Each level measures its child and then lays it out. Without the
+    // layout cache, the work doubles at each level, and this test does not
+    // end.
+    Tree tree;
+    NodeIndex parent = tree.add(no_node, flex_column(400.0F, 300.0F));
+    for (int depth = 0; depth < 100; ++depth) {
+        Style level = flexible(1.0F, 1.0F, rakit::ui::keyword_length(LengthType::auto_value));
+        level.display = Display::flex;
+        level.flex_direction = depth % 2 == 0 ? FlexDirection::row : FlexDirection::column;
+        parent = tree.add(parent, level);
+    }
+    const NodeIndex leaf = tree.add(parent, sized(10.0F, 10.0F));
+    tree.layout();
+
+    CHECK(tree.box(leaf) == "0 0 10 10");
+}

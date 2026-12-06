@@ -4,6 +4,7 @@
 #include "core/style.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <span>
 
@@ -83,10 +84,18 @@ struct LayoutScratch {
     // negative value before this layout needs them.
     float max_content_width = -1.0F;
     float min_content_width = -1.0F;
-    // The last layout of the content: the same input again does no work.
-    bool has_cache = false;
-    ContentInput cache_input{};
-    ContentResult cache_result{};
+    // The last layout of the content, which the boxes of the children show
+    // now: the same input again does no work.
+    bool has_layout = false;
+    ContentInput layout_input{};
+    ContentResult layout_result{};
+    // The results of earlier layouts with other inputs. A measure, which
+    // needs only the size, can use them (a flex container measures an item
+    // with a few inputs before its final layout).
+    std::array<ContentInput, 3> measure_inputs{};
+    std::array<ContentResult, 3> measure_results{};
+    std::uint8_t measure_count = 0;
+    std::uint8_t next_measure = 0;
     // The state of a flex item during the layout of its container, in px of
     // the content box.
     float flex_base = 0.0F;
