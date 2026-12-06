@@ -171,17 +171,52 @@ class Cascader {
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             styles_.push_back_within_capacity(Style{});
             if (nodes[index].kind != NodeKind::element) {
+                style_text(index);
                 continue;
             }
             if (const std::expected<void, Error> computed = compute(index); !computed) {
                 return std::unexpected(computed.error());
             }
+            blockify(index);
         }
         return ComputedStyles(std::move(styles_), std::move(custom_properties_),
                               std::move(tokens_));
     }
 
   private:
+    // A text node gets the inherited values of its parent, as the anonymous
+    // box of a browser does. Text in a flex container is a flex item, a
+    // block; other text is inline.
+    void style_text(NodeIndex index) noexcept {
+        const NodeIndex parent = node(index).parent;
+        if (parent == no_node) {
+            return;
+        }
+        Style& style = styles_[index];
+        for (std::size_t number = 0; number < longhand_count; ++number) {
+            if (inherits(static_cast<Property>(number))) {
+                copy_value(static_cast<Property>(number), styles_[parent], style);
+            }
+        }
+        style.first_custom = styles_[parent].first_custom;
+        style.custom_count = styles_[parent].custom_count;
+        style.display =
+            styles_[parent].display == Display::flex ? Display::block : Display::inline_level;
+    }
+
+    // A flex item and a top-level element are block-level: inline and
+    // inline-block compute to block (CSS Display 3, section 2.7).
+    void blockify(NodeIndex index) noexcept {
+        Style& style = styles_[index];
+        if (style.display != Display::inline_level && style.display != Display::inline_block) {
+            return;
+        }
+        const NodeIndex parent = node(index).parent;
+        if (parent == no_node || styles_[parent].display == Display::flex) {
+            style.display = Display::block;
+        }
+    }
+
     // Numbers each declaration of the sheets and the style attributes, so
     // that each one gives its warning only once, not once for each element.
     std::expected<void, Error> prepare() noexcept {

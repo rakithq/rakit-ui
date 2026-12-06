@@ -43,9 +43,23 @@ std::string format_box(const rkui_element_layout& layout) {
     return text.data();
 }
 
-bool near(float actual, double expected) {
-    return std::fabs(static_cast<double>(actual) - expected) <=
-           static_cast<double>(browser_tolerance);
+bool near(float actual, double expected, float tolerance) {
+    return std::fabs(static_cast<double>(actual) - expected) <= static_cast<double>(tolerance);
+}
+
+// Adds the style sheets and the fonts of the fixtures to the files of a host.
+void add_shared_files(const std::filesystem::path& folder, TestHost& host) {
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        if (entry.path().extension() == ".css") {
+            host.files.add(entry.path().filename().string(), read_file(entry.path()).value_or(""));
+        }
+    }
+    for (const auto& entry : std::filesystem::directory_iterator(folder / "fonts")) {
+        if (entry.path().extension() == ".ttf") {
+            host.files.add("fonts/" + entry.path().filename().string(),
+                           read_file(entry.path()).value_or(""));
+        }
+    }
 }
 
 } // namespace
@@ -55,7 +69,7 @@ std::string read_browser_file(std::string_view path) {
         .value_or("");
 }
 
-std::string compare_with_browser(std::string_view name) {
+std::string compare_with_browser(std::string_view name, float tolerance) {
     const std::filesystem::path folder(RAKIT_UI_BROWSER_DIR);
     const std::optional<std::string> boxes = read_file(folder / (std::string(name) + ".boxes.txt"));
     const std::optional<std::string> html = read_file(folder / (std::string(name) + ".html"));
@@ -64,11 +78,7 @@ std::string compare_with_browser(std::string_view name) {
     }
     TestHost host;
     host.files.add(std::string(name) + ".html", *html);
-    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
-        if (entry.path().extension() == ".css") {
-            host.files.add(entry.path().filename().string(), read_file(entry.path()).value_or(""));
-        }
-    }
+    add_shared_files(folder, host);
     const TestContext context(host);
     if (!context.ok()) {
         return "no context\n";
@@ -105,10 +115,11 @@ std::string compare_with_browser(std::string_view name) {
             differences += element_id + ": not found\n";
             continue;
         }
-        const bool same = has_box ? layout.has_box == 1 && near(layout.border_box.x, expected[0]) &&
-                                        near(layout.border_box.y, expected[1]) &&
-                                        near(layout.border_box.width, expected[2]) &&
-                                        near(layout.border_box.height, expected[3])
+        const bool same = has_box ? layout.has_box == 1 &&
+                                        near(layout.border_box.x, expected[0], tolerance) &&
+                                        near(layout.border_box.y, expected[1], tolerance) &&
+                                        near(layout.border_box.width, expected[2], tolerance) &&
+                                        near(layout.border_box.height, expected[3], tolerance)
                                   : layout.has_box == 0;
         if (!same) {
             std::ostringstream line;

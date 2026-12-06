@@ -11,11 +11,15 @@ namespace rakit::test {
 // Chrome. Chrome rounds layout sizes to 1/64 px.
 constexpr float browser_tolerance = 0.05F;
 
+// The largest difference for boxes that text sizes: Chrome rounds glyph
+// advances and font metrics in its own way.
+constexpr float text_tolerance = 0.5F;
+
 // Loads the fixture tests/browser/<name>.html with the style sheets of that
 // folder, sets the viewport of <name>.boxes.txt, runs one update and compares
 // the border box of each element in that file. Gives an empty text when all
 // boxes match, else one line for each difference.
-std::string compare_with_browser(std::string_view name);
+std::string compare_with_browser(std::string_view name, float tolerance = browser_tolerance);
 
 // The bytes of the file tests/browser/<path>, for example
 // "fonts/NotoSans-Regular.ttf", or an empty text when it cannot be read.

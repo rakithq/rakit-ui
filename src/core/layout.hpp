@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/dom.hpp"
+#include "core/inline_content.hpp"
 #include "core/style.hpp"
 
 #include <algorithm>
@@ -50,9 +51,20 @@ struct MarginStrut {
     [[nodiscard]] float size() const noexcept { return positive + negative; }
 };
 
+// The place of a glyph after layout: its origin on the baseline, relative
+// to the border box of the container of its run.
+struct GlyphPlace {
+    float x;
+    float y;
+};
+
 // The result of the layout of the content of a box.
 struct ContentResult {
     float content_height = 0.0F;
+    // The first and the last baseline of the content, from the top of the
+    // border box, or a negative value when the content has no line.
+    float first_baseline = -1.0F;
+    float last_baseline = -1.0F;
     // The top margin of the box, with the margins at the top of its first
     // children that collapse with it in a block container; and the bottom
     // margins of the last children of a block container.
@@ -80,6 +92,9 @@ struct ContentInput {
 // it; the caller gives the memory, so that the layout needs no allocation.
 struct LayoutScratch {
     std::uint32_t depth = 0;
+    // The node whose border box the box of this node is relative to: the
+    // container of its run for a box on a line, else no_node for the parent.
+    NodeIndex offset_node = no_node;
     // The max-content and min-content widths of the content box, or a
     // negative value before this layout needs them.
     float max_content_width = -1.0F;
@@ -126,12 +141,15 @@ struct LayoutScratch {
 // element and its children get no box.
 constexpr std::uint32_t max_layout_depth = 256;
 
-// Computes the box of each node of a DOM from the computed styles, as block
-// and flex layout of CSS. The top-level elements are in a block of the size
-// of the viewport. `styles`, `boxes` and `scratch` have one item for each
-// node.
+// Computes the box of each node of a DOM from the computed styles, as block,
+// inline and flex layout of CSS, and the place of each glyph of the inline
+// content. The top-level elements are in a block of the size of the
+// viewport. `styles`, `boxes` and `scratch` have one item for each node, and
+// `places` one item for each glyph of `content`. With no inline content
+// (null), inline-level elements act as blocks.
 void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
-                    const Viewport& viewport, std::span<LayoutBox> boxes,
-                    std::span<LayoutScratch> scratch) noexcept;
+                    const InlineContent* content, const Viewport& viewport,
+                    std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
+                    std::span<GlyphPlace> places) noexcept;
 
 } // namespace rakit::ui

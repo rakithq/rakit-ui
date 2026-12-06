@@ -93,3 +93,20 @@ TEST_CASE("a block whose height resolves to zero collapses its margins as in Chr
 TEST_CASE("last baseline in a wrap-reverse column falls back to flex-end, as in Chrome") {
     CHECK(matches_browser("flex_column_last_baseline_wrap"));
 }
+
+namespace {
+
+bool matches_browser_text(const char* name) {
+    const std::string differences = compare_with_browser(name, rakit::test::text_tolerance);
+    if (!differences.empty()) {
+        std::fprintf(stderr, "%s.html is not the same as in Chrome:\n%s", name,
+                     differences.c_str());
+    }
+    return differences.empty();
+}
+
+} // namespace
+
+TEST_CASE("lines of text give the boxes of Chrome") {
+    CHECK(matches_browser_text("text_lines"));
+}

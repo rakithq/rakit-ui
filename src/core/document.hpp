@@ -6,7 +6,9 @@
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
+#include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
@@ -16,19 +18,6 @@
 #include <utility>
 
 namespace rakit::ui {
-
-class Font;
-
-// A font face of a document: an @font-face rule with its font. The context
-// owns the font; the name of the family is in the text of a style sheet of
-// the document.
-struct FontFace {
-    FontFamily family{};
-    float min_weight = normal_font_weight;
-    float max_weight = normal_font_weight;
-    FontStyle style = FontStyle::normal;
-    Font* font = nullptr;
-};
 
 // The style sheets of a document, in cascade order. Destroys each sheet.
 class StyleSheetList {
@@ -73,17 +62,20 @@ class Document {
     // sheet in `sheet_list`, and the user agent sheet, which must live as
     // long as the document. Gives Error::out_of_memory when the host has no
     // memory.
-    static std::expected<Document*, Error> create(Dom dom, StyleSheetList sheet_list,
-                                                  std::span<const StyleSheetInput> sheets,
-                                                  const Viewport& viewport,
-                                                  const HostAllocator& allocator,
-                                                  const DiagnosticSink& diagnostics) noexcept;
+    // `faces` are the font faces that the document gets with
+    // set_font_faces() after it is made.
+    static std::expected<Document*, Error>
+    create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetInput> sheets,
+           std::span<const FontFace> faces, const Viewport& viewport,
+           const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept;
 
     Document(Dom dom, StyleSheetList sheet_list, Array<StyleSheetInput> sheets,
-             InlineStyles inline_styles, ComputedStyles computed, Array<LayoutBox> boxes,
-             Array<LayoutScratch> scratch, const HostAllocator& allocator) noexcept
+             InlineStyles inline_styles, ComputedStyles computed, InlineContent inline_content,
+             Array<GlyphPlace> places, Array<LayoutBox> boxes, Array<LayoutScratch> scratch,
+             const HostAllocator& allocator) noexcept
         : dom_(std::move(dom)), sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
+          inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)),
           font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
@@ -97,6 +89,11 @@ class Document {
     [[nodiscard]] const ComputedStyles& computed() const noexcept { return computed_; }
     [[nodiscard]] std::span<const Style> styles() const noexcept { return computed_.styles(); }
     [[nodiscard]] std::span<const LayoutBox> boxes() const noexcept { return boxes_.span(); }
+    [[nodiscard]] const InlineContent& inline_content() const noexcept { return inline_content_; }
+    // The place of each glyph of the inline content after the last layout.
+    [[nodiscard]] std::span<const GlyphPlace> glyph_places() const noexcept {
+        return places_.span();
+    }
     // True when the node is an element with a box in a flex container.
     [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
         const NodeIndex parent = dom_.nodes()[node].parent;
@@ -124,6 +121,8 @@ class Document {
     Array<StyleSheetInput> sheets_;
     InlineStyles inline_styles_;
     ComputedStyles computed_;
+    InlineContent inline_content_;
+    Array<GlyphPlace> places_;
     Array<LayoutBox> boxes_;
     Array<LayoutScratch> scratch_;
     Array<FontFace> font_faces_;

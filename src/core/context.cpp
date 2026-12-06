@@ -610,8 +610,8 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(faces.error());
     }
     const std::expected<Document*, Error> document =
-        Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), viewport_,
-                         allocator_, html_diagnostics);
+        Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), faces->span(),
+                         viewport_, allocator_, html_diagnostics);
     if (!document) {
         release_fonts(faces->span());
         return std::unexpected(document.error());

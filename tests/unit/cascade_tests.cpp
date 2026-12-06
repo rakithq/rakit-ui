@@ -773,9 +773,10 @@ TEST_CASE("cascade computes the box model properties in px, as a browser does") 
 }
 
 TEST_CASE("cascade gives the initial values of the box model properties") {
-    const Cascade cascade(R"(<div id="a"></div>)", {});
+    const Cascade cascade(R"(<div><div id="a"></div></div>)", {});
 
-    // With no user agent sheet, a div has the initial display of CSS.
+    // With no user agent sheet, a div in another element has the initial
+    // display of CSS.
     CHECK(cascade.value("a", "display") == "inline");
     CHECK(cascade.value("a", "box-sizing") == "content-box");
     CHECK(cascade.value("a", "min-width") == "0px");
@@ -1381,7 +1382,7 @@ TEST_CASE("cascade gives auto for visible overflow next to a scrolling axis") {
 }
 
 TEST_CASE("cascade accepts inline and inline-block display values") {
-    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+    const Cascade cascade(R"(<div><div id="a"></div><div id="b"></div></div>)",
                           {
                               "#a { display: inline-block } #b { display: block; display: inline }",
                           });
@@ -1466,4 +1467,19 @@ TEST_CASE("the CSS parser warns about @font-face rules that it cannot use") {
           "warning a.css 3:18 an @font-face rule in an @media rule is not supported: put it at "
           "the top of the style sheet\n"
           "warning a.css 4:1 the @font-face rule has no block: it has no effect\n");
+}
+
+TEST_CASE("cascade makes top-level elements and flex items block-level") {
+    const Cascade cascade(
+        R"(<span id="a"><span id="b"></span></span><div id="c"><span id="d"></span>)"
+        R"(<span id="e"></span><span id="f"></span></div>)",
+        {
+            "#c { display: flex } #e { display: inline-block } #f { display: none }",
+        });
+
+    CHECK(cascade.value("a", "display") == "block");
+    CHECK(cascade.value("b", "display") == "inline");
+    CHECK(cascade.value("d", "display") == "block");
+    CHECK(cascade.value("e", "display") == "block");
+    CHECK(cascade.value("f", "display") == "none");
 }

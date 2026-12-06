@@ -174,3 +174,56 @@ TEST_CASE("a document with fonts reports out of memory, and keeps no memory, at 
     }
     CHECK(loaded);
 }
+
+TEST_CASE("text with no font gives one warning and has no size") {
+    TestHost host;
+    host.files.add("menu.html", R"(<div id="a">Play</div><div id="b">Quit</div>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:1:13 the text has no font: add an @font-face rule for its "
+          "font-family; the text is not drawn\n");
+}
+
+TEST_CASE("text with a family that has no face uses the first face, with one warning") {
+    TestHost host;
+    add_fonts(host);
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><p>Play</p><p>Quit</p>)");
+    host.files.add("menu.css", std::string(noto_face) + "p { font-family: Missing, serif }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:1:43 no @font-face rule matches the font-family 'Missing, serif': "
+          "the text uses the font of the first @font-face rule\n");
+}
+
+TEST_CASE("white space between blocks makes no line and no height") {
+    TestHost host;
+    add_fonts(host);
+    host.files.add("menu.html",
+                   "<link rel=\"stylesheet\" href=\"menu.css\">"
+                   "<div id=\"a\">\n  <div id=\"b\"></div>\n  <div id=\"c\"></div>\n</div>");
+    host.files.add("menu.css", std::string(noto_face) + "div { font-family: Noto Sans }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = 400.0F;
+    viewport.height = 300.0F;
+    REQUIRE(rkui_set_viewport(context.get(), &viewport) == RKUI_OK);
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    rkui_element element = 0;
+    REQUIRE(rkui_document_find_element_by_id(context.get(), document, "a", 1, &element) == RKUI_OK);
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(layout);
+    REQUIRE(rkui_element_get_layout(context.get(), element, &layout) == RKUI_OK);
+    CHECK(layout.border_box.height == 0.0F);
+}
