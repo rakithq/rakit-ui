@@ -12,6 +12,7 @@
 #include <vector>
 
 using rakit::ui::Display;
+using rakit::ui::FlexDirection;
 using rakit::ui::LayoutBox;
 using rakit::ui::LayoutScratch;
 using rakit::ui::Length;
@@ -159,4 +160,282 @@ TEST_CASE("layout gives the edges and the percentages of the box model to a bloc
 
     CHECK(tree.box(box) == "0 0 406 10");
     CHECK(tree.box(child) == "44 1 360 6");
+}
+
+namespace {
+
+Style flex_row(float width, float height) {
+    Style style = sized(width, height);
+    style.display = Display::flex;
+    return style;
+}
+
+Style flex_column(float width, float height) {
+    Style style = flex_row(width, height);
+    style.flex_direction = FlexDirection::column;
+    return style;
+}
+
+Style flexible(float grow, float shrink, Length basis) {
+    Style style;
+    style.flex_grow = grow;
+    style.flex_shrink = shrink;
+    style.flex_basis = basis;
+    return style;
+}
+
+Length percent(float value) {
+    return Length{.value = value, .type = LengthType::percent};
+}
+
+} // namespace
+
+TEST_CASE("flex layout shares the free space by the grow factors and stretches the height") {
+    Tree tree;
+    const NodeIndex box = tree.add(no_node, flex_row(300.0F, 50.0F));
+    const NodeIndex first = tree.add(box, flexible(1.0F, 1.0F, pixels(0.0F)));
+    const NodeIndex second = tree.add(box, flexible(2.0F, 1.0F, pixels(0.0F)));
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 100 50");
+    CHECK(tree.box(second) == "100 0 200 50");
+}
+
+TEST_CASE("flex layout shrinks items by their shrink factor times their base size") {
+    Tree tree;
+    const NodeIndex box = tree.add(no_node, flex_row(100.0F, 10.0F));
+    const NodeIndex first = tree.add(box, sized(80.0F, 10.0F));
+    const NodeIndex second = tree.add(box, sized(40.0F, 10.0F));
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 66.6667 10");
+    CHECK(tree.box(second) == "66.6667 0 33.3333 10");
+}
+
+TEST_CASE("flex layout stops an item at its min size and gives the rest to the other items") {
+    Tree tree;
+    const NodeIndex box = tree.add(no_node, flex_row(100.0F, 10.0F));
+    Style limited = sized(80.0F, 10.0F);
+    limited.min_width = pixels(70.0F);
+    const NodeIndex first = tree.add(box, limited);
+    const NodeIndex second = tree.add(box, sized(40.0F, 10.0F));
+    Style growing = flexible(1.0F, 1.0F, pixels(0.0F));
+    growing.max_width = pixels(5.0F);
+    const NodeIndex third = tree.add(box, growing);
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 70 10");
+    CHECK(tree.box(second) == "70 0 30 10");
+    CHECK(tree.box(third) == "100 0 0 10");
+}
+
+TEST_CASE("flex layout gives an auto basis the max-content width of the content") {
+    Tree tree;
+    const NodeIndex box = tree.add(no_node, flex_row(300.0F, 10.0F));
+    Style item;
+    item.padding = {pixels(0.0F), pixels(5.0F), pixels(0.0F), pixels(5.0F)};
+    const NodeIndex first = tree.add(box, item);
+    tree.add(first, sized(70.0F, 4.0F));
+    tree.add(first, sized(30.0F, 4.0F));
+    Style basis = flexible(0.0F, 1.0F, percent(10.0F));
+    const NodeIndex second = tree.add(box, basis);
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 80 10");
+    CHECK(tree.box(second) == "80 0 30 10");
+}
+
+TEST_CASE("flex layout wraps items into lines, with gaps between items and between lines") {
+    Tree tree;
+    Style container = flex_row(100.0F, 0.0F);
+    container.height = rakit::ui::keyword_length(LengthType::auto_value);
+    container.flex_wrap = rakit::ui::FlexWrap::wrap;
+    container.align_items = rakit::ui::Alignment::flex_start;
+    container.column_gap = pixels(10.0F);
+    container.row_gap = pixels(4.0F);
+    const NodeIndex box = tree.add(no_node, container);
+    const NodeIndex first = tree.add(box, sized(60.0F, 10.0F));
+    const NodeIndex second = tree.add(box, sized(60.0F, 20.0F));
+    const NodeIndex third = tree.add(box, sized(30.0F, 5.0F));
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 60 10");
+    CHECK(tree.box(second) == "0 14 60 20");
+    CHECK(tree.box(third) == "70 14 30 5");
+    CHECK(tree.box(box) == "0 0 100 34");
+}
+
+TEST_CASE("flex layout places items on the main axis with justify-content") {
+    using rakit::ui::Alignment;
+    const auto first_two = [](Alignment justify) {
+        Tree tree;
+        Style container = flex_row(300.0F, 10.0F);
+        container.justify_content = justify;
+        const NodeIndex box = tree.add(no_node, container);
+        const NodeIndex first = tree.add(box, sized(50.0F, 10.0F));
+        const NodeIndex second = tree.add(box, sized(50.0F, 10.0F));
+        tree.layout();
+        return tree.box(first) + ", " + tree.box(second);
+    };
+
+    CHECK(first_two(Alignment::normal) == "0 0 50 10, 50 0 50 10");
+    CHECK(first_two(Alignment::flex_end) == "200 0 50 10, 250 0 50 10");
+    CHECK(first_two(Alignment::end) == "200 0 50 10, 250 0 50 10");
+    CHECK(first_two(Alignment::center) == "100 0 50 10, 150 0 50 10");
+    CHECK(first_two(Alignment::space_between) == "0 0 50 10, 250 0 50 10");
+    CHECK(first_two(Alignment::space_around) == "50 0 50 10, 200 0 50 10");
+    CHECK(first_two(Alignment::space_evenly) == "66.6667 0 50 10, 183.333 0 50 10");
+}
+
+TEST_CASE("flex layout places items on the cross axis with align-items and align-self") {
+    using rakit::ui::Alignment;
+    Tree tree;
+    Style container = flex_row(300.0F, 100.0F);
+    container.align_items = Alignment::center;
+    const NodeIndex box = tree.add(no_node, container);
+    const NodeIndex center = tree.add(box, sized(10.0F, 20.0F));
+    Style end = sized(10.0F, 20.0F);
+    end.align_self = Alignment::flex_end;
+    const NodeIndex bottom = tree.add(box, end);
+    Style stretch;
+    stretch.width = pixels(10.0F);
+    stretch.align_self = Alignment::stretch;
+    stretch.margin[rakit::ui::side_top] = pixels(5.0F);
+    const NodeIndex stretched = tree.add(box, stretch);
+    Style start = sized(10.0F, 20.0F);
+    start.align_self = Alignment::flex_start;
+    const NodeIndex top = tree.add(box, start);
+    tree.layout();
+
+    CHECK(tree.box(center) == "0 40 10 20");
+    CHECK(tree.box(bottom) == "10 80 10 20");
+    CHECK(tree.box(stretched) == "20 5 10 95");
+    CHECK(tree.box(top) == "30 0 10 20");
+}
+
+TEST_CASE("flex layout in a column grows the heights and stretches the widths") {
+    Tree tree;
+    const NodeIndex box = tree.add(no_node, flex_column(120.0F, 200.0F));
+    Style fixed;
+    fixed.height = pixels(50.0F);
+    const NodeIndex first = tree.add(box, fixed);
+    const NodeIndex second =
+        tree.add(box, flexible(1.0F, 1.0F, rakit::ui::keyword_length(LengthType::auto_value)));
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 120 50");
+    CHECK(tree.box(second) == "0 50 120 150");
+}
+
+TEST_CASE("flex layout gives an auto height column the sum of its items, and a row the "
+          "tallest item") {
+    Tree tree;
+    Style column = flex_column(100.0F, 0.0F);
+    column.height = rakit::ui::keyword_length(LengthType::auto_value);
+    column.row_gap = pixels(3.0F);
+    const NodeIndex box = tree.add(no_node, column);
+    tree.add(box, sized(10.0F, 20.0F));
+    tree.add(box, sized(10.0F, 30.0F));
+    Style row = flex_row(100.0F, 0.0F);
+    row.height = rakit::ui::keyword_length(LengthType::auto_value);
+    const NodeIndex line = tree.add(no_node, row);
+    tree.add(line, sized(10.0F, 20.0F));
+    tree.add(line, sized(10.0F, 30.0F));
+    tree.layout();
+
+    CHECK(tree.box(box) == "0 0 100 53");
+    CHECK(tree.box(line) == "0 53 100 30");
+}
+
+TEST_CASE("flex layout places items from the end in row-reverse and column-reverse") {
+    Tree tree;
+    Style row = flex_row(100.0F, 10.0F);
+    row.flex_direction = FlexDirection::row_reverse;
+    const NodeIndex box = tree.add(no_node, row);
+    const NodeIndex first = tree.add(box, sized(20.0F, 10.0F));
+    const NodeIndex second = tree.add(box, sized(30.0F, 10.0F));
+    Style column = flex_column(100.0F, 100.0F);
+    column.flex_direction = FlexDirection::column_reverse;
+    const NodeIndex stack = tree.add(no_node, column);
+    const NodeIndex top = tree.add(stack, sized(10.0F, 20.0F));
+    const NodeIndex below = tree.add(stack, sized(10.0F, 30.0F));
+    tree.layout();
+
+    CHECK(tree.box(first) == "80 0 20 10");
+    CHECK(tree.box(second) == "50 0 30 10");
+    CHECK(tree.box(top) == "0 90 10 20");
+    CHECK(tree.box(below) == "0 60 10 30");
+}
+
+TEST_CASE("flex layout gives free space to auto margins before justify-content") {
+    Tree tree;
+    Style container = flex_row(300.0F, 100.0F);
+    container.justify_content = rakit::ui::Alignment::center;
+    const NodeIndex box = tree.add(no_node, container);
+    Style pushed = sized(50.0F, 20.0F);
+    pushed.margin[rakit::ui::side_left] = rakit::ui::keyword_length(LengthType::auto_value);
+    const NodeIndex right = tree.add(box, pushed);
+    Style centered = sized(50.0F, 20.0F);
+    centered.margin = {
+        rakit::ui::keyword_length(LengthType::auto_value),
+        pixels(0.0F),
+        rakit::ui::keyword_length(LengthType::auto_value),
+        pixels(0.0F),
+    };
+    const NodeIndex middle = tree.add(box, centered);
+    tree.layout();
+
+    CHECK(tree.box(right) == "200 0 50 20");
+    CHECK(tree.box(middle) == "250 40 50 20");
+}
+
+TEST_CASE("flex layout places lines with align-content, and wrap-reverse starts at the end") {
+    using rakit::ui::Alignment;
+    Tree tree;
+    Style container = flex_row(100.0F, 100.0F);
+    container.flex_wrap = rakit::ui::FlexWrap::wrap;
+    container.align_content = Alignment::space_between;
+    container.align_items = Alignment::flex_start;
+    const NodeIndex box = tree.add(no_node, container);
+    const NodeIndex first = tree.add(box, sized(60.0F, 10.0F));
+    const NodeIndex second = tree.add(box, sized(60.0F, 20.0F));
+    Style reverse = container;
+    reverse.flex_wrap = rakit::ui::FlexWrap::wrap_reverse;
+    reverse.align_content = Alignment::flex_start;
+    const NodeIndex other = tree.add(no_node, reverse);
+    const NodeIndex low = tree.add(other, sized(60.0F, 10.0F));
+    const NodeIndex high = tree.add(other, sized(60.0F, 20.0F));
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 60 10");
+    CHECK(tree.box(second) == "0 80 60 20");
+    CHECK(tree.box(low) == "0 190 60 10");
+    CHECK(tree.box(high) == "0 170 60 20");
+}
+
+TEST_CASE("flex layout stretches lines to fill the container when align-content is normal") {
+    Tree tree;
+    Style container = flex_row(100.0F, 100.0F);
+    container.flex_wrap = rakit::ui::FlexWrap::wrap;
+    const NodeIndex box = tree.add(no_node, container);
+    Style auto_height;
+    auto_height.width = pixels(60.0F);
+    const NodeIndex first = tree.add(box, auto_height);
+    const NodeIndex second = tree.add(box, sized(60.0F, 20.0F));
+    tree.layout();
+
+    CHECK(tree.box(first) == "0 0 60 40");
+    CHECK(tree.box(second) == "0 40 60 20");
+}
+
+TEST_CASE("flex layout does not shrink an item below its min-content width") {
+    Tree tree;
+    const NodeIndex box = tree.add(no_node, flex_row(50.0F, 10.0F));
+    const NodeIndex item = tree.add(box, Style{});
+    tree.add(item, sized(80.0F, 10.0F));
+    const NodeIndex other = tree.add(box, sized(40.0F, 10.0F));
+    tree.layout();
+
+    CHECK(tree.box(item) == "0 0 80 10");
+    CHECK(tree.box(other) == "80 0 0 10");
 }

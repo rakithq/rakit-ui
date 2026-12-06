@@ -3,6 +3,7 @@
 #include "core/dom.hpp"
 #include "core/style.hpp"
 
+#include <algorithm>
 #include <cstdint>
 #include <span>
 
@@ -31,10 +32,84 @@ struct LayoutBox {
     Edges padding;
 };
 
+// Margins that collapse: the largest positive one and the most negative one
+// (CSS 2, section 8.3.1).
+struct MarginStrut {
+    float positive = 0.0F;
+    float negative = 0.0F;
+
+    void add(float margin) noexcept {
+        positive = std::max(positive, margin);
+        negative = std::min(negative, margin);
+    }
+    void add(const MarginStrut& other) noexcept {
+        positive = std::max(positive, other.positive);
+        negative = std::min(negative, other.negative);
+    }
+    [[nodiscard]] float size() const noexcept { return positive + negative; }
+};
+
+// The result of the layout of the content of a box.
+struct ContentResult {
+    float content_height;
+    // For a block container: the margins at the top of its first children
+    // that collapse with its own top margin, and the bottom margins of its
+    // last children.
+    MarginStrut top;
+    MarginStrut bottom;
+    // True when a child that does not collapse through came in the flow.
+    bool has_content;
+};
+
+// The input of the layout of the content of a box, which gives the same
+// result each time.
+struct ContentInput {
+    float content_width;
+    // A negative value when the height depends on the content.
+    float content_height;
+    // The limits of an auto content height.
+    float min_height;
+    float max_height;
+    float margin_top;
+    Edges border;
+    Edges padding;
+};
+
 // The working state of the layout for one node. Only compute_layout() uses
 // it; the caller gives the memory, so that the layout needs no allocation.
 struct LayoutScratch {
-    std::uint32_t depth;
+    std::uint32_t depth = 0;
+    // The max-content and min-content widths of the content box, or a
+    // negative value before this layout needs them.
+    float max_content_width = -1.0F;
+    float min_content_width = -1.0F;
+    // The last layout of the content: the same input again does no work.
+    bool has_cache = false;
+    ContentInput cache_input{};
+    ContentResult cache_result{};
+    // The state of a flex item during the layout of its container, in px of
+    // the content box.
+    float flex_base = 0.0F;
+    float hypothetical_main = 0.0F;
+    float target_main = 0.0F;
+    float min_main = 0.0F;
+    float max_main = 0.0F;
+    // The margins, borders and paddings of the item on the main axis.
+    float main_extra = 0.0F;
+    // The content size on the cross axis.
+    float cross = 0.0F;
+    bool frozen = false;
+    // How much the min and max main sizes changed the target size in the
+    // last round of flexible length resolution.
+    float violation = 0.0F;
+    // On the first item of a line: the first item after the line, and the
+    // cross size and the place of the line.
+    NodeIndex line_end = no_node;
+    float line_cross = 0.0F;
+    float line_position = 0.0F;
+    // The distance from the top of the line to the baseline of its items
+    // with align-self: baseline.
+    float line_baseline = 0.0F;
 };
 
 // The deepest element that gets a box. The layout calls itself for each
