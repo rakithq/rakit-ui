@@ -50,6 +50,12 @@ function(_rakit_third_party_options target)
         list(APPEND options /w)
     else()
         list(APPEND options -w)
+        # FreeType adds zero to null pointers, which Clang's undefined
+        # behavior check reports; the C standard libraries of all targets
+        # accept it.
+        if("undefined" IN_LIST RAKIT_SANITIZE)
+            list(APPEND options -fno-sanitize=pointer-overflow)
+        endif()
     endif()
     set_target_properties(${target} PROPERTIES COMPILE_OPTIONS "${options}")
 endfunction()
