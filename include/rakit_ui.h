@@ -777,7 +777,8 @@ RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_but
  *
  * @param context The context.
  * @param out_used Gets 1 when the pointer was over an element that the UI
- * used before it left (see rkui_pointer_move), else 0. It can be null.
+ * used before it left, or when a press that started on such an element is
+ * held (see rkui_pointer_move), else 0. It can be null.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
  */
 RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);

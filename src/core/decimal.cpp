@@ -19,6 +19,8 @@ constexpr int exponent_bias = -1023;
 // The largest shift of one step: a digit shifted by it fits in 64 bits.
 constexpr int max_shift = 60;
 constexpr std::uint64_t ten = 10;
+// The largest move of the point that the digits of a text can make.
+constexpr int max_point_move = 1'048'576;
 // The first digit of one half.
 constexpr std::uint8_t half_digit = 5;
 
@@ -31,12 +33,15 @@ class Decimal {
   public:
     explicit Decimal(std::string_view text) noexcept {
         bool saw_point = false;
+        // The digits after the zeros at the start, also the ones that do not
+        // fit.
+        int seen = 0;
         std::size_t index = 0;
         for (; index < text.size(); ++index) {
             const char character = text[index];
             if (character == '.') {
                 saw_point = true;
-                point_ = static_cast<int>(count_);
+                point_ = seen;
                 continue;
             }
             if (character < '0' || character > '9') {
@@ -44,8 +49,15 @@ class Decimal {
             }
             if (character == '0' && count_ == 0) {
                 // A zero before the first other digit only moves the point.
-                --point_;
+                if (point_ > -max_point_move) {
+                    --point_;
+                }
                 continue;
+            }
+            // A digit after the first 800 still moves the point. Past the
+            // limit, the number is far outside the range of a double.
+            if (seen < max_point_move) {
+                ++seen;
             }
             if (count_ < digits_.size()) {
                 digits()[count_++] = static_cast<std::uint8_t>(character - '0');
@@ -54,7 +66,7 @@ class Decimal {
             }
         }
         if (!saw_point) {
-            point_ = static_cast<int>(count_);
+            point_ = seen;
         }
         if (index < text.size()) {
             read_exponent(text.substr(index + 1));
@@ -208,6 +220,7 @@ class Decimal {
             if (read >= count_) {
                 if (value == 0) {
                     count_ = 0;
+                    point_ = 0;
                     return;
                 }
                 for (; (value >> shift) == 0; ++read) {
@@ -237,6 +250,15 @@ class Decimal {
 
     // The integer part, rounded half to even.
     [[nodiscard]] std::uint64_t rounded_integer() const noexcept {
+        // A number below 0.1 rounds to 0, and one with more than 20 digits
+        // before the point does not fit.
+        constexpr int max_integer_digits = 20;
+        if (point_ < 0) {
+            return 0;
+        }
+        if (point_ > max_integer_digits) {
+            return ~std::uint64_t{0};
+        }
         std::uint64_t value = 0;
         std::size_t index = 0;
         const auto point = static_cast<std::size_t>(point_);

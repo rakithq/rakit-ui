@@ -69,6 +69,8 @@ enum class SyntaxError : std::uint8_t {
     text_after_call,
     no_end_quote,
     escape,
+    // The host had no memory for an argument.
+    out_of_memory,
 };
 
 std::string_view message_of(SyntaxError error) noexcept {
@@ -87,6 +89,8 @@ std::string_view message_of(SyntaxError error) noexcept {
         return "the text has no end quote";
     case SyntaxError::escape:
         return "a text cannot have a backslash: use the other quote for a quote in the text";
+    case SyntaxError::out_of_memory:
+        return "out of memory";
     }
     return {};
 }
@@ -146,9 +150,6 @@ class CallParser {
         return exact_positions_ ? cursor_.position() : start_;
     }
 
-    // True when the parse stopped because the host has no memory.
-    [[nodiscard]] bool out_of_memory() const noexcept { return out_of_memory_; }
-
   private:
     void skip_white_space() noexcept {
         while (is_white_space(cursor_.peek())) {
@@ -158,8 +159,7 @@ class CallParser {
 
     std::expected<void, SyntaxError> add(const rkui_value& value) noexcept {
         if (!arguments_->push_back(value)) {
-            out_of_memory_ = true;
-            return std::unexpected(SyntaxError::no_argument);
+            return std::unexpected(SyntaxError::out_of_memory);
         }
         return {};
     }
@@ -243,7 +243,6 @@ class CallParser {
     SourcePosition start_;
     bool exact_positions_;
     Array<rkui_value>* arguments_;
-    bool out_of_memory_ = false;
 };
 
 } // namespace
@@ -265,7 +264,7 @@ EventHandlers::create(const Dom& dom, const HostAllocator& allocator,
         CallParser parser(attribute->value, attribute->value_position,
                           attribute->value_is_source_text, arguments);
         const std::expected<std::string_view, SyntaxError> name = parser.parse();
-        if (parser.out_of_memory()) {
+        if (!name && name.error() == SyntaxError::out_of_memory) {
             return std::unexpected(Error::out_of_memory);
         }
         if (!name) {

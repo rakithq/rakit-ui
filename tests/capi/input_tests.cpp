@@ -839,8 +839,7 @@ TEST_CASE(
     const InputFixture screen(
         host, R"html(<button id="load" disabled></button><button id="play"></button>)html",
         "button { display: block; width: 100px; height: 50px }\n"
-        "button:enabled:hover { background-color: #fff }\n"
-        "div:enabled { color: #fff }");
+        "button:enabled:hover { background-color: #fff }");
     REQUIRE(screen.ok());
     CHECK(screen.move(20.0F, 20.0F) == 1);
     CHECK(screen.computed("load", "background-color") == "rgba(239, 239, 239, 0.3)");
@@ -1075,24 +1074,26 @@ TEST_CASE("a number argument is the nearest double to its decimal text, as in Ja
     CallRecorder calls;
     screen.record("go", calls);
     screen.click(20.0F, 20.0F);
-    const std::vector<double> expected = {0.07,
-                                          0.33,
-                                          19.99,
-                                          0.000001,
-                                          1e-7,
-                                          1.23456789,
-                                          123456789012345.0,
-                                          9007199254740992.0,
-                                          1.7976931348623157e308,
-                                          2.2250738585072014e-308,
-                                          5e-324,
-                                          std::numeric_limits<double>::infinity(),
-                                          0.0,
-                                          0.30000000000000004,
-                                          -0.1,
-                                          0.5,
-                                          1000.0,
-                                          12345678901234567890.0};
+    const std::vector<double> expected = {
+        0.07,
+        0.33,
+        19.99,
+        0.000001,
+        1e-7,
+        1.23456789,
+        123456789012345.0,
+        9007199254740992.0,
+        1.7976931348623157e308,
+        2.2250738585072014e-308,
+        5e-324,
+        std::numeric_limits<double>::infinity(),
+        0.0,
+        0.30000000000000004,
+        -0.1,
+        0.5,
+        1000.0,
+        12345678901234567890.0,
+    };
     REQUIRE(calls.numbers.size() == expected.size());
     for (std::size_t index = 0; index < expected.size(); ++index) {
         if (calls.numbers[index] != expected[index]) {
@@ -1132,8 +1133,8 @@ TEST_CASE("a number with more than 800 digits still rounds by its last digits") 
     // Halfway between two doubles, then a 1 after the first 800 digits:
     // it rounds up. With no 1, it rounds to the even double.
     const std::string zeros(800, '0');
-    const std::string html = "<div id=\"go\" data-on-click=\"go(9007199254740993." + zeros +
-                             "1, 9007199254740993." + zeros + ", 9007199254740995)\"></div>";
+    const std::string html = R"x(<div id="go" data-on-click="go(9007199254740993.)x" + zeros +
+                             "1, 9007199254740993." + zeros + R"x(, 9007199254740995)"></div>)x";
     const InputFixture screen(host, html, "#go { width: 100px; height: 50px }");
     REQUIRE(screen.ok());
     CallRecorder calls;
@@ -1141,4 +1142,125 @@ TEST_CASE("a number with more than 800 digits still rounds by its last digits") 
     screen.click(20.0F, 20.0F);
     CHECK((calls.numbers ==
            std::vector<double>{9007199254740994.0, 9007199254740992.0, 9007199254740996.0}));
+}
+
+TEST_CASE("a number that rounds up to a power of two, or has a huge exponent, is exact") {
+    TestHost host;
+    const std::string zeros(810, '0');
+    const std::string html =
+        "<div id=\"go\" data-on-click=\"go(1.99999999999999999999, "
+        "0.99999999999999999999, 1e99999999999999999999, "
+        "1e-99999999999999999999, 1e-325, 1e-331, 2.4703282292062328e-324, 0." +
+        zeros + "15e811)\"></div>";
+    const InputFixture screen(host, html, "#go { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("go", calls);
+    screen.click(20.0F, 20.0F);
+    CHECK((calls.numbers == std::vector<double>{2.0, 1.0, std::numeric_limits<double>::infinity(),
+                                                0.0, 0.0, 0.0, 5e-324, 1.5}));
+}
+
+TEST_CASE("a number with more than 800 digits before the point keeps its size") {
+    TestHost host;
+    const std::string html = R"x(<div id="go" data-on-click="go(1)x" + std::string(900, '0') +
+                             "e-850, 1" + std::string(850, '0') + "." + std::string(10, '0') +
+                             R"x(1e-800)"></div>)x";
+    const InputFixture screen(host, html, "#go { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("go", calls);
+    screen.click(20.0F, 20.0F);
+    CHECK((calls.numbers == std::vector<double>{1e50, 1e50}));
+}
+
+TEST_CASE("pointer leave tells that the UI used the pointer while a press on it is held") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><div id="play"></div></body>)",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(400.0F, 30.0F) == 1);
+    std::uint32_t used = 7;
+    CHECK(rkui_pointer_leave(screen.get(), &used) == RKUI_OK);
+    CHECK(used == 1);
+}
+
+namespace {
+
+// Loads a document with data-on-click and a :hover rule, moves the pointer
+// and clicks, with no memory after `limit` allocations. Gives true when all
+// steps worked.
+bool click_with_memory_limit(std::size_t limit) {
+    TestHost host;
+    host.files.add("menu.html", R"html(<link rel="stylesheet" href="menu.css">
+                                       <div id="play" data-on-click="go('a', 1, true)"></div>
+                                       <div data-on-click="go(2)"></div>)html");
+    host.files.add("menu.css", "div { width: 100px; height: 50px }\n"
+                               "#play:hover { background-color: #fff }");
+    bool done = false;
+    {
+        const TestContext context(host);
+        CHECK(context.ok());
+        CallRecorder calls;
+        CHECK(rkui_register_function(context.get(), "go", 2, &CallRecorder::record, &calls) ==
+              RKUI_OK);
+        host.allocator.fail_after(limit);
+        rkui_document document = 0;
+        const rkui_result loaded = rkui_document_load(context.get(), "menu.html", 9, &document);
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(rkui_viewport);
+        viewport.width = 800.0F;
+        viewport.height = 600.0F;
+        CHECK(rkui_set_viewport(context.get(), &viewport) == RKUI_OK);
+        const rkui_result first = rkui_update(context.get(), 0.0F);
+        CHECK(rkui_pointer_move(context.get(), 20.0F, 20.0F, nullptr) == RKUI_OK);
+        const rkui_result second = rkui_update(context.get(), 0.0F);
+        for (const rkui_result result : {loaded, first, second}) {
+            CHECK((result == RKUI_OK || result == RKUI_ERROR_OUT_OF_MEMORY));
+        }
+        done = loaded == RKUI_OK && first == RKUI_OK && second == RKUI_OK;
+        if (done) {
+            CHECK(rkui_pointer_button(context.get(), RKUI_POINTER_BUTTON_PRIMARY, 1, nullptr) ==
+                  RKUI_OK);
+            CHECK(rkui_pointer_button(context.get(), RKUI_POINTER_BUTTON_PRIMARY, 0, nullptr) ==
+                  RKUI_OK);
+            CHECK(calls.lines == std::vector<std::string>{"go('a', 1, true)"});
+        }
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.allocator.errors() == 0);
+    return done;
+}
+
+} // namespace
+
+TEST_CASE(
+    "out of memory in a load with data-on-click or in a restyle after a hover leaks nothing") {
+    std::size_t limit = 0;
+    while (limit < 1000 && !click_with_memory_limit(limit)) {
+        ++limit;
+    }
+    CHECK(limit < 1000);
+}
+
+TEST_CASE("a :hover or :active rule gives its var() warning at load, once") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div><div></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:hover { color: var(--hover-color) }\n"
+                              "div { background-color: var(--panel) }");
+    REQUIRE(screen.ok());
+    // The plain rule warns in the first cascade, the :hover rule in the
+    // second one with all states.
+    const std::string expected =
+        "warning menu.css:3:25 the variable '--panel' in the value of 'background-color' has no "
+        "value\n"
+        "warning menu.css:2:20 the variable '--hover-color' in the value of 'color' has no "
+        "value\n";
+    CHECK(host.diagnostics.text() == expected);
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.computed("play", "color") == "rgb(0, 0, 0)");
+    CHECK(host.diagnostics.text() == expected);
 }

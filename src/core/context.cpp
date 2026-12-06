@@ -192,8 +192,6 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
     return true;
 }
 
-// True for a path relative to a folder: not a URL, and not a path from a
-// root or a drive.
 // True when a pointer over `node` is for the UI: the node is not html or
 // body, so that a document over the game does not take all of its input.
 bool uses_pointer(const Dom& dom, NodeIndex node) noexcept {
@@ -201,6 +199,8 @@ bool uses_pointer(const Dom& dom, NodeIndex node) noexcept {
     return name != "html" && name != "body";
 }
 
+// True for a path relative to a folder: not a URL, and not a path from a
+// root or a drive.
 bool is_relative_path(std::string_view path) noexcept {
     return !path.starts_with('/') && !path.starts_with('\\') && !path.contains(':');
 }
@@ -1058,7 +1058,7 @@ bool Context::pointer_leave() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         dirty_ = documents_[index].document->set_hover(no_node) || dirty_;
     }
-    const bool used = pointer_used_;
+    const bool used = pointer_used_ || (buttons_held_ != 0 && press_used_);
     pointer_used_ = false;
     // A press or a release with no move after this is outside all elements.
     hover_target_ = PointerTarget{};

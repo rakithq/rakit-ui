@@ -58,6 +58,21 @@ std::expected<Array<GlyphPlace>, Error> make_places(const InlineContent& content
     return places;
 }
 
+// True when a rule of the sheets has :hover or :active, which no element has
+// at the load.
+bool uses_states(std::span<const StyleSheetInput> sheets) noexcept {
+    for (const StyleSheetInput& input : sheets) {
+        for (const SimpleSelector& simple : input.sheet->simple_selectors()) {
+            if (simple.kind == SimpleSelectorKind::pseudo_class &&
+                (simple.pseudo_class == PseudoClass::hover ||
+                 simple.pseudo_class == PseudoClass::active)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 std::expected<Document*, Error>
@@ -69,10 +84,30 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (!inline_styles) {
         return std::unexpected(inline_styles.error());
     }
+    // The warning flags are shared by two cascades: the second one gives
+    // all states to each element, so that the rules with :hover and :active
+    // give their warnings at the load too.
+    Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    const std::size_t declarations = declaration_count(sheets, *inline_styles);
+    if (const std::expected<void, Error> reserved = reported.reserve(declarations); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (std::size_t index = 0; index < declarations; ++index) {
+        reported.push_back_within_capacity(0);
+    }
     std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator);
+        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
+                       ElementStates(), reported.span());
     if (!computed) {
         return std::unexpected(computed.error());
+    }
+    if (uses_states(sheets)) {
+        if (const std::expected<ComputedStyles, Error> checked =
+                compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
+                               ElementStates{.bits = {}, .all = true}, reported.span());
+            !checked) {
+            return std::unexpected(checked.error());
+        }
     }
     Array<StyleSheetInput> quiet_sheets(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     if (const std::expected<void, Error> reserved = quiet_sheets.reserve(sheets.size());
@@ -128,7 +163,7 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
 std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
     std::expected<ComputedStyles, Error> computed =
         compute_styles(dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport,
-                       allocator_, states_.span());
+                       allocator_, ElementStates{.bits = states_.span(), .all = false});
     if (!computed) {
         return std::unexpected(computed.error());
     }

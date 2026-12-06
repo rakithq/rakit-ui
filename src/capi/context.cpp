@@ -74,6 +74,13 @@ constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
 constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
 constexpr std::size_t viewport_first_size = sizeof(rkui_viewport);
 
+// Writes the used flag of an input call, when the host gave a place for it.
+void set_used(uint32_t* out_used, bool used) noexcept {
+    if (out_used != nullptr) {
+        *out_used = used ? 1 : 0;
+    }
+}
+
 // True for a number that is not NaN and not infinite.
 bool is_finite(float value) noexcept {
     return value >= -std::numeric_limits<float>::max() &&
@@ -202,9 +209,7 @@ extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document
 }
 
 extern "C" rkui_result rkui_update(rkui_context* context, float delta_time) {
-    // A NaN fails both comparisons, and infinity fails the second.
-    if (context == nullptr || !(delta_time >= 0.0F) ||
-        !(delta_time <= std::numeric_limits<float>::max())) {
+    if (context == nullptr || !is_finite(delta_time) || delta_time < 0.0F) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     const std::expected<void, Error> updated = from_handle(context)->update(delta_time);
@@ -318,8 +323,7 @@ extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewp
         return value >= 0.0F && value <= rakit::ui::max_length;
     };
     if (!is_size(settings->width) || !is_size(settings->height) ||
-        !(settings->pixel_ratio >= 0.0F) ||
-        !(settings->pixel_ratio <= std::numeric_limits<float>::max())) {
+        !is_finite(settings->pixel_ratio) || settings->pixel_ratio < 0.0F) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     from_handle(context)->set_viewport(rakit::ui::Viewport{
@@ -332,45 +336,33 @@ extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewp
 
 extern "C" rkui_result rkui_pointer_move(rkui_context* context, float x_position, float y_position,
                                          uint32_t* out_used) {
-    if (out_used != nullptr) {
-        *out_used = 0;
-    }
+    set_used(out_used, false);
     if (context == nullptr || !is_finite(x_position) || !is_finite(y_position)) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     const bool used = from_handle(context)->pointer_move(x_position, y_position);
-    if (out_used != nullptr) {
-        *out_used = used ? 1 : 0;
-    }
+    set_used(out_used, used);
     return RKUI_OK;
 }
 
 extern "C" rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used) {
-    if (out_used != nullptr) {
-        *out_used = 0;
-    }
+    set_used(out_used, false);
     if (context == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     const bool used = from_handle(context)->pointer_leave();
-    if (out_used != nullptr) {
-        *out_used = used ? 1 : 0;
-    }
+    set_used(out_used, used);
     return RKUI_OK;
 }
 
 extern "C" rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_button_id button,
                                            uint32_t pressed, uint32_t* out_used) {
-    if (out_used != nullptr) {
-        *out_used = 0;
-    }
+    set_used(out_used, false);
     if (context == nullptr || button > RKUI_POINTER_BUTTON_MIDDLE || pressed > 1) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     const bool used = from_handle(context)->pointer_button(button, pressed == 1);
-    if (out_used != nullptr) {
-        *out_used = used ? 1 : 0;
-    }
+    set_used(out_used, used);
     return RKUI_OK;
 }
 
