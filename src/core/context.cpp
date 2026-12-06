@@ -548,18 +548,22 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
     }
     const ComputedStyles& computed = found->document->computed();
     const LayoutBox* box = &found->document->boxes()[found->node];
+    const NodeIndex parent = found->document->dom().nodes()[found->node].parent;
+    const bool flex_item = parent != no_node &&
+                           found->document->styles()[parent].display == Display::flex &&
+                           found->document->styles()[found->node].display != Display::none;
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
     if (const std::expected<void, Error> written =
-            computed.write_property(found->node, name, measure, box);
+            computed.write_property(found->node, name, measure, box, flex_item);
         !written) {
         return std::unexpected(written.error());
     }
     if (measure.length() <= capacity) {
         TextWriter writer(buffer, capacity);
         if (const std::expected<void, Error> written =
-                computed.write_property(found->node, name, writer, box);
+                computed.write_property(found->node, name, writer, box, flex_item);
             !written) {
             return std::unexpected(written.error());
         }

@@ -447,3 +447,16 @@ TEST_CASE("a new viewport size applies the @media rules that match it") {
     CHECK(size_after_update(context.get(), element) == "1200x99");
     CHECK(host.diagnostics.text().empty());
 }
+
+TEST_CASE("computed min-width and min-height give auto only for a flex item, as in a browser") {
+    const Screen screen("<div id=\"a\"></div><div id=\"n\" style=\"display: none\"></div>"
+                        "<div style=\"display: flex\"><div id=\"item\"></div></div>"
+                        "<div id=\"set\" style=\"min-width: 5px\"></div>");
+
+    CHECK(screen.computed("a", "min-width") == "0px");
+    CHECK(screen.computed("a", "min-height") == "0px");
+    CHECK(screen.computed("n", "min-width") == "0px");
+    CHECK(screen.computed("item", "min-width") == "auto");
+    CHECK(screen.computed("item", "min-height") == "auto");
+    CHECK(screen.computed("set", "min-width") == "5px");
+}

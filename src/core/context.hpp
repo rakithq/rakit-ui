@@ -2,6 +2,7 @@
 
 #include "core/array.hpp"
 #include "core/cascade.hpp"
+#include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
 #include "core/dom.hpp"

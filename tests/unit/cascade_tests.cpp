@@ -777,7 +777,7 @@ TEST_CASE("cascade gives the initial values of the box model properties") {
 
     CHECK(cascade.value("a", "display") == "block");
     CHECK(cascade.value("a", "box-sizing") == "content-box");
-    CHECK(cascade.value("a", "min-width") == "auto");
+    CHECK(cascade.value("a", "min-width") == "0px");
     CHECK(cascade.value("a", "max-height") == "none");
     CHECK(cascade.value("a", "margin-left") == "0px");
     CHECK(cascade.value("a", "padding-left") == "0px");
@@ -1133,10 +1133,23 @@ TEST_CASE("cascade makes a media query with an unknown feature or a bad syntax f
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.value("a", "height") == "3px");
     CHECK(cascade.value("a", "min-width") == "4px");
+    CHECK(
+        cascade.diagnostics() ==
+        "warning a.css 1:8 the media feature 'orientation' is not supported: it never matches\n"
+        "warning a.css 2:8 the media query 'screen and and (width)' is not valid: it is "
+        "false\n"
+        "warning a.css 3:8 the value of the media feature 'width' is not valid: it never matches\n"
+        "warning a.css 4:18 the at-rule '@font-face' is not supported\n");
+}
+
+TEST_CASE("cascade gives a warning for an empty query in a media query list") {
+    const Cascade cascade(
+        R"(<div id="a"></div>)",
+        {"@media screen, { div { width: 1px } }\n@media , print { div { height: 2px } }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "auto");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:8 the media feature 'orientation' is not supported: it is false\n"
-          "warning a.css 2:8 the media query 'screen and and (width)' is not valid: it is "
-          "false\n"
-          "warning a.css 3:8 the value of the media feature 'width' is not valid: it is false\n"
-          "warning a.css 4:18 the at-rule '@font-face' is not supported\n");
+          "warning a.css 1:14 the media query list has an empty query: it is false\n"
+          "warning a.css 2:8 the media query list has an empty query: it is false\n");
 }

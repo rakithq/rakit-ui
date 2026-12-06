@@ -48,3 +48,28 @@ TEST_CASE("flex edge cases give the boxes of Chrome") {
 TEST_CASE("media queries give the boxes of Chrome") {
     CHECK(matches_browser("media"));
 }
+
+TEST_CASE("an empty block with a zero height collapses its margins as in Chrome") {
+    CHECK(matches_browser("collapse_zero_height"));
+}
+
+TEST_CASE("a max height keeps the bottom margin of the last child inside, as in Chrome") {
+    CHECK(matches_browser("collapse_max_height"));
+}
+
+TEST_CASE("space-around and space-evenly with negative free space start as in Chrome") {
+    CHECK(matches_browser("flex_negative_space"));
+}
+
+TEST_CASE("start and end alignments do not flip with wrap-reverse, as in Chrome") {
+    CHECK(matches_browser("flex_wrap_reverse_alignment"));
+}
+
+TEST_CASE("a flex item keeps the margins of its children inside, as in Chrome") {
+    CHECK(matches_browser("flex_item_margins"));
+}
+
+TEST_CASE("an auto height wrap container uses its min and max heights for its lines, as in "
+          "Chrome") {
+    CHECK(matches_browser("flex_wrap_limits"));
+}

@@ -97,8 +97,8 @@ struct Distribution {
 
 // Places items with justify-content or align-content. `alignment` is
 // already one of normal, flex_start, flex_end, center and the space values.
-// With negative free space, space-between acts as flex-start, and
-// space-around and space-evenly act as center (CSS Flexbox 1, section 8.2).
+// With negative free space, the space values act as flex-start, as in
+// Chrome.
 Distribution distribute(Alignment alignment, float free, std::uint32_t count) noexcept {
     const auto items = static_cast<float>(count);
     switch (alignment) {
@@ -113,12 +113,12 @@ Distribution distribute(Alignment alignment, float free, std::uint32_t count) no
         return Distribution{.offset = 0.0F, .between = free / (items - 1.0F)};
     case Alignment::space_around:
         if (free <= 0.0F) {
-            return Distribution{.offset = free * half, .between = 0.0F};
+            return Distribution{.offset = 0.0F, .between = 0.0F};
         }
         return Distribution{.offset = free / items * half, .between = free / items};
     case Alignment::space_evenly:
         if (free <= 0.0F) {
-            return Distribution{.offset = free * half, .between = 0.0F};
+            return Distribution{.offset = 0.0F, .between = 0.0F};
         }
         return Distribution{.offset = free / (items + 1.0F), .between = free / (items + 1.0F)};
     default:
@@ -365,8 +365,9 @@ class LayoutEngine {
             bottom_collapses = collapse_bottom;
             content_height = limits.clamp(content.content_height +
                                           (bottom_collapses ? 0.0F : content.bottom.size()));
-            // A min height that makes the box taller keeps them inside too.
-            if (bottom_collapses && content_height > content.content_height) {
+            // A min or max height that changes the height keeps them inside
+            // too.
+            if (bottom_collapses && content_height != content.content_height) {
                 bottom_collapses = false;
                 content_height = limits.clamp(content.content_height + content.bottom.size());
             }
@@ -382,8 +383,14 @@ class LayoutEngine {
         if (bottom_collapses) {
             result.bottom.add(content.bottom);
         }
+        // A box with a height of zero or auto, no content and no edges
+        // collapses its margins through it (CSS 2, section 8.3.1).
+        const bool zero_height =
+            bottom_collapses ||
+            (has_height && style.height.type == LengthType::pixels && style.height.value == 0.0F &&
+             box.border.bottom == 0.0F && box.padding.bottom == 0.0F && !root);
         result.through =
-            collapse_top && bottom_collapses && !content.has_content && content_height == 0.0F;
+            collapse_top && zero_height && !content.has_content && content_height == 0.0F;
         return result;
     }
 
@@ -436,9 +443,15 @@ class LayoutEngine {
             result.content_height = layout_flex(index, content_width, content_height, limits);
             result.has_content = true;
         } else {
-            const bool collapse_top =
-                !is_formatting_root(index) && box.border.top == 0.0F && box.padding.top == 0.0F;
+            const bool root = is_formatting_root(index);
+            const bool collapse_top = !root && box.border.top == 0.0F && box.padding.top == 0.0F;
             result = layout_block_children(index, content_width, content_height, collapse_top);
+            // The root of a formatting context, such as a flex item, keeps
+            // the bottom margins of its last children inside.
+            if (root) {
+                result.content_height += result.bottom.size();
+                result.bottom = MarginStrut();
+            }
         }
         // The layout of the children changes only their own entries, so the
         // reference is still valid.
@@ -563,6 +576,9 @@ class LayoutEngine {
         bool row;
         bool reverse;
         bool single_line;
+        // wrap-reverse puts the cross start at the bottom of a row or the
+        // right of a column.
+        bool wrap_reverse;
         float content_width;
         float content_height;
         // The content size of the container on each axis, or indefinite.
@@ -829,6 +845,7 @@ class LayoutEngine {
             .row = row,
             .reverse = is_reverse(style.flex_direction),
             .single_line = style.flex_wrap == FlexWrap::nowrap,
+            .wrap_reverse = style.flex_wrap == FlexWrap::wrap_reverse,
             .content_width = content_width,
             .content_height = content_height,
             .main_size = row ? content_width : content_height,
@@ -870,7 +887,7 @@ class LayoutEngine {
                 stretch_item(flex, item, scratch_[line].line_cross, definite_main);
             }
             place_main(flex, line);
-            place_cross(flex, line, container_cross, style.flex_wrap == FlexWrap::wrap_reverse);
+            place_cross(flex, line, container_cross);
         }
         return row ? container_cross : flex.main_size;
     }
@@ -968,7 +985,10 @@ class LayoutEngine {
             lines_size += (line_count == 0 ? 0.0F : flex.cross_gap) + scratch_[line].line_cross;
             ++line_count;
         }
-        const float container_cross = flex.cross_size >= 0.0F ? flex.cross_size : lines_size;
+        // An auto cross size is the size of the lines inside the min and max
+        // sizes of the container. In a column, the cross size is definite.
+        const float container_cross =
+            flex.cross_size >= 0.0F ? flex.cross_size : limits.clamp(lines_size);
         // A single line has no free space for align-content.
         scratch_[first == no_node ? flex.container : first].line_position = 0.0F;
         if (!flex.single_line) {
@@ -998,8 +1018,13 @@ class LayoutEngine {
                 }
             }
             return Distribution{.offset = 0.0F, .between = 0.0F};
+        // start and end follow the writing mode, so wrap-reverse does not
+        // change their side.
+        case Alignment::start:
+            alignment = flex.wrap_reverse ? Alignment::flex_end : Alignment::flex_start;
+            break;
         case Alignment::end:
-            alignment = Alignment::flex_end;
+            alignment = flex.wrap_reverse ? Alignment::flex_start : Alignment::flex_end;
             break;
         default:
             break;
@@ -1139,11 +1164,17 @@ class LayoutEngine {
         if (aligns_baseline(flex, item, Alignment::last_baseline)) {
             return line_cross - last_descent - box.margin.top - size;
         }
+        // start, end, self-start and self-end follow the writing mode, so
+        // wrap-reverse does not change their side.
         switch (item_alignment(flex, item)) {
         case Alignment::flex_end:
+            return free;
+        case Alignment::start:
+        case Alignment::self_start:
+            return flex.wrap_reverse ? free : 0.0F;
         case Alignment::end:
         case Alignment::self_end:
-            return free;
+            return flex.wrap_reverse ? 0.0F : free;
         case Alignment::center:
             return free * half;
         default:
@@ -1153,8 +1184,7 @@ class LayoutEngine {
 
     // Places the items of a line on the cross axis. wrap-reverse starts the
     // lines and the items at the cross end.
-    void place_cross(const FlexContext& flex, NodeIndex line, float container_cross,
-                     bool wrap_reverse) noexcept {
+    void place_cross(const FlexContext& flex, NodeIndex line, float container_cross) noexcept {
         const LayoutBox& container = boxes_[flex.container];
         const float origin = flex.row ? container.border.top + container.padding.top
                                       : container.border.left + container.padding.left;
@@ -1171,7 +1201,7 @@ class LayoutEngine {
             const float size = flex.row ? box.height : box.width;
             const float start = flex.row ? box.margin.top : box.margin.left;
             const float position = scratch_[line].line_position + start + offset;
-            const float logical = wrap_reverse ? container_cross - position - size : position;
+            const float logical = flex.wrap_reverse ? container_cross - position - size : position;
             (flex.row ? box.y : box.x) = origin + logical;
         }
     }

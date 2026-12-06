@@ -189,7 +189,7 @@ class MediaParser {
         : tokens_(tokens), nodes_(&nodes), diagnostics_(diagnostics) {}
 
     std::expected<std::uint32_t, Error> parse_list(SourcePosition position) noexcept {
-        (void)position;
+        list_position_ = position;
         const std::uint32_t root = add(MediaNodeKind::list);
         std::size_t begin = 0;
         std::uint32_t last = no_media_node;
@@ -270,8 +270,7 @@ class MediaParser {
     }
 
     [[nodiscard]] SourcePosition position_of(std::size_t index) const noexcept {
-        return index < tokens_.size() ? tokens_[index].position
-                                      : SourcePosition{.line = 0, .column = 0};
+        return index < tokens_.size() ? tokens_[index].position : list_position_;
     }
 
     // A query of the list: a media condition, or a media type with an
@@ -284,9 +283,19 @@ class MediaParser {
             return query;
         }
         MessageBuilder message;
-        message.append("the media query '");
-        append_text(message, begin, end).append("' is not valid: it is false");
-        diagnostics_.report(Severity::warning, position_of(first), message.view());
+        SourcePosition position = position_of(first);
+        if (first == end) {
+            message.append("the media query list has an empty query: it is false");
+            // An empty query has no token: give the place of a comma next to
+            // it.
+            if (end == tokens_.size() && begin > 0) {
+                position = position_of(begin - 1);
+            }
+        } else {
+            message.append("the media query '");
+            append_text(message, begin, end).append("' is not valid: it is false");
+        }
+        diagnostics_.report(Severity::warning, position, message.view());
         return add(MediaNodeKind::invalid);
     }
 
@@ -406,7 +415,7 @@ class MediaParser {
         const Token& token = tokens_[index];
         if (token.type == TokenType::function) {
             warn_part(index, after(index, end), "the media condition '",
-                      "' is not supported: it is false");
+                      "' is not supported: it never matches");
             return add(MediaNodeKind::unknown);
         }
         if (token.type != TokenType::open_paren) {
@@ -418,7 +427,8 @@ class MediaParser {
                                                                                    : block;
         const std::size_t inner = skip_white_space(index + 1, inner_end);
         if (depth >= max_depth || inner == inner_end) {
-            warn_part(index, block, "the media condition '", "' is not supported: it is false");
+            warn_part(index, block, "the media condition '",
+                      "' is not supported: it never matches");
             return add(MediaNodeKind::unknown);
         }
         if (tokens_[inner].type == TokenType::open_paren || is_ident(tokens_[inner], "not")) {
@@ -426,7 +436,7 @@ class MediaParser {
             if (nested != syntax_error) {
                 return nested;
             }
-            warn_part(index, block, "the media condition '", "' is not valid: it is false");
+            warn_part(index, block, "the media condition '", "' is not valid: it never matches");
             return add(MediaNodeKind::unknown);
         }
         return feature(index, inner, inner_end);
@@ -467,7 +477,7 @@ class MediaParser {
         const std::size_t block = after(open, tokens_.size());
         FeatureTokens parts;
         if (!collect(begin, end, parts)) {
-            warn_part(open, block, "the media condition '", "' is not valid: it is false");
+            warn_part(open, block, "the media condition '", "' is not valid: it never matches");
             return add(MediaNodeKind::unknown);
         }
         // The name is the first ident: a value is never an ident here.
@@ -476,7 +486,7 @@ class MediaParser {
             ++name_index;
         }
         if (name_index == parts.count) {
-            warn_part(open, block, "the media condition '", "' is not valid: it is false");
+            warn_part(open, block, "the media condition '", "' is not valid: it never matches");
             return add(MediaNodeKind::unknown);
         }
         std::string_view name = parts.items.at(name_index)->value;
@@ -496,7 +506,7 @@ class MediaParser {
             MessageBuilder message;
             message.append("the media feature '")
                 .append(parts.items.at(name_index)->value)
-                .append("' is not supported: it is false");
+                .append("' is not supported: it never matches");
             diagnostics_.report(Severity::warning, position_of(open), message.view());
             return add(MediaNodeKind::unknown);
         }
@@ -517,7 +527,7 @@ class MediaParser {
             MessageBuilder message;
             message.append("the value of the media feature '")
                 .append(info->name)
-                .append("' is not valid: it is false");
+                .append("' is not valid: it never matches");
             diagnostics_.report(Severity::warning, position_of(open), message.view());
             return add(MediaNodeKind::unknown);
         }
@@ -650,6 +660,8 @@ class MediaParser {
     std::span<const Token> tokens_;
     Array<MediaNode>* nodes_;
     DiagnosticSink diagnostics_;
+    // The place of the list, for a warning about a part with no tokens.
+    SourcePosition list_position_{.line = 0, .column = 0};
     bool out_of_memory_ = false;
 };
 

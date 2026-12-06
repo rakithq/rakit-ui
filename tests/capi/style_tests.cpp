@@ -486,6 +486,6 @@ TEST_CASE("a stylesheet link with a media query loads its file, and a bad query 
     CHECK(computed(context.get(), document, "a", "height") == "auto");
     CHECK(host.files.live_files() == 0);
     CHECK(host.diagnostics.text() ==
-          "warning menu.html:2:44 the media feature 'orientation' is not supported: it is "
-          "false\n");
+          "warning menu.html:2:44 the media feature 'orientation' is not supported: it never "
+          "matches\n");
 }

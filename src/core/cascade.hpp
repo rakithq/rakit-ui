@@ -67,13 +67,14 @@ class ComputedStyles {
     // Writes the computed value of the property `name` of the node at
     // `index`, as a browser gives it. When `box` is a box after layout, the
     // sizes, margins and paddings give their used value in px, as in a
-    // browser. A custom property that the node does not have gives an empty
+    // browser. A browser gives a min size of auto as 0px, except for a flex
+    // item. A custom property that the node does not have gives an empty
     // value. Gives Error::invalid_argument for a property that the library
     // does not support.
     template <class Writer>
     std::expected<void, Error> write_property(NodeIndex index, std::string_view name,
-                                              Writer& writer,
-                                              const LayoutBox* box = nullptr) const noexcept {
+                                              Writer& writer, const LayoutBox* box = nullptr,
+                                              bool flex_item = false) const noexcept {
         if (name.starts_with("--")) {
             if (const CustomProperty* property = find_custom(index, name); property != nullptr) {
                 write_tokens(tokens(*property), writer);
@@ -86,6 +87,11 @@ class ComputedStyles {
             return std::unexpected(Error::invalid_argument);
         }
         if (box != nullptr && box->displayed && write_used_value(*property, *box, index, writer)) {
+            return {};
+        }
+        if ((*property == Property::min_width || *property == Property::min_height) &&
+            length_value(*property, styles_[index])->is_auto() && !flex_item) {
+            detail::write_length(writer, 0.0F);
             return {};
         }
         write_value(*property, styles_[index], writer);

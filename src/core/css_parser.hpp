@@ -8,6 +8,7 @@
 #include "core/host_allocator.hpp"
 #include "core/media_query.hpp"
 #include "core/style.hpp"
+#include "rakit_ui.h"
 
 #include <cstddef>
 #include <cstdint>
