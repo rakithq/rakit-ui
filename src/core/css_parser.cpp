@@ -9,6 +9,7 @@
 #include "core/media_query.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
+#include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
@@ -203,9 +204,9 @@ class DeclarationParser {
                 MessageBuilder message;
                 append_value_warning(message, value, name, property, applied.error());
                 warn(position, message.view());
-                // A display value that is not supported yet still applies,
-                // as block.
-                if (applied.error() != ValueResult::display_as_block) {
+                // Some values still apply, for example a display value that
+                // is not supported yet, as block.
+                if (!keeps_value(applied.error())) {
                     return {};
                 }
             }
@@ -578,6 +579,19 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         message.append("the display value '");
         write_tokens(value, message);
         message.append("' is not supported yet: the element is a block");
+        return;
+    }
+    if (result == ValueResult::list_too_long) {
+        message.append("the value of '").append(name).append("' has more than ");
+        write_decimal(message,
+                      property == Property::text_shadow ? max_text_shadows : max_font_families, 0,
+                      0);
+        message.append(property == Property::text_shadow ? " shadows" : " font families")
+            .append(": the library uses only the first ones");
+        return;
+    }
+    if (result == ValueResult::shadow_blur) {
+        message.append("the blur of 'text-shadow' is not drawn yet: the shadow is sharp");
         return;
     }
     message.append("the value '");

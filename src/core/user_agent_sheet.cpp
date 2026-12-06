@@ -6,9 +6,17 @@ namespace rakit::ui {
 
 std::string_view user_agent_sheet() noexcept {
     return "head, title, meta, link, script, style, template { display: none }\n"
+           "html, body, div, p, h1, h2, h3, h4, h5, h6, ul, ol, li, section, header, nav, main, "
+           "footer, article, aside, figure, figcaption, form, blockquote, pre, address, hr "
+           "{ display: block }\n"
+           "button, input { display: inline-block }\n"
+           "b, strong { font-weight: bold }\n"
+           "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"
            "p { margin: 1em 0 }\n"
+           "pre { margin: 1em 0; white-space: pre }\n"
            "h1 { font-size: 2em; margin: 0.67em 0 }\n"
+           "h1, h2, h3, h4, h5, h6 { font-weight: bold }\n"
            "h2 { font-size: 1.5em; margin: 0.83em 0 }\n"
            "h3 { font-size: 1.17em; margin: 1em 0 }\n"
            "h4 { margin: 1.33em 0 }\n"

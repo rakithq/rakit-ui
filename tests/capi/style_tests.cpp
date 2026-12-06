@@ -179,7 +179,7 @@ TEST_CASE("a stylesheet link with a URL or a path from a root gives a warning an
 TEST_CASE("style sheet warnings give the file, line and column in the style sheet") {
     TestHost host;
     host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)");
-    host.files.add("menu.css", "div {\n  width: 10deg;\n  color: red;\n}\np:hover { width: 1px }");
+    host.files.add("menu.css", "div {\n  width: 10deg;\n  float: top;\n}\np:hover { width: 1px }");
     const TestContext context(host);
     REQUIRE(context.ok());
     rkui_document document = 0;
@@ -188,7 +188,7 @@ TEST_CASE("style sheet warnings give the file, line and column in the style shee
     CHECK(host.diagnostics.text() ==
           "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, or a "
           "length or percentage of 0 or more\n"
-          "warning menu.css:3:3 the property 'color' is not supported\n"
+          "warning menu.css:3:3 the property 'float' is not supported\n"
           "warning menu.css:5:1 the selector 'p:hover' is not supported: the rule has no effect\n");
 }
 
@@ -331,7 +331,7 @@ TEST_CASE("computed style rejects a property that the library does not support a
     std::array<char, 16> buffer{};
     std::size_t length = 7;
 
-    CHECK(rkui_element_get_computed_style(context.get(), element, "color", 5, buffer.data(),
+    CHECK(rkui_element_get_computed_style(context.get(), element, "float", 5, buffer.data(),
                                           buffer.size(), &length) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(length == 0);
     CHECK(rkui_element_get_computed_style(nullptr, element, "width", 5, buffer.data(),
@@ -488,4 +488,29 @@ TEST_CASE("a stylesheet link with a media query loads its file, and a bad query 
     CHECK(host.diagnostics.text() ==
           "warning menu.html:2:44 the media feature 'orientation' is not supported: it never "
           "matches\n");
+}
+
+TEST_CASE("the user agent sheet makes block and inline elements as in a browser") {
+    TestHost host;
+    host.files.add("menu.html",
+                   "<div id=\"div\"><p id=\"p\"><span id=\"span\"></span><b id=\"b\"></b></p>"
+                   "<h2 id=\"h2\"></h2><ul id=\"ul\"><li id=\"li\"></li></ul>"
+                   "<button id=\"button\"></button><menu-item id=\"custom\"></menu-item>"
+                   "<pre id=\"pre\"></pre></div>");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+
+    CHECK(computed(context.get(), document, "div", "display") == "block");
+    CHECK(computed(context.get(), document, "p", "display") == "block");
+    CHECK(computed(context.get(), document, "span", "display") == "inline");
+    CHECK(computed(context.get(), document, "b", "display") == "inline");
+    CHECK(computed(context.get(), document, "h2", "display") == "block");
+    CHECK(computed(context.get(), document, "h2", "font-weight") == "700");
+    CHECK(computed(context.get(), document, "ul", "display") == "block");
+    CHECK(computed(context.get(), document, "li", "display") == "block");
+    CHECK(computed(context.get(), document, "button", "display") == "inline-block");
+    CHECK(computed(context.get(), document, "custom", "display") == "inline");
+    CHECK(computed(context.get(), document, "pre", "white-space") == "pre");
 }

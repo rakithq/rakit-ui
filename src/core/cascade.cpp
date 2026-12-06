@@ -793,7 +793,7 @@ class Cascader {
                                      applied.error());
                 warn(winner, message.view());
             }
-            if (applied.error() != ValueResult::display_as_block) {
+            if (!keeps_value(applied.error())) {
                 copy_unset(property, parent, style);
                 return {};
             }
@@ -848,6 +848,9 @@ class Cascader {
             .font_size = parent == nullptr ? initial_font_size : parent->font_size,
             .root_font_size = root_font_size_,
             .viewport = viewport_,
+            .parent_color = parent == nullptr ? black : parent->color,
+            .color = style.color,
+            .parent_font_weight = parent == nullptr ? normal_font_weight : parent->font_weight,
         };
         // font-size is the first longhand, so the other properties can use
         // it for em.
@@ -861,6 +864,10 @@ class Cascader {
                     root_font_size_ = style.font_size;
                     context.root_font_size = root_font_size_;
                 }
+            }
+            if (number == static_cast<std::size_t>(Property::color) + 1) {
+                // currentcolor in the properties after color is its value.
+                context.color = style.color;
             }
             if (winners[number] == nullptr) {
                 continue;
