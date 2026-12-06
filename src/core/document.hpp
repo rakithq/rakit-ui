@@ -98,8 +98,8 @@ class Document {
     // The scopes of the bound tree, for the expressions of a node.
     [[nodiscard]] const BoundTree& tree() const noexcept { return tree_; }
     // The call of a node of the bound tree for `event`, or null.
-    [[nodiscard]] const BindingPlan::Click* find_call(NodeIndex node,
-                                                      HandlerEvent event) const noexcept {
+    [[nodiscard]] const BindingPlan::HandlerCall* find_call(NodeIndex node,
+                                                            HandlerEvent event) const noexcept {
         return plan_.find_call(tree_.source[node], event);
     }
     // True when data-for made the node or a parent of it.
@@ -220,7 +220,8 @@ class Document {
     void take(Presentation presentation) noexcept;
 
     // The arrays of a new bound tree with other nodes, and the pointer and
-    // focus states on its nodes.
+    // focus states on its nodes. With `same_nodes`, the arrays of the
+    // document stay, and the change is empty.
     struct NodeChange {
         Array<NodeIndex> remap;
         Array<std::uint8_t> states;
@@ -232,7 +233,8 @@ class Document {
         NodeIndex key_active;
     };
     [[nodiscard]] std::expected<NodeChange, Error>
-    change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source) const noexcept;
+    change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source,
+                 bool same_nodes) const noexcept;
 
     // Sets or clears the bit `state` of `node` and its parents. no_node does
     // nothing.

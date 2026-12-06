@@ -106,10 +106,10 @@ enum {
     RKUI_ERROR_FILE_READ = 7,
     /**
      * @brief The function changes the context, and the host called it from a
-     * host function that the library called during rkui_update or
-     * rkui_document_load, for example from a function in a binding
-     * expression or from the `bind_item` function of a list. Call it after
-     * the update.
+     * host function that the library called to read a value: a function in
+     * a binding expression or in an argument of `data-on-click` or
+     * `data-on-back`, or the `bind_item` function of a list. Call it after
+     * the call of the library returns.
      */
     RKUI_ERROR_BUSY = 8
 };
@@ -1038,8 +1038,10 @@ typedef struct rkui_call {
  *
  * For a call in a binding expression, the library calls it during
  * rkui_update (and rkui_document_load) at each update, because the library
- * cannot know when its result changes. Then the function can only read: the
- * functions that change the context return RKUI_ERROR_BUSY.
+ * cannot know when its result changes. For a call in an argument of
+ * `data-on-click` or `data-on-back`, the library calls it during the input
+ * call, before the function of the attribute. Then the function can only
+ * read: the functions that change the context return RKUI_ERROR_BUSY.
  *
  * @param user_data The value from rkui_register_function.
  * @param call The name, the arguments and the element of the call.
@@ -1185,7 +1187,8 @@ typedef struct rkui_binding {
  * `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, parentheses and calls of
  * host functions (see rkui_register_function). As in JavaScript, false, 0,
  * NaN and an empty text are false. `==` is true only for values of the same
- * type.
+ * type. `<`, `<=`, `>` and `>=` with a value that is not a number give false
+ * and an error.
  *
  * The documents find the model by its name at each update, so a model can
  * come before or after the documents that use it. A name that a binding

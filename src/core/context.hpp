@@ -385,10 +385,12 @@ class Context {
     // primary button at `press` and its release at `release` click: the
     // nearest element that holds both, or a parent of it.
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
-    // Calls the data-on-click function of `node` in the document in `slot`.
+    // Calls the data-on-click or data-on-back function of `node` in the
+    // document in `slot`.
     // Reports an error when no function has its name, or when an argument
     // cannot find a name.
-    void call_function(std::uint32_t slot, NodeIndex node, const BindingPlan::Click& call) noexcept;
+    void call_function(std::uint32_t slot, NodeIndex node,
+                       const BindingPlan::HandlerCall& call) noexcept;
 
     // The handle of a node of the bound tree of the document in `slot`.
     [[nodiscard]] std::uint64_t element_handle(std::uint32_t slot, NodeIndex node) const noexcept;
@@ -424,8 +426,8 @@ class Context {
         std::size_t name_size;
         rkui_function function;
         void* user_data;
-        // The last text result of the function in a binding was not valid
-        // UTF-8, and a warning told the host.
+        // A text result of the function in a binding was not valid UTF-8,
+        // and a warning told the host.
         mutable bool reported_bad_text;
     };
     Array<HostFunction> functions_;

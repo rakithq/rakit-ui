@@ -122,7 +122,7 @@ class BindingPlan {
                                            const DiagnosticSink* diagnostics) noexcept;
 
     // The data-on-click or data-on-back call of a source element.
-    struct Click {
+    struct HandlerCall {
         NodeIndex node;
         HandlerEvent event;
         ExpressionIndex call;
@@ -130,7 +130,8 @@ class BindingPlan {
         SourcePosition position;
     };
     // The call of a source element for `event`, or null.
-    [[nodiscard]] const Click* find_call(NodeIndex source_node, HandlerEvent event) const noexcept;
+    [[nodiscard]] const HandlerCall* find_call(NodeIndex source_node,
+                                               HandlerEvent event) const noexcept;
     [[nodiscard]] const Expressions& expressions() const noexcept { return expressions_; }
 
     BindingPlan(Expressions expressions, const HostAllocator& allocator) noexcept;
@@ -211,7 +212,7 @@ class BindingPlan {
     Array<AttributeBinding> attributes_;
     Array<ClassToggle> classes_;
     Array<Site> sites_;
-    Array<Click> clicks_;
+    Array<HandlerCall> handlers_;
     bool has_calls_ = false;
     bool has_bindings_ = false;
     // The bound tree reached its node limit, and a warning told the host. It

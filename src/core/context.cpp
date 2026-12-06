@@ -978,7 +978,8 @@ std::expected<rkui_value, NotFound> Context::call_for_binding(void* user_data,
                                                   .view(),
                                });
         }
-        function->reported_bad_text = bad;
+        // One warning for each function: its calls run at each update.
+        function->reported_bad_text = function->reported_bad_text || bad;
         const std::expected<std::string_view, Error> kept = context.keep_call_text(text);
         // With no memory for the text, the result is an empty text.
         result = string_value(kept ? *kept : std::string_view());
@@ -1210,7 +1211,7 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
         }
     }
     for (NodeIndex node = first; node != no_node; node = nodes[node].parent) {
-        if (const BindingPlan::Click* call = document.find_call(node, HandlerEvent::click);
+        if (const BindingPlan::HandlerCall* call = document.find_call(node, HandlerEvent::click);
             call != nullptr) {
             call_function(press.slot, node, *call);
             return;
@@ -1240,7 +1241,7 @@ std::uint64_t Context::element_handle(std::uint32_t slot, NodeIndex node) const 
 }
 
 void Context::call_function(std::uint32_t slot, NodeIndex node,
-                            const BindingPlan::Click& call) noexcept {
+                            const BindingPlan::HandlerCall& call) noexcept {
     Document* document = documents_[slot].document;
     const HostFunction* function = find_function(call.name);
     if (function == nullptr) {
@@ -1765,7 +1766,7 @@ bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
     const Document& document = *documents_[slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
-        if (const BindingPlan::Click* call = document.find_call(index, HandlerEvent::back);
+        if (const BindingPlan::HandlerCall* call = document.find_call(index, HandlerEvent::back);
             call != nullptr) {
             call_function(slot, index, *call);
             return true;

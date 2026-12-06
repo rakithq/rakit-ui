@@ -27,7 +27,7 @@ namespace {
 constexpr std::string_view class_prefix = "data-class-";
 // The most nodes of a bound tree, so that lists in lists cannot take all
 // memory.
-constexpr std::size_t max_bound_nodes = std::size_t{1} << 20U;
+constexpr std::size_t max_bound_nodes = (std::size_t{1} << 20U) - 1;
 
 std::string_view trim(std::string_view text) noexcept {
     while (!text.empty() && is_white_space(text.front())) {
@@ -102,7 +102,7 @@ BindingPlan::BindingPlan(Expressions expressions, const HostAllocator& allocator
       nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT), parts_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
       attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
       classes_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sites_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      clicks_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+      handlers_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
 // Reads the bindings of a source tree into a plan.
 class PlanReader {
@@ -461,7 +461,7 @@ class PlanReader {
                                                .view());
             return {};
         }
-        if (!plan_->clicks_.push_back(BindingPlan::Click{
+        if (!plan_->handlers_.push_back(BindingPlan::HandlerCall{
                 .node = index,
                 .event = event,
                 .call = *parsed,
@@ -522,12 +522,11 @@ std::expected<BindingPlan, Error> BindingPlan::create(const Dom& source,
     return plan;
 }
 
-const BindingPlan::Click* BindingPlan::find_call(NodeIndex source_node,
-                                                 HandlerEvent event) const noexcept {
-    // The calls are in document order, the click before the back call of a
-    // node.
-    const std::span<const Click> calls = clicks_.span();
-    for (auto found = std::ranges::lower_bound(calls, source_node, {}, &Click::node);
+const BindingPlan::HandlerCall* BindingPlan::find_call(NodeIndex source_node,
+                                                       HandlerEvent event) const noexcept {
+    // The calls are in node order.
+    const std::span<const HandlerCall> calls = handlers_.span();
+    for (auto found = std::ranges::lower_bound(calls, source_node, {}, &HandlerCall::node);
          found != calls.end() && found->node == source_node; ++found) {
         if (found->event == event) {
             return &*found;
@@ -584,6 +583,13 @@ class Expander {
             plan_->reported_node_limit_ = false;
         }
         if (diagnostics_ != nullptr) {
+            // An unknown model gives its error also when its element is not
+            // in the tree, for example under a data-if that is false.
+            for (const BindingPlan::NodePlan& plan : plan_->nodes_.span()) {
+                if (plan.has_model && !plan_->sites_[plan.model_site].read) {
+                    check_model_site(plan);
+                }
+            }
             for (BindingPlan::Site& site : plan_->sites_.span()) {
                 if (site.read && !site.failed) {
                     site.reported = false;

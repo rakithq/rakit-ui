@@ -362,8 +362,21 @@ void set_state_bits(const Dom& dom, std::span<std::uint8_t> states, NodeIndex no
 } // namespace
 
 std::expected<Document::NodeChange, Error>
-Document::change_nodes(const BoundTree& tree,
-                       std::span<const NodeIndex> bound_of_source) const noexcept {
+Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source,
+                       bool same_nodes) const noexcept {
+    if (same_nodes) {
+        // The arrays of the document stay: an empty change.
+        return NodeChange{
+            .remap = Array<NodeIndex>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+            .states = Array<std::uint8_t>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+            .boxes = Array<LayoutBox>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+            .scratch = Array<LayoutScratch>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+            .hover = hover_node_,
+            .active = active_node_,
+            .focus = focus_node_,
+            .key_active = key_active_node_,
+        };
+    }
     const std::size_t count = tree.dom.nodes().size();
     std::expected<Array<NodeIndex>, Error> remap =
         filled(tree_.dom.nodes().size(), no_node, allocator_);
@@ -380,6 +393,13 @@ Document::change_nodes(const BoundTree& tree,
     }
     if (!remap_copies(tree_, tree, remap->span(), allocator_)) {
         return std::unexpected(Error::out_of_memory);
+    }
+    // A read before the next layout gets the last box of each node that
+    // stays.
+    for (NodeIndex node = 0; node < remap->size(); ++node) {
+        if ((*remap)[node] != no_node) {
+            (*boxes)[(*remap)[node]] = boxes_[node];
+        }
     }
     const auto moved = [&remap](NodeIndex node) noexcept {
         return node == no_node ? no_node : (*remap)[node];
@@ -438,12 +458,9 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     // states on the new nodes. The context finds the hover again after the
     // layout.
     std::expected<NodeChange, Error> nodes =
-        std::expected<NodeChange, Error>(std::unexpected(Error::invalid_argument));
-    if (!structure) {
-        nodes = change_nodes(*tree, bound_of_source->span());
-        if (!nodes) {
-            return std::unexpected(nodes.error());
-        }
+        change_nodes(*tree, bound_of_source->span(), structure);
+    if (!nodes) {
+        return std::unexpected(nodes.error());
     }
     // The styles of the new tree come with it, so that a read of the
     // document never sees the new nodes with the old styles.

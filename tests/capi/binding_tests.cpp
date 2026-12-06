@@ -2051,3 +2051,114 @@ TEST_CASE("a host function in an expression cannot move the focus") {
     REQUIRE(screen.update());
     CHECK(meddle.results == std::vector<rkui_result>(4, RKUI_ERROR_BUSY));
 }
+
+TEST_CASE("a function with one bad and one good text result warns once") {
+    TestHost host;
+    BindingFixture screen(host, R"(<p id="a" data-model="m">{{label(1)}} {{label(2)}}</p>)");
+    REQUIRE(screen.ok());
+    (void)screen.model("m");
+    static constexpr std::array<char, 3> bad{'a', '\xFF', 'b'};
+    CHECK(rkui_register_function(
+              screen.get(), "label", 5,
+              [](void* /*user_data*/, const rkui_call* call) {
+                  call->result->type = RKUI_VALUE_STRING;
+                  call->result->string = call->arguments[0].number == 1 ? bad.data() : "ok";
+                  call->result->string_length = call->arguments[0].number == 1 ? bad.size() : 2;
+              },
+              nullptr) == RKUI_OK);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update() && screen.update() && screen.update() && screen.update());
+    CHECK(same(messages(host), "warning :0:0 the text result of the function 'label' is not "
+                               "valid UTF-8: each bad byte shows as U+FFFD\n"));
+}
+
+namespace {
+
+// A host function that reads whether the element "last" of a document has
+// a box.
+struct LayoutProbe {
+    rkui_context* context = nullptr;
+    rkui_document list = 0;
+    std::uint32_t has_box = 9;
+    static void probe(void* user_data, const rkui_call* /*call*/) {
+        auto* self = static_cast<LayoutProbe*>(user_data);
+        rkui_element last = 0;
+        if (rkui_document_find_element_by_id(self->context, self->list, "last", 4, &last) !=
+                RKUI_OK ||
+            last == 0) {
+            return;
+        }
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(layout);
+        (void)rkui_element_get_layout(self->context, last, &layout);
+        self->has_box = layout.has_box;
+    }
+};
+} // namespace
+
+TEST_CASE("a layout read from a binding of another document sees the last box") {
+    TestHost host;
+    host.files.add("list.html", R"(<div data-model="m"><p data-for="slot in slots">{{slot.name}}</p>
+<p id="last">end</p></div>)");
+    host.files.add("probe.html", R"(<p data-model="m">{{probe()}}</p>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_model menu = 0;
+    REQUIRE(rkui_model_create(context.get(), "m", 1, &menu) == RKUI_OK);
+    SlotList slots{.names = {"Ana"}, .levels = {}};
+    bind_list(context.get(), menu, "slots", slots.binding());
+    LayoutProbe probe{.context = context.get()};
+    CHECK(rkui_register_function(context.get(), "probe", 5, &LayoutProbe::probe, &probe) ==
+          RKUI_OK);
+    REQUIRE(rkui_document_load(context.get(), "list.html", 9, &probe.list) == RKUI_OK);
+    rkui_document probing = 0;
+    REQUIRE(rkui_document_load(context.get(), "probe.html", 10, &probing) == RKUI_OK);
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    CHECK(probe.has_box == 1);
+    slots.names.assign(3, "Bo");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    CHECK(probe.has_box == 1);
+}
+
+TEST_CASE("an unknown model under an element that data-if removes gives one error") {
+    TestHost host;
+    BindingFixture screen(
+        host,
+        R"(<div data-model="m"><div data-if="no"><p data-model="typo">{{x}}</p></div></div>)");
+    REQUIRE(screen.ok());
+    const rkui_model menu = screen.model("m");
+    const bool shown = false;
+    bind(screen.get(), menu, "no", RKUI_BINDING_BOOLEAN, &shown);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update() && screen.update());
+    CHECK(same(messages(host), "error screen.html:1:95 the model 'typo' is not registered\n"));
+}
+
+TEST_CASE("a host function in a click argument cannot change the context") {
+    TestHost host;
+    BindingFixture screen(host, R"html(<div id="go" data-model="m"
+data-on-click="go(meddle())"></div>)html",
+                          "body { margin: 0 } #go { height: 20px }", Show::boxes);
+    REQUIRE(screen.ok());
+    (void)screen.model("m");
+    struct Meddle {
+        rkui_context* context = nullptr;
+        rkui_result result = RKUI_OK;
+        static void meddle(void* user_data, const rkui_call* /*call*/) {
+            auto* self = static_cast<Meddle*>(user_data);
+            self->result = rkui_update(self->context, 0.0F);
+        }
+    };
+    Meddle meddle{.context = screen.get()};
+    CHECK(rkui_register_function(screen.get(), "meddle", 6, &Meddle::meddle, &meddle) == RKUI_OK);
+    CHECK(rkui_register_function(
+              screen.get(), "go", 2, [](void* /*user_data*/, const rkui_call* /*call*/) {},
+              nullptr) == RKUI_OK);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(rkui_pointer_move(screen.get(), 10.0F, 5.0F, nullptr) == RKUI_OK);
+    CHECK(rkui_pointer_button(screen.get(), RKUI_POINTER_BUTTON_PRIMARY, 1, nullptr) == RKUI_OK);
+    CHECK(rkui_pointer_button(screen.get(), RKUI_POINTER_BUTTON_PRIMARY, 0, nullptr) == RKUI_OK);
+    CHECK(meddle.result == RKUI_ERROR_BUSY);
+}
