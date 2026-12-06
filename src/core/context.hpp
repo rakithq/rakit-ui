@@ -12,6 +12,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -118,6 +119,27 @@ class Context {
     // Presses or releases the pointer button `button` (0 to 2). Gives true
     // when the UI used the event. A press and a release of button 0 click.
     bool pointer_button(std::uint32_t button, bool pressed) noexcept;
+
+    // Moves the focus in the direction `direction` (RKUI_NAV_UP to
+    // RKUI_NAV_PREVIOUS). Gives true when the focus moved.
+    bool navigate(std::uint32_t direction) noexcept;
+
+    // Presses or releases the accept key. A release clicks the focused
+    // element. Gives true when an element had the focus at the press.
+    bool accept(bool pressed) noexcept;
+
+    // Calls the data-on-back function of the focused element or of its
+    // nearest parent with one. Gives true when an element had one.
+    bool back() noexcept;
+
+    // The handle of the focused element, or zero.
+    [[nodiscard]] std::uint64_t focused_element() const noexcept;
+
+    // Gives the focus to the element `element`, or takes it away for zero.
+    // Gives Error::invalid_handle for a handle that is not an element of a
+    // loaded document, and Error::invalid_argument for an element that
+    // cannot get the focus.
+    std::expected<void, Error> set_focus(std::uint64_t element) noexcept;
 
     // Registers a host function by its name, or removes it when `function`
     // is null. Gives Error::out_of_memory when the host has no memory.
@@ -323,7 +345,7 @@ class Context {
     bool dirty_ = false;
     // The draw list changed after the last render.
     bool draw_list_changed_ = false;
-    // An element of the document in a slot, for the pointer.
+    // An element of the document in a slot, for the pointer and the focus.
     struct PointerTarget {
         std::uint32_t slot = no_slot;
         NodeIndex node = no_node;
@@ -367,6 +389,48 @@ class Context {
     [[nodiscard]] bool pointer_or_press_used() const noexcept {
         return pointer_used_ || (buttons_held_ != 0 && press_used_);
     }
+
+    // True when the element `node` of the document in `slot` can get the
+    // focus now: it is focusable and has a box in the last update.
+    [[nodiscard]] bool can_focus(std::uint32_t slot, NodeIndex node) const noexcept;
+    // True when navigation can move the focus to the element: it can get
+    // the focus and its tabindex is not negative.
+    [[nodiscard]] bool can_navigate_to(std::uint32_t slot, NodeIndex node) const noexcept;
+    // True when the focus is on an element of a loaded document.
+    [[nodiscard]] bool has_focus() const noexcept { return focus_target_.slot != no_slot; }
+    // Moves the focus to `target`, or takes it away for an empty target.
+    // Gives true when it changed.
+    bool move_focus(const PointerTarget& target) noexcept;
+    // Moves the focus with spatial navigation. Gives true when it moved.
+    bool navigate_spatially(NavDirection direction) noexcept;
+    // Gives the element that spatial navigation picks in the document in
+    // `slot` from `origin`, without the focused element, or no_node.
+    [[nodiscard]] NodeIndex pick_in_document(std::uint32_t slot, NavRect origin,
+                                             NavDirection direction) const noexcept;
+    // Moves the focus to the next or the previous element in focus order.
+    // Gives true when it moved.
+    bool navigate_in_order(bool forward) noexcept;
+    // Gives the next (or the previous) element in focus order after `node`
+    // in the document in `slot`, or the first (or the last) one for
+    // no_node, or no_node when the document has none.
+    [[nodiscard]] NodeIndex next_in_order(std::uint32_t slot, NodeIndex node,
+                                          bool forward) const noexcept;
+    // Takes the focus away when its element cannot have it any more. Gives
+    // true when it did: then the document needs a restyle.
+    bool drop_lost_focus() noexcept;
+    // Calls the data-on-back function of the element `node` of the document
+    // in `slot`, or of its nearest parent with one. Gives true when it did.
+    bool back_from(std::uint32_t slot, NodeIndex node) noexcept;
+    // Gives the focus to the nearest element at or above the element of a
+    // press, or takes it away when no element there can get it.
+    void focus_on_press(const PointerTarget& press) noexcept;
+
+    // The element with the focus.
+    PointerTarget focus_target_;
+    // The element that had the focus at the press of the accept key, while
+    // the key is held.
+    PointerTarget accept_target_;
+    bool accept_held_ = false;
 
     // The pointer is over an element that the UI uses.
     bool pointer_used_ = false;

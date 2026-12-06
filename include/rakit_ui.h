@@ -783,6 +783,117 @@ RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_but
  */
 RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);
 
+/** @brief A direction of keyboard and gamepad navigation. */
+typedef uint32_t rkui_nav_direction;
+enum {
+    /** @brief Up, for example the up arrow key or up on the d-pad. */
+    RKUI_NAV_UP = 0,
+    /** @brief Down. */
+    RKUI_NAV_DOWN = 1,
+    /** @brief Left. */
+    RKUI_NAV_LEFT = 2,
+    /** @brief Right. */
+    RKUI_NAV_RIGHT = 3,
+    /** @brief The next element in focus order, for example the Tab key. */
+    RKUI_NAV_NEXT = 4,
+    /** @brief The previous element in focus order, for example Shift+Tab. */
+    RKUI_NAV_PREVIOUS = 5
+};
+
+/**
+ * @brief Moves the focus, for example when the player pushes the d-pad.
+ *
+ * Only one element of the context has the focus. It gets the :focus style
+ * at the next rkui_update. An enabled button and an element with a tabindex
+ * attribute can get the focus. Navigation skips an element with
+ * tabindex="-1", a disabled button and an element with no box.
+ *
+ * RKUI_NAV_UP, RKUI_NAV_DOWN, RKUI_NAV_LEFT and RKUI_NAV_RIGHT use spatial
+ * navigation, as Chrome does with spatial navigation on: the focus moves to
+ * the nearest element in that direction in the document of the focused
+ * element, with the boxes of the last rkui_update. The properties
+ * -rk-nav-up, -rk-nav-down, -rk-nav-left and -rk-nav-right of the focused
+ * element can name the element with `#id`; the focus then moves to that
+ * element when it can get the focus. When no element has the focus, the
+ * focus goes to the first element from the other edge of the viewport, in
+ * the document that was loaded last first. When no element is in the
+ * direction, the focus does not move.
+ *
+ * RKUI_NAV_NEXT and RKUI_NAV_PREVIOUS use the focus order of a browser:
+ * first the elements with a positive tabindex from the smallest value, then
+ * the other elements in document order. After the last element, the first
+ * element comes again.
+ *
+ * @param context The context.
+ * @param direction The direction, for example RKUI_NAV_DOWN.
+ * @param out_used Gets 1 when the focus moved, else 0. When the UI did not
+ * use the event, the game can use it. It can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction direction,
+                                   uint32_t* out_used);
+
+/**
+ * @brief Tells the context that the accept button was pressed or released,
+ * for example A on a gamepad, or Enter or Space on a keyboard.
+ *
+ * A press gives the :active style to the focused element and its parents. A
+ * release takes it away and clicks the focused element, as a click with the
+ * pointer does (see rkui_register_function). There is no click when the
+ * focus moved after the press.
+ *
+ * @param context The context.
+ * @param pressed 1 for a press, 0 for a release.
+ * @param out_used Gets 1 when an element had the focus at the press, else
+ * 0. It can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32_t* out_used);
+
+/**
+ * @brief Tells the context that the back button was pressed, for example B
+ * on a gamepad or Escape on a keyboard.
+ *
+ * The library calls the function of the `data-on-back` attribute of the
+ * focused element, or of its nearest parent with the attribute. With no
+ * focus, it starts at the body of the document that was loaded last, or,
+ * when the document has no body, at its top-level elements in order. The
+ * attribute has the same form as `data-on-click`.
+ *
+ * @param context The context.
+ * @param out_used Gets 1 when an element with `data-on-back` got the event,
+ * else 0. Then the game can do its own back action, for example open the
+ * pause menu. It can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_back(rkui_context* context, uint32_t* out_used);
+
+/**
+ * @brief Gives the element that has the focus.
+ *
+ * @param context The context.
+ * @param out_element Gets the element, or 0 when no element has the focus.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+RKUI_API rkui_result rkui_get_focus(rkui_context* context, rkui_element* out_element);
+
+/**
+ * @brief Gives the focus to an element, for example to the first button of
+ * a screen that opens.
+ *
+ * The element must be able to get the focus: an enabled button or an
+ * element with a tabindex attribute (also tabindex="-1"), with a box in the
+ * last rkui_update.
+ *
+ * @param context The context.
+ * @param element The element, or 0 to take the focus away from all
+ * elements.
+ * @return RKUI_OK, RKUI_ERROR_INVALID_ARGUMENT when the element cannot get
+ * the focus (the focus does not change), or RKUI_ERROR_INVALID_HANDLE when
+ * the handle is not an element of a loaded document.
+ */
+RKUI_API rkui_result rkui_set_focus(rkui_context* context, rkui_element element);
+
 /* ------------------------------------------------------------------------
  * Functions
  * ------------------------------------------------------------------------ */

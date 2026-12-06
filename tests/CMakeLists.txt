@@ -59,6 +59,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/browser_tests.cpp
         capi/context_tests.cpp
         capi/document_tests.cpp
+        capi/focus_tests.cpp
         capi/frame_tests.cpp
         capi/input_tests.cpp
         capi/layout_tests.cpp

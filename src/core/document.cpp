@@ -61,17 +61,24 @@ std::expected<Array<GlyphPlace>, Error> make_places(const InlineContent& content
 
 // True when a rule of the sheets has :hover or :active, which no element has
 // at the load.
-bool uses_states(std::span<const StyleSheetInput> sheets) noexcept {
+// The state bits of the pseudo-classes that the sheets use.
+std::uint8_t used_states(std::span<const StyleSheetInput> sheets) noexcept {
+    unsigned states = 0;
     for (const StyleSheetInput& input : sheets) {
         for (const SimpleSelector& simple : input.sheet->simple_selectors()) {
-            if (simple.kind == SimpleSelectorKind::pseudo_class &&
-                (simple.pseudo_class == PseudoClass::hover ||
-                 simple.pseudo_class == PseudoClass::active)) {
-                return true;
+            if (simple.kind != SimpleSelectorKind::pseudo_class) {
+                continue;
+            }
+            if (simple.pseudo_class == PseudoClass::hover) {
+                states |= element_state_hover;
+            } else if (simple.pseudo_class == PseudoClass::active) {
+                states |= element_state_active;
+            } else if (simple.pseudo_class == PseudoClass::focus) {
+                states |= element_state_focus;
             }
         }
     }
-    return false;
+    return static_cast<std::uint8_t>(states);
 }
 
 } // namespace
@@ -86,29 +93,23 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
         return std::unexpected(inline_styles.error());
     }
     // The warning flags are shared by more cascades: the later ones give
-    // states to each element, so that the rules with :hover and :active
-    // give their warnings at the load too.
+    // states to each element, so that the rules with :hover, :active and
+    // :focus give their warnings at the load too.
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     std::expected<ComputedStyles, Error> computed = compute_styles(
         dom, *inline_styles, sheets, diagnostics, viewport, allocator, ElementStates(), &reported);
     if (!computed) {
         return std::unexpected(computed.error());
     }
-    // An :active rule can override a :hover rule, so each state alone and
-    // both together get a cascade.
-    if (uses_states(sheets)) {
-        constexpr std::array<std::uint8_t, 3> check_states = {
-            element_state_hover,
-            element_state_active,
-            static_cast<std::uint8_t>(element_state_hover | element_state_active),
-        };
-        for (const std::uint8_t states : check_states) {
-            if (const std::expected<ComputedStyles, Error> checked =
-                    compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
-                                   ElementStates{.bits = {}, .all = states}, &reported);
-                !checked) {
-                return std::unexpected(checked.error());
-            }
+    // A rule for one state can override a rule for another state, so each
+    // combination of the states that the sheets use gets a cascade.
+    const unsigned used = used_states(sheets);
+    for (unsigned states = used; states != 0; states = (states - 1) & used) {
+        if (const std::expected<ComputedStyles, Error> checked = compute_styles(
+                dom, *inline_styles, sheets, diagnostics, viewport, allocator,
+                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(states)}, &reported);
+            !checked) {
+            return std::unexpected(checked.error());
         }
     }
     Array<StyleSheetInput> quiet_sheets(allocator, RKUI_MEMORY_TAG_DOCUMENT);
@@ -226,7 +227,44 @@ bool Document::set_hover(NodeIndex node) noexcept {
 }
 
 bool Document::set_active(NodeIndex node) noexcept {
-    return move_state(active_node_, node, element_state_active);
+    const bool changed = move_state(active_node_, node, element_state_active);
+    restore_active();
+    return changed;
+}
+
+bool Document::set_focus(NodeIndex node) noexcept {
+    if (node == focus_node_) {
+        return false;
+    }
+    set_own_state(focus_node_, element_state_focus, false);
+    set_own_state(node, element_state_focus, true);
+    focus_node_ = node;
+    needs_restyle_ = true;
+    return true;
+}
+
+bool Document::set_key_active(NodeIndex node) noexcept {
+    if (node == key_active_node_) {
+        return false;
+    }
+    set_own_state(key_active_node_, element_state_active, false);
+    key_active_node_ = node;
+    restore_active();
+    needs_restyle_ = true;
+    return true;
+}
+
+void Document::set_own_state(NodeIndex node, std::uint8_t state, bool set) noexcept {
+    if (node == no_node) {
+        return;
+    }
+    const unsigned bits = states_[node];
+    states_[node] = static_cast<std::uint8_t>(set ? bits | state : bits & ~unsigned{state});
+}
+
+void Document::restore_active() noexcept {
+    set_state(active_node_, element_state_active, true);
+    set_own_state(key_active_node_, element_state_active, true);
 }
 
 bool Document::move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept {

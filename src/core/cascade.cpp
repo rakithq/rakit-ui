@@ -342,6 +342,8 @@ class Cascader {
             return dom_->is_disabled(node(index));
         case PseudoClass::enabled:
             return dom_->is_enabled(node(index));
+        case PseudoClass::focus:
+            return has_state(index, element_state_focus);
         }
         std::unreachable();
     }

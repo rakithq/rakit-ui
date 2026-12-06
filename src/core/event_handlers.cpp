@@ -253,55 +253,69 @@ EventHandlers::create(const Dom& dom, const HostAllocator& allocator,
     Array<HandlerCall> calls(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<rkui_value> arguments(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     const std::span<const Node> nodes = dom.nodes();
+    constexpr std::array<HandlerEvent, 2> events{HandlerEvent::click, HandlerEvent::back};
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        const Attribute* attribute = nodes[index].kind == NodeKind::element
-                                         ? dom.find_attribute(nodes[index], "data-on-click")
-                                         : nullptr;
-        if (attribute == nullptr) {
-            continue;
-        }
-        // The UI does not use a pointer over html or body (see
-        // rkui_pointer_move), so a click there must not run a function too.
-        if (Dom::is_html_or_body(nodes[index])) {
-            diagnostics.report(Severity::warning, attribute->value_position,
-                               "data-on-click on html or body has no effect: the UI does not use "
-                               "the pointer there, so put it on an element that covers the screen");
-            continue;
-        }
-        const auto first_argument = static_cast<std::uint32_t>(arguments.size());
-        CallParser parser(attribute->value, attribute->value_position,
-                          attribute->value_is_source_text, arguments);
-        const std::expected<std::string_view, SyntaxError> name = parser.parse();
-        if (!name && name.error() == SyntaxError::out_of_memory) {
-            return std::unexpected(Error::out_of_memory);
-        }
-        if (!name) {
-            arguments.truncate(first_argument);
-            diagnostics.report(Severity::warning, parser.position(),
-                               MessageBuilder()
-                                   .append("the data-on-click value is not valid: ")
-                                   .append(message_of(name.error()))
-                                   .view());
-            continue;
-        }
-        if (const std::expected<void, Error> added = calls.push_back(HandlerCall{
-                .node = index,
-                .name = *name,
-                .first_argument = first_argument,
-                .argument_count = static_cast<std::uint32_t>(arguments.size()) - first_argument,
-                .position = attribute->value_position,
-            });
-            !added) {
-            return std::unexpected(added.error());
+        for (const HandlerEvent event : events) {
+            const std::string_view attribute_name =
+                event == HandlerEvent::click ? "data-on-click" : "data-on-back";
+            const Attribute* attribute = nodes[index].kind == NodeKind::element
+                                             ? dom.find_attribute(nodes[index], attribute_name)
+                                             : nullptr;
+            if (attribute == nullptr) {
+                continue;
+            }
+            // The UI does not use a pointer over html or body (see
+            // rkui_pointer_move), so a click there must not run a function too.
+            if (event == HandlerEvent::click && Dom::is_html_or_body(nodes[index])) {
+                diagnostics.report(
+                    Severity::warning, attribute->value_position,
+                    "data-on-click on html or body has no effect: the UI does not use "
+                    "the pointer there, so put it on an element that covers the screen");
+                continue;
+            }
+            const auto first_argument = static_cast<std::uint32_t>(arguments.size());
+            CallParser parser(attribute->value, attribute->value_position,
+                              attribute->value_is_source_text, arguments);
+            const std::expected<std::string_view, SyntaxError> name = parser.parse();
+            if (!name && name.error() == SyntaxError::out_of_memory) {
+                return std::unexpected(Error::out_of_memory);
+            }
+            if (!name) {
+                arguments.truncate(first_argument);
+                diagnostics.report(Severity::warning, parser.position(),
+                                   MessageBuilder()
+                                       .append("the ")
+                                       .append(attribute_name)
+                                       .append(" value is not valid: ")
+                                       .append(message_of(name.error()))
+                                       .view());
+                continue;
+            }
+            if (const std::expected<void, Error> added = calls.push_back(HandlerCall{
+                    .node = index,
+                    .event = event,
+                    .name = *name,
+                    .first_argument = first_argument,
+                    .argument_count = static_cast<std::uint32_t>(arguments.size()) - first_argument,
+                    .position = attribute->value_position,
+                });
+                !added) {
+                return std::unexpected(added.error());
+            }
         }
     }
     return EventHandlers(std::move(calls), std::move(arguments));
 }
 
-const HandlerCall* EventHandlers::find_click(NodeIndex node) const noexcept {
+const HandlerCall* EventHandlers::find(NodeIndex node, HandlerEvent event) const noexcept {
     const std::span<const HandlerCall> calls = calls_.span();
-    const auto found = std::ranges::lower_bound(calls, node, {}, &HandlerCall::node);
-    return found != calls.end() && found->node == node ? &*found : nullptr;
+    for (auto found = std::ranges::lower_bound(calls, node, {}, &HandlerCall::node);
+         found != calls.end() && found->node == node; ++found) {
+        if (found->event == event) {
+            return &*found;
+        }
+    }
+    return nullptr;
 }
 
 } // namespace rakit::ui

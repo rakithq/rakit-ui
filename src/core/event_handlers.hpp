@@ -15,10 +15,19 @@
 
 namespace rakit::ui {
 
-// A call of a host function in the data-on-click attribute of an element,
-// such as data-on-click="start('level 1', 2)".
+// The event of a handler attribute.
+enum class HandlerEvent : std::uint8_t {
+    // data-on-click: a click with the pointer or the accept key.
+    click,
+    // data-on-back: the back key.
+    back,
+};
+
+// A call of a host function in a handler attribute of an element, such as
+// data-on-click="start('level 1', 2)".
 struct HandlerCall {
     NodeIndex node;
+    HandlerEvent event;
     std::string_view name;
     // The arguments, in the argument list of the handlers.
     std::uint32_t first_argument;
@@ -27,12 +36,13 @@ struct HandlerCall {
     SourcePosition position;
 };
 
-// The data-on-click calls of the elements of a DOM.
+// The data-on-click and data-on-back calls of the elements of a DOM.
 class EventHandlers {
   public:
-    // Reads the data-on-click attribute of each element. An attribute that is
-    // not a valid call, or that is on html or body, gives a warning and no
-    // call. Gives Error::out_of_memory when the host has no memory.
+    // Reads the data-on-click and data-on-back attributes of each element.
+    // An attribute that is not a valid call, or a data-on-click on html or
+    // body, gives a warning and no call. Gives Error::out_of_memory when the
+    // host has no memory.
     static std::expected<EventHandlers, Error> create(const Dom& dom,
                                                       const HostAllocator& allocator,
                                                       const DiagnosticSink& diagnostics) noexcept;
@@ -40,8 +50,12 @@ class EventHandlers {
     EventHandlers(Array<HandlerCall> calls, Array<rkui_value> arguments) noexcept
         : calls_(std::move(calls)), arguments_(std::move(arguments)) {}
 
+    // The call of `node` for `event`, or null.
+    [[nodiscard]] const HandlerCall* find(NodeIndex node, HandlerEvent event) const noexcept;
     // The click call of `node`, or null.
-    [[nodiscard]] const HandlerCall* find_click(NodeIndex node) const noexcept;
+    [[nodiscard]] const HandlerCall* find_click(NodeIndex node) const noexcept {
+        return find(node, HandlerEvent::click);
+    }
 
     // The arguments of a call. A text argument points into the DOM text.
     [[nodiscard]] std::span<const rkui_value> arguments(const HandlerCall& call) const noexcept {
@@ -49,7 +63,8 @@ class EventHandlers {
     }
 
   private:
-    // In document order, so that find_click() can search it.
+    // In document order, and the click before the back call of a node, so
+    // that find() can search it.
     Array<HandlerCall> calls_;
     Array<rkui_value> arguments_;
 };

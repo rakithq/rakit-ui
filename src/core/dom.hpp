@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <span>
@@ -46,6 +47,9 @@ struct Node {
     SourcePosition position;
 };
 
+// The tab index of an element with no valid tabindex attribute.
+constexpr std::int64_t no_tab_index = std::numeric_limits<std::int64_t>::min();
+
 // The tree of a parsed HTML document. Nodes are in document order, so the
 // parent of a node always comes before it. The top-level nodes have no parent.
 class Dom {
@@ -79,6 +83,54 @@ class Dom {
     // True for a form control that is not disabled.
     [[nodiscard]] bool is_enabled(const Node& node) const noexcept {
         return is_form_control(node) && find_attribute(node, "disabled") == nullptr;
+    }
+
+    // The value of the tabindex attribute of `node`, or no_tab_index when it
+    // has none or the value is not an integer, with the HTML rules for
+    // integers: spaces first, a sign, then digits; the text after them does
+    // not count.
+    [[nodiscard]] std::int64_t tab_index(const Node& node) const noexcept {
+        const Attribute* attribute = find_attribute(node, "tabindex");
+        if (attribute == nullptr) {
+            return no_tab_index;
+        }
+        const std::string_view text = attribute->value;
+        std::size_t index = 0;
+        while (index < text.size() &&
+               (text[index] == ' ' || text[index] == '\t' || text[index] == '\n' ||
+                text[index] == '\f' || text[index] == '\r')) {
+            ++index;
+        }
+        bool negative = false;
+        if (index < text.size() && (text[index] == '-' || text[index] == '+')) {
+            negative = text[index] == '-';
+            ++index;
+        }
+        const std::size_t first_digit = index;
+        std::int64_t value = 0;
+        // A value outside the 32-bit range is not valid, as in Chrome.
+        constexpr std::int64_t limit = std::int64_t{1} << 31;
+        while (index < text.size() && text[index] >= '0' && text[index] <= '9') {
+            value = value * 10 + (text[index] - '0');
+            if (value > limit) {
+                return no_tab_index;
+            }
+            ++index;
+        }
+        if (index == first_digit || (!negative && value == limit)) {
+            return no_tab_index;
+        }
+        return negative ? -value : value;
+    }
+
+    // True for an element that can get the focus: a button that is not
+    // disabled, or an element with a valid tabindex attribute that is not a
+    // disabled button.
+    [[nodiscard]] bool is_focusable(const Node& node) const noexcept {
+        if (node.kind != NodeKind::element || is_disabled(node)) {
+            return false;
+        }
+        return is_form_control(node) || tab_index(node) != no_tab_index;
     }
 
     // True for the html or the body element. The UI does not use a pointer

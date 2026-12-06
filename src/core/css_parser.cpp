@@ -739,6 +739,9 @@ class StyleSheetParser {
         if (is_ident(name, "enabled")) {
             return PseudoClass::enabled;
         }
+        if (is_ident(name, "focus")) {
+            return PseudoClass::focus;
+        }
         return std::unexpected(NoPseudoClass::no_match);
     }
 

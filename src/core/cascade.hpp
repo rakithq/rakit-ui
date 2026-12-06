@@ -22,6 +22,7 @@ namespace rakit::ui {
 // each node.
 constexpr std::uint8_t element_state_hover = 1U;
 constexpr std::uint8_t element_state_active = 2U;
+constexpr std::uint8_t element_state_focus = 4U;
 
 // A custom property of an element, such as "--accent: #f80", with each
 // var() in its value already replaced.

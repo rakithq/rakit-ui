@@ -52,6 +52,7 @@ enum class PseudoClass : std::uint8_t {
     active,
     disabled,
     enabled,
+    focus,
 };
 
 struct SimpleSelector {

@@ -132,6 +132,12 @@ class Document {
     bool set_hover(NodeIndex node) noexcept;
     // Gives :active to `node` and its parents, as set_hover() gives :hover.
     bool set_active(NodeIndex node) noexcept;
+    // Gives :focus to `node` only, and takes it from the element before.
+    // no_node takes it away. Gives true when an element changed.
+    bool set_focus(NodeIndex node) noexcept;
+    // Gives :active to `node` only, for a press of the accept key, as a
+    // browser does for Space. It stays with the :active of the pointer.
+    bool set_key_active(NodeIndex node) noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old
@@ -145,6 +151,11 @@ class Document {
     // Sets or clears the bit `state` of `node` and its parents. no_node does
     // nothing.
     void set_state(NodeIndex node, std::uint8_t state, bool set) noexcept;
+    // Sets or clears the bit `state` of `node` only. no_node does nothing.
+    void set_own_state(NodeIndex node, std::uint8_t state, bool set) noexcept;
+    // Sets the :active bits of the pointer and of the accept key again,
+    // after one of them was cleared.
+    void restore_active() noexcept;
     // Moves the bit `state` from `current` and its parents to `node` and its
     // parents, and sets `current` to `node`. Gives true when it changed.
     bool move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept;
@@ -173,6 +184,10 @@ class Document {
     NodeIndex hover_node_ = no_node;
     // The element with :active that a press started on, or no_node.
     NodeIndex active_node_ = no_node;
+    // The element with :focus, or no_node.
+    NodeIndex focus_node_ = no_node;
+    // The element with :active from the accept key, or no_node.
+    NodeIndex key_active_node_ = no_node;
 };
 
 } // namespace rakit::ui
