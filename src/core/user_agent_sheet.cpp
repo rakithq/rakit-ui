@@ -10,7 +10,7 @@ std::string_view user_agent_sheet() noexcept {
            "footer, article, aside, figure, figcaption, form, blockquote, pre, address, hr "
            "{ display: block }\n"
            "button, input { display: inline-block }\n"
-           "b, strong { font-weight: bold }\n"
+           "b, strong { font-weight: bolder }\n"
            "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"
            "p { margin: 1em 0 }\n"

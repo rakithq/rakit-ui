@@ -514,3 +514,15 @@ TEST_CASE("the user agent sheet makes block and inline elements as in a browser"
     CHECK(computed(context.get(), document, "custom", "display") == "inline");
     CHECK(computed(context.get(), document, "pre", "white-space") == "pre");
 }
+
+TEST_CASE("the user agent sheet makes b and strong bolder than their parent, as Chrome does") {
+    TestHost host;
+    host.files.add("menu.html", R"(<p><b id="b">a <b id="inner">b</b></b></p>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+
+    CHECK(computed(context.get(), document, "b", "font-weight") == "700");
+    CHECK(computed(context.get(), document, "inner", "font-weight") == "900");
+}
