@@ -192,6 +192,8 @@ class Context {
     // destroys the font.
     void release_font(Font* font) noexcept;
     void release_fonts(std::span<const FontFace> faces) noexcept;
+    // Releases the fonts of a document and destroys it.
+    void destroy_document(Document* document) noexcept;
     // How the load of the font of one face failed.
     enum class FaceFailure : std::uint8_t {
         no_file,

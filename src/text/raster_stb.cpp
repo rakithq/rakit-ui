@@ -17,7 +17,6 @@
 #include <span>
 
 namespace rakit::ui {
-namespace {} // namespace
 
 struct RasterLibrary {
     explicit RasterLibrary(const HostAllocator& host) noexcept : allocator(host) {}

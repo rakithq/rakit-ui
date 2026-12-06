@@ -231,8 +231,7 @@ void Context::destroy(Context* context) noexcept {
 Context::~Context() {
     for (const DocumentSlot& slot : documents_.span()) {
         if (slot.document != nullptr) {
-            release_fonts(slot.document->font_faces());
-            allocator_.destroy(slot.document, RKUI_MEMORY_TAG_DOCUMENT);
+            destroy_document(slot.document);
         }
     }
     if (atlas_ != nullptr) {
@@ -350,6 +349,11 @@ void Context::release_fonts(std::span<const FontFace> faces) noexcept {
     for (const FontFace& face : faces) {
         release_font(face.font);
     }
+}
+
+void Context::destroy_document(Document* document) noexcept {
+    release_fonts(document->font_faces());
+    allocator_.destroy(document, RKUI_MEMORY_TAG_DOCUMENT);
 }
 
 std::expected<Font*, Context::FaceFailure> Context::load_face(const FontFaceRule& rule,
@@ -647,8 +651,7 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     // Get the memory for the draw order first, so that no step after the
     // slot can fail.
     if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
-        release_fonts((*document)->font_faces());
-        allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+        destroy_document(*document);
         return std::unexpected(reserved.error());
     }
     // Look for a free place only when there is one: each loaded document is
@@ -659,16 +662,14 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         ++index;
     }
     if (index == max_documents) {
-        release_fonts((*document)->font_faces());
-        allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+        destroy_document(*document);
         return std::unexpected(Error::out_of_memory);
     }
     if (index == documents_.size()) {
         const std::expected<void, Error> added = documents_.push_back(
             DocumentSlot{.document = nullptr, .generation = 1, .retired = false});
         if (!added) {
-            release_fonts((*document)->font_faces());
-            allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+            destroy_document(*document);
             return std::unexpected(added.error());
         }
     }
@@ -684,8 +685,7 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (slot == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
-    release_fonts(slot->document->font_faces());
-    allocator_.destroy(slot->document, RKUI_MEMORY_TAG_DOCUMENT);
+    destroy_document(slot->document);
     slot->document = nullptr;
     ++slot->generation;
     // The next generation would give the same element check values as the
