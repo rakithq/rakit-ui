@@ -73,3 +73,19 @@ TEST_CASE("an auto height wrap container uses its min and max heights for its li
           "Chrome") {
     CHECK(matches_browser("flex_wrap_limits"));
 }
+
+TEST_CASE("wrap-reverse keeps the margins of items on their own sides, as in Chrome") {
+    CHECK(matches_browser("flex_wrap_reverse_margins"));
+}
+
+TEST_CASE("last baseline in a column aligns items at the end, as in Chrome") {
+    CHECK(matches_browser("flex_column_last_baseline"));
+}
+
+TEST_CASE("negative free space in reverse directions starts at the start, as in Chrome") {
+    CHECK(matches_browser("flex_negative_space_reverse"));
+}
+
+TEST_CASE("a block whose height resolves to zero collapses its margins as in Chrome") {
+    CHECK(matches_browser("collapse_zero_height_variants"));
+}

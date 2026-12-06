@@ -274,8 +274,8 @@ class MediaParser {
     }
 
     // A query of the list: a media condition, or a media type with an
-    // optional condition. A query that does not follow the grammar is
-    // false, with a warning.
+    // optional condition. A query that does not follow the grammar never
+    // matches, with a warning.
     std::uint32_t parse_query(std::size_t begin, std::size_t end) noexcept {
         const std::size_t first = skip_white_space(begin, end);
         const std::uint32_t query = first == end ? syntax_error : query_node(first, end);
@@ -285,15 +285,15 @@ class MediaParser {
         MessageBuilder message;
         SourcePosition position = position_of(first);
         if (first == end) {
-            message.append("the media query list has an empty query: it is false");
-            // An empty query has no token: give the place of a comma next to
-            // it.
-            if (end == tokens_.size() && begin > 0) {
+            message.append("the media query list has an empty query: it never matches");
+            // An empty query has no token: give the place of the comma before
+            // it, or after it for the first query.
+            if (begin > 0) {
                 position = position_of(begin - 1);
             }
         } else {
             message.append("the media query '");
-            append_text(message, begin, end).append("' is not valid: it is false");
+            append_text(message, begin, end).append("' is not valid: it never matches");
         }
         diagnostics_.report(Severity::warning, position, message.view());
         return add(MediaNodeKind::invalid);
