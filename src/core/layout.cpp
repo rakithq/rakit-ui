@@ -1228,23 +1228,16 @@ class LayoutEngine {
                 continue;
             }
             const float width = unit_width_at(unit, pen - placement.pen);
-            if (item.kind == InlineItemKind::open) {
-                const bool has_part = before_solid || placement.empty_break;
-                open_boxes.push(item.node, has_part);
-                if (has_part) {
-                    add_line_part(item.node, pen + boxes_[item.node].margin.left,
-                                  placement.baseline);
-                }
-            } else if (item.kind == InlineItemKind::close) {
-                const LayoutBox& box = boxes_[item.node];
-                const float start = (hanging && !placement.empty_break) ? solid_end : pen;
-                if (open_boxes.pop()) {
-                    add_line_part(item.node, start + box.padding.right + box.border.right,
-                                  placement.baseline);
-                }
-                // The edges at the end of a box count as text for the boxes
-                // around it.
-                solid_end = start + width;
+            if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::close) {
+                const float end = place_edge(item, placement, open_boxes,
+                                             BoxEdgePlace{
+                                                 .pen = pen,
+                                                 .solid_end = solid_end,
+                                                 .width = width,
+                                                 .before_solid = before_solid,
+                                                 .hanging = hanging,
+                                             });
+                solid_end = item.kind == InlineItemKind::close ? end : solid_end;
             } else {
                 place_unit(unit, pen, placement.baseline);
             }
@@ -1260,6 +1253,39 @@ class LayoutEngine {
             before_solid = before_solid && !(unit == placement.solid);
         }
         return solid_end;
+    }
+
+    // The place of the edge of a box on a line.
+    struct BoxEdgePlace {
+        float pen;
+        // The end of the last text that does not hang.
+        float solid_end;
+        float width;
+        bool before_solid;
+        // True after a space that hangs.
+        bool hanging;
+    };
+
+    // Places the start or the end edge of an inline box. Gives the end of the
+    // text that does not hang after the edge: the edges at the end of a box
+    // count as text for the boxes around it.
+    float place_edge(const InlineItem& item, const LinePlacement& placement, OpenBoxes& open_boxes,
+                     const BoxEdgePlace& place) noexcept {
+        const LayoutBox& box = boxes_[item.node];
+        if (item.kind == InlineItemKind::open) {
+            const bool has_part = place.before_solid || placement.empty_break;
+            open_boxes.push(item.node, has_part);
+            if (has_part) {
+                add_line_part(item.node, place.pen + box.margin.left, placement.baseline);
+            }
+            return place.solid_end;
+        }
+        const float start = (place.hanging && !placement.empty_break) ? place.solid_end : place.pen;
+        if (open_boxes.pop()) {
+            add_line_part(item.node, start + box.padding.right + box.border.right,
+                          placement.baseline);
+        }
+        return start + place.width;
     }
 
     // Adds the part of an open inline box at `x` on a line to its box.

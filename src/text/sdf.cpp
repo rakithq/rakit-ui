@@ -226,7 +226,7 @@ std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
     // A glyph larger than an atlas page cannot be drawn, so a broken font
     // with a huge outline costs no time.
     constexpr auto max_size = static_cast<float>(max_sdf_size);
-    if (!(max_x - min_x <= max_size && max_y - min_y <= max_size)) {
+    if (max_x - min_x > max_size || max_y - min_y > max_size) {
         return empty;
     }
     const int left = static_cast<int>(std::floor(min_x)) - sdf_spread;

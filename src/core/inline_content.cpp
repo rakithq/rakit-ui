@@ -540,11 +540,12 @@ class InlineBuilder {
             }
             for (std::size_t byte = 0; byte < length; ++byte) {
                 // Only the last byte of a character has the break.
+                constexpr std::uint32_t character_flags =
+                    std::uint32_t{glyph_space} | glyph_collapsible | glyph_tab;
                 flags_.push_back_within_capacity(
                     byte + 1 == length
                         ? flags
-                        : static_cast<std::uint8_t>(flags &
-                                                    (glyph_space | glyph_collapsible | glyph_tab)));
+                        : static_cast<std::uint8_t>(std::uint32_t{flags} & character_flags));
             }
             previous = character;
             offset = next_offset;
