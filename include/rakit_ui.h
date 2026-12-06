@@ -118,7 +118,12 @@ enum {
     /** @brief The data of a loaded document: its tree, names and text. */
     RKUI_MEMORY_TAG_DOCUMENT = 1,
     /** @brief The vertex, index and command arrays of the draw list. */
-    RKUI_MEMORY_TAG_DRAW_LIST = 2
+    RKUI_MEMORY_TAG_DRAW_LIST = 2,
+    /**
+     * @brief Fonts, text shaping and the glyph atlas: the font files, the
+     * data of the shaping and glyph libraries, and the shaped text.
+     */
+    RKUI_MEMORY_TAG_TEXT = 3
 };
 
 /**

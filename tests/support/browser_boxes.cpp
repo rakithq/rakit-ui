@@ -50,6 +50,11 @@ bool near(float actual, double expected) {
 
 } // namespace
 
+std::string read_browser_file(std::string_view path) {
+    return read_file(std::filesystem::path(RAKIT_UI_BROWSER_DIR) / std::filesystem::path(path))
+        .value_or("");
+}
+
 std::string compare_with_browser(std::string_view name) {
     const std::filesystem::path folder(RAKIT_UI_BROWSER_DIR);
     const std::optional<std::string> boxes = read_file(folder / (std::string(name) + ".boxes.txt"));

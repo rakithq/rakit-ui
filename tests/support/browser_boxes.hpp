@@ -17,4 +17,8 @@ constexpr float browser_tolerance = 0.05F;
 // boxes match, else one line for each difference.
 std::string compare_with_browser(std::string_view name);
 
+// The bytes of the file tests/browser/<path>, for example
+// "fonts/NotoSans-Regular.ttf", or an empty text when it cannot be read.
+std::string read_browser_file(std::string_view path);
+
 } // namespace rakit::test

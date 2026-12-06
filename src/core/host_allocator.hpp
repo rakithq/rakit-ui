@@ -18,6 +18,9 @@ class HostAllocator {
   public:
     explicit HostAllocator(const rkui_allocator& allocator) noexcept : allocator_(allocator) {}
 
+    // The callbacks of the host, for third-party code that needs them.
+    [[nodiscard]] const rkui_allocator& callbacks() const noexcept { return allocator_; }
+
     // Makes a T in memory from this allocator. Gives Error::out_of_memory when
     // the host has no memory.
     template <class T, class... Args>
