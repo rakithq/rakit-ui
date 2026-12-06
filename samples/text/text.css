@@ -11,6 +11,9 @@ p { margin: 0; }
 .small { font-size: 14px; color: #9aa0a6; }
 .menu { display: flex; flex-direction: column; align-items: stretch; gap: 12px; width: 260px; }
 .item { font-family: inherit; color: inherit; border: 0; font-size: 22px; font-weight: bold; padding: 10px 24px; background-color: #2b3038; text-align: center; }
+.item:enabled:hover { background-color: #3b4452; }
+.item:enabled:active { background-color: #f97316; color: #111827; }
+.item:disabled { background-color: #23272e; color: #6b7280; }
 .panel { width: 380px; padding: 16px; background-color: #1f2937; font-size: 16px; line-height: 1.5; }
 .shadow { font-size: 24px; font-weight: bold; text-shadow: 2px 2px #000000; }
 .wrap { text-align: justify; margin: 8px 0; }
