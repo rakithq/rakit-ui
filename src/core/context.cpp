@@ -894,20 +894,6 @@ bool is_attribute_name(std::string_view name) noexcept {
     });
 }
 
-// True for an attribute that the bindings read at the load, so that a change
-// from code would not work: data-model, data-if, data-for, data-class-NAME
-// and data-on-EVENT. `name` can have capitals.
-bool is_binding_attribute(std::string_view name) noexcept {
-    const auto starts_with = [name](std::string_view prefix) noexcept {
-        return name.size() >= prefix.size() &&
-               equals_ignoring_ascii_case(name.substr(0, prefix.size()), prefix);
-    };
-    return equals_ignoring_ascii_case(name, "data-model") ||
-           equals_ignoring_ascii_case(name, "data-if") ||
-           equals_ignoring_ascii_case(name, "data-for") || starts_with("data-class-") ||
-           starts_with("data-on-");
-}
-
 } // namespace
 
 std::expected<Context::ElementRef, Error>
@@ -1112,6 +1098,35 @@ void Context::dispatch_pending() noexcept {
             dispatch(event.type, event.slot, event.source, event.target);
         }
     }
+}
+
+Context::EventStart Context::event_start(std::uint32_t slot, NodeIndex node) const noexcept {
+    const Document& document = *documents_[slot].document;
+    NodeIndex outside = node;
+    while (outside != no_node && document.is_copy(outside)) {
+        outside = document.dom().nodes()[outside].parent;
+    }
+    return EventStart{
+        .target = element_handle(slot, node),
+        .generation = documents_[slot].generation,
+        .outside_source = outside == no_node ? no_node : document.source_of(outside),
+    };
+}
+
+NodeIndex Context::node_after_listeners(std::uint32_t slot,
+                                        const EventStart& start) const noexcept {
+    const DocumentSlot& entry = documents_[slot];
+    if (entry.document == nullptr || entry.generation != start.generation) {
+        return no_node;
+    }
+    if (const std::expected<ElementRef, Error> found = find_element(start.target); found) {
+        return found->node;
+    }
+    // The handle of a data-for copy stops when the listeners change the
+    // nodes and update: the handlers of the elements around the list still
+    // run, as in a browser.
+    return start.outside_source == no_node ? no_node
+                                           : entry.document->bound_of_source(start.outside_source);
 }
 
 std::uint64_t Context::source_element_handle(std::uint32_t slot, NodeIndex node) const noexcept {
@@ -1560,17 +1575,16 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
-    const std::uint64_t target = element_handle(press.slot, first);
-    dispatch(RKUI_EVENT_CLICK, press.slot, document.source_of(first), target);
+    const EventStart start = event_start(press.slot, first);
+    dispatch(RKUI_EVENT_CLICK, press.slot, document.source_of(first), start.target);
     // The listeners can change the document, or unload it.
-    const std::expected<ElementRef, Error> found = find_element(target);
-    if (!found) {
+    const NodeIndex from = node_after_listeners(press.slot, start);
+    if (from == no_node) {
         return;
     }
-    const std::span<const Node> now = found->document->dom().nodes();
-    for (NodeIndex node = found->node; node != no_node; node = now[node].parent) {
-        if (const BindingPlan::HandlerCall* call =
-                found->document->find_call(node, HandlerEvent::click);
+    const Document& now = *documents_[press.slot].document;
+    for (NodeIndex node = from; node != no_node; node = now.dom().nodes()[node].parent) {
+        if (const BindingPlan::HandlerCall* call = now.find_call(node, HandlerEvent::click);
             call != nullptr) {
             call_function(press.slot, node, *call);
             return;
@@ -2139,18 +2153,17 @@ bool Context::back() noexcept {
 }
 
 bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
-    const std::uint64_t target = element_handle(slot, node);
+    const EventStart start = event_start(slot, node);
     const bool heard =
-        dispatch(RKUI_EVENT_BACK, slot, documents_[slot].document->source_of(node), target);
+        dispatch(RKUI_EVENT_BACK, slot, documents_[slot].document->source_of(node), start.target);
     // The listeners can change the document, or unload it.
-    const std::expected<ElementRef, Error> found = find_element(target);
-    if (!found) {
+    const NodeIndex from = node_after_listeners(slot, start);
+    if (from == no_node) {
         return heard;
     }
-    const std::span<const Node> nodes = found->document->dom().nodes();
-    for (NodeIndex index = found->node; index != no_node; index = nodes[index].parent) {
-        if (const BindingPlan::HandlerCall* call =
-                found->document->find_call(index, HandlerEvent::back);
+    const Document& now = *documents_[slot].document;
+    for (NodeIndex index = from; index != no_node; index = now.dom().nodes()[index].parent) {
+        if (const BindingPlan::HandlerCall* call = now.find_call(index, HandlerEvent::back);
             call != nullptr) {
             call_function(slot, index, *call);
             return true;

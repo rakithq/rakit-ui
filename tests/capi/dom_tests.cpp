@@ -551,12 +551,17 @@ TEST_CASE("the same change again and again does not grow the memory of the docum
     REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
     const std::size_t bytes = host.allocator.live_bytes();
 
+    // Two texts in turn, so that each change replaces the one before.
+    const std::string other_text(200, 'y');
+    bool all_ok = true;
     for (int round = 0; round < 2000; ++round) {
-        CHECK(set_text(screen.get(), element, long_text) == RKUI_OK);
-        CHECK(set_attribute(screen.get(), element, "title", long_text) == RKUI_OK);
-        CHECK(add_class(screen, element, "on") == RKUI_OK);
-        CHECK(rkui_element_remove_class(screen.get(), element, "on", 2) == RKUI_OK);
+        const std::string& text = round % 2 == 0 ? other_text : long_text;
+        all_ok = all_ok && set_text(screen.get(), element, text) == RKUI_OK &&
+                 set_attribute(screen.get(), element, "title", text) == RKUI_OK &&
+                 add_class(screen, element, "on") == RKUI_OK &&
+                 rkui_element_remove_class(screen.get(), element, "on", 2) == RKUI_OK;
     }
+    CHECK(all_ok);
     CHECK(add_class(screen, element, "on") == RKUI_OK);
     REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
 
@@ -1227,4 +1232,105 @@ TEST_CASE("the same change again does not bind the document again") {
     CHECK(set_text(screen.get(), element, "Score: 11") == RKUI_OK);
     REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
     CHECK(same(text_of(screen.get(), element), "Score: 11"));
+}
+
+TEST_CASE("the same change of the class attribute again drops the class changes after the "
+          "first one") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<p id="a">p</p><p id="b" class="x">p</p>)x", "");
+    REQUIRE(screen.ok());
+    const rkui_element first = screen.element("a");
+    const rkui_element second = screen.element("b");
+    CHECK(set_attribute(screen.get(), first, "class", "z") == RKUI_OK);
+    CHECK(add_class(screen, first, "c") == RKUI_OK);
+    CHECK(rkui_element_remove_attribute(screen.get(), second, "class", 5) == RKUI_OK);
+    CHECK(add_class(screen, second, "q") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(same(attribute_of(screen, first, "class"), "z c"));
+
+    CHECK(set_attribute(screen.get(), first, "class", "z") == RKUI_OK);
+    CHECK(rkui_element_remove_attribute(screen.get(), second, "class", 5) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(same(attribute_of(screen, first, "class"), "z"));
+    CHECK(same(attribute_of(screen, second, "class"), "(none)"));
+}
+
+TEST_CASE("a class that code removed and then adds again goes to the end, as with classList") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<p id="a" class="x y">p</p>)x", "");
+    REQUIRE(screen.ok());
+    const rkui_element element = screen.element("a");
+    CHECK(rkui_element_remove_class(screen.get(), element, "x", 1) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(same(attribute_of(screen, element, "class"), "y"));
+
+    CHECK(add_class(screen, element, "x") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(same(attribute_of(screen, element, "class"), "y x"));
+    CHECK(add_class(screen, element, "x") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(same(attribute_of(screen, element, "class"), "y x"));
+}
+
+TEST_CASE("the data-on-click function of a parent runs also when a click listener changed the "
+          "nodes and updated") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="list" data-model="m" data-on-click="start()">)x"
+                              R"x(<p id="empty"></p><button class="item")x"
+                              R"x( data-for="name in names">{{name}}</button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    rkui_model menu = 0;
+    REQUIRE(rkui_model_create(screen.get(), "m", 1, &menu) == RKUI_OK);
+    TextList names{.texts = {"Ana", "Bo"}};
+    bind_list(screen.get(), menu, "names", names.binding());
+    rakit::test::CallRecorder calls;
+    screen.record("start", calls);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    struct AddAndUpdate {
+        const InputFixture* screen;
+        static void run(void* user_data, const rkui_event* /*event*/) {
+            const auto* self = static_cast<AddAndUpdate*>(user_data);
+            CHECK(set_text(self->screen->get(), self->screen->element("empty"), "new") == RKUI_OK);
+            CHECK(rkui_update(self->screen->get(), 0.0F) == RKUI_OK);
+        }
+    } add_and_update{.screen = &screen};
+    rkui_listener listener = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("list"), RKUI_EVENT_CLICK,
+                                    &AddAndUpdate::run, &add_and_update, &listener) == RKUI_OK);
+
+    screen.click(10.0F, 50.0F);
+
+    REQUIRE(calls.lines.size() == 1);
+    CHECK(same(calls.lines[0], "start()"));
+}
+
+TEST_CASE("a context holds at most 65535 listeners, and a removed one makes room") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="play"></button>)x", column_css);
+    REQUIRE(screen.ok());
+    std::vector<std::string> log;
+    NamedListener named{.log = &log, .name = "last"};
+    const rkui_element play = screen.element("play");
+    std::vector<rkui_listener> handles(65535);
+    bool all_ok = true;
+    for (rkui_listener& handle : handles) {
+        all_ok =
+            all_ok && rkui_element_add_listener(screen.get(), play, RKUI_EVENT_FOCUS,
+                                                &NamedListener::record, &named, &handle) == RKUI_OK;
+    }
+    REQUIRE(all_ok);
+    rkui_listener extra = 7;
+
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &named, &extra) == RKUI_ERROR_OUT_OF_MEMORY);
+    CHECK(extra == 0);
+    CHECK(rkui_listener_remove(screen.get(), handles[100]) == RKUI_OK);
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &named, &extra) == RKUI_OK);
+    screen.click(10.0F, 10.0F);
+    CHECK(log.size() == 65535);
 }

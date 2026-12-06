@@ -99,6 +99,11 @@ struct BoundTree {
     Array<BindingScope> scopes;
 };
 
+// True for an attribute that a binding plan reads at the load (data-model,
+// data-if, data-for, data-class-NAME and data-on-EVENT), so that a change of
+// it from code would not work. `name` can have ASCII capitals.
+bool is_binding_attribute(std::string_view name) noexcept;
+
 // The bindings of a source tree, read at the load: the {{ }} parts of text
 // and attributes, data-model, data-if, data-for, data-class-NAME and
 // data-on-click.

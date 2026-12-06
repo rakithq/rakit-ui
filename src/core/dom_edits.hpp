@@ -22,9 +22,23 @@ enum class DomEditKind : std::uint8_t {
     class_added,
     // The class `name` is not in the class attribute.
     class_removed,
+    // The class `name` is at the end of the class attribute: code removed it
+    // and then added it again, as classList does.
+    class_added_last,
     // The element has one text `value` in place of its children.
     text,
 };
+
+// True for an edit of the attribute `name`.
+inline bool is_attribute_edit(DomEditKind kind) noexcept {
+    return kind == DomEditKind::attribute || kind == DomEditKind::attribute_removed;
+}
+
+// True for an edit of the class `name` in the class attribute.
+inline bool is_class_edit(DomEditKind kind) noexcept {
+    return kind == DomEditKind::class_added || kind == DomEditKind::class_removed ||
+           kind == DomEditKind::class_added_last;
+}
 
 // One change of native code to an element of the source tree.
 struct DomEdit {

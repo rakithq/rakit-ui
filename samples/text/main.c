@@ -243,7 +243,8 @@ static int bind_game(rkui_context* context, game_state* game) {
     return ok;
 }
 
-/* Gives the text of an element in `text`, cut to its size. */
+/* Gives the text of an element in `text`, or an empty text when it does
+ * not fit. */
 static void read_text(rkui_context* context, rkui_element element, char* text, size_t size) {
     size_t length = 0;
     text[0] = '\0';

@@ -1214,9 +1214,8 @@ class Expander {
     }
 
     [[nodiscard]] static bool has_class_edits(std::span<const DomEdit> edits) noexcept {
-        return std::ranges::any_of(edits, [](const DomEdit& edit) noexcept {
-            return edit.kind == DomEditKind::class_added || edit.kind == DomEditKind::class_removed;
-        });
+        return std::ranges::any_of(
+            edits, [](const DomEdit& edit) noexcept { return is_class_edit(edit.kind); });
     }
 
     // Applies the class edits to the class attribute in text_ from `start`,
@@ -1252,9 +1251,16 @@ class Expander {
             return std::unexpected(Error::out_of_memory);
         }
         for (const DomEdit& edit : edits) {
+            if (!is_class_edit(edit.kind)) {
+                continue;
+            }
             const std::string_view name = edits_->name(edit);
-            const auto found = find_word(name);
-            if (edit.kind == DomEditKind::class_added && found == class_words_.span().end()) {
+            auto found = find_word(name);
+            if (edit.kind == DomEditKind::class_added_last && found != class_words_.span().end()) {
+                class_words_.erase_first(*found);
+                found = class_words_.span().end();
+            }
+            if (edit.kind != DomEditKind::class_removed && found == class_words_.span().end()) {
                 const auto offset = static_cast<std::uint32_t>(text_.size());
                 if (!append(name) || !class_words_.push_back(TextRange{
                                          .offset = offset,
@@ -1442,6 +1448,17 @@ void write_evaluation_error(MessageBuilder& message, const EvaluationError& erro
         message.append("'").append(error.name).append("' compares only numbers");
         return;
     }
+}
+
+bool is_binding_attribute(std::string_view name) noexcept {
+    const auto starts_with = [name](std::string_view prefix) noexcept {
+        return name.size() >= prefix.size() &&
+               equals_ignoring_ascii_case(name.substr(0, prefix.size()), prefix);
+    };
+    return equals_ignoring_ascii_case(name, "data-model") ||
+           equals_ignoring_ascii_case(name, "data-if") ||
+           equals_ignoring_ascii_case(name, "data-for") || starts_with(class_prefix) ||
+           starts_with("data-on-");
 }
 
 std::expected<BoundTree, Error> BindingPlan::expand(const Dom& source, const BindingHost& host,

@@ -23,14 +23,6 @@ namespace {
 // and more than half of the text.
 constexpr std::size_t min_unused_text = 4096;
 
-bool is_attribute_edit(DomEditKind kind) noexcept {
-    return kind == DomEditKind::attribute || kind == DomEditKind::attribute_removed;
-}
-
-bool is_class_edit(DomEditKind kind) noexcept {
-    return kind == DomEditKind::class_added || kind == DomEditKind::class_removed;
-}
-
 } // namespace
 
 DomEdits::DomEdits(const HostAllocator& allocator) noexcept
@@ -38,6 +30,16 @@ DomEdits::DomEdits(const HostAllocator& allocator) noexcept
       text_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
 std::expected<bool, Error> DomEdits::add_class(NodeIndex node, std::string_view name) noexcept {
+    for (const DomEdit& old : of(node)) {
+        if (is_class_edit(old.kind) && this->name(old) == name) {
+            // A class that code removed goes to the end when code adds it
+            // again. A class that code added keeps its place.
+            if (old.kind != DomEditKind::class_removed) {
+                return false;
+            }
+            return add(node, DomEditKind::class_added_last, name, {});
+        }
+    }
     return add(node, DomEditKind::class_added, name, {});
 }
 
@@ -67,8 +69,7 @@ const DomEdit* DomEdits::find_text(std::span<const DomEdit> edits) noexcept {
 const DomEdit* DomEdits::find_attribute(std::span<const DomEdit> edits,
                                         std::string_view name) const noexcept {
     for (const DomEdit& edit : edits) {
-        if ((edit.kind == DomEditKind::attribute || edit.kind == DomEditKind::attribute_removed) &&
-            this->name(edit) == name) {
+        if (is_attribute_edit(edit.kind) && this->name(edit) == name) {
             return &edit;
         }
     }
@@ -117,8 +118,15 @@ std::expected<bool, Error> DomEdits::add(NodeIndex node, DomEditKind kind, std::
     // The same change again changes nothing, as in a browser: a class or
     // an attribute keeps its place, and the next update does not bind the
     // document again.
-    for (const DomEdit& old : of(node)) {
-        if (old.kind == kind && replaces(kind, name, old) && value == this->value(old)) {
+    // It is the same only when no later edit changed the same thing: for
+    // example, class edits after an edit of the class attribute.
+    const std::span<const DomEdit> edits = of(node);
+    for (std::size_t index = 0; index < edits.size(); ++index) {
+        const DomEdit& old = edits[index];
+        if (old.kind == kind && replaces(kind, name, old) && value == this->value(old) &&
+            std::ranges::none_of(edits.subspan(index + 1), [&](const DomEdit& later) noexcept {
+                return replaces(kind, name, later);
+            })) {
             return false;
         }
     }

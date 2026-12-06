@@ -35,7 +35,8 @@ class ListenerStore {
     };
 
     explicit ListenerStore(const HostAllocator& allocator) noexcept
-        : listeners_(allocator, RKUI_MEMORY_TAG_CONTEXT) {}
+        : listeners_(allocator, RKUI_MEMORY_TAG_CONTEXT),
+          order_(allocator, RKUI_MEMORY_TAG_CONTEXT) {}
 
     // Adds a listener and gives its handle, with `tag` in it. Gives
     // Error::out_of_memory when the host has no memory or the store is
@@ -46,11 +47,17 @@ class ListenerStore {
     std::expected<void, Error> remove(std::uint64_t handle, std::uint16_t tag) noexcept;
     // Removes the listeners for which `drop` gives true.
     template <class Drop> void remove_if(Drop drop) noexcept {
-        for (Listener& listener : listeners_.span()) {
-            if (listener.serial != 0 && drop(listener)) {
+        std::size_t kept = 0;
+        for (const std::uint32_t index : order_.span()) {
+            Listener& listener = listeners_[index];
+            if (drop(listener)) {
                 listener.serial = 0;
+                ++free_entries_;
+            } else {
+                order_[kept++] = index;
             }
         }
+        order_.truncate(kept);
     }
 
     // The serial number of the next add. A dispatch calls only the
@@ -64,7 +71,16 @@ class ListenerStore {
                                        std::uint64_t after, std::uint64_t before) const noexcept;
 
   private:
+    // The place in order_ of the first listener with a serial number after
+    // `serial`.
+    [[nodiscard]] std::size_t first_after(std::uint64_t serial) const noexcept;
+
     Array<Listener> listeners_;
+    // The entries of the listeners, in the order of their serial numbers.
+    Array<std::uint32_t> order_;
+    // The entries with no listener, so that an add looks for one only when
+    // there is one.
+    std::size_t free_entries_ = 0;
     std::uint64_t next_serial_ = 1;
 };
 

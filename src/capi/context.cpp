@@ -348,9 +348,9 @@ namespace {
 
 // Calls a change function of the context with a text argument, with the
 // argument checks of the change functions.
-rkui_result
-change_element(rkui_context* context, rkui_element element, const char* text, size_t text_length,
-               std::expected<void, Error> (Context::*change)(std::uint64_t, std::string_view)) {
+rkui_result change_element(
+    rkui_context* context, rkui_element element, const char* text, size_t text_length,
+    std::expected<void, Error> (Context::*change)(std::uint64_t, std::string_view)) noexcept {
     if (context == nullptr || (text == nullptr && text_length != 0)) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
