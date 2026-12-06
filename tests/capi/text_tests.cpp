@@ -520,3 +520,30 @@ TEST_CASE("text in a flex row is drawn in its anonymous flex item") {
     CHECK(more->y > 8.0F);
     CHECK(more->y < 30.0F);
 }
+
+namespace {
+
+// The border box of the element with the id `name`.
+rkui_rect box_of(const TextScreen& screen, std::string_view name) {
+    rkui_element element = 0;
+    CHECK(rkui_document_find_element_by_id(screen.context.get(), screen.document, name.data(),
+                                           name.size(), &element) == RKUI_OK);
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(layout);
+    CHECK(rkui_element_get_layout(screen.context.get(), element, &layout) == RKUI_OK);
+    return layout.border_box;
+}
+
+} // namespace
+
+TEST_CASE("pre-wrap keeps the spaces at the start of a line") {
+    const TextScreen screen(R"(<div><div id="wrap" class="ib">  lead</div></div>)"
+                            R"(<div><div id="pre" class="ib pre">  lead</div></div>)",
+                            ".ib { display: inline-block; white-space: pre-wrap } "
+                            ".pre { white-space: pre }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    CHECK(box_of(screen, "wrap").width > 35.0F);
+    CHECK(box_of(screen, "wrap").width == box_of(screen, "pre").width);
+}

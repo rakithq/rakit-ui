@@ -64,6 +64,8 @@ struct InlineItem {
 constexpr std::uint8_t glyph_break_after = 1U;
 // A space: it hangs at the end of a line that wraps, and justify stretches it.
 constexpr std::uint8_t glyph_space = 2U;
+// A space that white-space collapses: it goes away at the start of a line.
+constexpr std::uint8_t glyph_collapsible = 4U;
 
 struct InlineGlyph {
     std::uint32_t glyph;

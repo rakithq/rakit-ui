@@ -735,6 +735,13 @@ class LayoutEngine {
                (content_->glyphs()[item.first_glyph + unit.glyph].flags & glyph_space) != 0;
     }
 
+    // A space that collapses at the start of a line.
+    [[nodiscard]] bool is_collapsible_space(Cursor unit) const noexcept {
+        const InlineItem& item = item_at(unit.item);
+        return item.kind == InlineItemKind::text &&
+               (content_->glyphs()[item.first_glyph + unit.glyph].flags & glyph_collapsible) != 0;
+    }
+
     // True when a soft wrap opportunity comes before an atomic unit.
     [[nodiscard]] bool breaks_before(Cursor unit) const noexcept {
         const InlineItem& item = item_at(unit.item);
@@ -971,7 +978,7 @@ class LayoutEngine {
         OpenBoxes open_boxes;
         while (unit.item < end) {
             // A collapsible space at the start of a line goes away.
-            while (unit.item < end && is_hanging_space(unit)) {
+            while (unit.item < end && is_collapsible_space(unit)) {
                 place_glyph(unit, offset_x, offset_y + top);
                 unit = skip_empty(next(unit), end);
             }
@@ -1354,7 +1361,7 @@ class LayoutEngine {
                 line_start = true;
                 continue;
             }
-            if (space && line_start) {
+            if (line_start && is_collapsible_space(unit)) {
                 continue;
             }
             if (!max_content && breaks_before(unit)) {

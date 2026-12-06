@@ -519,7 +519,7 @@ class InlineBuilder {
 
     // Sets the flags of each byte of text_: a soft wrap opportunity after it
     // (for the last byte of a character), and spaces.
-    std::expected<void, Error> find_flags(bool may_wrap) noexcept {
+    std::expected<void, Error> find_flags(bool may_wrap, bool collapses) noexcept {
         flags_.clear();
         if (const std::expected<void, Error> reserved = flags_.reserve(text_.size()); !reserved) {
             return reserved;
@@ -531,7 +531,10 @@ class InlineBuilder {
             const char32_t character = decode_utf8(text, offset);
             const std::size_t next_offset = offset + length;
             const char32_t next = next_offset < text.size() ? decode_utf8(text, next_offset) : 0;
-            std::uint8_t flags = character == U' ' ? glyph_space : 0;
+            std::uint8_t flags = 0;
+            if (character == U' ') {
+                flags = collapses ? glyph_space | glyph_collapsible : glyph_space;
+            }
             // A small part of UAX #14: breaks after a space, a zero width
             // space, and a hyphen between letters that is not before a digit.
             const bool hyphen_break = (character == U'-' || character == hyphen) &&
@@ -543,7 +546,9 @@ class InlineBuilder {
             for (std::size_t byte = 0; byte < length; ++byte) {
                 // Only the last byte of a character has the break.
                 flags_.push_back_within_capacity(
-                    byte + 1 == length ? flags : static_cast<std::uint8_t>(flags & glyph_space));
+                    byte + 1 == length
+                        ? flags
+                        : static_cast<std::uint8_t>(flags & (glyph_space | glyph_collapsible)));
             }
             previous = character;
             offset = next_offset;
@@ -595,7 +600,8 @@ class InlineBuilder {
             message.append("': the text uses the font of the first @font-face rule");
             warn_once(warned_default_font_, position, message.view());
         }
-        if (const std::expected<void, Error> flagged = find_flags(wraps(style.white_space));
+        if (const std::expected<void, Error> flagged =
+                find_flags(wraps(style.white_space), !keeps_spaces(style.white_space));
             !flagged) {
             return flagged;
         }
@@ -654,7 +660,8 @@ class InlineBuilder {
                 // A cluster is a space only when all of its bytes are.
                 for (std::size_t byte = glyph.cluster; byte < cluster_end; ++byte) {
                     if ((flags_[byte] & glyph_space) == 0) {
-                        flags = static_cast<std::uint8_t>(flags & ~std::uint32_t{glyph_space});
+                        flags = static_cast<std::uint8_t>(
+                            flags & ~std::uint32_t{glyph_space | glyph_collapsible});
                     }
                 }
             }
