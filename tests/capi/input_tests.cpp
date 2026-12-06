@@ -848,11 +848,14 @@ TEST_CASE(
 
 TEST_CASE("a button with no author style gets the default button style of a browser") {
     TestHost host;
-    const InputFixture screen(host,
-                              R"html(<div style="font-family: Menu; line-height: 3; color: #f00">
+    const InputFixture screen(
+        host,
+        R"html(<div style="font-family: Menu; line-height: 3; color: #f00; font-style: italic;
+                                                   font-weight: bold; letter-spacing: 2px;
+                                                   text-shadow: 1px 1px #000; text-align: right">
                                        <button id="play"></button>
                                        <button id="load" disabled></button></div>)html",
-                              "");
+        "");
     REQUIRE(screen.ok());
     const std::vector<std::pair<std::string_view, std::string_view>> play = {
         {"display", "inline-block"},
@@ -868,6 +871,9 @@ TEST_CASE("a button with no author style gets the default button style of a brow
         {"font-family", "Menu"},
         {"font-size", "13.3333px"},
         {"font-weight", "400"},
+        {"font-style", "normal"},
+        {"letter-spacing", "normal"},
+        {"text-shadow", "none"},
         {"line-height", "normal"},
         {"text-align", "center"},
         {"box-sizing", "border-box"},
