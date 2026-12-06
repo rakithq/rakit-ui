@@ -753,10 +753,12 @@ RKUI_API rkui_result rkui_pointer_move(rkui_context* context, float x, float y, 
  * @brief Tells the context that a button of the pointer was pressed or
  * released, at the place of the last rkui_pointer_move.
  *
- * A press gives the :active style to the element under the pointer and its
- * parents until all buttons are released, also when the pointer moves away.
- * A press and a release of RKUI_POINTER_BUTTON_PRIMARY make a click: see
- * rkui_register_function.
+ * As in a browser, a press of each button gives the :active style to the
+ * element under the pointer and its parents, also when the pointer moves
+ * away, and a release takes it away. A press and a release of
+ * RKUI_POINTER_BUTTON_PRIMARY make a click (see rkui_register_function),
+ * but not when another button is pressed between them. A second press of a
+ * button that is held already does nothing.
  *
  * @param context The context.
  * @param button The button, for example RKUI_POINTER_BUTTON_PRIMARY.
@@ -779,6 +781,101 @@ RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_but
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
  */
 RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);
+
+/* ------------------------------------------------------------------------
+ * Functions
+ * ------------------------------------------------------------------------ */
+
+/** @brief The type of a value. */
+typedef uint32_t rkui_value_type;
+enum {
+    /** @brief A number, in the field `number`. */
+    RKUI_VALUE_NUMBER = 0,
+    /** @brief A text, in the fields `string` and `string_length`. */
+    RKUI_VALUE_STRING = 1,
+    /** @brief true or false, in the field `boolean`. */
+    RKUI_VALUE_BOOLEAN = 2
+};
+
+/**
+ * @brief A value that the UI gives to the host, for example an argument of a
+ * function. Only the field of its type has a meaning; the other fields are
+ * zero.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_value {
+    /** @brief The type of the value, for example RKUI_VALUE_NUMBER. */
+    rkui_value_type type;
+    /** @brief For RKUI_VALUE_BOOLEAN: 1 for true, 0 for false. */
+    uint32_t boolean;
+    /** @brief For RKUI_VALUE_NUMBER: the number. */
+    double number;
+    /** @brief For RKUI_VALUE_STRING: the text (UTF-8, no zero). */
+    const char* string;
+    /** @brief For RKUI_VALUE_STRING: the length of `string` in bytes. */
+    size_t string_length;
+} rkui_value;
+
+/**
+ * @brief A call of a host function from the UI, for example from the
+ * `data-on-click` attribute of an element.
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The text and the arguments are valid only
+ * during the call to the function.
+ */
+typedef struct rkui_call {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief The number of items in `arguments`. */
+    uint32_t argument_count;
+    /** @brief The name of the function (UTF-8, no zero). */
+    const char* name;
+    /** @brief The length of `name` in bytes. */
+    size_t name_length;
+    /** @brief The arguments, in the order of the call. */
+    const rkui_value* arguments;
+    /** @brief The document of the element. */
+    rkui_document document;
+    /** @brief The element with the attribute that called the function. */
+    rkui_element element;
+} rkui_call;
+
+/**
+ * @brief A host function that the UI can call by its name.
+ *
+ * The library calls it during the input call that causes it, for example
+ * rkui_pointer_button, after the library has applied all other effects of
+ * the event. The function can call each function of the library with the
+ * same context, also rkui_document_unload, but not rkui_context_destroy.
+ *
+ * @param user_data The value from rkui_register_function.
+ * @param call The name, the arguments and the element of the call.
+ */
+typedef void (*rkui_function)(void* user_data, const rkui_call* call);
+
+/**
+ * @brief Registers a host function by its name, for all documents of the
+ * context.
+ *
+ * An element with `data-on-click="name(arguments)"` calls the function with
+ * that name when the player clicks it or an element in it. The arguments are
+ * numbers, texts in single or double quotes, true and false. When no function
+ * has the name, the click gives an error to the diagnostic callback.
+ *
+ * @param context The context.
+ * @param name The name (UTF-8). The comparison depends on case.
+ * @param name_length The length of `name` in bytes. It is not 0.
+ * @param function The function. A function with the same name before is
+ * replaced. Null removes the function with the name.
+ * @param user_data A value that the library gives back to the function.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_register_function(rkui_context* context, const char* name,
+                                            size_t name_length, rkui_function function,
+                                            void* user_data);
 
 #ifdef __cplusplus
 }

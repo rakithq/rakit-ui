@@ -70,6 +70,13 @@ class Dom {
         return nullptr;
     }
 
+    // True for a form control that is disabled: a button with the disabled
+    // attribute.
+    [[nodiscard]] bool is_disabled(const Node& node) const noexcept {
+        return node.kind == NodeKind::element && node.name_or_text == "button" &&
+               find_attribute(node, "disabled") != nullptr;
+    }
+
   private:
     Array<Node> nodes_;
     Array<Attribute> attributes_;

@@ -28,6 +28,7 @@ add_library(rakit_ui_core OBJECT
     src/core/css_parser.cpp
     src/core/css_tokenizer.cpp
     src/core/document.cpp
+    src/core/event_handlers.cpp
     src/core/html_parser.cpp
     src/core/inline_content.cpp
     src/core/layout.cpp

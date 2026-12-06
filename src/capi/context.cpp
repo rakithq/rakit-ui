@@ -373,3 +373,14 @@ extern "C" rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_b
     }
     return RKUI_OK;
 }
+
+extern "C" rkui_result rkui_register_function(rkui_context* context, const char* name,
+                                              size_t name_length, rkui_function function,
+                                              void* user_data) {
+    if (context == nullptr || name == nullptr || name_length == 0) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> registered = from_handle(context)->register_function(
+        std::string_view(name, name_length), function, user_data);
+    return registered ? RKUI_OK : to_result(registered.error());
+}

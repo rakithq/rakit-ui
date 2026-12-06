@@ -5,14 +5,51 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using rakit::test::TestContext;
 using rakit::test::TestHost;
 
 namespace {
+
+// Records each call of a host function as one line of text, such as
+// "start('level 1', 2, true)", and the element of the last call.
+struct CallRecorder {
+    std::vector<std::string> lines;
+    rkui_document document = 0;
+    rkui_element element = 0;
+
+    static void record(void* user_data, const rkui_call* call) {
+        auto* self = static_cast<CallRecorder*>(user_data);
+        std::string line(call->name, call->name_length);
+        line += '(';
+        for (std::uint32_t index = 0; index < call->argument_count; ++index) {
+            const rkui_value& value = call->arguments[index];
+            if (index != 0) {
+                line += ", ";
+            }
+            if (value.type == RKUI_VALUE_NUMBER) {
+                std::array<char, 32> number{};
+                std::snprintf(number.data(), number.size(), "%g", value.number);
+                line += number.data();
+            } else if (value.type == RKUI_VALUE_STRING) {
+                line += '\'';
+                line.append(value.string, value.string_length);
+                line += '\'';
+            } else {
+                line += value.boolean != 0 ? "true" : "false";
+            }
+        }
+        line += ')';
+        self->lines.push_back(line);
+        self->document = call->document;
+        self->element = call->element;
+    }
+};
 
 // A context with one document from "menu.html" and "menu.css", a viewport of
 // 800 x 600 px and its first update.
@@ -53,6 +90,29 @@ class InputFixture {
     [[nodiscard]] std::uint32_t press() const { return button(RKUI_POINTER_BUTTON_PRIMARY, true); }
     [[nodiscard]] std::uint32_t release() const {
         return button(RKUI_POINTER_BUTTON_PRIMARY, false);
+    }
+
+    // The handle of the element with the id `element_id` in the first
+    // document.
+    [[nodiscard]] rkui_element element(std::string_view element_id) const {
+        rkui_element found = 0;
+        CHECK(rkui_document_find_element_by_id(get(), document_, element_id.data(),
+                                               element_id.size(), &found) == RKUI_OK);
+        return found;
+    }
+
+    // Registers `name` with a recorder.
+    void record(std::string_view name, CallRecorder& calls) const {
+        CHECK(rkui_register_function(get(), name.data(), name.size(), &CallRecorder::record,
+                                     &calls) == RKUI_OK);
+    }
+
+    // Moves the pointer to a place, then presses and releases the primary
+    // button there.
+    void click(float x_position, float y_position) const {
+        (void)move(x_position, y_position);
+        (void)press();
+        (void)release();
     }
 
     // The computed value of `property` of the element with the id
@@ -155,6 +215,8 @@ TEST_CASE("pointer move rejects a null context and a position that is not finite
           RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(used == 0);
     CHECK(rkui_pointer_move(screen.get(), 20.0F, std::numeric_limits<float>::infinity(), &used) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_pointer_move(screen.get(), -std::numeric_limits<float>::infinity(), 20.0F, &used) ==
           RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_pointer_move(screen.get(), 20.0F, 20.0F, nullptr) == RKUI_OK);
 }
@@ -380,7 +442,7 @@ TEST_CASE("pseudo-class names do not depend on ASCII case") {
     CHECK(host.diagnostics.text().empty());
 }
 
-TEST_CASE("the secondary and middle buttons also give :active, as in a browser") {
+TEST_CASE("the secondary and middle buttons also give :active, and each release takes it away") {
     TestHost host;
     const InputFixture screen(host, R"(<div id="play"></div>)",
                               "#play { width: 100px; height: 50px }\n"
@@ -391,8 +453,365 @@ TEST_CASE("the secondary and middle buttons also give :active, as in a browser")
     CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
     CHECK(screen.computed("play", "background-color") == "rgb(255, 255, 255)");
     CHECK(screen.button(RKUI_POINTER_BUTTON_MIDDLE, true) == 1);
-    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, false) == 1);
     CHECK(screen.computed("play", "background-color") == "rgb(255, 255, 255)");
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, false) == 1);
+    CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
     CHECK(screen.button(RKUI_POINTER_BUTTON_MIDDLE, false) == 1);
     CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
+}
+
+TEST_CASE("a press of a second button moves :active to the element under the pointer") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div><div id="quit"></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:active { background-color: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
+    CHECK(screen.move(20.0F, 70.0F) == 1);
+
+    CHECK(screen.press() == 1);
+
+    CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(screen.computed("quit", "background-color") == "rgb(255, 255, 255)");
+}
+
+TEST_CASE("a second press of a button that is held already changes nothing") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div><div id="quit"></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:active { background-color: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(20.0F, 70.0F) == 1);
+
+    CHECK(screen.press() == 1);
+
+    CHECK(screen.computed("play", "background-color") == "rgb(255, 255, 255)");
+    CHECK(screen.computed("quit", "background-color") == "rgba(0, 0, 0, 0)");
+}
+
+TEST_CASE("a click calls the registered function of data-on-click with its arguments") {
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"html(<div id="play" data-on-click="start_game('level 1', 2, -0.5e1, true, false)"></div>)html",
+        "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("start_game", calls);
+
+    screen.click(20.0F, 20.0F);
+
+    CHECK(calls.lines == std::vector<std::string>{"start_game('level 1', 2, -5, true, false)"});
+    CHECK(calls.document == screen.document());
+    CHECK(calls.element == screen.element("play"));
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("an unknown function name in data-on-click gives an error at its attribute on click") {
+    TestHost host;
+    const InputFixture screen(host, "<div id=\"play\"\n     data-on-click=\"strat()\"></div>",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("start", calls);
+    CHECK(host.diagnostics.text().empty());
+
+    screen.click(20.0F, 20.0F);
+
+    CHECK(calls.lines.empty());
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:2:21 the function 'strat' is not registered\n");
+}
+
+TEST_CASE("a click goes to the nearest element that holds the press and the release elements") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div id="menu" data-on-click="menu()">
+                                       <div id="play" data-on-click="play()"></div>
+                                       <div id="quit" data-on-click="quit()"></div>
+                                     </div>)html",
+                              "#play, #quit { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    for (const std::string_view name : {"menu", "play", "quit"}) {
+        screen.record(name, calls);
+    }
+
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(20.0F, 70.0F) == 1);
+    CHECK(screen.release() == 1);
+    screen.click(20.0F, 70.0F);
+
+    CHECK((calls.lines == std::vector<std::string>{"menu()", "quit()"}));
+    CHECK(calls.element == screen.element("quit"));
+}
+
+TEST_CASE("a click on a child calls the data-on-click function of its nearest parent with one") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div data-on-click="outer()">
+                                       <button id="play" data-on-click="play(1)">
+                                         <span id="label">Play</span></button></div>)html",
+                              "#play { display: block; width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("play", calls);
+    screen.record("outer", calls);
+
+    screen.click(20.0F, 20.0F);
+
+    CHECK(calls.lines == std::vector<std::string>{"play(1)"});
+    CHECK(calls.element == screen.element("play"));
+}
+
+TEST_CASE("only the primary button clicks, and a release outside the document does not click") {
+    TestHost host;
+    const InputFixture screen(host, R"html(<div id="play" data-on-click="play()"></div>)html",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("play", calls);
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, false) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_MIDDLE, true) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_MIDDLE, false) == 1);
+
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(20.0F, 300.0F) == 1);
+    CHECK(screen.release() == 1);
+
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a click in a disabled button calls no function, but the UI still uses it") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div id="menu" data-on-click="menu()">
+                                       <button id="load" disabled data-on-click="load()">
+                                         <span>Load</span></button></div>)html",
+                              "#load { display: block; width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("menu", calls);
+    screen.record("load", calls);
+
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.release() == 1);
+
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a press in a disabled button and a release outside it click their common parent") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div id="menu" data-on-click="menu()">
+                                       <button id="load" disabled>Load</button>
+                                       <div id="quit"></div></div>)html",
+                              "#load, #quit { display: block; width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("menu", calls);
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(20.0F, 70.0F) == 1);
+    CHECK(screen.release() == 1);
+    CHECK(calls.lines == std::vector<std::string>{"menu()"});
+}
+
+TEST_CASE("a data-on-click value that is not a valid call gives a warning at load and no call") {
+    TestHost host;
+    const InputFixture screen(host,
+                              "<div id=\"a\" data-on-click=\"\"></div>\n"
+                              "<div data-on-click=\"1go()\"></div>\n"
+                              "<div data-on-click=\"go\"></div>\n"
+                              "<div data-on-click=\"go(1 2)\"></div>\n"
+                              "<div data-on-click=\"go(x)\"></div>\n"
+                              "<div data-on-click=\"go(1px)\"></div>\n"
+                              "<div data-on-click=\"go(1e)\"></div>\n"
+                              "<div data-on-click=\"go('a)\"></div>\n"
+                              "<div data-on-click=\"go('it\\'s')\"></div>\n"
+                              "<div data-on-click=\"go(); stop()\"></div>\n"
+                              "<div data-on-click=\"go(1,)\"></div>\n"
+                              "<div data-on-click=\"go(-)\"></div>\n"
+                              "<div data-on-click=\"go(truex)\"></div>\n"
+                              "<div data-on-click=\" go ( 'a b' , .5 , +2E-1 ) \"></div>",
+                              "div { width: 100px; height: 10px }");
+    REQUIRE(screen.ok());
+    CHECK(host.diagnostics.text() ==
+          "warning menu.html:1:67 the data-on-click value is not valid: expected a function "
+          "name, such as start(1)\n"
+          "warning menu.html:2:21 the data-on-click value is not valid: expected a function "
+          "name, such as start(1)\n"
+          "warning menu.html:3:23 the data-on-click value is not valid: expected '(' after the "
+          "function name\n"
+          "warning menu.html:4:26 the data-on-click value is not valid: expected ',' or ')' "
+          "after an argument\n"
+          "warning menu.html:5:24 the data-on-click value is not valid: expected a number, a "
+          "text in quotes, true or false\n"
+          "warning menu.html:6:25 the data-on-click value is not valid: expected a number, a "
+          "text in quotes, true or false\n"
+          "warning menu.html:7:26 the data-on-click value is not valid: expected a number, a "
+          "text in quotes, true or false\n"
+          "warning menu.html:8:24 the data-on-click value is not valid: the text has no end "
+          "quote\n"
+          "warning menu.html:9:27 the data-on-click value is not valid: a text cannot have a "
+          "backslash: use the other quote for a quote in the text\n"
+          "warning menu.html:10:25 the data-on-click value is not valid: expected nothing "
+          "after ')'\n"
+          "warning menu.html:11:26 the data-on-click value is not valid: expected a number, a "
+          "text in quotes, true or false\n"
+          "warning menu.html:12:25 the data-on-click value is not valid: expected a number, a "
+          "text in quotes, true or false\n"
+          "warning menu.html:13:24 the data-on-click value is not valid: expected a number, a "
+          "text in quotes, true or false\n");
+    CallRecorder calls;
+    screen.record("go", calls);
+    for (int row = 0; row < 14; ++row) {
+        screen.click(20.0F, 5.0F + (10.0F * static_cast<float>(row)));
+    }
+    CHECK(calls.lines == std::vector<std::string>{"go('a b', 0.5, 0.2)"});
+}
+
+TEST_CASE("registering a name again replaces its function, and a null function removes it") {
+    TestHost host;
+    const InputFixture screen(host, R"html(<div id="play" data-on-click="play(7)"></div>)html",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder first;
+    CallRecorder second;
+    CallRecorder other;
+    screen.record("play", first);
+    screen.record("quit", other);
+    screen.record("play", second);
+
+    screen.click(20.0F, 20.0F);
+    CHECK(first.lines.empty());
+    CHECK(second.lines == std::vector<std::string>{"play(7)"});
+
+    CHECK(rkui_register_function(screen.get(), "play", 4, nullptr, nullptr) == RKUI_OK);
+    CHECK(rkui_register_function(screen.get(), "none", 4, nullptr, nullptr) == RKUI_OK);
+    screen.click(20.0F, 20.0F);
+    CHECK(second.lines.size() == 1);
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:1:70 the function 'play' is not registered\n");
+    CHECK(other.lines.empty());
+}
+
+TEST_CASE("register function rejects a null context, a null name and an empty name") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CallRecorder calls;
+    CHECK(rkui_register_function(nullptr, "go", 2, &CallRecorder::record, &calls) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_register_function(context.get(), nullptr, 2, &CallRecorder::record, &calls) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_register_function(context.get(), "go", 0, &CallRecorder::record, &calls) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("register function gives out of memory when the host has no memory, and keeps no name") {
+    TestHost host;
+    {
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        CallRecorder calls;
+        host.allocator.fail_after(0);
+        CHECK(rkui_register_function(context.get(), "go", 2, &CallRecorder::record, &calls) ==
+              RKUI_ERROR_OUT_OF_MEMORY);
+        host.allocator.fail_after(1);
+        CHECK(rkui_register_function(context.get(), "go", 2, &CallRecorder::record, &calls) ==
+              RKUI_ERROR_OUT_OF_MEMORY);
+        host.allocator.fail_after(1000);
+        CHECK(rkui_register_function(context.get(), "go", 2, &CallRecorder::record, &calls) ==
+              RKUI_OK);
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+    CHECK(host.allocator.errors() == 0);
+}
+
+namespace {
+
+// A host function that unloads the document of its call, then reads the
+// call.
+struct Unloader {
+    rkui_context* context = nullptr;
+    rkui_result result = RKUI_ERROR_INVALID_ARGUMENT;
+    std::string text;
+
+    static void run(void* user_data, const rkui_call* call) {
+        auto* self = static_cast<Unloader*>(user_data);
+        self->result = rkui_document_unload(self->context, call->document);
+        self->text.assign(call->name, call->name_length);
+        self->text.append(call->arguments[0].string, call->arguments[0].string_length);
+    }
+};
+
+} // namespace
+
+TEST_CASE("a host function can unload the document of its call, and the call stays valid") {
+    TestHost host;
+    {
+        const InputFixture screen(host,
+                                  R"html(<div id="quit" data-on-click="quit('now')"></div>)html",
+                                  "#quit { width: 100px; height: 50px }");
+        REQUIRE(screen.ok());
+        Unloader unloader;
+        unloader.context = screen.get();
+        CHECK(rkui_register_function(screen.get(), "quit", 4, &Unloader::run, &unloader) ==
+              RKUI_OK);
+        CHECK(screen.move(20.0F, 20.0F) == 1);
+        CHECK(screen.press() == 1);
+
+        CHECK(screen.release() == 1);
+
+        CHECK(unloader.result == RKUI_OK);
+        CHECK(unloader.text == "quitnow");
+        rkui_element element = 0;
+        CHECK(rkui_document_find_element_by_id(screen.get(), screen.document(), "quit", 4,
+                                               &element) == RKUI_ERROR_INVALID_HANDLE);
+        CHECK(screen.move(20.0F, 20.0F) == 0);
+        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+        CHECK(host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT) == 0);
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("a press of another button while the primary button is held stops the click") {
+    TestHost host;
+    const InputFixture screen(host, R"html(<div id="play" data-on-click="play()"></div>)html",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("play", calls);
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, false) == 1);
+    CHECK(screen.release() == 1);
+    CHECK(calls.lines.empty());
+
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.release() == 1);
+    CHECK(calls.lines == std::vector<std::string>{"play()"});
+}
+
+TEST_CASE("a point on the right or bottom edge of a box is outside it") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div>)",
+                              "#play { width: 100px; height: 50px }\n"
+                              "#play:hover { background-color: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(99.5F, 49.5F) == 1);
+    CHECK(screen.move(100.0F, 20.0F) == 0);
+    CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(screen.move(20.0F, 50.0F) == 0);
+    CHECK(screen.move(0.0F, 0.0F) == 1);
 }

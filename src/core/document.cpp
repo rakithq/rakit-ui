@@ -6,6 +6,7 @@
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
@@ -113,10 +114,15 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (!places) {
         return std::unexpected(places.error());
     }
+    std::expected<EventHandlers, Error> handlers =
+        EventHandlers::create(dom, allocator, diagnostics);
+    if (!handlers) {
+        return std::unexpected(handlers.error());
+    }
     return allocator.create<Document>(
         RKUI_MEMORY_TAG_DOCUMENT, std::move(dom), std::move(sheet_list), std::move(quiet_sheets),
         std::move(*inline_styles), std::move(*computed), std::move(*content), std::move(*places),
-        std::move(boxes), std::move(scratch), std::move(states), allocator);
+        std::move(boxes), std::move(scratch), std::move(states), std::move(*handlers), allocator);
 }
 
 std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
@@ -142,6 +148,16 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept 
     places_ = std::move(*places);
     needs_layout_ = true;
     needs_restyle_ = false;
+    return {};
+}
+
+std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
+    if (const std::expected<void, Error> reserved = path_.reserve(path.size()); !reserved) {
+        return reserved;
+    }
+    for (const char character : path) {
+        path_.push_back_within_capacity(character);
+    }
     return {};
 }
 
