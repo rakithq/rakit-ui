@@ -69,7 +69,8 @@ TEST_CASE("the head and its elements, a template and text give no boxes") {
               "<!DOCTYPE html>\n"
               "<html><head><title style=\"width: 9px; height: 9px; background-color: #123\">"
               "Menu</title></head>\n"
-              "<body>Text<template><div style=\"width: 5px; height: 5px; background-color: "
+              "<body style=\"margin: 0\">Text<template><div style=\"width: 5px; height: 5px; "
+              "background-color: "
               "#fff\"></div></template>"
               "<div style=\"width: 100px; height: 50px; background-color: #ff8000\"></div>"
               "</body></html>");
@@ -98,18 +99,18 @@ TEST_CASE("a style gives a warning for each property and value that is not suppo
     const TestContext context(host);
     REQUIRE(context.ok());
     load_html(host, context.get(),
-              "<div style=\"width: 10em; color: red; height: -4px;\n"
-              "  background-color: rebeccapurple; margin\"></div>");
+              "<div style=\"width: 10deg; color: red; height: -4px;\n"
+              "  background-color: purpleish; margin\"></div>");
 
     CHECK(host.diagnostics.text() ==
-          "warning screen.html:1:20 the value '10em' of 'width' is not supported: use a length of "
-          "0 or more in px\n"
-          "warning screen.html:1:26 the property 'color' is not supported\n"
-          "warning screen.html:1:46 the value '-4px' of 'height' is not supported: use a length of "
-          "0 or more in px\n"
-          "warning screen.html:2:21 the value 'rebeccapurple' of 'background-color' is not "
-          "supported: use #rgb, #rgba, #rrggbb, #rrggbbaa or transparent\n"
-          "warning screen.html:2:36 expected ':' after 'margin'\n");
+          "warning screen.html:1:20 the value '10deg' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
+          "warning screen.html:1:27 the property 'color' is not supported\n"
+          "warning screen.html:1:47 the value '-4px' of 'height' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
+          "warning screen.html:2:21 the value 'purpleish' of 'background-color' is not "
+          "supported: use a color name, #rgb, #rgba, #rrggbb, #rrggbbaa or transparent\n"
+          "warning screen.html:2:32 expected ':' after 'margin'\n");
 }
 
 TEST_CASE("a frame with no change gives changed 0, the same draw list and no allocation") {
@@ -290,12 +291,12 @@ TEST_CASE("a style gives a warning for a length with no digits and a color with 
               "<div style=\"width: px; height: .px; background-color: #12g\"></div>");
 
     CHECK(host.diagnostics.text() ==
-          "warning screen.html:1:20 the value 'px' of 'width' is not supported: use a length of 0 "
-          "or more in px\n"
-          "warning screen.html:1:32 the value '.px' of 'height' is not supported: use a length of "
-          "0 or more in px\n"
+          "warning screen.html:1:20 the value 'px' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
+          "warning screen.html:1:32 the value '.px' of 'height' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
           "warning screen.html:1:55 the value '#12g' of 'background-color' is not supported: use "
-          "#rgb, #rgba, #rrggbb, #rrggbbaa or transparent\n");
+          "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa or transparent\n");
 }
 
 TEST_CASE("a style with a character reference reports its warnings at the start of the value") {

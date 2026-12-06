@@ -14,12 +14,14 @@ add_test(NAME rakit_test_runner_self_test
 
 # Headless test host: the host side of the C API.
 add_library(rakit_ui_test_host STATIC
+    support/browser_boxes.cpp
     support/test_host.cpp
     support/draw_list_text.cpp
     support/global_new_counter.cpp)
 target_include_directories(rakit_ui_test_host PUBLIC support)
 target_compile_definitions(rakit_ui_test_host PRIVATE
     RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
+    RAKIT_UI_BROWSER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/browser"
     # Test code uses the standard C file functions, which MSVC marks as
     # deprecated.
     $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
@@ -48,9 +50,11 @@ rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
+        capi/browser_tests.cpp
         capi/context_tests.cpp
         capi/document_tests.cpp
         capi/frame_tests.cpp
+        capi/layout_tests.cpp
         capi/style_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
@@ -63,6 +67,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/context_tests.cpp
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
+        unit/layout_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_test_host)
 
 # The desktop helpers, with real files.

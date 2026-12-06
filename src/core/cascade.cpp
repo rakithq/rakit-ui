@@ -61,6 +61,11 @@ enum class SubstitutionFailure : std::uint8_t {
     chain_too_long,
 };
 
+// Why a rule does not apply to an element.
+enum class NoMatch : std::uint8_t {
+    no_selector,
+};
+
 // One declaration that applies to the element: it comes from a rule whose
 // selector matches, or from the style attribute.
 struct Candidate {
@@ -141,9 +146,9 @@ class Cascader {
   public:
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-             const HostAllocator& allocator) noexcept
+             const Viewport& viewport, const HostAllocator& allocator) noexcept
         : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets),
-          inline_diagnostics_(inline_diagnostics), allocator_(allocator),
+          inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
           styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -151,7 +156,9 @@ class Cascader {
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+          reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -197,7 +204,41 @@ class Cascader {
         for (std::size_t index = 0; index < count + inline_count; ++index) {
             reported_.push_back_within_capacity(0);
         }
+        return evaluate_media();
+    }
+
+    // Evaluates the media query of each sheet and of each @media block once
+    // for the viewport. For each sheet, the first result is the sheet
+    // itself, then one result for each media block.
+    std::expected<void, Error> evaluate_media() noexcept {
+        std::size_t total = 0;
+        for (const StyleSheetInput& input : sheets_) {
+            total += input.sheet->media_block_count() + 1;
+        }
+        if (const std::expected<void, Error> reserved = media_results_.reserve(total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved =
+                first_media_results_.reserve(sheets_.size());
+            !reserved) {
+            return reserved;
+        }
+        for (const StyleSheetInput& input : sheets_) {
+            const StyleSheet& sheet = *input.sheet;
+            first_media_results_.push_back_within_capacity(
+                static_cast<std::uint32_t>(media_results_.size()));
+            media_results_.push_back_within_capacity(sheet.link_media_matches(viewport_) ? 1 : 0);
+            for (std::uint32_t block = 1; block <= sheet.media_block_count(); ++block) {
+                media_results_.push_back_within_capacity(sheet.block_matches(block, viewport_) ? 1
+                                                                                               : 0);
+            }
+        }
         return {};
+    }
+
+    // True when the viewport matches the media of a rule and of its sheet.
+    [[nodiscard]] bool media_applies(std::uint32_t source, const Rule& rule) const noexcept {
+        return media_results_[first_media_results_[source] + rule.media_block] != 0;
     }
 
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
@@ -290,27 +331,49 @@ class Cascader {
         return true;
     }
 
+    // The specificity of the selector list of a rule for an element: the
+    // largest one of the selectors that match. Gives false when no selector
+    // matches.
+    [[nodiscard]] std::expected<std::uint32_t, NoMatch>
+    match_specificity(const StyleSheet& sheet, const Rule& rule, NodeIndex index) const noexcept {
+        bool matched = false;
+        std::uint32_t specificity = 0;
+        for (const Selector& selector :
+             sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
+            if ((!matched || selector.specificity > specificity) &&
+                matches(sheet, selector, index)) {
+                matched = true;
+                specificity = selector.specificity;
+            }
+        }
+        if (!matched) {
+            return std::unexpected(NoMatch::no_selector);
+        }
+        return specificity;
+    }
+
     std::expected<void, Error> collect(NodeIndex index) noexcept {
         candidates_.clear();
         constexpr unsigned important_bit = 63;
         constexpr unsigned inline_bit = 62;
+        // Author declarations come after user agent declarations, but an
+        // important user agent declaration comes after an important author
+        // one (CSS Cascade 4, section 6.1).
+        constexpr unsigned origin_bit = 61;
         constexpr unsigned specificity_shift = 32;
         for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
             const StyleSheet& sheet = *sheets_[source].sheet;
+            const bool user_agent = sheets_[source].user_agent;
+            if (media_results_[first_media_results_[source]] == 0) {
+                continue;
+            }
             for (const Rule& rule : sheet.rules()) {
-                // The specificity of a selector list is the largest one of
-                // the selectors that match.
-                bool matched = false;
-                std::uint32_t specificity = 0;
-                for (const Selector& selector :
-                     sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
-                    if ((!matched || selector.specificity > specificity) &&
-                        matches(sheet, selector, index)) {
-                        matched = true;
-                        specificity = selector.specificity;
-                    }
+                if (!media_applies(source, rule)) {
+                    continue;
                 }
-                if (!matched) {
+                const std::expected<std::uint32_t, NoMatch> specificity =
+                    match_specificity(sheet, rule, index);
+                if (!specificity) {
                     continue;
                 }
                 for (std::uint32_t number = rule.first_declaration;
@@ -322,8 +385,10 @@ class Cascader {
                             .tokens = sheet.tokens(),
                             .source = source,
                             .declaration_number = order,
-                            .key = (std::uint64_t{declaration.important} << important_bit) |
-                                   (std::uint64_t{specificity} << specificity_shift) | order,
+                            .key =
+                                (std::uint64_t{declaration.important} << important_bit) |
+                                (std::uint64_t{declaration.important == user_agent} << origin_bit) |
+                                (std::uint64_t{*specificity} << specificity_shift) | order,
                         });
                         !added) {
                         return added;
@@ -343,6 +408,7 @@ class Cascader {
                     .source = static_cast<std::uint32_t>(sheets_.size()),
                     .declaration_number = inline_first + number,
                     .key = (std::uint64_t{declaration.important} << important_bit) |
+                           (std::uint64_t{!declaration.important} << origin_bit) |
                            (std::uint64_t{1} << inline_bit) | number,
                 });
                 !added) {
@@ -671,22 +737,33 @@ class Cascader {
         return {};
     }
 
-    // Sets `property` of `style` from its winning declaration.
+    // Gives the longhand `property` its unset value: the value of the
+    // parent for a property that inherits, else the initial value.
+    static void copy_unset(Property property, const Style* parent, Style& style) noexcept {
+        copy_value(property, parent == nullptr || !inherits(property) ? Style() : *parent, style);
+    }
+
+    // Sets the longhand `property` of `style` from its winning declaration,
+    // which can be a shorthand.
     std::expected<void, Error> compute_property(Property property, const Candidate& winner,
-                                                const Style* parent, Style& style) noexcept {
+                                                const Style* parent, const ValueContext& context,
+                                                Style& style) noexcept {
         std::span<const Token> value = value_of(winner);
-        // None of these properties inherits, so unset is initial.
         switch (css_wide_keyword(value)) {
         case CssWideKeyword::inherit:
             copy_value(property, parent == nullptr ? Style{} : *parent, style);
             return {};
-        case CssWideKeyword::initial:
         case CssWideKeyword::unset:
+            copy_unset(property, parent, style);
+            return {};
+        case CssWideKeyword::initial:
+            copy_value(property, Style(), style);
             return {};
         case CssWideKeyword::none:
             break;
         }
-        if (winner.declaration->has_var) {
+        const Declaration& declaration = *winner.declaration;
+        if (declaration.has_var) {
             scratch_.clear();
             const std::expected<void, SubstitutionFailure> substituted =
                 substitute(value, scratch_);
@@ -697,18 +774,48 @@ class Cascader {
                 // A value that is not valid after substitution makes the
                 // property unset (CSS Variables 1, section 3.1).
                 report_failure(winner, substituted.error());
+                copy_unset(property, parent, style);
                 return {};
             }
             value = trim_white_space(scratch_.span());
         }
-        if (const std::expected<void, ValueResult> applied = apply_value(property, value, style);
-            !applied) {
-            MessageBuilder message;
-            append_value_warning(message, value, winner.declaration->name, property,
-                                 applied.error());
-            warn(winner, message.view());
+        // A shorthand sets all of its longhands in a copy; this longhand
+        // takes its part.
+        Style applied_style = style;
+        const std::expected<void, ValueResult> applied =
+            apply_value(declaration.property, value, context, applied_style);
+        if (!applied) {
+            // The parser checked each value with no var() and gave its
+            // warning.
+            if (declaration.has_var) {
+                MessageBuilder message;
+                append_value_warning(message, value, declaration.name, declaration.property,
+                                     applied.error());
+                warn(winner, message.view());
+            }
+            if (applied.error() != ValueResult::display_as_block) {
+                copy_unset(property, parent, style);
+                return {};
+            }
         }
+        copy_value(property, applied_style, style);
         return {};
+    }
+
+    // Finds the winning declaration of each longhand. A shorthand takes part
+    // for each of its longhands.
+    void find_winners(std::span<const Candidate*> winners) const noexcept {
+        for (const Candidate& candidate : candidates_.span()) {
+            if (candidate.declaration->is_custom) {
+                continue;
+            }
+            for (const Property longhand : longhands_of(candidate.declaration->property)) {
+                const Candidate*& winner = winners[static_cast<std::size_t>(longhand)];
+                if (winner == nullptr || candidate.key > winner->key) {
+                    winner = &candidate;
+                }
+            }
+        }
     }
 
     std::expected<void, Error> compute(NodeIndex index) noexcept {
@@ -727,24 +834,39 @@ class Cascader {
         first_entry_ = style.first_custom;
         entry_count_ = style.custom_count;
 
-        std::array<const Candidate*, property_count> winner_storage{};
+        std::array<const Candidate*, longhand_count> winner_storage{};
         const std::span<const Candidate*> winners(winner_storage);
-        for (const Candidate& candidate : candidates_.span()) {
-            if (candidate.declaration->is_custom) {
-                continue;
-            }
-            const Candidate*& winner =
-                winners[static_cast<std::size_t>(candidate.declaration->property)];
-            if (winner == nullptr || candidate.key > winner->key) {
-                winner = &candidate;
+        find_winners(winners);
+        // An inherited property with no declaration gets the value of the
+        // parent. em in font-size is a part of the font size of the parent.
+        for (std::size_t number = 0; number < longhand_count; ++number) {
+            if (parent != nullptr && inherits(static_cast<Property>(number))) {
+                copy_value(static_cast<Property>(number), *parent, style);
             }
         }
-        for (std::size_t number = 0; number < property_count; ++number) {
+        ValueContext context{
+            .font_size = parent == nullptr ? initial_font_size : parent->font_size,
+            .root_font_size = root_font_size_,
+            .viewport = viewport_,
+        };
+        // font-size is the first longhand, so the other properties can use
+        // it for em.
+        for (std::size_t number = 0; number < longhand_count; ++number) {
+            if (number == static_cast<std::size_t>(Property::font_size) + 1) {
+                context.font_size = style.font_size;
+                if (parent_index == no_node && !has_root_) {
+                    // rem in the root element is its own font size, after
+                    // the font size itself.
+                    has_root_ = true;
+                    root_font_size_ = style.font_size;
+                    context.root_font_size = root_font_size_;
+                }
+            }
             if (winners[number] == nullptr) {
                 continue;
             }
             if (const std::expected<void, Error> computed = compute_property(
-                    static_cast<Property>(number), *winners[number], parent, style);
+                    static_cast<Property>(number), *winners[number], parent, context, style);
                 !computed) {
                 return computed;
             }
@@ -756,6 +878,7 @@ class Cascader {
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
     DiagnosticSink inline_diagnostics_;
+    Viewport viewport_;
     HostAllocator allocator_;
     Array<Style> styles_;
     Array<CustomProperty> custom_properties_;
@@ -765,6 +888,10 @@ class Cascader {
     Array<Token> scratch_;
     Array<std::uint32_t> first_declaration_numbers_;
     Array<std::uint8_t> reported_;
+    // For each sheet, the index of its results in media_results_.
+    Array<std::uint32_t> first_media_results_;
+    // 1 when the viewport matches a sheet or an @media block, else 0.
+    Array<std::uint8_t> media_results_;
     // The custom properties of the current element.
     std::uint32_t first_entry_ = 0;
     std::uint32_t entry_count_ = 0;
@@ -779,16 +906,19 @@ class Cascader {
     // or null.
     const CustomWinner* cycle_start_ = nullptr;
     bool out_of_memory_ = false;
+    // The font size of the root element, for rem, after the cascade computes
+    // it.
+    float root_font_size_ = initial_font_size;
+    bool has_root_ = false;
 };
 
 } // namespace
 
-std::expected<ComputedStyles, Error> compute_styles(const Dom& dom,
-                                                    const InlineStyles& inline_styles,
-                                                    std::span<const StyleSheetInput> sheets,
-                                                    const DiagnosticSink& inline_diagnostics,
-                                                    const HostAllocator& allocator) noexcept {
-    return Cascader(dom, inline_styles, sheets, inline_diagnostics, allocator).run();
+std::expected<ComputedStyles, Error>
+compute_styles(const Dom& dom, const InlineStyles& inline_styles,
+               std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
+               const Viewport& viewport, const HostAllocator& allocator) noexcept {
+    return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator).run();
 }
 
 } // namespace rakit::ui

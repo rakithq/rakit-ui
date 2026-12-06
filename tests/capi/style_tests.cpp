@@ -179,15 +179,15 @@ TEST_CASE("a stylesheet link with a URL or a path from a root gives a warning an
 TEST_CASE("style sheet warnings give the file, line and column in the style sheet") {
     TestHost host;
     host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)");
-    host.files.add("menu.css", "div {\n  width: 10em;\n  color: red;\n}\np:hover { width: 1px }");
+    host.files.add("menu.css", "div {\n  width: 10deg;\n  color: red;\n}\np:hover { width: 1px }");
     const TestContext context(host);
     REQUIRE(context.ok());
     rkui_document document = 0;
 
     CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(host.diagnostics.text() ==
-          "warning menu.css:2:10 the value '10em' of 'width' is not supported: use a length of 0 "
-          "or more in px\n"
+          "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
           "warning menu.css:3:3 the property 'color' is not supported\n"
           "warning menu.css:5:1 the selector 'p:hover' is not supported: the rule has no effect\n");
 }
@@ -453,7 +453,6 @@ TEST_CASE("stylesheet links that a browser does not apply to a screen load no fi
                    R"(<link rel="stylesheet" href="off.css" disabled>)"
                    R"(<link rel="stylesheet" href="text.css" type="text/plain">)"
                    "\n"
-                   R"html(<link rel="stylesheet" href="wide.css" media="(min-width: 600px)">)html"
                    R"(<link rel="stylesheet" href="a.css" media=" Screen " type="TEXT/CSS">)"
                    R"(<link rel="stylesheet" href="b.css" media="all" type="">)"
                    R"(<div id="a"></div>)");
@@ -466,7 +465,27 @@ TEST_CASE("stylesheet links that a browser does not apply to a screen load no fi
     REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(computed(context.get(), document, "a", "width") == "1px");
     CHECK(computed(context.get(), document, "a", "height") == "2px");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a stylesheet link with a media query loads its file, and a bad query is false") {
+    TestHost host;
+    host.files.add("menu.html",
+                   R"html(<link rel="stylesheet" href="a.css" media="(min-width: 0px)">)html"
+                   "\n"
+                   R"html(<link rel="stylesheet" href="b.css" media="(orientation: portrait)">)html"
+                   R"(<div id="a"></div>)");
+    host.files.add("a.css", "div { width: 1px }");
+    host.files.add("b.css", "div { height: 2px }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(computed(context.get(), document, "a", "width") == "1px");
+    CHECK(computed(context.get(), document, "a", "height") == "auto");
+    CHECK(host.files.live_files() == 0);
     CHECK(host.diagnostics.text() ==
-          "warning menu.html:2:47 the style sheet 'wide.css' has a media query, which is not "
-          "supported yet: it loads no file\n");
+          "warning menu.html:2:44 the media feature 'orientation' is not supported: it never "
+          "matches\n");
 }

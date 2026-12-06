@@ -1,0 +1,95 @@
+#!/bin/sh
+# Records the boxes of the browser fixtures from headless Chrome. For each
+# tests/browser/NAME.html, it writes tests/browser/NAME.boxes.txt: the size
+# of the viewport, then one line for each element with an id, with its border
+# box from getBoundingClientRect, or "none" when it has no box. The browser
+# test of the C API compares the boxes of the library with these files.
+#
+#   scripts/record-browser-boxes.sh [NAME...]
+#
+# With no NAME, it records all fixtures. Run it again after a change to a
+# fixture, and commit the .boxes.txt files with it. CI does not run Chrome.
+#
+# Needs: Chrome or Chromium. Set CHROME to its path when it is not chromium,
+# chromium-browser, google-chrome or google-chrome-stable in PATH.
+#
+# Exit status: 0 on success, 1 when Chrome gives no boxes for a fixture, 2 on
+# a usage or tool error.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root/tests/browser"
+
+chrome=${CHROME:-}
+if [ -z "$chrome" ]; then
+    for name in chromium chromium-browser google-chrome google-chrome-stable; do
+        if command -v "$name" >/dev/null 2>&1; then
+            chrome=$name
+            break
+        fi
+    done
+fi
+if [ -z "$chrome" ]; then
+    echo "record-browser-boxes: Chrome not found; set CHROME to its path" >&2
+    exit 2
+fi
+
+if [ $# -eq 0 ]; then
+    set -- *.html
+    names=""
+    for file in "$@"; do
+        names="$names ${file%.html}"
+    done
+    # shellcheck disable=SC2086 # The names have no spaces.
+    set -- $names
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT INT TERM
+
+# Measures each element with an id after the load, and puts the result in a
+# new element that the script reads back from the DOM.
+cat >"$work/measure.html" <<'EOF'
+<script>
+const lines = ['viewport ' + innerWidth + ' ' + innerHeight];
+for (const element of document.querySelectorAll('[id]')) {
+  const box = element.getBoundingClientRect();
+  lines.push(element.id + ' ' + (element.getClientRects().length === 0 ? 'none'
+    : [box.x, box.y, box.width, box.height].join(' ')));
+}
+const out = document.createElement('pre');
+out.id = 'rakit-boxes';
+out.textContent = lines.join('\n') + '\n';
+document.documentElement.appendChild(out);
+</script>
+EOF
+
+status=0
+for name in "$@"; do
+    if [ ! -f "$name.html" ]; then
+        echo "record-browser-boxes: no fixture $name.html" >&2
+        exit 2
+    fi
+    # The copy is in a new folder with the style sheets of the fixtures, so
+    # that its relative links still work.
+    rm -rf "$work/page"
+    mkdir "$work/page"
+    cp ./*.css "$work/page/" 2>/dev/null || true
+    cat "$name.html" "$work/measure.html" >"$work/page/$name.html"
+    if ! "$chrome" --headless --disable-gpu --hide-scrollbars --no-first-run \
+        --window-size=800,600 --user-data-dir="$work/profile" \
+        --dump-dom "file://$work/page/$name.html" >"$work/dom.html" 2>/dev/null; then
+        echo "record-browser-boxes: Chrome failed for $name.html" >&2
+        exit 2
+    fi
+    sed -n '/<pre id="rakit-boxes">/,/<\/pre>/p' "$work/dom.html" |
+        sed -e 's/.*<pre id="rakit-boxes">//' -e 's/<\/pre>.*//' -e '/^$/d' >"$work/boxes.txt"
+    if [ ! -s "$work/boxes.txt" ]; then
+        echo "record-browser-boxes: Chrome gave no boxes for $name.html" >&2
+        status=1
+        continue
+    fi
+    mv "$work/boxes.txt" "$name.boxes.txt"
+    echo "recorded $name.boxes.txt"
+done
+exit "$status"

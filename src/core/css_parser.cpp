@@ -6,6 +6,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/media_query.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
@@ -197,12 +198,16 @@ class DeclarationParser {
         if (!is_custom && !uses_var && css_wide_keyword(value) == CssWideKeyword::none) {
             Style scratch;
             if (const std::expected<void, ValueResult> applied =
-                    apply_value(property, value, scratch);
+                    apply_value(property, value, ValueContext(), scratch);
                 !applied) {
                 MessageBuilder message;
                 append_value_warning(message, value, name, property, applied.error());
                 warn(position, message.view());
-                return {};
+                // A display value that is not supported yet still applies,
+                // as block.
+                if (applied.error() != ValueResult::display_as_block) {
+                    return {};
+                }
             }
         }
         return out_->push_back(Declaration{
@@ -236,68 +241,150 @@ class StyleSheetParser {
         : sheet_(&sheet), tokens_(sheet.tokens_.span()), diagnostics_(diagnostics) {}
 
     std::expected<void, Error> parse() noexcept {
+        return parse_rules(TokenRange{.begin = 0, .end = tokens_.size()}, 0, 0);
+    }
+
+  private:
+    // The deepest nesting of @media rules. A deeper rule is skipped, so that
+    // the parser stays inside a small stack.
+    static constexpr int max_media_depth = 16;
+
+    // Reads the rules of `range`: the full sheet, or the block of an @media
+    // rule. `media_block` is the media block of the rules (its index plus
+    // one), or 0.
+    // NOLINTNEXTLINE(misc-no-recursion): max_media_depth limits the depth.
+    std::expected<void, Error> parse_rules(TokenRange range, std::uint32_t media_block,
+                                           int depth) noexcept {
         DeclarationParser declarations(tokens_, diagnostics_, sheet_->declarations_);
-        std::size_t index = 0;
-        while (index < tokens_.size()) {
+        std::size_t index = range.begin;
+        while (index < range.end) {
             const TokenType type = tokens_[index].type;
             if (type == TokenType::whitespace || type == TokenType::cdo || type == TokenType::cdc) {
                 ++index;
                 continue;
             }
-            if (type == TokenType::at_keyword) {
-                index =
-                    declarations.skip_at_rule(TokenRange{.begin = index, .end = tokens_.size()});
+            if (type == TokenType::at_keyword && is_media_rule(tokens_[index])) {
+                const std::expected<std::size_t, Error> next = parse_media_rule(
+                    TokenRange{.begin = index, .end = range.end}, media_block, depth);
+                if (!next) {
+                    return std::unexpected(next.error());
+                }
+                index = *next;
                 continue;
             }
-            const TokenRange all{.begin = index, .end = tokens_.size()};
-            const std::size_t open = find_top_level(tokens_, all, TokenType::open_curly);
-            if (open == tokens_.size()) {
-                const TokenRange prelude = trim(tokens_, all);
-                diagnostics_.report(Severity::warning, tokens_[prelude.begin].position,
-                                    MessageBuilder()
-                                        .append("expected '{' after '")
-                                        .append(source_text(tokens_.subspan(
-                                            prelude.begin, prelude.end - prelude.begin)))
-                                        .append("'")
-                                        .view());
-                return {};
+            if (type == TokenType::at_keyword) {
+                index = declarations.skip_at_rule(TokenRange{.begin = index, .end = range.end});
+                continue;
             }
-            const std::size_t end = block_end(tokens_, open);
-            // A block that the file does not close ends at the end of the file.
-            const std::size_t block_last =
-                tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
-            const std::expected<bool, Error> selectors =
-                parse_selector_list(TokenRange{.begin = index, .end = open});
-            if (!selectors) {
-                return std::unexpected(selectors.error());
+            const std::expected<std::size_t, Error> next = parse_style_rule(
+                TokenRange{.begin = index, .end = range.end}, media_block, declarations);
+            if (!next) {
+                return std::unexpected(next.error());
             }
-            if (*selectors) {
-                const auto first_declaration =
-                    static_cast<std::uint32_t>(sheet_->declarations_.size());
-                if (const std::expected<void, Error> parsed =
-                        declarations.parse(TokenRange{.begin = open + 1, .end = block_last});
-                    !parsed) {
-                    return parsed;
-                }
-                if (const std::expected<void, Error> added = sheet_->rules_.push_back(Rule{
-                        .first_selector = first_selector_,
-                        .selector_count =
-                            static_cast<std::uint32_t>(sheet_->selectors_.size()) - first_selector_,
-                        .first_declaration = first_declaration,
-                        .declaration_count =
-                            static_cast<std::uint32_t>(sheet_->declarations_.size()) -
-                            first_declaration,
-                    });
-                    !added) {
-                    return added;
-                }
-            }
-            index = end;
+            index = *next;
         }
         return {};
     }
 
-  private:
+    // Reads the style rule at the start of `range`, and gives the index after
+    // it. A rule with no block ends the range.
+    std::expected<std::size_t, Error> parse_style_rule(TokenRange range, std::uint32_t media_block,
+                                                       DeclarationParser& declarations) noexcept {
+        const std::size_t index = range.begin;
+        const TokenRange all{.begin = index, .end = range.end};
+        const std::size_t open = find_top_level(tokens_, all, TokenType::open_curly);
+        if (open == range.end) {
+            const TokenRange prelude = trim(tokens_, all);
+            diagnostics_.report(Severity::warning, tokens_[prelude.begin].position,
+                                MessageBuilder()
+                                    .append("expected '{' after '")
+                                    .append(source_text(tokens_.subspan(
+                                        prelude.begin, prelude.end - prelude.begin)))
+                                    .append("'")
+                                    .view());
+            return range.end;
+        }
+        const std::size_t end = std::min(block_end(tokens_, open), range.end);
+        // A block that the file does not close ends at the end of the file.
+        const std::size_t block_last =
+            tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
+        const std::expected<bool, Error> selectors =
+            parse_selector_list(TokenRange{.begin = index, .end = open});
+        if (!selectors) {
+            return std::unexpected(selectors.error());
+        }
+        if (*selectors) {
+            const auto first_declaration = static_cast<std::uint32_t>(sheet_->declarations_.size());
+            if (const std::expected<void, Error> parsed =
+                    declarations.parse(TokenRange{.begin = open + 1, .end = block_last});
+                !parsed) {
+                return std::unexpected(parsed.error());
+            }
+            if (const std::expected<void, Error> added = sheet_->rules_.push_back(Rule{
+                    .first_selector = first_selector_,
+                    .selector_count =
+                        static_cast<std::uint32_t>(sheet_->selectors_.size()) - first_selector_,
+                    .first_declaration = first_declaration,
+                    .declaration_count = static_cast<std::uint32_t>(sheet_->declarations_.size()) -
+                                         first_declaration,
+                    .media_block = media_block,
+                });
+                !added) {
+                return std::unexpected(added.error());
+            }
+        }
+        return end;
+    }
+
+    static bool is_media_rule(const Token& keyword) noexcept {
+        return equals_ignoring_ascii_case(keyword.value, "media");
+    }
+
+    // Reads an @media rule at the start of `range`: its query list and the
+    // rules of its block. Gives the index after the rule.
+    // NOLINTNEXTLINE(misc-no-recursion): max_media_depth limits the depth.
+    std::expected<std::size_t, Error> parse_media_rule(TokenRange range, std::uint32_t parent,
+                                                       int depth) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        std::size_t open = range.begin + 1;
+        while (open < range.end && tokens_[open].type != TokenType::open_curly &&
+               tokens_[open].type != TokenType::semicolon) {
+            open = opens_block(tokens_[open].type) ? block_end(tokens_.first(range.end), open)
+                                                   : open + 1;
+        }
+        if (open >= range.end || tokens_[open].type != TokenType::open_curly) {
+            diagnostics_.report(Severity::warning, keyword.position,
+                                "the @media rule has no block: it has no effect");
+            return std::min(open + 1, range.end);
+        }
+        const std::size_t end = std::min(block_end(tokens_, open), range.end);
+        if (depth >= max_media_depth) {
+            diagnostics_.report(Severity::warning, keyword.position,
+                                "the @media rule is nested too deep: it has no effect");
+            return end;
+        }
+        const std::expected<std::uint32_t, Error> root =
+            parse_media_query_list(tokens_.subspan(range.begin + 1, open - range.begin - 1),
+                                   keyword.position, sheet_->media_nodes_, diagnostics_);
+        if (!root) {
+            return std::unexpected(root.error());
+        }
+        if (const std::expected<void, Error> added =
+                sheet_->media_blocks_.push_back(MediaBlock{.root = *root, .parent = parent});
+            !added) {
+            return std::unexpected(added.error());
+        }
+        const auto block = static_cast<std::uint32_t>(sheet_->media_blocks_.size());
+        const std::size_t block_last =
+            tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
+        if (const std::expected<void, Error> parsed =
+                parse_rules(TokenRange{.begin = open + 1, .end = block_last}, block, depth + 1);
+            !parsed) {
+            return std::unexpected(parsed.error());
+        }
+        return end;
+    }
+
     // Reads the selector list of a rule. Gives false, with a warning, when a
     // selector is not valid or not supported: then a browser drops the full
     // rule.
@@ -487,6 +574,12 @@ CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {
 
 void append_value_warning(MessageBuilder& message, std::span<const Token> value,
                           std::string_view name, Property property, ValueResult result) noexcept {
+    if (result == ValueResult::display_as_block) {
+        message.append("the display value '");
+        write_tokens(value, message);
+        message.append("' is not supported yet: the element is a block");
+        return;
+    }
     message.append("the value '");
     write_tokens(value, message);
     message.append("' of '").append(name);
@@ -498,18 +591,61 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
     }
 }
 
-StyleSheet::StyleSheet(const HostAllocator& allocator) noexcept
-    : text_(allocator, RKUI_MEMORY_TAG_DOCUMENT), decoded_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      simple_selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      compounds_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      declarations_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      rules_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+StyleSheet::StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept
+    : text_(allocator, tag), decoded_(allocator, tag), tokens_(allocator, tag),
+      simple_selectors_(allocator, tag), compounds_(allocator, tag), selectors_(allocator, tag),
+      declarations_(allocator, tag), rules_(allocator, tag), media_nodes_(allocator, tag),
+      media_blocks_(allocator, tag), link_media_text_(allocator, tag),
+      link_media_decoded_(allocator, tag), link_media_tokens_(allocator, tag) {}
+
+bool StyleSheet::block_matches(std::uint32_t block, const Viewport& viewport) const noexcept {
+    while (block != 0) {
+        const MediaBlock& media = media_blocks_[block - 1];
+        if (!media_matches(media_nodes_.span(), media.root, viewport)) {
+            return false;
+        }
+        block = media.parent;
+    }
+    return true;
+}
+
+bool StyleSheet::link_media_matches(const Viewport& viewport) const noexcept {
+    return link_media_ == no_media_node ||
+           media_matches(media_nodes_.span(), link_media_, viewport);
+}
+
+std::expected<void, Error> StyleSheet::set_link_media(std::string_view text,
+                                                      SourcePosition position, bool exact_positions,
+                                                      const DiagnosticSink& diagnostics) noexcept {
+    // The tokens refer to this copy, and its capacity never changes.
+    if (const std::expected<void, Error> copied =
+            link_media_text_.append(std::span<const char>(text.data(), text.size()));
+        !copied) {
+        return copied;
+    }
+    if (const std::expected<void, Error> reserved = link_media_decoded_.reserve(text.size() * 2);
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> tokenized =
+            tokenize_css(std::string_view(link_media_text_.data(), link_media_text_.size()),
+                         position, exact_positions, link_media_decoded_, link_media_tokens_);
+        !tokenized) {
+        return tokenized;
+    }
+    const std::expected<std::uint32_t, Error> root =
+        parse_media_query_list(link_media_tokens_.span(), position, media_nodes_, diagnostics);
+    if (!root) {
+        return std::unexpected(root.error());
+    }
+    link_media_ = *root;
+    return {};
+}
 
 std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
                                                      const HostAllocator& allocator,
-                                                     const DiagnosticSink& diagnostics) noexcept {
+                                                     const DiagnosticSink& diagnostics,
+                                                     rkui_memory_tag tag) noexcept {
     // All text that the library keeps and puts in messages is UTF-8, so the
     // file must be UTF-8 first.
     if (const std::size_t invalid = first_invalid_utf8(source); invalid != std::string_view::npos) {
@@ -519,13 +655,13 @@ std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
         return std::unexpected(Error::parse);
     }
     const std::expected<StyleSheet*, Error> sheet =
-        allocator.create<StyleSheet>(RKUI_MEMORY_TAG_DOCUMENT, allocator);
+        allocator.create<StyleSheet>(tag, allocator, tag);
     if (!sheet) {
         return sheet;
     }
     StyleSheet& self = **sheet;
     const auto fail = [&](Error error) noexcept {
-        allocator.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        allocator.destroy(*sheet, tag);
         return std::unexpected(error);
     };
     // The tokens refer to this copy, and its capacity never changes.

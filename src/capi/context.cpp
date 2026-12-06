@@ -3,6 +3,8 @@
 #include "core/context.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/layout.hpp"
+#include "core/style.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -18,6 +20,7 @@ using rakit::ui::Context;
 using rakit::ui::Error;
 using rakit::ui::HostAllocator;
 using rakit::ui::HostInterfaces;
+using rakit::ui::LayoutBox;
 
 // rkui_context is an opaque name for the core Context.
 rkui_context* to_handle(Context* context) noexcept {
@@ -66,6 +69,19 @@ constexpr std::size_t context_desc_first_size = offsetof(rkui_context_desc, file
 
 // The size of rkui_draw_list in the first version.
 constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
+
+// The sizes of rkui_element_layout and rkui_viewport in their first version.
+constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
+constexpr std::size_t viewport_first_size = sizeof(rkui_viewport);
+
+rkui_edges to_edges(const rakit::ui::Edges& edges) noexcept {
+    return rkui_edges{
+        .top = edges.top,
+        .right = edges.right,
+        .bottom = edges.bottom,
+        .left = edges.left,
+    };
+}
 
 // Copies the fields of a host description that its struct_size covers into a
 // description of the size that this library knows. Fields that the host does
@@ -243,5 +259,60 @@ extern "C" rkui_result rkui_element_get_computed_style(rkui_context* context, rk
         return to_result(length.error());
     }
     *out_length = *length;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_element_get_layout(rkui_context* context, rkui_element element,
+                                               rkui_element_layout* out_layout) {
+    if (out_layout == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (out_layout->struct_size < element_layout_first_size ||
+        out_layout->struct_size > sizeof(rkui_element_layout)) {
+        return RKUI_ERROR_INVALID_STRUCT_SIZE;
+    }
+    rkui_element_layout layout{};
+    layout.struct_size = out_layout->struct_size;
+    // On failure, the output gets zero values (docs/c-api-rules.md, rule 5.2).
+    rkui_result result = RKUI_ERROR_INVALID_ARGUMENT;
+    if (context != nullptr) {
+        const std::expected<LayoutBox, Error> box = from_handle(context)->element_layout(element);
+        result = box ? RKUI_OK : to_result(box.error());
+        if (box && box->displayed) {
+            layout.has_box = 1;
+            layout.border_box =
+                rkui_rect{.x = box->x, .y = box->y, .width = box->width, .height = box->height};
+            layout.margin = to_edges(box->margin);
+            layout.border = to_edges(box->border);
+            layout.padding = to_edges(box->padding);
+        }
+    }
+    // Write only the fields that the struct of the host has.
+    std::memcpy(out_layout, &layout, out_layout->struct_size);
+    return result;
+}
+
+extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewport* viewport) {
+    if (context == nullptr || viewport == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<rkui_viewport, Error> settings = read_desc(*viewport, viewport_first_size);
+    if (!settings) {
+        return to_result(settings.error());
+    }
+    // A NaN fails each comparison, and an infinite size fails the limit.
+    const auto is_size = [](float value) noexcept {
+        return value >= 0.0F && value <= rakit::ui::max_length;
+    };
+    if (!is_size(settings->width) || !is_size(settings->height) ||
+        !(settings->pixel_ratio >= 0.0F) ||
+        !(settings->pixel_ratio <= std::numeric_limits<float>::max())) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    from_handle(context)->set_viewport(rakit::ui::Viewport{
+        .width = settings->width,
+        .height = settings->height,
+        .pixel_ratio = settings->pixel_ratio == 0.0F ? 1.0F : settings->pixel_ratio,
+    });
     return RKUI_OK;
 }

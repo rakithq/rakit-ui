@@ -7,6 +7,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/layout.hpp"
 #include "core/style.hpp"
 
 #include <cstdint>
@@ -30,6 +31,9 @@ struct CustomProperty {
 struct StyleSheetInput {
     const StyleSheet* sheet;
     DiagnosticSink diagnostics;
+    // True for the built-in sheet of the library, whose normal declarations
+    // come before all author declarations.
+    bool user_agent;
 };
 
 // The computed values of each node of a DOM. The style and the node have the
@@ -61,40 +65,101 @@ class ComputedStyles {
     }
 
     // Writes the computed value of the property `name` of the node at
-    // `index`, as a browser gives it. A custom property that the node does
-    // not have gives an empty value. Gives Error::invalid_argument for a
-    // property that the library does not support.
+    // `index`, as a browser gives it. When `box` is a box after layout, the
+    // sizes, margins and paddings give their used value in px, as in a
+    // browser. A browser gives a min size of auto as 0px, except for a flex
+    // item. A custom property that the node does not have gives an empty
+    // value. Gives Error::invalid_argument for a property that the library
+    // does not support.
     template <class Writer>
     std::expected<void, Error> write_property(NodeIndex index, std::string_view name,
-                                              Writer& writer) const noexcept {
+                                              Writer& writer, const LayoutBox* box = nullptr,
+                                              bool flex_item = false) const noexcept {
         if (name.starts_with("--")) {
             if (const CustomProperty* property = find_custom(index, name); property != nullptr) {
                 write_tokens(tokens(*property), writer);
             }
             return {};
         }
+        // A shorthand has no computed value of its own.
         const std::expected<Property, ValueResult> property = find_property(name);
-        if (!property) {
+        if (!property || is_shorthand(*property)) {
             return std::unexpected(Error::invalid_argument);
+        }
+        if (box != nullptr && box->displayed && write_used_value(*property, *box, index, writer)) {
+            return {};
+        }
+        if ((*property == Property::min_width || *property == Property::min_height) &&
+            length_value(*property, styles_[index])->is_auto() && !flex_item) {
+            detail::write_length(writer, 0.0F);
+            return {};
         }
         write_value(*property, styles_[index], writer);
         return {};
     }
 
   private:
+    // Writes the used value of a size, a margin or a padding, and gives true
+    // for these properties.
+    template <class Writer>
+    bool write_used_value(Property property, const LayoutBox& box, NodeIndex index,
+                          Writer& writer) const noexcept {
+        const bool border_box = styles_[index].box_sizing == BoxSizing::border_box;
+        float value = 0.0F;
+        switch (property) {
+        case Property::width:
+            value = border_box ? box.width
+                               : box.width - box.border.left - box.border.right - box.padding.left -
+                                     box.padding.right;
+            break;
+        case Property::height:
+            value = border_box ? box.height
+                               : box.height - box.border.top - box.border.bottom - box.padding.top -
+                                     box.padding.bottom;
+            break;
+        case Property::margin_top:
+            value = box.margin.top;
+            break;
+        case Property::margin_right:
+            value = box.margin.right;
+            break;
+        case Property::margin_bottom:
+            value = box.margin.bottom;
+            break;
+        case Property::margin_left:
+            value = box.margin.left;
+            break;
+        case Property::padding_top:
+            value = box.padding.top;
+            break;
+        case Property::padding_right:
+            value = box.padding.right;
+            break;
+        case Property::padding_bottom:
+            value = box.padding.bottom;
+            break;
+        case Property::padding_left:
+            value = box.padding.left;
+            break;
+        default:
+            return false;
+        }
+        detail::write_length(writer, value);
+        return true;
+    }
+
     Array<Style> styles_;
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
 };
 
 // Computes the style of each element from the style sheets (in cascade
-// order) and the style attributes. Reports a warning for each declaration
-// that does not give a value after var() substitution. Gives
-// Error::out_of_memory when the host has no memory.
-std::expected<ComputedStyles, Error> compute_styles(const Dom& dom,
-                                                    const InlineStyles& inline_styles,
-                                                    std::span<const StyleSheetInput> sheets,
-                                                    const DiagnosticSink& inline_diagnostics,
-                                                    const HostAllocator& allocator) noexcept;
+// order) and the style attributes. The viewport gives vw and vh. Reports a
+// warning for each declaration that does not give a value after var()
+// substitution. Gives Error::out_of_memory when the host has no memory.
+std::expected<ComputedStyles, Error>
+compute_styles(const Dom& dom, const InlineStyles& inline_styles,
+               std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
+               const Viewport& viewport, const HostAllocator& allocator) noexcept;
 
 } // namespace rakit::ui

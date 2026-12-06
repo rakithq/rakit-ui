@@ -78,9 +78,17 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     rkui_draw_list draw_list;
     SDL_GPUColorTargetInfo color_target;
     SDL_GPURenderPass* pass;
+    rkui_viewport viewport;
     SDL_memset(&draw_list, 0, sizeof(draw_list));
     draw_list.struct_size = sizeof(draw_list);
-    if (rkui_update(context, delta_time) != RKUI_OK ||
+    /* The UI fills the target. The same size again does nothing, so each
+     * frame can set it. */
+    SDL_memset(&viewport, 0, sizeof(viewport));
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = (float)width;
+    viewport.height = (float)height;
+    if (rkui_set_viewport(context, &viewport) != RKUI_OK ||
+        rkui_update(context, delta_time) != RKUI_OK ||
         rkui_render(context, &draw_list) != RKUI_OK ||
         rkui_sdl3_gpu_renderer_upload(renderer, command_buffer, &draw_list) != RKUI_OK) {
         SDL_Log("cannot make the UI frame");

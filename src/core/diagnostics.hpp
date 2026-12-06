@@ -39,6 +39,10 @@ class DiagnosticSink {
     DiagnosticSink(ReportFunction report_function, void* user_data) noexcept
         : report_(report_function), user_data_(user_data) {}
 
+    // A sink that drops each diagnostic, for work that already gave its
+    // diagnostics once.
+    static DiagnosticSink none() noexcept { return {&drop, nullptr}; }
+
     void report(Severity severity, SourcePosition position,
                 std::string_view message) const noexcept {
         report_(user_data_,
@@ -46,6 +50,8 @@ class DiagnosticSink {
     }
 
   private:
+    static void drop(void* /*user_data*/, const Diagnostic& /*diagnostic*/) noexcept {}
+
     ReportFunction report_;
     void* user_data_;
 };

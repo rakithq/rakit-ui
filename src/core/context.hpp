@@ -2,11 +2,13 @@
 
 #include "core/array.hpp"
 #include "core/cascade.hpp"
+#include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/layout.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -37,6 +39,7 @@ class Context {
     static void destroy(Context* context) noexcept;
 
     // Use create() and destroy(), so that the memory comes from the host.
+    // create() also parses the user agent sheet.
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
@@ -76,6 +79,15 @@ class Context {
     // support.
     std::expected<std::size_t, Error> computed_style(std::uint64_t element, std::string_view name,
                                                      char* buffer, std::size_t capacity) noexcept;
+
+    // Gives the box of an element from the last update. Gives
+    // Error::invalid_handle for a handle that is not an element of a loaded
+    // document.
+    std::expected<LayoutBox, Error> element_layout(std::uint64_t element) noexcept;
+
+    // Sets the viewport of all documents. The next update computes their
+    // styles and boxes again, when the viewport is not the same as before.
+    void set_viewport(const Viewport& viewport) noexcept;
 
     // Moves the frame forward. When a document changed, computes the boxes
     // and makes a new draw list. Gives Error::out_of_memory when the host
@@ -139,9 +151,11 @@ class Context {
 
     // Loads one style sheet at `path` and adds it to `sheets`. Reports an
     // error at `link_position` in the document when the file interface
-    // cannot give the file. The paths and the sinks of `sheets` must have
-    // room for one more.
+    // cannot give the file. `media` is the media attribute of the link when
+    // it has a query, else null. The paths and the sinks of `sheets` must
+    // have room for one more.
     std::expected<void, Error> load_style_sheet(std::string_view path, SourcePosition link_position,
+                                                const Attribute* media,
                                                 const DiagnosticSink& html_diagnostics,
                                                 LoadedSheets& sheets) noexcept;
     // Loads the style sheets that the stylesheet links of `dom` name, in
@@ -153,17 +167,32 @@ class Context {
                                                  const DiagnosticSink& html_diagnostics,
                                                  LoadedSheets& sheets) noexcept;
     DocumentSlot* find_slot(std::uint64_t handle) noexcept;
+    // An element of a loaded document of this context.
+    struct ElementRef {
+        const Document* document;
+        NodeIndex node;
+    };
+    [[nodiscard]] std::expected<ElementRef, Error>
+    find_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
-    std::expected<void, Error> add_rectangle(const Box& box, Color color) noexcept;
+    std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
 
     HostAllocator allocator_;
     HostInterfaces host_;
+    // The built-in style sheet, before the sheets of each document.
+    StyleSheet* user_agent_sheet_ = nullptr;
+    // The viewport is 0 x 0 until the host sets it.
+    Viewport viewport_{.width = 0.0F, .height = 0.0F, .pixel_ratio = 1.0F};
+    // The viewport changed after the last update: the documents need new
+    // styles.
+    bool viewport_changed_ = false;
     Array<DocumentSlot> documents_;
     // The slot indices of the loaded documents in load order. A document
     // loaded later draws over the documents before it.
     Array<std::uint32_t> draw_order_;
-    // A document was loaded or unloaded after the last update.
+    // A document was loaded or unloaded, or the viewport changed, after the
+    // last update.
     bool dirty_ = false;
     // The draw list changed after the last render.
     bool draw_list_changed_ = false;

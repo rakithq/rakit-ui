@@ -165,6 +165,23 @@ TEST_CASE("context create reports out of memory when the host allocator returns 
     check_create_fails(host, host.context_desc(), RKUI_ERROR_OUT_OF_MEMORY);
 }
 
+TEST_CASE("context create reports out of memory, and keeps no memory, at each allocation") {
+    // The context and then its built-in style sheet get memory, so each
+    // failure point after the first one runs another release path.
+    for (std::size_t allowed = 1; allowed < 40; ++allowed) {
+        TestHost host;
+        host.allocator.fail_after(allowed);
+        rkui_context* context = nullptr;
+        const rkui_context_desc desc = host.context_desc();
+        const rkui_result result = rkui_context_create(&desc, &context);
+        CHECK((result == RKUI_ERROR_OUT_OF_MEMORY && context == nullptr) ||
+              (result == RKUI_OK && context != nullptr));
+        rkui_context_destroy(context);
+        CHECK(host.allocator.live_allocations() == 0);
+        CHECK(host.allocator.errors() == 0);
+    }
+}
+
 TEST_CASE("context destroy with a null context does nothing") {
     CHECK(rkui_context_destroy(nullptr) == RKUI_OK);
 }

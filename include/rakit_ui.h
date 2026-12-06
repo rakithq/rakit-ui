@@ -377,8 +377,11 @@ RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rku
  * in the form that a browser gives from getComputedStyle, for example
  * "10px" or "rgb(255, 0, 0)".
  *
- * Width and height give "auto" for an auto size until the library has a
- * layout for it; a browser gives the used size in px there.
+ * When the element has a box after the last rkui_update, width, height and
+ * the margin and padding properties give the used size in px, as in a
+ * browser. Else they give the computed value, for example "auto" or "50%".
+ * A shorthand such as "margin" has no value of its own: it gives
+ * RKUI_ERROR_INVALID_ARGUMENT.
  *
  * The text has no terminating zero. When `out_length` is larger than
  * `buffer_size`, the library writes nothing to `buffer`: call again with a
@@ -401,6 +404,123 @@ RKUI_API rkui_result rkui_element_get_computed_style(rkui_context* context, rkui
                                                      const char* property, size_t property_length,
                                                      char* buffer, size_t buffer_size,
                                                      size_t* out_length);
+
+/**
+ * @brief A rectangle in pixels.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_rect {
+    /** @brief The left edge. */
+    float x;
+    /** @brief The top edge. */
+    float y;
+    /** @brief The width. */
+    float width;
+    /** @brief The height. */
+    float height;
+} rkui_rect;
+
+/**
+ * @brief The widths of the four sides of a box, in px.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_edges {
+    /** @brief The top side. */
+    float top;
+    /** @brief The right side. */
+    float right;
+    /** @brief The bottom side. */
+    float bottom;
+    /** @brief The left side. */
+    float left;
+} rkui_edges;
+
+/**
+ * @brief The box of an element after layout, as the box model of CSS gives
+ * it.
+ *
+ * Set all fields to zero first, then set struct_size to
+ * sizeof(rkui_element_layout).
+ */
+typedef struct rkui_element_layout {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief 1 when the element has a box, else 0. An element has no box
+     * with display: none, inside an element with no box, in the head, and
+     * before the first rkui_update after its document loads. With 0, all
+     * other fields are zero.
+     */
+    uint32_t has_box;
+    /**
+     * @brief The border box in viewport coordinates, as getBoundingClientRect
+     * gives it in a browser.
+     */
+    rkui_rect border_box;
+    /** @brief The used widths of the margins. */
+    rkui_edges margin;
+    /** @brief The used widths of the borders. */
+    rkui_edges border;
+    /** @brief The used widths of the paddings. */
+    rkui_edges padding;
+} rkui_element_layout;
+
+/**
+ * @brief Gives the box of an element from the last rkui_update.
+ *
+ * @param context The context of the element.
+ * @param element The element.
+ * @param out_layout Gets the box. The host sets its struct_size first. On
+ * failure, all fields after struct_size are zero.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT,
+ * RKUI_ERROR_INVALID_STRUCT_SIZE or RKUI_ERROR_INVALID_HANDLE.
+ */
+RKUI_API rkui_result rkui_element_get_layout(rkui_context* context, rkui_element element,
+                                             rkui_element_layout* out_layout);
+
+/* ------------------------------------------------------------------------
+ * Viewport
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The screen area of the documents of a context.
+ *
+ * Set all fields to zero first, then set struct_size to sizeof(rkui_viewport).
+ */
+typedef struct rkui_viewport {
+    /** @brief The size of this struct in the header of the host. */
+    uint32_t struct_size;
+    /**
+     * @brief The width in CSS px. One CSS px is one px of the draw list. 100vw
+     * is this width, and @media width queries compare with it.
+     */
+    float width;
+    /** @brief The height in CSS px. 100vh is this height. */
+    float height;
+    /**
+     * @brief The device pixels in one CSS px, for @media resolution queries.
+     * 0 means 1. The library does not scale the draw list: for a screen with
+     * a high pixel density, the host scales it.
+     */
+    float pixel_ratio;
+} rkui_viewport;
+
+/**
+ * @brief Sets the viewport of all documents of a context.
+ *
+ * A new context has a viewport of 0 x 0 px. The documents get the new size
+ * at the next rkui_update: it computes their styles and boxes again. The
+ * same size again does nothing.
+ *
+ * @param context The context.
+ * @param viewport The viewport. The width and the height are 0 or more and
+ * at most 16777216, and the pixel ratio is 0 or more and finite.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
+ * RKUI_ERROR_INVALID_STRUCT_SIZE.
+ */
+RKUI_API rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewport* viewport);
 
 /* ------------------------------------------------------------------------
  * Frame
@@ -434,22 +554,6 @@ typedef struct rkui_vertex {
     /** @brief Red, green, blue and alpha, from 0 to 255. */
     uint8_t color[4];
 } rkui_vertex;
-
-/**
- * @brief A rectangle in pixels.
- *
- * This struct is frozen: it never changes, so it has no struct_size.
- */
-typedef struct rkui_rect {
-    /** @brief The left edge. */
-    float x;
-    /** @brief The top edge. */
-    float y;
-    /** @brief The width. */
-    float width;
-    /** @brief The height. */
-    float height;
-} rkui_rect;
 
 /**
  * @brief One draw call: a range of indices with one material, texture and

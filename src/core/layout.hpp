@@ -1,0 +1,137 @@
+#pragma once
+
+#include "core/dom.hpp"
+#include "core/style.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <span>
+
+namespace rakit::ui {
+
+// The widths of the four sides of a box, in px.
+struct Edges {
+    float top;
+    float right;
+    float bottom;
+    float left;
+};
+
+// The box of a node after layout.
+struct LayoutBox {
+    // False for a node with no box: text, an element with display: none or
+    // in such an element, and an element that is nested too deep.
+    bool displayed;
+    // The border box in viewport coordinates.
+    float x;
+    float y;
+    float width;
+    float height;
+    Edges margin;
+    Edges border;
+    Edges padding;
+};
+
+// Margins that collapse: the largest positive one and the most negative one
+// (CSS 2, section 8.3.1).
+struct MarginStrut {
+    float positive = 0.0F;
+    float negative = 0.0F;
+
+    void add(float margin) noexcept {
+        positive = std::max(positive, margin);
+        negative = std::min(negative, margin);
+    }
+    void add(const MarginStrut& other) noexcept {
+        positive = std::max(positive, other.positive);
+        negative = std::min(negative, other.negative);
+    }
+    [[nodiscard]] float size() const noexcept { return positive + negative; }
+};
+
+// The result of the layout of the content of a box.
+struct ContentResult {
+    float content_height = 0.0F;
+    // The top margin of the box, with the margins at the top of its first
+    // children that collapse with it in a block container; and the bottom
+    // margins of the last children of a block container.
+    MarginStrut top;
+    MarginStrut bottom;
+    // True when a child that does not collapse through came in the flow.
+    bool has_content = false;
+};
+
+// The input of the layout of the content of a box, which gives the same
+// result each time.
+struct ContentInput {
+    float content_width;
+    // A negative value when the height depends on the content.
+    float content_height;
+    // The limits of an auto content height.
+    float min_height;
+    float max_height;
+    float margin_top;
+    Edges border;
+    Edges padding;
+};
+
+// The working state of the layout for one node. Only compute_layout() uses
+// it; the caller gives the memory, so that the layout needs no allocation.
+struct LayoutScratch {
+    std::uint32_t depth = 0;
+    // The max-content and min-content widths of the content box, or a
+    // negative value before this layout needs them.
+    float max_content_width = -1.0F;
+    float min_content_width = -1.0F;
+    // The last layout of the content, which the boxes of the children show
+    // now: the same input again does no work.
+    bool has_layout = false;
+    ContentInput layout_input{};
+    ContentResult layout_result{};
+    // The results of earlier layouts with other inputs. A measure, which
+    // needs only the size, can use them (a flex container measures an item
+    // with a few inputs before its final layout).
+    std::array<ContentInput, 3> measure_inputs{};
+    std::array<ContentResult, 3> measure_results{};
+    std::uint8_t measure_count = 0;
+    std::uint8_t next_measure = 0;
+    // The state of a flex item during the layout of its container, in px of
+    // the content box.
+    float flex_base = 0.0F;
+    float hypothetical_main = 0.0F;
+    float target_main = 0.0F;
+    float min_main = 0.0F;
+    float max_main = 0.0F;
+    // The margins, borders and paddings of the item on the main axis.
+    float main_extra = 0.0F;
+    // The content size on the cross axis.
+    float cross = 0.0F;
+    bool frozen = false;
+    // How much the min and max main sizes changed the target size in the
+    // last round of flexible length resolution.
+    float violation = 0.0F;
+    // On the first item of a line: the first item after the line, and the
+    // cross size and the place of the line.
+    NodeIndex line_end = no_node;
+    float line_cross = 0.0F;
+    float line_position = 0.0F;
+    // The distance from the top of the line to the baseline of its items
+    // with align-self: baseline.
+    float line_baseline = 0.0F;
+};
+
+// The deepest element that gets a box. The layout calls itself for each
+// level of the tree, so this limit keeps it inside a small stack. A deeper
+// element and its children get no box.
+constexpr std::uint32_t max_layout_depth = 256;
+
+// Computes the box of each node of a DOM from the computed styles, as block
+// and flex layout of CSS. The top-level elements are in a block of the size
+// of the viewport. `styles`, `boxes` and `scratch` have one item for each
+// node.
+void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
+                    const Viewport& viewport, std::span<LayoutBox> boxes,
+                    std::span<LayoutScratch> scratch) noexcept;
+
+} // namespace rakit::ui

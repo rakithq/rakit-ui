@@ -7,6 +7,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/layout.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -15,16 +16,6 @@
 #include <utility>
 
 namespace rakit::ui {
-
-// The place and size of the box of an element, in pixels.
-struct Box {
-    // False for an element with no box (for example in the head) and for text.
-    bool displayed;
-    float x;
-    float y;
-    float width;
-    float height;
-};
 
 // The style sheets of a document, in cascade order. Destroys each sheet.
 class StyleSheetList {
@@ -64,38 +55,59 @@ class StyleSheetList {
 class Document {
   public:
     // Makes a document from a parsed tree and its style sheets. Reads the
-    // style attributes, computes the style of each element and reports its
-    // warnings. `sheets` has the diagnostic sink of each sheet in
-    // `sheet_list`. Gives Error::out_of_memory when the host has no memory.
+    // style attributes, computes the style of each element for `viewport`
+    // and reports its warnings. `sheets` has the diagnostic sink of each
+    // sheet in `sheet_list`, and the user agent sheet, which must live as
+    // long as the document. Gives Error::out_of_memory when the host has no
+    // memory.
     static std::expected<Document*, Error> create(Dom dom, StyleSheetList sheet_list,
                                                   std::span<const StyleSheetInput> sheets,
+                                                  const Viewport& viewport,
                                                   const HostAllocator& allocator,
                                                   const DiagnosticSink& diagnostics) noexcept;
 
-    Document(Dom dom, StyleSheetList sheet_list, InlineStyles inline_styles,
-             ComputedStyles computed, Array<Box> boxes, Array<float> next_child_y) noexcept
-        : dom_(std::move(dom)), sheet_list_(std::move(sheet_list)),
+    Document(Dom dom, StyleSheetList sheet_list, Array<StyleSheetInput> sheets,
+             InlineStyles inline_styles, ComputedStyles computed, Array<LayoutBox> boxes,
+             Array<LayoutScratch> scratch, const HostAllocator& allocator) noexcept
+        : dom_(std::move(dom)), sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
-          boxes_(std::move(boxes)), next_child_y_(std::move(next_child_y)) {}
+          boxes_(std::move(boxes)), scratch_(std::move(scratch)), allocator_(allocator) {}
 
     [[nodiscard]] const Dom& dom() const noexcept { return dom_; }
     [[nodiscard]] const ComputedStyles& computed() const noexcept { return computed_; }
     [[nodiscard]] std::span<const Style> styles() const noexcept { return computed_.styles(); }
-    [[nodiscard]] std::span<const Box> boxes() const noexcept { return boxes_.span(); }
+    [[nodiscard]] std::span<const LayoutBox> boxes() const noexcept { return boxes_.span(); }
+    // True when the node is an element with a box in a flex container.
+    [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
+        const NodeIndex parent = dom_.nodes()[node].parent;
+        return parent != no_node && styles()[parent].display == Display::flex &&
+               styles()[node].display != Display::none;
+    }
+
+    // True when the styles changed after the last layout.
+    [[nodiscard]] bool needs_layout() const noexcept { return needs_layout_; }
+
+    // Computes the styles again for a new viewport, with no diagnostics:
+    // the load gave them. Gives Error::out_of_memory, and keeps the old
+    // styles, when the host has no memory.
+    std::expected<void, Error> restyle(const Viewport& viewport) noexcept;
 
     // Computes the box of each element. Needs no memory.
-    void layout() noexcept;
+    void layout(const Viewport& viewport) noexcept;
 
   private:
     Dom dom_;
     // The computed styles refer to the text of the sheets and of the DOM, so
     // these stay as long as the document.
     StyleSheetList sheet_list_;
+    // The sheets for the cascade, with sinks that drop all diagnostics.
+    Array<StyleSheetInput> sheets_;
     InlineStyles inline_styles_;
     ComputedStyles computed_;
-    Array<Box> boxes_;
-    // For each element during layout: the top of its next child box.
-    Array<float> next_child_y_;
+    Array<LayoutBox> boxes_;
+    Array<LayoutScratch> scratch_;
+    HostAllocator allocator_;
+    bool needs_layout_ = true;
 };
 
 } // namespace rakit::ui

@@ -6,7 +6,9 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/media_query.hpp"
 #include "core/style.hpp"
+#include "rakit_ui.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -78,6 +80,16 @@ struct Rule {
     std::uint32_t selector_count;
     std::uint32_t first_declaration;
     std::uint32_t declaration_count;
+    // The @media block of the rule (its index plus one), or 0 for a rule
+    // that applies at all viewport sizes.
+    std::uint32_t media_block;
+};
+
+// The query list of an @media rule, inside the @media block `parent` (its
+// index plus one, or 0).
+struct MediaBlock {
+    std::uint32_t root;
+    std::uint32_t parent;
 };
 
 // The keywords that each property accepts as its full value.
@@ -100,13 +112,15 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
 class StyleSheet {
   public:
     // Parses a style sheet. Reports a warning for each part that the library
-    // does not use, and skips that part as a browser does. Gives
-    // Error::out_of_memory when the host has no memory.
-    static std::expected<StyleSheet*, Error> create(std::string_view source,
-                                                    const HostAllocator& allocator,
-                                                    const DiagnosticSink& diagnostics) noexcept;
+    // does not use, and skips that part as a browser does. All memory of the
+    // sheet has the memory tag `tag`: destroy the sheet with the same tag.
+    // Gives Error::out_of_memory when the host has no memory.
+    static std::expected<StyleSheet*, Error>
+    create(std::string_view source, const HostAllocator& allocator,
+           const DiagnosticSink& diagnostics,
+           rkui_memory_tag tag = RKUI_MEMORY_TAG_DOCUMENT) noexcept;
 
-    explicit StyleSheet(const HostAllocator& allocator) noexcept;
+    StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept;
 
     [[nodiscard]] std::span<const Rule> rules() const noexcept { return rules_.span(); }
     [[nodiscard]] std::span<const Selector> selectors() const noexcept { return selectors_.span(); }
@@ -118,6 +132,23 @@ class StyleSheet {
         return declarations_.span();
     }
     [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+
+    // True when the viewport matches the media block `block` (its index plus
+    // one) and the blocks around it. Block 0 matches all viewports.
+    [[nodiscard]] bool block_matches(std::uint32_t block, const Viewport& viewport) const noexcept;
+    [[nodiscard]] std::size_t media_block_count() const noexcept { return media_blocks_.size(); }
+
+    // True when the viewport matches the media query of the link of the
+    // sheet. A sheet with no query matches all viewports.
+    [[nodiscard]] bool link_media_matches(const Viewport& viewport) const noexcept;
+
+    // Parses the media attribute of the link of the sheet, as the tokenizer
+    // takes text and positions (tokenize_css()). Reports a warning for each
+    // query that is not valid. Gives Error::out_of_memory when the host has
+    // no memory.
+    std::expected<void, Error> set_link_media(std::string_view text, SourcePosition position,
+                                              bool exact_positions,
+                                              const DiagnosticSink& diagnostics) noexcept;
 
   private:
     friend class StyleSheetParser;
@@ -131,6 +162,12 @@ class StyleSheet {
     Array<Selector> selectors_;
     Array<Declaration> declarations_;
     Array<Rule> rules_;
+    Array<MediaNode> media_nodes_;
+    Array<MediaBlock> media_blocks_;
+    Array<char> link_media_text_;
+    Array<char> link_media_decoded_;
+    Array<Token> link_media_tokens_;
+    std::uint32_t link_media_ = no_media_node;
 };
 
 // The declarations of the style attributes of a DOM.
