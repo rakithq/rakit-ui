@@ -43,6 +43,7 @@ int main(void) {
     size_t live_allocations = 0;
     rkui_context_desc desc;
     rkui_context* context = NULL;
+    rkui_viewport viewport;
 
     if (rkui_get_version() != RKUI_VERSION) {
         fprintf(stderr, "library version does not match header version\n");
@@ -58,6 +59,14 @@ int main(void) {
 
     if (rkui_context_create(&desc, &context) != RKUI_OK || context == NULL) {
         fprintf(stderr, "rkui_context_create failed\n");
+        return 1;
+    }
+    memset(&viewport, 0, sizeof(viewport));
+    viewport.struct_size = sizeof(rkui_viewport);
+    viewport.width = 1280.0f;
+    viewport.height = 720.0f;
+    if (rkui_set_viewport(context, &viewport) != RKUI_OK) {
+        fprintf(stderr, "rkui_set_viewport failed\n");
         return 1;
     }
     if (rkui_context_destroy(context) != RKUI_OK) {

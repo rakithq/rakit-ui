@@ -69,7 +69,8 @@ TEST_CASE("the head and its elements, a template and text give no boxes") {
               "<!DOCTYPE html>\n"
               "<html><head><title style=\"width: 9px; height: 9px; background-color: #123\">"
               "Menu</title></head>\n"
-              "<body>Text<template><div style=\"width: 5px; height: 5px; background-color: "
+              "<body style=\"margin: 0\">Text<template><div style=\"width: 5px; height: 5px; "
+              "background-color: "
               "#fff\"></div></template>"
               "<div style=\"width: 100px; height: 50px; background-color: #ff8000\"></div>"
               "</body></html>");

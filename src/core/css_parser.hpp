@@ -100,13 +100,15 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
 class StyleSheet {
   public:
     // Parses a style sheet. Reports a warning for each part that the library
-    // does not use, and skips that part as a browser does. Gives
-    // Error::out_of_memory when the host has no memory.
-    static std::expected<StyleSheet*, Error> create(std::string_view source,
-                                                    const HostAllocator& allocator,
-                                                    const DiagnosticSink& diagnostics) noexcept;
+    // does not use, and skips that part as a browser does. All memory of the
+    // sheet has the memory tag `tag`: destroy the sheet with the same tag.
+    // Gives Error::out_of_memory when the host has no memory.
+    static std::expected<StyleSheet*, Error>
+    create(std::string_view source, const HostAllocator& allocator,
+           const DiagnosticSink& diagnostics,
+           rkui_memory_tag tag = RKUI_MEMORY_TAG_DOCUMENT) noexcept;
 
-    explicit StyleSheet(const HostAllocator& allocator) noexcept;
+    StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept;
 
     [[nodiscard]] std::span<const Rule> rules() const noexcept { return rules_.span(); }
     [[nodiscard]] std::span<const Selector> selectors() const noexcept { return selectors_.span(); }

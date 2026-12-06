@@ -29,7 +29,9 @@ add_library(rakit_ui_core OBJECT
     src/core/css_tokenizer.cpp
     src/core/document.cpp
     src/core/html_parser.cpp
-    src/core/style.cpp)
+    src/core/layout.cpp
+    src/core/style.cpp
+    src/core/user_agent_sheet.cpp)
 target_include_directories(rakit_ui_core PUBLIC include src)
 target_compile_definitions(rakit_ui_core PRIVATE
     $<$<BOOL:${BUILD_SHARED_LIBS}>:RKUI_SHARED RKUI_BUILD>)

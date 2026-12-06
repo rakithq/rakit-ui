@@ -508,18 +508,15 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
     }
 }
 
-StyleSheet::StyleSheet(const HostAllocator& allocator) noexcept
-    : text_(allocator, RKUI_MEMORY_TAG_DOCUMENT), decoded_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      simple_selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      compounds_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      selectors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      declarations_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-      rules_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+StyleSheet::StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept
+    : text_(allocator, tag), decoded_(allocator, tag), tokens_(allocator, tag),
+      simple_selectors_(allocator, tag), compounds_(allocator, tag), selectors_(allocator, tag),
+      declarations_(allocator, tag), rules_(allocator, tag) {}
 
 std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
                                                      const HostAllocator& allocator,
-                                                     const DiagnosticSink& diagnostics) noexcept {
+                                                     const DiagnosticSink& diagnostics,
+                                                     rkui_memory_tag tag) noexcept {
     // All text that the library keeps and puts in messages is UTF-8, so the
     // file must be UTF-8 first.
     if (const std::size_t invalid = first_invalid_utf8(source); invalid != std::string_view::npos) {
@@ -529,13 +526,13 @@ std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
         return std::unexpected(Error::parse);
     }
     const std::expected<StyleSheet*, Error> sheet =
-        allocator.create<StyleSheet>(RKUI_MEMORY_TAG_DOCUMENT, allocator);
+        allocator.create<StyleSheet>(tag, allocator, tag);
     if (!sheet) {
         return sheet;
     }
     StyleSheet& self = **sheet;
     const auto fail = [&](Error error) noexcept {
-        allocator.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        allocator.destroy(*sheet, tag);
         return std::unexpected(error);
     };
     // The tokens refer to this copy, and its capacity never changes.

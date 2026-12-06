@@ -9,9 +9,11 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
+#include "core/layout.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
+#include "core/user_agent_sheet.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
@@ -202,7 +204,20 @@ std::string_view folder_of(std::string_view path) noexcept {
 
 std::expected<Context*, Error> Context::create(const HostAllocator& allocator,
                                                const HostInterfaces& host) noexcept {
-    return allocator.create<Context>(RKUI_MEMORY_TAG_CONTEXT, allocator, host);
+    const std::expected<Context*, Error> context =
+        allocator.create<Context>(RKUI_MEMORY_TAG_CONTEXT, allocator, host);
+    if (!context) {
+        return context;
+    }
+    // The built-in sheet has no warnings, so its diagnostics go nowhere.
+    const std::expected<StyleSheet*, Error> sheet = StyleSheet::create(
+        user_agent_sheet(), allocator, DiagnosticSink::none(), RKUI_MEMORY_TAG_CONTEXT);
+    if (!sheet) {
+        destroy(*context);
+        return std::unexpected(sheet.error());
+    }
+    (*context)->user_agent_sheet_ = *sheet;
+    return context;
 }
 
 void Context::destroy(Context* context) noexcept {
@@ -214,6 +229,10 @@ Context::~Context() {
         if (slot.document != nullptr) {
             allocator_.destroy(slot.document, RKUI_MEMORY_TAG_DOCUMENT);
         }
+    }
+    // The documents use the user agent sheet, so it goes last.
+    if (user_agent_sheet_ != nullptr) {
+        allocator_.destroy(user_agent_sheet_, RKUI_MEMORY_TAG_CONTEXT);
     }
 }
 
@@ -410,8 +429,22 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         !loaded) {
         return std::unexpected(loaded.error());
     }
+    // The user agent sheet comes first.
+    Array<StyleSheetInput> inputs(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = inputs.reserve(sheets.inputs.size() + 1);
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    inputs.push_back_within_capacity(StyleSheetInput{
+        .sheet = user_agent_sheet_,
+        .diagnostics = DiagnosticSink::none(),
+        .user_agent = true,
+    });
+    for (const StyleSheetInput& input : sheets.inputs.span()) {
+        inputs.push_back_within_capacity(input);
+    }
     const std::expected<Document*, Error> document =
-        Document::create(std::move(*dom), std::move(sheets.list), sheets.inputs.span(), viewport_,
+        Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), viewport_,
                          allocator_, html_diagnostics);
     if (!document) {
         return std::unexpected(document.error());
@@ -490,17 +523,16 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
     return 0;
 }
 
-std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
-                                                          std::string_view name, char* buffer,
-                                                          std::size_t capacity) noexcept {
-    const std::uint64_t slot_index = (element >> element_slot_shift) & element_slot_mask;
-    const std::uint64_t node_plus_one = element & element_node_mask;
+std::expected<Context::ElementRef, Error>
+Context::find_element(std::uint64_t handle) const noexcept {
+    const std::uint64_t slot_index = (handle >> element_slot_shift) & element_slot_mask;
+    const std::uint64_t node_plus_one = handle & element_node_mask;
     if (node_plus_one == 0 || slot_index >= documents_.size()) {
         return std::unexpected(Error::invalid_handle);
     }
     const DocumentSlot& slot = documents_[slot_index];
     if (slot.document == nullptr ||
-        (element >> element_check_shift) != element_check(slot.generation, context_tag(this))) {
+        (handle >> element_check_shift) != element_check(slot.generation, context_tag(this))) {
         return std::unexpected(Error::invalid_handle);
     }
     const auto node = static_cast<NodeIndex>(node_plus_one - 1);
@@ -509,23 +541,53 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
         document.dom().nodes()[node].kind != NodeKind::element) {
         return std::unexpected(Error::invalid_handle);
     }
+    return ElementRef{.document = &document, .node = node};
+}
+
+std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
+                                                          std::string_view name, char* buffer,
+                                                          std::size_t capacity) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    const ComputedStyles& computed = found->document->computed();
+    const LayoutBox* box = &found->document->boxes()[found->node];
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
     if (const std::expected<void, Error> written =
-            document.computed().write_property(node, name, measure);
+            computed.write_property(found->node, name, measure, box);
         !written) {
         return std::unexpected(written.error());
     }
     if (measure.length() <= capacity) {
         TextWriter writer(buffer, capacity);
         if (const std::expected<void, Error> written =
-                document.computed().write_property(node, name, writer);
+                computed.write_property(found->node, name, writer, box);
             !written) {
             return std::unexpected(written.error());
         }
     }
     return measure.length();
+}
+
+std::expected<LayoutBox, Error> Context::element_layout(std::uint64_t element) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    return found->document->boxes()[found->node];
+}
+
+void Context::set_viewport(const Viewport& viewport) noexcept {
+    if (viewport.width == viewport_.width && viewport.height == viewport_.height &&
+        viewport.pixel_ratio == viewport_.pixel_ratio) {
+        return;
+    }
+    viewport_ = viewport;
+    viewport_changed_ = true;
+    dirty_ = true;
 }
 
 std::expected<void, Error> Context::update(float delta_time) noexcept {
@@ -534,8 +596,23 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     if (!dirty_) {
         return {};
     }
+    if (viewport_changed_) {
+        // Lengths in vw and vh depend on the viewport. When the host has no
+        // memory, the next update computes all styles again.
+        for (const std::uint32_t index : draw_order_.span()) {
+            if (const std::expected<void, Error> restyled =
+                    documents_[index].document->restyle(viewport_);
+                !restyled) {
+                return restyled;
+            }
+        }
+        viewport_changed_ = false;
+    }
     for (const std::uint32_t index : draw_order_.span()) {
-        documents_[index].document->layout();
+        Document& document = *documents_[index].document;
+        if (document.needs_layout()) {
+            document.layout(viewport_);
+        }
     }
     const bool had_draw_list = !commands_.empty();
     if (const std::expected<void, Error> built = build_draw_list(); !built) {
@@ -578,10 +655,10 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     clear_draw_list();
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
-        const std::span<const Box> boxes = document.boxes();
+        const std::span<const LayoutBox> boxes = document.boxes();
         const std::span<const Style> styles = document.styles();
         for (std::size_t node = 0; node < boxes.size(); ++node) {
-            const Box& box = boxes[node];
+            const LayoutBox& box = boxes[node];
             const Color color = styles[node].background_color;
             if (!box.displayed || box.width <= 0.0F || box.height <= 0.0F || color.alpha == 0) {
                 continue;
@@ -594,7 +671,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     return {};
 }
 
-std::expected<void, Error> Context::add_rectangle(const Box& box, Color color) noexcept {
+std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
     constexpr std::uint32_t vertices_per_rectangle = 4;
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
