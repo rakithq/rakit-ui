@@ -5,7 +5,7 @@
   <title>Text</title>
   <link rel="stylesheet" href="text.css">
 </head>
-<body>
+<body data-on-back="go_back()">
   <div class="sizes">
     <p class="huge">Rakit 96</p>
     <p class="large">Sharp text at 32 px, with <b>bold</b> and <i>italic</i></p>
@@ -16,6 +16,11 @@
     <button class="item" disabled data-on-click="load_game()">Load game</button>
     <button class="item" data-on-click="open_options()">Options</button>
     <button class="item" data-on-click="quit_game(true)">Quit game</button>
+    <div class="levels">
+      <button class="level" data-on-click="set_level(1)">Easy</button>
+      <button class="level" data-on-click="set_level(2)">Normal</button>
+      <button class="level" data-on-click="set_level(3)">Hard</button>
+    </div>
   </div>
   <div class="panel">
     <p class="shadow">Text with a shadow</p>
