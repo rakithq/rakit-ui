@@ -14,6 +14,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/source_cursor.hpp"
+#include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/user_agent_sheet.hpp"
@@ -33,6 +34,16 @@
 
 namespace rakit::ui {
 namespace {
+
+// The border box of a layout box as a rectangle for spatial navigation.
+NavRect border_rect(const LayoutBox& box) noexcept {
+    return {
+        .left = box.x,
+        .top = box.y,
+        .right = box.x + box.width,
+        .bottom = box.y + box.height,
+    };
+}
 
 // A glyph that ends this little past a limit only shows a rounding
 // difference, not overflow.
@@ -721,6 +732,12 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (click_target_.slot == index) {
         click_target_ = PointerTarget{};
     }
+    if (focus_target_.slot == index) {
+        focus_target_ = PointerTarget{};
+    }
+    if (accept_target_.slot == index) {
+        accept_target_ = PointerTarget{};
+    }
     dirty_ = true;
     return {};
 }
@@ -731,23 +748,12 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
     if (slot == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
-    // An empty id is not an id, so no element has it, as in a browser.
-    if (element_id.empty()) {
+    const NodeIndex node = slot->document->dom().find_by_id(element_id);
+    if (node == no_node) {
         return 0;
     }
-    const Dom& dom = slot->document->dom();
-    const std::span<const Node> nodes = dom.nodes();
-    for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if (nodes[index].kind != NodeKind::element) {
-            continue;
-        }
-        if (const Attribute* attribute = dom.find_attribute(nodes[index], "id");
-            attribute != nullptr && attribute->value == element_id) {
-            return make_element_handle(static_cast<std::size_t>(slot - documents_.data()),
-                                       slot->generation, context_tag(this), index);
-        }
-    }
-    return 0;
+    return make_element_handle(static_cast<std::size_t>(slot - documents_.data()), slot->generation,
+                               context_tag(this), node);
 }
 
 std::expected<Context::ElementRef, Error>
@@ -768,7 +774,11 @@ Context::find_element(std::uint64_t handle) const noexcept {
         document.dom().nodes()[node].kind != NodeKind::element) {
         return std::unexpected(Error::invalid_handle);
     }
-    return ElementRef{.document = &document, .node = node};
+    return ElementRef{
+        .document = &document,
+        .slot = static_cast<std::uint32_t>(slot_index),
+        .node = node,
+    };
 }
 
 std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
@@ -851,6 +861,15 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
             document.layout(viewport_);
         }
     }
+    // The new boxes can take the focus away, for example with display:
+    // none. Its document then gets its styles and boxes again.
+    if (const std::uint32_t slot = focus_target_.slot; drop_lost_focus()) {
+        Document& document = *documents_[slot].document;
+        if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
+            return restyled;
+        }
+        document.layout(viewport_);
+    }
     const bool had_draw_list = !commands_.empty();
     if (const std::expected<void, Error> built = build_draw_list(); !built) {
         // Give an empty draw list, never a part of one. The next update
@@ -897,8 +916,12 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
     // pointer, each release takes it away, and a press of another button
     // while the primary button is held stops its click.
     if (pressed && (buttons_held_ & bit) == 0) {
+        // The press takes :active from the element of a held accept key, so
+        // its release does not click, as in a browser.
+        cancel_accept();
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
             click_target_ = hover_target_;
+            focus_on_press(hover_target_);
         } else {
             click_target_ = PointerTarget{};
         }
@@ -1056,6 +1079,309 @@ bool Context::pointer_leave() noexcept {
     // A press or a release with no move after this is outside all elements.
     hover_target_ = PointerTarget{};
     return used;
+}
+
+bool Context::can_focus(std::uint32_t slot, NodeIndex node) const noexcept {
+    const Document* document = documents_[slot].document;
+    return document != nullptr && document->dom().is_focusable(document->dom().nodes()[node]) &&
+           document->boxes()[node].displayed;
+}
+
+bool Context::can_navigate_to(std::uint32_t slot, NodeIndex node) const noexcept {
+    if (!can_focus(slot, node)) {
+        return false;
+    }
+    const Dom& dom = documents_[slot].document->dom();
+    const std::int64_t tab_index = dom.tab_index(dom.nodes()[node]);
+    return tab_index == no_tab_index || tab_index >= 0;
+}
+
+bool Context::move_focus(const PointerTarget& target) noexcept {
+    if (target.slot == focus_target_.slot && target.node == focus_target_.node) {
+        return false;
+    }
+    // As in a browser, a focus move stops a held accept key.
+    cancel_accept();
+    set_target_state(focus_target_, &Document::set_focus, no_node);
+    focus_target_ = target;
+    set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
+    return true;
+}
+
+bool Context::navigate(std::uint32_t direction) noexcept {
+    switch (direction) {
+    case RKUI_NAV_UP:
+        return navigate_spatially(NavDirection::up);
+    case RKUI_NAV_DOWN:
+        return navigate_spatially(NavDirection::down);
+    case RKUI_NAV_LEFT:
+        return navigate_spatially(NavDirection::left);
+    case RKUI_NAV_RIGHT:
+        return navigate_spatially(NavDirection::right);
+    case RKUI_NAV_NEXT:
+        return navigate_in_order(true);
+    default:
+        return navigate_in_order(false);
+    }
+}
+
+bool Context::navigate_spatially(NavDirection direction) noexcept {
+    const NavRect viewport = viewport_rect();
+    if (!has_focus()) {
+        // The document that was loaded last is on top.
+        for (std::size_t order = draw_order_.size(); order-- > 0;) {
+            const std::uint32_t slot = draw_order_[order];
+            const NodeIndex node =
+                pick_in_document(slot, search_origin(viewport, nullptr, direction), direction);
+            if (node != no_node) {
+                return move_focus(PointerTarget{.slot = slot, .node = node});
+            }
+        }
+        return false;
+    }
+    const std::uint32_t slot = focus_target_.slot;
+    const Document& document = *documents_[slot].document;
+    const NodeIndex focus = focus_target_.node;
+    // A -rk-nav-* property with an id wins over the automatic choice.
+    const auto property = static_cast<Property>(static_cast<std::size_t>(Property::rk_nav_up) +
+                                                static_cast<std::size_t>(direction));
+    if (const NodeIndex target =
+            document.dom().find_by_id(nav_target(document.styles()[focus], property));
+        target != no_node && can_focus(slot, target)) {
+        return move_focus(PointerTarget{.slot = slot, .node = target});
+    }
+    const NavRect focus_rect = border_rect(document.boxes()[focus]);
+    const NodeIndex node =
+        pick_in_document(slot, search_origin(viewport, &focus_rect, direction), direction);
+    if (node == no_node) {
+        return false;
+    }
+    return move_focus(PointerTarget{.slot = slot, .node = node});
+}
+
+NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
+                                    NavDirection direction) const noexcept {
+    const NavRect viewport = viewport_rect();
+    const Document& document = *documents_[slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    NavPicker picker(origin, direction, viewport);
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        // The focused element itself is never in the direction: its box
+        // holds the origin. As in Chrome, html and body never get the focus
+        // from spatial navigation, because they hold all other elements.
+        if (Dom::is_html_or_body(nodes[index]) || !can_navigate_to(slot, index)) {
+            continue;
+        }
+        picker.consider(index, border_rect(document.boxes()[index]));
+    }
+    return picker.best() == no_candidate ? no_node : static_cast<NodeIndex>(picker.best());
+}
+
+bool Context::navigate_in_order(bool forward) noexcept {
+    if (has_focus()) {
+        const NodeIndex node = next_in_order(focus_target_.slot, focus_target_.node, forward);
+        return node != no_node &&
+               move_focus(PointerTarget{.slot = focus_target_.slot, .node = node});
+    }
+    for (std::size_t order = draw_order_.size(); order-- > 0;) {
+        const std::uint32_t slot = draw_order_[order];
+        if (const NodeIndex node = next_in_order(slot, no_node, forward); node != no_node) {
+            return move_focus(PointerTarget{.slot = slot, .node = node});
+        }
+    }
+    return false;
+}
+
+NodeIndex Context::next_in_order(std::uint32_t slot, NodeIndex node, bool forward) const noexcept {
+    // The place of an element in focus order: the elements with a positive
+    // tabindex first, from the smallest, then the others, each group in
+    // document order.
+    struct OrderKey {
+        std::int64_t group;
+        std::int64_t index;
+
+        [[nodiscard]] bool before(const OrderKey& other) const noexcept {
+            return group < other.group || (group == other.group && index < other.index);
+        }
+    };
+    const Dom& dom = documents_[slot].document->dom();
+    const std::span<const Node> nodes = dom.nodes();
+    const auto key_of = [&dom, nodes](NodeIndex index) {
+        const std::int64_t tab_index = dom.tab_index(nodes[index]);
+        // After all positive 32-bit tabindex values.
+        constexpr std::int64_t last_group = 0x100000000;
+        return OrderKey{
+            .group = tab_index > 0 ? tab_index : last_group,
+            .index = static_cast<std::int64_t>(index),
+        };
+    };
+    // An element with a negative tabindex is not in focus order. As in
+    // Chrome, the search from it goes on in document order to the nearest
+    // element that is in focus order.
+    if (node != no_node) {
+        const std::int64_t tab_index = dom.tab_index(nodes[node]);
+        if (const NodeIndex next = tab_index != no_tab_index && tab_index < 0
+                                       ? next_in_document(slot, node, forward)
+                                       : no_node;
+            next != no_node) {
+            return next;
+        }
+    }
+    const bool has_current = node != no_node;
+    const OrderKey current = has_current ? key_of(node) : OrderKey{};
+    // The nearest element after the current one, and the first one for the
+    // wrap at the end. Backwards, the same with the order turned around.
+    NodeIndex next = no_node;
+    OrderKey next_key{};
+    NodeIndex first = no_node;
+    OrderKey first_key{};
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        // The current element is never after itself; it is the first one
+        // only when it is the only one, and then the focus does not move.
+        if (!can_navigate_to(slot, index)) {
+            continue;
+        }
+        const OrderKey key = key_of(index);
+        const auto comes_before = [forward](const OrderKey& left, const OrderKey& right) {
+            return forward ? left.before(right) : right.before(left);
+        };
+        if (first == no_node || comes_before(key, first_key)) {
+            first = index;
+            first_key = key;
+        }
+        if (has_current && comes_before(current, key) &&
+            (next == no_node || comes_before(key, next_key))) {
+            next = index;
+            next_key = key;
+        }
+    }
+    return next != no_node ? next : first;
+}
+
+NodeIndex Context::next_in_document(std::uint32_t slot, NodeIndex node,
+                                    bool forward) const noexcept {
+    const std::size_t size = documents_[slot].document->dom().nodes().size();
+    for (NodeIndex index = node; forward ? ++index < size : index-- > 0;) {
+        if (can_navigate_to(slot, index)) {
+            return index;
+        }
+    }
+    return no_node;
+}
+
+bool Context::accept(bool pressed) noexcept {
+    if (pressed) {
+        if (accept_held_) {
+            return accept_used_;
+        }
+        accept_held_ = true;
+        accept_used_ = has_focus();
+        accept_target_ = focus_target_;
+        set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
+        return accept_used_;
+    }
+    if (!accept_held_) {
+        return false;
+    }
+    accept_held_ = false;
+    const PointerTarget target = accept_target_;
+    cancel_accept();
+    // A focus move or a pointer press during the press took the target
+    // away. The click comes last, so that the host function sees the state
+    // after the release.
+    if (target.slot != no_slot) {
+        click(target, target);
+    }
+    return accept_used_;
+}
+
+void Context::cancel_accept() noexcept {
+    set_target_state(accept_target_, &Document::set_key_active, no_node);
+    accept_target_ = PointerTarget{};
+}
+
+bool Context::back() noexcept {
+    if (has_focus()) {
+        return back_from(focus_target_.slot, focus_target_.node);
+    }
+    // With no focus, the back key goes to the body of the top document, or
+    // to its top-level elements when it has no body.
+    if (draw_order_.empty()) {
+        return false;
+    }
+    const std::uint32_t slot = draw_order_[draw_order_.size() - 1];
+    const std::span<const Node> nodes = documents_[slot].document->dom().nodes();
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (nodes[index].kind == NodeKind::element && nodes[index].name_or_text == "body") {
+            return back_from(slot, index);
+        }
+    }
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (nodes[index].parent == no_node && nodes[index].kind == NodeKind::element &&
+            back_from(slot, index)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
+    const Document& document = *documents_[slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
+        if (const HandlerCall* call = document.handlers().find(index, HandlerEvent::back);
+            call != nullptr) {
+            call_function(slot, index, *call);
+            return true;
+        }
+    }
+    return false;
+}
+
+std::uint64_t Context::focused_element() const noexcept {
+    if (!has_focus()) {
+        return 0;
+    }
+    return make_element_handle(focus_target_.slot, documents_[focus_target_.slot].generation,
+                               context_tag(this), focus_target_.node);
+}
+
+std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
+    if (element == 0) {
+        move_focus(PointerTarget{});
+        return {};
+    }
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    if (!can_focus(found->slot, found->node)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    move_focus(PointerTarget{.slot = found->slot, .node = found->node});
+    return {};
+}
+
+bool Context::drop_lost_focus() noexcept {
+    if (!has_focus() || can_focus(focus_target_.slot, focus_target_.node)) {
+        return false;
+    }
+    return move_focus(PointerTarget{});
+}
+
+void Context::focus_on_press(const PointerTarget& press) noexcept {
+    if (press.slot == no_slot || press.node == no_node) {
+        move_focus(PointerTarget{});
+        return;
+    }
+    const std::span<const Node> nodes = documents_[press.slot].document->dom().nodes();
+    for (NodeIndex node = press.node; node != no_node; node = nodes[node].parent) {
+        if (can_focus(press.slot, node)) {
+            move_focus(PointerTarget{.slot = press.slot, .node = node});
+            return;
+        }
+    }
+    move_focus(PointerTarget{});
 }
 
 void Context::render(rkui_draw_list& out) noexcept {

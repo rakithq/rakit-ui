@@ -165,35 +165,67 @@ std::string read_browser_file(std::string_view path) {
         .value_or("");
 }
 
+namespace {
+
+// A fixture loaded into a context, with the viewport of its boxes file.
+class LoadedFixture {
+  public:
+    explicit LoadedFixture(std::string_view name) : folder_(RAKIT_UI_BROWSER_DIR), context_(host_) {
+        const std::optional<std::string> boxes =
+            read_file(folder_ / (std::string(name) + ".boxes.txt"));
+        const std::optional<std::string> html = read_file(folder_ / (std::string(name) + ".html"));
+        if (!boxes || !html) {
+            error_ = "the fixture or its boxes file is missing\n";
+            return;
+        }
+        host_.files.add(std::string(name) + ".html", *html);
+        add_shared_files(folder_, host_);
+        if (!context_.ok()) {
+            error_ = "no context\n";
+            return;
+        }
+        boxes_.str(*boxes);
+        std::string word;
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(rkui_viewport);
+        boxes_ >> word >> viewport.width >> viewport.height;
+        const std::string path = std::string(name) + ".html";
+        if (word != "viewport" || rkui_set_viewport(context_.get(), &viewport) != RKUI_OK ||
+            rkui_document_load(context_.get(), path.data(), path.size(), &document_) != RKUI_OK ||
+            rkui_update(context_.get(), 0.0F) != RKUI_OK) {
+            error_ = "the fixture does not load:\n" + host_.diagnostics.text();
+        }
+    }
+
+    // An empty text when the fixture loaded, else the problem.
+    [[nodiscard]] const std::string& error() const noexcept { return error_; }
+    [[nodiscard]] rkui_context* context() const noexcept { return context_.get(); }
+    [[nodiscard]] rkui_document document() const noexcept { return document_; }
+    [[nodiscard]] std::string diagnostics() const { return host_.diagnostics.text(); }
+    // The lines of the boxes file after the viewport.
+    [[nodiscard]] std::istringstream& boxes() noexcept { return boxes_; }
+    [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
+
+  private:
+    std::filesystem::path folder_;
+    TestHost host_;
+    TestContext context_;
+    std::istringstream boxes_;
+    rkui_document document_ = 0;
+    std::string error_;
+};
+
+} // namespace
+
 std::string compare_with_browser(std::string_view name, float tolerance) {
-    const std::filesystem::path folder(RAKIT_UI_BROWSER_DIR);
-    const std::optional<std::string> boxes = read_file(folder / (std::string(name) + ".boxes.txt"));
-    const std::optional<std::string> html = read_file(folder / (std::string(name) + ".html"));
-    if (!boxes || !html) {
-        return "the fixture or its boxes file is missing\n";
+    LoadedFixture fixture(name);
+    if (!fixture.error().empty()) {
+        return fixture.error();
     }
-    TestHost host;
-    host.files.add(std::string(name) + ".html", *html);
-    add_shared_files(folder, host);
-    const TestContext context(host);
-    if (!context.ok()) {
-        return "no context\n";
-    }
-    std::istringstream lines(*boxes);
-    std::string word;
-    rkui_viewport viewport{};
-    viewport.struct_size = sizeof(rkui_viewport);
-    lines >> word >> viewport.width >> viewport.height;
-    const std::string path = std::string(name) + ".html";
-    rkui_document document = 0;
-    if (word != "viewport" || rkui_set_viewport(context.get(), &viewport) != RKUI_OK ||
-        rkui_document_load(context.get(), path.data(), path.size(), &document) != RKUI_OK ||
-        rkui_update(context.get(), 0.0F) != RKUI_OK) {
-        return "the fixture does not load:\n" + host.diagnostics.text();
-    }
-    std::string differences = host.diagnostics.text();
+    std::string differences = fixture.diagnostics();
     std::vector<Rect> text;
     std::string element_id;
+    std::istringstream& lines = fixture.boxes();
     while (lines >> element_id) {
         if (element_id == "#text") {
             Rect rect{};
@@ -203,9 +235,123 @@ std::string compare_with_browser(std::string_view name, float tolerance) {
         }
         std::string first;
         lines >> first;
-        differences += compare_box(context.get(), document, element_id, first, lines, tolerance);
+        differences +=
+            compare_box(fixture.context(), fixture.document(), element_id, first, lines, tolerance);
     }
-    differences += compare_glyphs(context.get(), text);
+    differences += compare_glyphs(fixture.context(), text);
+    return differences;
+}
+
+namespace {
+
+// The words of the data-keys attribute in the text of a fixture, or nothing
+// when it has none.
+std::optional<std::vector<std::string>> read_data_keys(const std::string& html) {
+    const std::string attribute = "data-keys=\"";
+    const std::size_t start = html.find(attribute);
+    if (start == std::string::npos) {
+        return std::nullopt;
+    }
+    const std::size_t value_start = start + attribute.size();
+    std::istringstream words(html.substr(value_start, html.find('"', value_start) - value_start));
+    std::vector<std::string> keys;
+    for (std::string word; words >> word;) {
+        keys.push_back(word);
+    }
+    return keys;
+}
+
+// The ids of the elements in the lines of a boxes file.
+std::vector<std::string> read_ids(std::istringstream& boxes) {
+    std::vector<std::string> ids;
+    std::string line;
+    while (std::getline(boxes, line)) {
+        const std::string element_id = line.substr(0, line.find(' '));
+        if (!element_id.empty() && element_id != "#text") {
+            ids.push_back(element_id);
+        }
+    }
+    return ids;
+}
+
+// The id in `ids` of an element, "none" for no element, or "?".
+std::string name_of(rkui_context* context, rkui_document document,
+                    const std::vector<std::string>& ids, rkui_element element) {
+    if (element == 0) {
+        return "none";
+    }
+    for (const std::string& element_id : ids) {
+        rkui_element found = 0;
+        (void)rkui_document_find_element_by_id(context, document, element_id.data(),
+                                               element_id.size(), &found);
+        if (found == element) {
+            return element_id;
+        }
+    }
+    return "?";
+}
+
+// The direction of a key name of a focus file, such as "next".
+std::optional<rkui_nav_direction> direction_of(const std::string& key) {
+    constexpr std::array<std::string_view, 6> keys{
+        "up", "down", "left", "right", "next", "previous",
+    };
+    for (rkui_nav_direction direction = 0; direction < keys.size(); ++direction) {
+        if (keys.at(direction) == key) {
+            return direction;
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+std::string compare_focus_with_browser(std::string_view name) {
+    LoadedFixture fixture(name);
+    if (!fixture.error().empty()) {
+        return fixture.error();
+    }
+    const std::optional<std::string> focus_file =
+        read_file(fixture.folder() / (std::string(name) + ".focus.txt"));
+    if (!focus_file) {
+        return "the focus file is missing\n";
+    }
+    const std::vector<std::string> ids = read_ids(fixture.boxes());
+    // The keys of the fixture, so that a focus file that lost steps cannot
+    // pass.
+    const std::optional<std::vector<std::string>> wanted =
+        read_data_keys(read_file(fixture.folder() / (std::string(name) + ".html")).value_or(""));
+    if (!wanted) {
+        return "the fixture has no data-keys attribute\n";
+    }
+    std::string differences;
+    std::istringstream steps(*focus_file);
+    std::string key;
+    std::string expected;
+    std::size_t count = 0;
+    for (int step = 1; steps >> key >> expected; ++step) {
+        if (count >= wanted->size() || (*wanted)[count] != key) {
+            return "step " + std::to_string(step) + " is not the key of data-keys: " + key + "\n";
+        }
+        ++count;
+        const std::optional<rkui_nav_direction> direction = direction_of(key);
+        if (!direction || rkui_navigate(fixture.context(), *direction, nullptr) != RKUI_OK) {
+            return "step " + std::to_string(step) + " has an unknown key: " + key + "\n";
+        }
+        rkui_element focused = 0;
+        (void)rkui_get_focus(fixture.context(), &focused);
+        if (const std::string actual = name_of(fixture.context(), fixture.document(), ids, focused);
+            actual != expected) {
+            std::ostringstream difference;
+            difference << "step " << step << " (" << key << "): the focus is on " << actual
+                       << ", Chrome has " << expected << '\n';
+            differences += difference.str();
+        }
+    }
+    if (count == 0 || count != wanted->size()) {
+        differences += "the focus file has " + std::to_string(count) + " steps, data-keys has " +
+                       std::to_string(wanted->size()) + " keys\n";
+    }
     return differences;
 }
 

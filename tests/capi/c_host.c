@@ -69,6 +69,17 @@ int main(void) {
         fprintf(stderr, "rkui_set_viewport failed\n");
         return 1;
     }
+    /* With no document, no element gets the focus, and the game gets the
+     * key. */
+    {
+        uint32_t used = 1;
+        rkui_element focus = 1;
+        if (rkui_navigate(context, RKUI_NAV_DOWN, &used) != RKUI_OK || used != 0 ||
+            rkui_get_focus(context, &focus) != RKUI_OK || focus != 0) {
+            fprintf(stderr, "rkui_navigate or rkui_get_focus failed\n");
+            return 1;
+        }
+    }
     if (rkui_context_destroy(context) != RKUI_OK) {
         fprintf(stderr, "rkui_context_destroy failed\n");
         return 1;

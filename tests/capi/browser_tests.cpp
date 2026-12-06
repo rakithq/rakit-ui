@@ -118,3 +118,40 @@ TEST_CASE("lines of text give the boxes of Chrome") {
 TEST_CASE("buttons with the default style give the boxes of Chrome") {
     CHECK(matches_browser("buttons"));
 }
+
+namespace {
+
+bool focus_matches_browser(const char* name) {
+    const std::string differences = rakit::test::compare_focus_with_browser(name);
+    if (!differences.empty()) {
+        std::fprintf(stderr, "%s.html does not move the focus as Chrome:\n%s", name,
+                     differences.c_str());
+    }
+    return differences.empty();
+}
+
+} // namespace
+
+TEST_CASE("a menu column and a level grid give the boxes of Chrome") {
+    CHECK(matches_browser("nav_menu"));
+}
+
+TEST_CASE("the focus moves in a menu column and a level grid as in Chrome") {
+    CHECK(focus_matches_browser("nav_menu"));
+}
+
+TEST_CASE("a grid with shifted rows gives the boxes of Chrome") {
+    CHECK(matches_browser("nav_grid"));
+}
+
+TEST_CASE("the focus moves in a grid with shifted rows as in Chrome") {
+    CHECK(focus_matches_browser("nav_grid"));
+}
+
+TEST_CASE("elements with tabindex values give the boxes of Chrome") {
+    CHECK(matches_browser("nav_order"));
+}
+
+TEST_CASE("next and previous follow the focus order of Chrome") {
+    CHECK(focus_matches_browser("nav_order"));
+}

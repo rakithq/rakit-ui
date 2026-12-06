@@ -59,6 +59,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/browser_tests.cpp
         capi/context_tests.cpp
         capi/document_tests.cpp
+        capi/focus_tests.cpp
         capi/frame_tests.cpp
         capi/input_tests.cpp
         capi/layout_tests.cpp
@@ -77,6 +78,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
         unit/layout_tests.cpp
+        unit/spatial_navigation_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_test_host)
 
 # The desktop helpers, with real files.

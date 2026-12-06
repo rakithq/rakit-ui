@@ -43,8 +43,11 @@ sample (right).*
 - Text: `@font-face` with TTF and OTF fonts, HarfBuzz shaping, line
   breaks, `text-align: justify`, `text-overflow: ellipsis` and font
   fallback. Glyphs are SDF images, so text stays sharp at all sizes.
-- Next: pointer input and buttons, then images, borders, gradients, data
-  binding, gamepad navigation and hot reload.
+- Input: the pointer, the keyboard and the gamepad. `:hover`, `:active`,
+  `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
+  spatial navigation that moves the focus as Chrome does with spatial
+  navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
+- Next: images, borders, gradients, data binding and hot reload.
 
 ![Flexbox layout in Rakit UI (left) and in Chrome (right)](docs/images/flex-rakit-vs-chrome.png)
 

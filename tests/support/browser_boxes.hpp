@@ -21,6 +21,12 @@ constexpr float text_tolerance = 0.5F;
 // boxes match, else one line for each difference.
 std::string compare_with_browser(std::string_view name, float tolerance = browser_tolerance);
 
+// Loads the fixture tests/browser/<name>.html as compare_with_browser() does,
+// sends the keys of <name>.focus.txt to rkui_navigate one at a time, and
+// compares the focus after each key with the focus of Chrome in that file.
+// Gives an empty text when all match, else one line for each difference.
+std::string compare_focus_with_browser(std::string_view name);
+
 // The bytes of the file tests/browser/<path>, for example
 // "fonts/NotoSans-Regular.ttf", or an empty text when it cannot be read.
 std::string read_browser_file(std::string_view path);

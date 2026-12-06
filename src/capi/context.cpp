@@ -366,6 +366,53 @@ extern "C" rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_b
     return RKUI_OK;
 }
 
+extern "C" rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction direction,
+                                     uint32_t* out_used) {
+    set_used(out_used, false);
+    if (context == nullptr || direction > RKUI_NAV_PREVIOUS) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    set_used(out_used, from_handle(context)->navigate(direction));
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32_t* out_used) {
+    set_used(out_used, false);
+    if (context == nullptr || pressed > 1) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    set_used(out_used, from_handle(context)->accept(pressed == 1));
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_back(rkui_context* context, uint32_t* out_used) {
+    set_used(out_used, false);
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    set_used(out_used, from_handle(context)->back());
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_get_focus(rkui_context* context, rkui_element* out_element) {
+    if (out_element != nullptr) {
+        *out_element = 0;
+    }
+    if (context == nullptr || out_element == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_element = from_handle(context)->focused_element();
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_set_focus(rkui_context* context, rkui_element element) {
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<void, Error> focused = from_handle(context)->set_focus(element);
+    return focused ? RKUI_OK : to_result(focused.error());
+}
+
 extern "C" rkui_result rkui_register_function(rkui_context* context, const char* name,
                                               size_t name_length, rkui_function function,
                                               void* user_data) {
