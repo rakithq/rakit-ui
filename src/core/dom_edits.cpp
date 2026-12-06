@@ -163,8 +163,10 @@ std::expected<bool, Error> DomEdits::add(NodeIndex node, DomEditKind kind, std::
     const auto place = std::ranges::upper_bound(before, node, {}, &DomEdit::node);
     const auto index = static_cast<std::size_t>(place - before.begin());
     edits_.push_back_within_capacity(edit);
-    const std::span<DomEdit> all = edits_.span();
-    std::ranges::rotate(all.subspan(index), all.end() - 1);
+    // The middle iterator must come from the rotated span itself: MSVC
+    // checks that the iterators belong to one span.
+    const std::span<DomEdit> tail = edits_.span().subspan(index);
+    std::ranges::rotate(tail, tail.end() - 1);
     return true;
 }
 
