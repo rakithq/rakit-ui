@@ -13,6 +13,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/listeners.hpp"
 #include "core/models.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
@@ -55,8 +56,9 @@ class Context {
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
-          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator),
+          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator), listeners_(allocator),
           call_texts_(allocator, RKUI_MEMORY_TAG_BINDING),
+          pending_events_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
           line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -123,6 +125,16 @@ class Context {
     // with the errors of add_class(). Gives Error::invalid_argument for a
     // text that is not UTF-8.
     std::expected<void, Error> set_text(std::uint64_t element, std::string_view text) noexcept;
+
+    // Adds a listener of `type` to an element and gives its handle, with the
+    // errors of add_class() for the handle. Gives Error::invalid_argument
+    // for an unknown type or a null function.
+    std::expected<std::uint64_t, Error> add_listener(std::uint64_t element, rkui_event_type type,
+                                                     rkui_listener_function function,
+                                                     void* user_data) noexcept;
+    // Removes a listener. Gives Error::invalid_handle for a handle that is
+    // not a listener of this context.
+    std::expected<void, Error> remove_listener(std::uint64_t listener) noexcept;
 
     // Writes the computed value of the property `name` of an element into
     // `buffer`, and gives its length. When the length is larger than
@@ -338,6 +350,11 @@ class Context {
     };
     [[nodiscard]] std::expected<ElementRef, Error>
     find_element(std::uint64_t handle) const noexcept;
+    // find_element() for a change or a listener: gives Error::invalid_argument
+    // for an element in a data-for copy, and Error::invalid_handle for an
+    // element that a text edit removed.
+    [[nodiscard]] std::expected<ElementRef, Error>
+    find_source_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
     // A rectangle of the draw list in px, and its texture coordinates.
@@ -429,9 +446,9 @@ class Context {
     void call_function(std::uint32_t slot, NodeIndex node,
                        const BindingPlan::HandlerCall& call) noexcept;
 
-    // Calls `change` with the document and the source node of an element, and
-    // makes the next update bind its document again. Gives the errors of
-    // add_class() for the handle.
+    // Calls `change` with the document, the source node and the document
+    // slot of an element, and makes the next update bind its document
+    // again. Gives the errors of find_source_element() for the handle.
     template <class Change>
     std::expected<void, Error> edit_element(std::uint64_t element, Change change) noexcept;
 
@@ -441,6 +458,26 @@ class Context {
     template <class Visit>
     std::expected<void, Error> visit_matches(std::uint64_t document, std::string_view selector,
                                              Visit visit) noexcept;
+
+    // Calls the listeners of `type` of the source node `node` of the
+    // document in `slot` and of its parents, for an event of the element
+    // `target`. Gives true when it called a listener. Stops when a listener
+    // unloads the document.
+    bool dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                  std::uint64_t target) noexcept;
+    // Keeps a focus or blur event of the focused element for
+    // dispatch_pending(). When the host has no memory, the event is lost.
+    void add_pending(rkui_event_type type, std::uint32_t slot) noexcept;
+    // Calls the listeners of the waiting focus and blur events, in order.
+    void dispatch_pending() noexcept;
+    // The parts of the public functions before dispatch_pending().
+    std::expected<void, Error> update_frame() noexcept;
+    bool press_or_release(std::uint32_t button, bool pressed) noexcept;
+    bool move_focus_in(std::uint32_t direction) noexcept;
+    // The handle of the element of a source node, which is not in a data-for
+    // copy, of the document in `slot`.
+    [[nodiscard]] std::uint64_t source_element_handle(std::uint32_t slot,
+                                                      NodeIndex node) const noexcept;
 
     // The handle of a node of the bound tree of the document in `slot`.
     [[nodiscard]] std::uint64_t element_handle(std::uint32_t slot, NodeIndex node) const noexcept;
@@ -484,6 +521,7 @@ class Context {
     // The registered function with the name, or null.
     [[nodiscard]] const HostFunction* find_function(std::string_view name) const noexcept;
     ModelStore models_;
+    ListenerStore listeners_;
     bool busy_ = false;
     // Copies of the text results of host functions in binding expressions,
     // each in its own block so that the views of earlier results stay valid.
@@ -555,6 +593,21 @@ class Context {
 
     // The element with the focus.
     PointerTarget focus_target_;
+    // The handle and the source node of the focused element, for its blur
+    // event after the bindings removed it.
+    std::uint64_t focus_handle_ = 0;
+    NodeIndex focus_source_ = no_node;
+    // A focus or blur event that waits for the end of the call that caused
+    // it, so that the listeners see the state after the call.
+    struct PendingEvent {
+        rkui_event_type type;
+        std::uint32_t slot;
+        // The generation of the document slot at the event.
+        std::uint32_t generation;
+        NodeIndex source;
+        std::uint64_t target;
+    };
+    Array<PendingEvent> pending_events_;
     // The element that had the focus at the press of the accept key, while
     // the key is held and nothing stopped it.
     PointerTarget accept_target_;

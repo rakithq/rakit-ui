@@ -400,6 +400,43 @@ extern "C" rkui_result rkui_element_set_text(rkui_context* context, rkui_element
     return change_element(context, element, text, text_length, &Context::set_text);
 }
 
+extern "C" rkui_result rkui_element_add_listener(rkui_context* context, rkui_element element,
+                                                 rkui_event_type type,
+                                                 rkui_listener_function function, void* user_data,
+                                                 rkui_listener* out_listener) {
+    if (out_listener == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_listener = 0;
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<std::uint64_t, Error> listener =
+        from_handle(context)->add_listener(element, type, function, user_data);
+    if (!listener) {
+        return to_result(listener.error());
+    }
+    *out_listener = *listener;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_listener_remove(rkui_context* context, rkui_listener listener) {
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (listener == 0) {
+        return RKUI_OK;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> removed = from_handle(context)->remove_listener(listener);
+    return removed ? RKUI_OK : to_result(removed.error());
+}
+
 extern "C" rkui_result rkui_element_get_computed_style(rkui_context* context, rkui_element element,
                                                        const char* property, size_t property_length,
                                                        char* buffer, size_t buffer_size,

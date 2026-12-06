@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using rakit::test::bind_list;
 using rakit::test::bind_text;
@@ -505,6 +506,8 @@ TEST_CASE("after set text, the changes of the old children give invalid handle a
     CHECK(set_text(screen.get(), screen.element("b"), "z") == RKUI_ERROR_INVALID_HANDLE);
     REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
     CHECK(same(text_of(screen.get(), screen.element("a")), ""));
+    CHECK(screen.computed("a", "height") == "0px");
+    CHECK(host.diagnostics.text().empty());
     std::size_t count = 7;
     CHECK(rkui_document_query_selector_all(screen.get(), screen.document(), "div *", 5, nullptr, 0,
                                            &count) == RKUI_OK);
@@ -567,7 +570,7 @@ namespace {
 // element, and keeps the results.
 struct ChangeDuringRead {
     rkui_element element = 0;
-    std::array<rkui_result, 5> results{};
+    std::array<rkui_result, 7> results{};
 
     static void call(void* user_data, const rkui_call* call) {
         auto* self = static_cast<ChangeDuringRead*>(user_data);
@@ -578,18 +581,24 @@ struct ChangeDuringRead {
             rkui_element_set_attribute(context, self->element, "title", 5, "x", 1),
             rkui_element_remove_attribute(context, self->element, "title", 5),
             rkui_element_set_text(context, self->element, "x", 1),
+            rkui_element_add_listener(context, self->element, RKUI_EVENT_CLICK, &ignore, nullptr,
+                                      &self->listener),
+            rkui_listener_remove(context, 1),
         };
         call->result->type = RKUI_VALUE_STRING;
         call->result->string = "read";
         call->result->string_length = 4;
     }
 
+    static void ignore(void* /*user_data*/, const rkui_event* /*event*/) {}
+
     rkui_context* context = nullptr;
+    rkui_listener listener = 0;
 };
 
 } // namespace
 
-TEST_CASE("the change functions give busy in a host function that reads a value") {
+TEST_CASE("the change and listener functions give busy in a host function that reads a value") {
     TestHost host;
     BindingFixture screen(host, R"(<div data-model="m"><p id="a">{{read()}}</p></div>)");
     REQUIRE(screen.ok());
@@ -623,4 +632,514 @@ TEST_CASE("the last change of a text wins, and an update after it with no change
     REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
 
     CHECK(host.allocator.total_allocations() == allocations);
+}
+
+namespace {
+
+// Records each call of a listener as one line, such as
+// "click on=panel target=play", with the ids of the elements.
+struct EventRecorder {
+    const InputFixture* screen = nullptr;
+    std::vector<std::string> lines;
+    rkui_document document = 0;
+
+    [[nodiscard]] std::string id_of(rkui_element element) const {
+        if (element == 0) {
+            return "0";
+        }
+        std::array<char, 32> buffer{};
+        std::size_t length = 0;
+        std::uint32_t has = 0;
+        if (rkui_element_get_attribute(screen->get(), element, "id", 2, buffer.data(),
+                                       buffer.size(), &length, &has) != RKUI_OK) {
+            return "(stale)";
+        }
+        return has != 0 ? std::string(buffer.data(), length) : "(no id)";
+    }
+
+    static void record(void* user_data, const rkui_event* event) {
+        auto* self = static_cast<EventRecorder*>(user_data);
+        constexpr std::array<std::string_view, 4> names{"click", "back", "focus", "blur"};
+        std::string line(event->type < names.size() ? names.at(event->type) : "?");
+        line += " on=" + self->id_of(event->current_element);
+        line += " target=" + self->id_of(event->target);
+        self->lines.push_back(line);
+        self->document = event->document;
+    }
+};
+
+rkui_listener listen(const InputFixture& screen, std::string_view element_id, rkui_event_type type,
+                     EventRecorder& events) {
+    rkui_listener listener = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element(element_id), type,
+                                    &EventRecorder::record, &events, &listener) == RKUI_OK);
+    return listener;
+}
+
+// Buttons of 100 x 40 px in a column, with no gaps.
+constexpr std::string_view column_css = "body { margin: 0 }\n"
+                                        "button { display: block; width: 100px; height: 40px;"
+                                        " border: 0; padding: 0 }";
+
+} // namespace
+
+TEST_CASE("a click listener gets the click with its user data, the target and its own element, "
+          "and stops after its removal") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<div id="panel"><button id="play"></button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    const rkui_listener listener = listen(screen, "panel", RKUI_EVENT_CLICK, events);
+    REQUIRE(listener != 0);
+
+    screen.click(10.0F, 10.0F);
+
+    REQUIRE(events.lines.size() == 1);
+    CHECK(same(events.lines[0], "click on=panel target=play"));
+    CHECK(events.document == screen.document());
+    CHECK(rkui_listener_remove(screen.get(), listener) == RKUI_OK);
+    screen.click(10.0F, 10.0F);
+    CHECK(events.lines.size() == 1);
+    CHECK(rkui_listener_remove(screen.get(), listener) == RKUI_ERROR_INVALID_HANDLE);
+}
+
+TEST_CASE("click listeners run from the target up, each in the order of its adds, and before "
+          "the data-on-click function") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="panel" data-on-click="start()">)x"
+                              R"x(<button id="play"></button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    struct Order {
+        EventRecorder* events;
+        static void record(void* user_data, const rkui_call* /*call*/) {
+            static_cast<Order*>(user_data)->events->lines.emplace_back("start()");
+        }
+    } order{&events};
+    REQUIRE(rkui_register_function(screen.get(), "start", 5, &Order::record, &order) == RKUI_OK);
+    (void)listen(screen, "panel", RKUI_EVENT_CLICK, events);
+    (void)listen(screen, "play", RKUI_EVENT_CLICK, events);
+    (void)listen(screen, "panel", RKUI_EVENT_CLICK, events);
+
+    screen.click(10.0F, 10.0F);
+
+    REQUIRE(events.lines.size() == 4);
+    CHECK(same(events.lines[0], "click on=play target=play"));
+    CHECK(same(events.lines[1], "click on=panel target=play"));
+    CHECK(same(events.lines[2], "click on=panel target=play"));
+    CHECK(same(events.lines[3], "start()"));
+}
+
+TEST_CASE("a listener on a list parent gets the clicks of the data-for copies, and a copy "
+          "cannot have a listener") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="list" data-model="m"><button class="item")x"
+                              R"x( data-for="name in names">{{name}}</button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    rkui_model menu = 0;
+    REQUIRE(rkui_model_create(screen.get(), "m", 1, &menu) == RKUI_OK);
+    TextList names{.texts = {"Ana", "Bo"}};
+    bind_list(screen.get(), menu, "names", names.binding());
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    std::array<rkui_element, 2> items{};
+    std::size_t count = 0;
+    CHECK(rkui_document_query_selector_all(screen.get(), screen.document(), ".item", 5,
+                                           items.data(), items.size(), &count) == RKUI_OK);
+    REQUIRE(count == 2);
+    rkui_element target = 0;
+    struct Target {
+        static void keep(void* user_data, const rkui_event* event) {
+            *static_cast<rkui_element*>(user_data) = event->target;
+        }
+    };
+    rkui_listener listener = 7;
+    CHECK(rkui_element_add_listener(screen.get(), items[1], RKUI_EVENT_CLICK, &Target::keep,
+                                    &target, &listener) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(listener == 0);
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("list"), RKUI_EVENT_CLICK,
+                                    &Target::keep, &target, &listener) == RKUI_OK);
+
+    screen.click(10.0F, 50.0F);
+
+    CHECK(target == items[1]);
+}
+
+TEST_CASE("a listener goes with its element: at the unload of its document, and when set text "
+          "removes the element") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="panel"><button id="play"></button></div>)x"
+                              R"x(<button id="quit"></button>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    const rkui_listener on_play = listen(screen, "play", RKUI_EVENT_CLICK, events);
+    const rkui_listener on_panel = listen(screen, "panel", RKUI_EVENT_CLICK, events);
+    const rkui_listener on_quit = listen(screen, "quit", RKUI_EVENT_CLICK, events);
+
+    CHECK(set_text(screen.get(), screen.element("panel"), "Play") == RKUI_OK);
+
+    CHECK(rkui_listener_remove(screen.get(), on_play) == RKUI_ERROR_INVALID_HANDLE);
+    rkui_listener refused = 7;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("play"), RKUI_EVENT_CLICK,
+                                    &EventRecorder::record, &events,
+                                    &refused) == RKUI_ERROR_INVALID_HANDLE);
+    REQUIRE(rkui_document_unload(screen.get(), screen.document()) == RKUI_OK);
+    CHECK(rkui_listener_remove(screen.get(), on_panel) == RKUI_ERROR_INVALID_HANDLE);
+    CHECK(rkui_listener_remove(screen.get(), on_quit) == RKUI_ERROR_INVALID_HANDLE);
+    CHECK(events.lines.empty());
+}
+
+TEST_CASE("a listener can unload its document, and then no other listener or function of the "
+          "click runs") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="panel" data-on-click="start()">)x"
+                              R"x(<button id="play"></button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    rakit::test::CallRecorder calls;
+    screen.record("start", calls);
+    struct Unload {
+        rkui_context* context;
+        rkui_document document;
+        static void run(void* user_data, const rkui_event* /*event*/) {
+            const auto* self = static_cast<Unload*>(user_data);
+            CHECK(rkui_document_unload(self->context, self->document) == RKUI_OK);
+        }
+    } unload{.context = screen.get(), .document = screen.document()};
+    rkui_listener listener = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("play"), RKUI_EVENT_CLICK,
+                                    &Unload::run, &unload, &listener) == RKUI_OK);
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    (void)listen(screen, "play", RKUI_EVENT_CLICK, events);
+    (void)listen(screen, "panel", RKUI_EVENT_CLICK, events);
+
+    screen.click(10.0F, 10.0F);
+
+    CHECK(events.lines.empty());
+    CHECK(calls.lines.empty());
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+}
+
+TEST_CASE("a listener that a listener removes gets no call, and one that it adds gets only the "
+          "next events") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<div id="panel"><button id="play"></button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    struct Change {
+        const InputFixture* screen;
+        EventRecorder* events;
+        rkui_listener remove;
+        static void run(void* user_data, const rkui_event* /*event*/) {
+            auto* self = static_cast<Change*>(user_data);
+            CHECK(rkui_listener_remove(self->screen->get(), self->remove) == RKUI_OK);
+            self->remove = 0;
+            (void)listen(*self->screen, "panel", RKUI_EVENT_CLICK, *self->events);
+            (void)listen(*self->screen, "play", RKUI_EVENT_CLICK, *self->events);
+        }
+    } change{.screen = &screen, .events = &events, .remove = 0};
+    rkui_listener first = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("play"), RKUI_EVENT_CLICK,
+                                    &Change::run, &change, &first) == RKUI_OK);
+    change.remove = listen(screen, "play", RKUI_EVENT_CLICK, events);
+
+    screen.click(10.0F, 10.0F);
+    CHECK(events.lines.empty());
+    CHECK(rkui_listener_remove(screen.get(), first) == RKUI_OK);
+    screen.click(10.0F, 10.0F);
+
+    REQUIRE(events.lines.size() == 2);
+    CHECK(same(events.lines[0], "click on=play target=play"));
+    CHECK(same(events.lines[1], "click on=panel target=play"));
+}
+
+TEST_CASE("a back listener gets the back button from the focused element up, and then the UI "
+          "uses the event") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="menu"><button id="play"></button></div>)x"
+                              R"x(<button id="quit"></button>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    (void)listen(screen, "menu", RKUI_EVENT_BACK, events);
+    std::uint32_t used = 7;
+
+    // With no focus and no body, back goes to the top-level elements.
+    CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
+    CHECK(used == 1);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("quit")) == RKUI_OK);
+    CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
+    CHECK(used == 0);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("play")) == RKUI_OK);
+    CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
+
+    CHECK(used == 1);
+    REQUIRE(events.lines.size() == 2);
+    CHECK(same(events.lines[0], "back on=menu target=menu"));
+    CHECK(same(events.lines[1], "back on=menu target=play"));
+}
+
+TEST_CASE("focus and blur listeners get each focus move after the call that moves it") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="menu"><button id="play"></button>)x"
+                              R"x(<button id="quit"></button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    (void)listen(screen, "menu", RKUI_EVENT_FOCUS, events);
+    (void)listen(screen, "menu", RKUI_EVENT_BLUR, events);
+    (void)listen(screen, "play", RKUI_EVENT_BLUR, events);
+    std::uint32_t used = 0;
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_DOWN, &used) == RKUI_OK);
+    CHECK(events.lines.size() == 1);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_DOWN, &used) == RKUI_OK);
+    CHECK(events.lines.size() == 4);
+    (void)screen.move(10.0F, 10.0F);
+    (void)screen.press();
+    CHECK(events.lines.size() == 6);
+    (void)screen.release();
+    CHECK(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+
+    REQUIRE(events.lines.size() == 8);
+    CHECK(same(events.lines[0], "focus on=menu target=play"));
+    CHECK(same(events.lines[1], "blur on=play target=play"));
+    CHECK(same(events.lines[2], "blur on=menu target=play"));
+    CHECK(same(events.lines[3], "focus on=menu target=quit"));
+    CHECK(same(events.lines[4], "blur on=menu target=quit"));
+    CHECK(same(events.lines[5], "focus on=menu target=play"));
+    CHECK(same(events.lines[6], "blur on=play target=play"));
+    CHECK(same(events.lines[7], "blur on=menu target=play"));
+}
+
+namespace {
+
+// A menu of buttons in a model "m" whose value "show" keeps the button
+// "gone", with a blur listener on the menu.
+class BlurFixture {
+  public:
+    explicit BlurFixture(TestHost& host)
+        : screen_(host,
+                  R"x(<div id="menu" data-model="m"><button id="a"></button>)x"
+                  R"x(<button id="gone" data-if="show"></button></div>)x",
+                  std::string(column_css) + "\n.hidden { display: none }") {
+        REQUIRE(screen_.ok());
+        rkui_model menu = 0;
+        REQUIRE(rkui_model_create(screen_.get(), "m", 1, &menu) == RKUI_OK);
+        const rkui_binding binding{
+            .struct_size = sizeof(rkui_binding),
+            .type = RKUI_BINDING_BOOLEAN,
+            .flags = 0,
+            .data = &show_,
+            .list = {},
+        };
+        REQUIRE(rkui_model_bind(screen_.get(), menu, "show", 4, &binding) == RKUI_OK);
+        REQUIRE(rkui_update(screen_.get(), 0.0F) == RKUI_OK);
+        events_.screen = &screen_;
+        (void)listen(screen_, "menu", RKUI_EVENT_BLUR, events_);
+    }
+
+    [[nodiscard]] const InputFixture& screen() const noexcept { return screen_; }
+    [[nodiscard]] const std::vector<std::string>& lines() const noexcept { return events_.lines; }
+    void hide_gone() noexcept { show_ = false; }
+
+    // Gives the focus to an element, then updates after `change`.
+    template <class Change> void focus_then_update(std::string_view element_id, Change change) {
+        REQUIRE(rkui_set_focus(screen_.get(), screen_.element(element_id)) == RKUI_OK);
+        change();
+        CHECK(events_.lines.empty());
+        REQUIRE(rkui_update(screen_.get(), 0.0F) == RKUI_OK);
+        rkui_element focused = 7;
+        CHECK(rkui_get_focus(screen_.get(), &focused) == RKUI_OK);
+        CHECK(focused == 0);
+    }
+
+  private:
+    InputFixture screen_;
+    bool show_ = true;
+    EventRecorder events_;
+};
+
+} // namespace
+
+TEST_CASE("blur listeners run at the end of the update that hides the focused element, as in "
+          "Chrome") {
+    TestHost host;
+    BlurFixture menu(host);
+
+    menu.focus_then_update("a", [&] noexcept {
+        CHECK(add_class(menu.screen(), menu.screen().element("a"), "hidden") == RKUI_OK);
+    });
+
+    REQUIRE(menu.lines().size() == 1);
+    CHECK(same(menu.lines()[0], "blur on=menu target=a"));
+}
+
+TEST_CASE("blur listeners run at the end of the update that disables the focused element") {
+    TestHost host;
+    BlurFixture menu(host);
+
+    menu.focus_then_update("a", [&] noexcept {
+        CHECK(set_attribute(menu.screen().get(), menu.screen().element("a"), "disabled", "") ==
+              RKUI_OK);
+    });
+
+    REQUIRE(menu.lines().size() == 1);
+    CHECK(same(menu.lines()[0], "blur on=menu target=a"));
+}
+
+TEST_CASE("blur listeners run at the end of the update whose bindings remove the focused "
+          "element") {
+    TestHost host;
+    BlurFixture menu(host);
+
+    menu.focus_then_update("gone", [&] noexcept { menu.hide_gone(); });
+
+    // The target is not in the tree any more, so its handle gives no id.
+    REQUIRE(menu.lines().size() == 1);
+    CHECK(same(menu.lines()[0], "blur on=menu target=(stale)"));
+}
+
+TEST_CASE("add listener checks its arguments") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<p id="a"></p>)x", "");
+    REQUIRE(screen.ok());
+    const rkui_element element = screen.element("a");
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    rkui_listener listener = 7;
+
+    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_BLUR + 1,
+                                    &EventRecorder::record, &events,
+                                    &listener) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(listener == 0);
+    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_CLICK, nullptr, &events,
+                                    &listener) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_element_add_listener(nullptr, element, RKUI_EVENT_CLICK, &EventRecorder::record,
+                                    &events, &listener) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_CLICK, &EventRecorder::record,
+                                    &events, nullptr) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_element_add_listener(screen.get(), element + 1, RKUI_EVENT_CLICK,
+                                    &EventRecorder::record, &events,
+                                    &listener) == RKUI_ERROR_INVALID_HANDLE);
+    CHECK(rkui_listener_remove(screen.get(), 0) == RKUI_OK);
+    CHECK(rkui_listener_remove(nullptr, 1) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_listener_remove(screen.get(), element) == RKUI_ERROR_INVALID_HANDLE);
+}
+
+namespace {
+
+// A listener that writes its own name to a shared log.
+struct NamedListener {
+    std::vector<std::string>* log;
+    std::string name;
+
+    static void record(void* user_data, const rkui_event* /*event*/) {
+        const auto* self = static_cast<NamedListener*>(user_data);
+        self->log->push_back(self->name);
+    }
+};
+
+} // namespace
+
+TEST_CASE("the listeners of one element run in the order of their adds") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="play"></button>)x", column_css);
+    REQUIRE(screen.ok());
+    std::vector<std::string> log;
+    NamedListener first{.log = &log, .name = "first"};
+    NamedListener second{.log = &log, .name = "second"};
+    NamedListener third{.log = &log, .name = "third"};
+    rkui_listener handle = 0;
+    const rkui_element play = screen.element("play");
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &first, &handle) == RKUI_OK);
+    rkui_listener removed = 0;
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &second, &removed) == RKUI_OK);
+    CHECK(rkui_listener_remove(screen.get(), removed) == RKUI_OK);
+    // The free entry of the removed listener gets the third one.
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &third, &handle) == RKUI_OK);
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &second, &handle) == RKUI_OK);
+
+    screen.click(10.0F, 10.0F);
+
+    REQUIRE(log.size() == 3);
+    CHECK(same(log[0], "first"));
+    CHECK(same(log[1], "third"));
+    CHECK(same(log[2], "second"));
+    CHECK(rkui_listener_remove(screen.get(), removed) == RKUI_ERROR_INVALID_HANDLE);
+}
+
+TEST_CASE("a context can add and remove listeners again and again, more than the most that it "
+          "holds at one time") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="play"></button>)x", column_css);
+    REQUIRE(screen.ok());
+    std::vector<std::string> log;
+    NamedListener named{.log = &log, .name = "last"};
+    const rkui_element play = screen.element("play");
+    rkui_listener handle = 0;
+    bool all_ok = true;
+
+    for (int round = 0; round < 70000 && all_ok; ++round) {
+        all_ok = rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK,
+                                           &NamedListener::record, &named, &handle) == RKUI_OK &&
+                 rkui_listener_remove(screen.get(), handle) == RKUI_OK;
+    }
+    CHECK(all_ok);
+    CHECK(rkui_element_add_listener(screen.get(), play, RKUI_EVENT_CLICK, &NamedListener::record,
+                                    &named, &handle) == RKUI_OK);
+    screen.click(10.0F, 10.0F);
+
+    CHECK(log.size() == 1);
+}
+
+TEST_CASE("the blur of a focused data-for copy has the handle of the copy after the nodes "
+          "changed") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="list" data-model="m"><button class="item")x"
+                              R"x( data-for="name in names">{{name}}</button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    rkui_model menu = 0;
+    REQUIRE(rkui_model_create(screen.get(), "m", 1, &menu) == RKUI_OK);
+    TextList names{.texts = {"Ana", "Bo"}};
+    bind_list(screen.get(), menu, "names", names.binding());
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    rkui_element first = 0;
+    CHECK(rkui_document_query_selector(screen.get(), screen.document(), ".item", 5, &first) ==
+          RKUI_OK);
+    REQUIRE(rkui_set_focus(screen.get(), first) == RKUI_OK);
+    rkui_element target = 0;
+    struct Target {
+        static void keep(void* user_data, const rkui_event* event) {
+            *static_cast<rkui_element*>(user_data) = event->target;
+        }
+    };
+    rkui_listener listener = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("list"), RKUI_EVENT_BLUR,
+                                    &Target::keep, &target, &listener) == RKUI_OK);
+    names.texts.emplace_back("Cy");
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    rkui_element focused = 0;
+    CHECK(rkui_get_focus(screen.get(), &focused) == RKUI_OK);
+    CHECK(focused != first);
+
+    REQUIRE(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+
+    CHECK(target == focused);
+    CHECK(same(text_of(screen.get(), target), "Ana"));
 }

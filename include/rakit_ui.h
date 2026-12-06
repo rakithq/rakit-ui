@@ -1076,9 +1076,10 @@ RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32
  * attribute has the same form as `data-on-click`.
  *
  * @param context The context.
- * @param out_used Gets 1 when an element with `data-on-back` got the event,
- * else 0. Then the game can do its own back action, for example open the
- * pause menu. It can be null.
+ * @param out_used Gets 1 when an element with `data-on-back` or a back
+ * listener (see rkui_element_add_listener) got the event, else 0. With 0,
+ * the game can do its own back action, for example open the pause menu. It
+ * can be null.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_back(rkui_context* context, uint32_t* out_used);
@@ -1227,6 +1228,110 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
 RKUI_API rkui_result rkui_register_function(rkui_context* context, const char* name,
                                             size_t name_length, rkui_function function,
                                             void* user_data);
+
+/* ------------------------------------------------------------------------
+ * Event listeners
+ * ------------------------------------------------------------------------ */
+
+/** @brief The kind of an event for a listener. */
+typedef uint32_t rkui_event_type;
+enum {
+    /**
+     * @brief A click with the pointer or the accept button, on the element
+     * that `data-on-click` gets.
+     */
+    RKUI_EVENT_CLICK = 0,
+    /** @brief The back button, on the element that `data-on-back` gets. */
+    RKUI_EVENT_BACK = 1,
+    /** @brief The element got the focus. */
+    RKUI_EVENT_FOCUS = 2,
+    /** @brief The element lost the focus. */
+    RKUI_EVENT_BLUR = 3
+};
+
+/**
+ * @brief A listener of an element: a function that the library calls for
+ * events of the element and of the elements in it.
+ *
+ * A handle with a generation count, as rkui_document. Zero is never a valid
+ * handle. A listener goes with its element: when its document unloads, or
+ * when rkui_element_set_text removes the element.
+ */
+typedef uint64_t rkui_listener;
+
+/**
+ * @brief An event that the library gives to a listener.
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The struct is valid only during the call
+ * to the listener.
+ */
+typedef struct rkui_event {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief The kind of the event, for example RKUI_EVENT_CLICK. */
+    rkui_event_type type;
+    /** @brief The document of the elements. */
+    rkui_document document;
+    /**
+     * @brief The element of the event, for example the clicked element. It
+     * can be an element in the listener's element, also in a data-for copy.
+     */
+    rkui_element target;
+    /** @brief The element of the listener. */
+    rkui_element current_element;
+} rkui_event;
+
+/**
+ * @brief A host function for events of an element.
+ *
+ * @param user_data The value from rkui_element_add_listener.
+ * @param event The event.
+ */
+typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event);
+
+/**
+ * @brief Adds a listener to an element, as addEventListener does in a
+ * browser.
+ *
+ * All events go up from their target to the root: the library calls the
+ * listeners of the target, then of its parent, and so on, each in the order
+ * of their adds. Click and back listeners run before the function of
+ * `data-on-click` or `data-on-back`. The library calls a listener during the
+ * call that causes the event, after it has applied all other effects of the
+ * call: rkui_pointer_button and rkui_accept (click), rkui_back (back),
+ * rkui_navigate, rkui_pointer_button and rkui_set_focus (focus and blur), and
+ * rkui_update, when the focused element cannot keep the focus (blur). Then
+ * the listener can call each function of the library with the same context,
+ * but not rkui_context_destroy. A listener that another listener adds
+ * during an event gets only the next events.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy: add the
+ * listener to a parent of the list.
+ * @param type The kind of event, for example RKUI_EVENT_FOCUS.
+ * @param function The function. It is not null.
+ * @param user_data A value that the library gives back to the function.
+ * @param out_listener Gets the new listener on success, and zero on failure.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY (also
+ * when the context has 65535 listeners) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_add_listener(rkui_context* context, rkui_element element,
+                                               rkui_event_type type,
+                                               rkui_listener_function function, void* user_data,
+                                               rkui_listener* out_listener);
+
+/**
+ * @brief Removes a listener. It gets no more events, also when another
+ * listener of the same event removes it.
+ *
+ * @param context The context of the listener.
+ * @param listener The listener, or zero. Zero does nothing.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_INVALID_HANDLE
+ * (also after its element went) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_listener_remove(rkui_context* context, rkui_listener listener);
 
 /* ------------------------------------------------------------------------
  * Data models
