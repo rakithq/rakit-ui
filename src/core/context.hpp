@@ -477,7 +477,9 @@ class Context {
     // A click or back event whose listeners run now. Each bind that
     // changes the nodes moves its target to the new node of the same
     // element, as for the pointer targets, so that the handler search after
-    // the listeners starts at the right node.
+    // the listeners starts at the right node. A copy keeps its place only
+    // while the copies stay the same in number: a copy has no key, so after
+    // a list change its place can show another item.
     struct EventFrame {
         PointerTarget target;
         // The generation of the document slot at the event.
@@ -485,6 +487,11 @@ class Context {
         // The source node of the target, or of its nearest parent that is
         // not in a data-for copy, or no_node.
         NodeIndex outside_source = no_node;
+        // The number of copy nodes of the document at the event, and true
+        // when a copy on the way from the target to the nearest parent
+        // outside the copies has a handler of the event.
+        std::size_t copy_count = 0;
+        bool copy_handler = false;
         EventFrame* outer = nullptr;
     };
     EventFrame* events_ = nullptr;
@@ -492,9 +499,11 @@ class Context {
     // document in `slot`, and gives the node where the handler search
     // starts after them: the same element in the tree of now, or, when it
     // is gone, its nearest parent that is still there. Gives no_node when
-    // the document is gone.
+    // the document is gone, or when the target was in a data-for copy that
+    // is gone and a copy on its way had the handler: then the one handler
+    // of the event cannot run.
     NodeIndex dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
-                             bool* out_heard = nullptr) noexcept;
+                             HandlerEvent event, bool* out_heard = nullptr) noexcept;
     // The handle of the element of a source node, which is not in a data-for
     // copy, of the document in `slot`.
     [[nodiscard]] std::uint64_t source_element_handle(std::uint32_t slot,

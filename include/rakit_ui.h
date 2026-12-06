@@ -1309,6 +1309,13 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  * during an event gets only the next events. When the host allocator has no
  * memory for a focus or blur event, the listeners do not get that event.
  *
+ * When click or back listeners change the elements and call rkui_update, the
+ * function of `data-on-click` or `data-on-back` of the same element still
+ * runs. When the element is gone, the function of its nearest parent that is
+ * still there runs. An element in a data-for copy is gone when the number of
+ * copies changes, because its place can show another item then; when a copy
+ * had the function, no function runs.
+ *
  * @param context The context of the element.
  * @param element The element. It is not in a data-for copy: add the
  * listener to a parent of the list.

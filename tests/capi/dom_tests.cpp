@@ -1406,8 +1406,7 @@ TEST_CASE("when a click listener removes the clicked copy and updates, the data-
     const InputFixture screen(host,
                               R"x(<div id="outer" data-on-click="start()"><div data-model="m">)x"
                               R"x(<div id="list" data-if="names_shown"><button class="item")x"
-                              R"x( data-for="name in names" data-on-click="pick(name)">)x"
-                              R"x({{name}}</button></div></div></div>)x",
+                              R"x( data-for="name in names">{{name}}</button></div></div></div>)x",
                               column_css);
     REQUIRE(screen.ok());
     rkui_model menu = 0;
@@ -1444,4 +1443,40 @@ TEST_CASE("when a click listener removes the clicked copy and updates, the data-
 
     REQUIRE(calls.lines.size() == 1);
     CHECK(same(calls.lines[0], "start()"));
+}
+
+TEST_CASE("when a click listener changes the number of copies and updates, a copy with its own "
+          "data-on-click runs nothing, because its place can show another item") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<div id="list" data-model="m" data-on-click="start()">)x"
+                              R"x(<button class="item" data-for="name in names")x"
+                              R"x( data-on-click="pick(name)">{{name}}</button></div>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    rkui_model menu = 0;
+    REQUIRE(rkui_model_create(screen.get(), "m", 1, &menu) == RKUI_OK);
+    TextList names{.texts = {"Ana", "Bo"}};
+    bind_list(screen.get(), menu, "names", names.binding());
+    rakit::test::CallRecorder calls;
+    screen.record("start", calls);
+    screen.record("pick", calls);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    struct Prepend {
+        rkui_context* context;
+        TextList* names;
+        static void run(void* user_data, const rkui_event* /*event*/) {
+            const auto* self = static_cast<Prepend*>(user_data);
+            self->names->texts.insert(self->names->texts.begin(), "Zed");
+            CHECK(rkui_update(self->context, 0.0F) == RKUI_OK);
+        }
+    } prepend{.context = screen.get(), .names = &names};
+    rkui_listener listener = 0;
+    CHECK(rkui_element_add_listener(screen.get(), screen.element("list"), RKUI_EVENT_CLICK,
+                                    &Prepend::run, &prepend, &listener) == RKUI_OK);
+
+    screen.click(10.0F, 10.0F);
+
+    CHECK(calls.lines.empty());
+    CHECK(names.texts.size() == 3);
 }

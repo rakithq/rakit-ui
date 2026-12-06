@@ -1101,16 +1101,20 @@ void Context::dispatch_pending() noexcept {
 }
 
 NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
-                                  bool* out_heard) noexcept {
+                                  HandlerEvent event, bool* out_heard) noexcept {
     const Document& document = *documents_[slot].document;
     NodeIndex outside = node;
+    bool copy_handler = false;
     while (outside != no_node && document.is_copy(outside)) {
+        copy_handler = copy_handler || document.find_call(outside, event) != nullptr;
         outside = document.dom().nodes()[outside].parent;
     }
     EventFrame frame{
         .target = PointerTarget{.slot = slot, .node = node},
         .generation = documents_[slot].generation,
         .outside_source = outside == no_node ? no_node : document.source_of(outside),
+        .copy_count = document.copy_count(),
+        .copy_handler = copy_handler,
         .outer = events_,
     };
     events_ = &frame;
@@ -1126,6 +1130,9 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
     }
     if (frame.target.node != no_node) {
         return frame.target.node;
+    }
+    if (frame.copy_handler) {
+        return no_node;
     }
     // The element is gone: the handlers of the elements around it still
     // run, as in a browser.
@@ -1377,7 +1384,12 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
 void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
     for (EventFrame* frame = events_; frame != nullptr; frame = frame->outer) {
         if (frame->target.slot == slot && frame->target.node != no_node) {
-            frame->target.node = document.remap(frame->target.node);
+            // When the copies change in number, the target counts as gone;
+            // dispatch_event() then finds a target outside the copies again
+            // from its source node.
+            frame->target.node = document.copy_count() != frame->copy_count
+                                     ? no_node
+                                     : document.remap(frame->target.node);
         }
     }
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
@@ -1589,7 +1601,7 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
-    const NodeIndex from = dispatch_event(RKUI_EVENT_CLICK, press.slot, first);
+    const NodeIndex from = dispatch_event(RKUI_EVENT_CLICK, press.slot, first, HandlerEvent::click);
     if (from == no_node) {
         return;
     }
@@ -2165,7 +2177,7 @@ bool Context::back() noexcept {
 
 bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
     bool heard = false;
-    const NodeIndex from = dispatch_event(RKUI_EVENT_BACK, slot, node, &heard);
+    const NodeIndex from = dispatch_event(RKUI_EVENT_BACK, slot, node, HandlerEvent::back, &heard);
     if (from == no_node) {
         return heard;
     }
