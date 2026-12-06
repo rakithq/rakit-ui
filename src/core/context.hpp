@@ -150,9 +150,11 @@ class Context {
 
     // Loads one style sheet at `path` and adds it to `sheets`. Reports an
     // error at `link_position` in the document when the file interface
-    // cannot give the file. The paths and the sinks of `sheets` must have
-    // room for one more.
+    // cannot give the file. `media` is the media attribute of the link when
+    // it has a query, else null. The paths and the sinks of `sheets` must
+    // have room for one more.
     std::expected<void, Error> load_style_sheet(std::string_view path, SourcePosition link_position,
+                                                const Attribute* media,
                                                 const DiagnosticSink& html_diagnostics,
                                                 LoadedSheets& sheets) noexcept;
     // Loads the style sheets that the stylesheet links of `dom` name, in

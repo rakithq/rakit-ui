@@ -93,12 +93,11 @@ struct StylesheetLink {
     // which have no meaning for the file interface. Empty when the link has
     // no path.
     std::string_view path;
-    // The place of the href, or of the link when it has no href. For a
-    // media query, the place of the query.
+    // The place of the href, or of the link when it has no href.
     SourcePosition position{.line = 0, .column = 0};
-    // True when the link has a media query, which the library does not
-    // support yet.
-    bool media_query = false;
+    // The media attribute when it has a media query, else null. The sheet
+    // loads, and applies when the viewport matches the query.
+    const Attribute* media = nullptr;
 };
 
 // `value` with no white space at its ends.
@@ -170,7 +169,7 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
         return false;
     }
     const Attribute* href = dom.find_attribute(node, "href");
-    out = StylesheetLink{.path = {}, .position = node.position, .media_query = false};
+    out = StylesheetLink{.path = {}, .position = node.position, .media = media_query};
     if (href == nullptr) {
         return true;
     }
@@ -178,12 +177,8 @@ bool find_stylesheet_link(const Dom& dom, const Node& node, StylesheetLink& out)
     out = StylesheetLink{
         .path = trimmed_value(value.substr(0, value.find_first_of("?#"))),
         .position = href->value_position,
-        .media_query = false,
+        .media = media_query,
     };
-    if (media_query != nullptr) {
-        out.position = media_query->value_position;
-        out.media_query = true;
-    }
     return true;
 }
 
@@ -273,6 +268,7 @@ Context::read_file(std::string_view path) const noexcept {
 
 std::expected<void, Error> Context::load_style_sheet(std::string_view path,
                                                      SourcePosition link_position,
+                                                     const Attribute* media,
                                                      const DiagnosticSink& html_diagnostics,
                                                      LoadedSheets& sheets) noexcept {
     const std::expected<FileData, FileFailure> file = read_file(path);
@@ -295,6 +291,15 @@ std::expected<void, Error> Context::load_style_sheet(std::string_view path,
     host_.files.release(host_.files.user_data, file->data, file->size);
     if (!sheet) {
         return std::unexpected(sheet.error());
+    }
+    // The warnings of the media query are about the HTML file.
+    if (media != nullptr) {
+        if (const std::expected<void, Error> parsed = (*sheet)->set_link_media(
+                media->value, media->value_position, media->value_is_source_text, html_diagnostics);
+            !parsed) {
+            allocator_.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
+            return parsed;
+        }
     }
     if (const std::expected<void, Error> reserved = sheets.list.reserve_one_more(); !reserved) {
         allocator_.destroy(*sheet, RKUI_MEMORY_TAG_DOCUMENT);
@@ -341,16 +346,6 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
             continue;
         }
         const std::string_view link = stylesheet.path;
-        if (stylesheet.media_query) {
-            html_diagnostics.report(Severity::warning, stylesheet.position,
-                                    MessageBuilder()
-                                        .append("the style sheet '")
-                                        .append(link)
-                                        .append("' has a media query, which is not supported "
-                                                "yet: it loads no file")
-                                        .view());
-            continue;
-        }
         if (link.empty()) {
             html_diagnostics.report(Severity::warning, stylesheet.position,
                                     "the stylesheet link has no path: it loads no file");
@@ -386,7 +381,7 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
         // Try the other links too, so that one load reports each bad style
         // sheet.
         if (const std::expected<void, Error> loaded =
-                load_style_sheet(path, node.position, html_diagnostics, sheets);
+                load_style_sheet(path, node.position, stylesheet.media, html_diagnostics, sheets);
             !loaded && first_failure) {
             first_failure = loaded;
         }

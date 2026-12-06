@@ -51,14 +51,14 @@ struct MarginStrut {
 
 // The result of the layout of the content of a box.
 struct ContentResult {
-    float content_height;
+    float content_height = 0.0F;
     // For a block container: the margins at the top of its first children
     // that collapse with its own top margin, and the bottom margins of its
     // last children.
     MarginStrut top;
     MarginStrut bottom;
     // True when a child that does not collapse through came in the flow.
-    bool has_content;
+    bool has_content = false;
 };
 
 // The input of the layout of the content of a box, which gives the same

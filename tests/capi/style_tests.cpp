@@ -453,7 +453,6 @@ TEST_CASE("stylesheet links that a browser does not apply to a screen load no fi
                    R"(<link rel="stylesheet" href="off.css" disabled>)"
                    R"(<link rel="stylesheet" href="text.css" type="text/plain">)"
                    "\n"
-                   R"html(<link rel="stylesheet" href="wide.css" media="(min-width: 600px)">)html"
                    R"(<link rel="stylesheet" href="a.css" media=" Screen " type="TEXT/CSS">)"
                    R"(<link rel="stylesheet" href="b.css" media="all" type="">)"
                    R"(<div id="a"></div>)");
@@ -466,7 +465,27 @@ TEST_CASE("stylesheet links that a browser does not apply to a screen load no fi
     REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(computed(context.get(), document, "a", "width") == "1px");
     CHECK(computed(context.get(), document, "a", "height") == "2px");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a stylesheet link with a media query loads its file, and a bad query is false") {
+    TestHost host;
+    host.files.add("menu.html",
+                   R"html(<link rel="stylesheet" href="a.css" media="(min-width: 0px)">)html"
+                   "\n"
+                   R"html(<link rel="stylesheet" href="b.css" media="(orientation: portrait)">)html"
+                   R"(<div id="a"></div>)");
+    host.files.add("a.css", "div { width: 1px }");
+    host.files.add("b.css", "div { height: 2px }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(computed(context.get(), document, "a", "width") == "1px");
+    CHECK(computed(context.get(), document, "a", "height") == "auto");
+    CHECK(host.files.live_files() == 0);
     CHECK(host.diagnostics.text() ==
-          "warning menu.html:2:47 the style sheet 'wide.css' has a media query, which is not "
-          "supported yet: it loads no file\n");
+          "warning menu.html:2:44 the media feature 'orientation' is not supported: it is "
+          "false\n");
 }

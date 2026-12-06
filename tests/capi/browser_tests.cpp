@@ -44,3 +44,7 @@ TEST_CASE("flex columns give the boxes of Chrome") {
 TEST_CASE("flex edge cases give the boxes of Chrome") {
     CHECK(matches_browser("flex_edges"));
 }
+
+TEST_CASE("media queries give the boxes of Chrome") {
+    CHECK(matches_browser("media"));
+}

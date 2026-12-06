@@ -151,7 +151,9 @@ class Cascader {
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+          reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -197,7 +199,41 @@ class Cascader {
         for (std::size_t index = 0; index < count + inline_count; ++index) {
             reported_.push_back_within_capacity(0);
         }
+        return evaluate_media();
+    }
+
+    // Evaluates the media query of each sheet and of each @media block once
+    // for the viewport. For each sheet, the first result is the sheet
+    // itself, then one result for each media block.
+    std::expected<void, Error> evaluate_media() noexcept {
+        std::size_t total = 0;
+        for (const StyleSheetInput& input : sheets_) {
+            total += input.sheet->media_block_count() + 1;
+        }
+        if (const std::expected<void, Error> reserved = media_results_.reserve(total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved =
+                first_media_results_.reserve(sheets_.size());
+            !reserved) {
+            return reserved;
+        }
+        for (const StyleSheetInput& input : sheets_) {
+            const StyleSheet& sheet = *input.sheet;
+            first_media_results_.push_back_within_capacity(
+                static_cast<std::uint32_t>(media_results_.size()));
+            media_results_.push_back_within_capacity(sheet.link_media_matches(viewport_) ? 1 : 0);
+            for (std::uint32_t block = 1; block <= sheet.media_block_count(); ++block) {
+                media_results_.push_back_within_capacity(sheet.block_matches(block, viewport_) ? 1
+                                                                                               : 0);
+            }
+        }
         return {};
+    }
+
+    // True when the viewport matches the media of a rule and of its sheet.
+    [[nodiscard]] bool media_applies(std::uint32_t source, const Rule& rule) const noexcept {
+        return media_results_[first_media_results_[source] + rule.media_block] != 0;
     }
 
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
@@ -290,6 +326,27 @@ class Cascader {
         return true;
     }
 
+    // The specificity of the selector list of a rule for an element: the
+    // largest one of the selectors that match. Gives false when no selector
+    // matches.
+    [[nodiscard]] std::expected<std::uint32_t, bool>
+    match_specificity(const StyleSheet& sheet, const Rule& rule, NodeIndex index) const noexcept {
+        bool matched = false;
+        std::uint32_t specificity = 0;
+        for (const Selector& selector :
+             sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
+            if ((!matched || selector.specificity > specificity) &&
+                matches(sheet, selector, index)) {
+                matched = true;
+                specificity = selector.specificity;
+            }
+        }
+        if (!matched) {
+            return std::unexpected(false);
+        }
+        return specificity;
+    }
+
     std::expected<void, Error> collect(NodeIndex index) noexcept {
         candidates_.clear();
         constexpr unsigned important_bit = 63;
@@ -302,20 +359,16 @@ class Cascader {
         for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
             const StyleSheet& sheet = *sheets_[source].sheet;
             const bool user_agent = sheets_[source].user_agent;
+            if (media_results_[first_media_results_[source]] == 0) {
+                continue;
+            }
             for (const Rule& rule : sheet.rules()) {
-                // The specificity of a selector list is the largest one of
-                // the selectors that match.
-                bool matched = false;
-                std::uint32_t specificity = 0;
-                for (const Selector& selector :
-                     sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
-                    if ((!matched || selector.specificity > specificity) &&
-                        matches(sheet, selector, index)) {
-                        matched = true;
-                        specificity = selector.specificity;
-                    }
+                if (!media_applies(source, rule)) {
+                    continue;
                 }
-                if (!matched) {
+                const std::expected<std::uint32_t, bool> specificity =
+                    match_specificity(sheet, rule, index);
+                if (!specificity) {
                     continue;
                 }
                 for (std::uint32_t number = rule.first_declaration;
@@ -330,7 +383,7 @@ class Cascader {
                             .key =
                                 (std::uint64_t{declaration.important} << important_bit) |
                                 (std::uint64_t{declaration.important == user_agent} << origin_bit) |
-                                (std::uint64_t{specificity} << specificity_shift) | order,
+                                (std::uint64_t{*specificity} << specificity_shift) | order,
                         });
                         !added) {
                         return added;
@@ -827,6 +880,10 @@ class Cascader {
     Array<Token> scratch_;
     Array<std::uint32_t> first_declaration_numbers_;
     Array<std::uint8_t> reported_;
+    // For each sheet, the index of its results in media_results_.
+    Array<std::uint32_t> first_media_results_;
+    // 1 when the viewport matches a sheet or an @media block, else 0.
+    Array<std::uint8_t> media_results_;
     // The custom properties of the current element.
     std::uint32_t first_entry_ = 0;
     std::uint32_t entry_count_ = 0;

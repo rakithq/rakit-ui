@@ -86,6 +86,17 @@ class Screen {
     rkui_document document_ = 0;
 };
 
+// Runs an update and gives the size of the border box of an element as
+// "widthxheight".
+std::string size_after_update(rkui_context* context, rkui_element element) {
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(rkui_element_layout);
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    CHECK(rkui_element_get_layout(context, element, &layout) == RKUI_OK);
+    return std::to_string(static_cast<int>(layout.border_box.width)) + "x" +
+           std::to_string(static_cast<int>(layout.border_box.height));
+}
+
 std::string edges_text(const rkui_edges& edges) {
     std::array<char, 128> text{};
     std::snprintf(text.data(), text.size(), "%g %g %g %g", static_cast<double>(edges.top),
@@ -410,4 +421,29 @@ TEST_CASE("a viewport change that runs out of memory fails the update, and the n
     screen.host().allocator.fail_after(std::numeric_limits<std::size_t>::max());
     CHECK(rkui_update(screen.context(), 0.0F) == RKUI_OK);
     CHECK(screen.box("a") == "0 0 40 1");
+}
+
+TEST_CASE("a new viewport size applies the @media rules that match it") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    host.files.add("menu.html", "<link rel=\"stylesheet\" href=\"menu.css\">"
+                                "<link rel=\"stylesheet\" href=\"wide.css\" "
+                                "media=\"(min-width: 1000px)\">"
+                                "<div id=\"a\"></div>");
+    host.files.add("menu.css",
+                   "div { height: 10px } @media (max-width: 500px) { div { width: 50px } }");
+    host.files.add("wide.css", "div { height: 99px }");
+    REQUIRE(set_viewport(context.get(), 800.0F, 600.0F) == RKUI_OK);
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context.get(), "menu.html", 9, &document) == RKUI_OK);
+    rkui_element element = 0;
+    REQUIRE(rkui_document_find_element_by_id(context.get(), document, "a", 1, &element) == RKUI_OK);
+
+    CHECK(size_after_update(context.get(), element) == "800x10");
+    REQUIRE(set_viewport(context.get(), 400.0F, 600.0F) == RKUI_OK);
+    CHECK(size_after_update(context.get(), element) == "50x10");
+    REQUIRE(set_viewport(context.get(), 1200.0F, 600.0F) == RKUI_OK);
+    CHECK(size_after_update(context.get(), element) == "1200x99");
+    CHECK(host.diagnostics.text().empty());
 }
