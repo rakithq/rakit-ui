@@ -961,8 +961,8 @@ std::expected<float, ValueResult> parse_font_weight(const Token& token,
         }
         return parent < black_limit ? normal_font_weight : bold_font_weight;
     }
-    if (token.type == TokenType::number && token.number >= double{min_font_weight} &&
-        token.number <= double{max_font_weight}) {
+    if (token.type == TokenType::number && token.number >= static_cast<double>(min_font_weight) &&
+        token.number <= static_cast<double>(max_font_weight)) {
         return static_cast<float>(token.number);
     }
     return std::unexpected(ValueResult::invalid);
