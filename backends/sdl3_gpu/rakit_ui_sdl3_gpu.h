@@ -5,10 +5,15 @@
  * so the device must accept SDL_GPU_SHADERFORMAT_SPIRV (Vulkan on Linux and
  * Windows). It must compile as C11 and as C++.
  *
+ * Make the renderer before the context: give its texture interface in
+ * rkui_context_desc.textures, so that the glyph atlas uses its textures.
+ * Destroy the context before the renderer.
+ *
  * Each frame:
  *   1. rkui_update and rkui_render give the draw list.
- *   2. rkui_sdl3_gpu_renderer_upload copies it to GPU buffers, before the
- *      render pass. With `changed` 0, it copies nothing.
+ *   2. rkui_sdl3_gpu_renderer_upload copies the new texture pixels and the
+ *      draw list to the GPU, before the render pass. With `changed` 0, it
+ *      copies only the textures.
  *   3. rkui_sdl3_gpu_renderer_draw draws it in the render pass.
  */
 #ifndef RAKIT_UI_SDL3_GPU_H
@@ -47,16 +52,33 @@ rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureF
 rkui_result rkui_sdl3_gpu_renderer_destroy(rkui_sdl3_gpu_renderer* renderer);
 
 /**
+ * @brief Gives a texture interface whose textures the renderer makes and
+ * draws.
+ *
+ * Give it in rkui_context_desc.textures. The library calls it during
+ * rkui_update; the renderer keeps the new pixels until the next
+ * rkui_sdl3_gpu_renderer_upload.
+ *
+ * @param renderer The renderer.
+ * @param out_textures Gets the texture interface, or all zero on failure.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
+ */
+rkui_result rkui_sdl3_gpu_renderer_get_texture_interface(rkui_sdl3_gpu_renderer* renderer,
+                                                         rkui_texture_interface* out_textures);
+
+/**
  * @brief Copies a draw list to the GPU buffers of the renderer.
  *
- * Call it before the render pass. With `changed` 0 and a draw list uploaded
- * before, it does nothing.
+ * Call it before the render pass. It copies the texture pixels from the
+ * library first. With `changed` 0 and a draw list uploaded before, it copies
+ * no draw list.
  *
  * @param renderer The renderer.
  * @param command_buffer The command buffer of the frame.
  * @param draw_list The draw list from rkui_render.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or
- * RKUI_ERROR_OUT_OF_MEMORY.
+ * RKUI_ERROR_OUT_OF_MEMORY (also when the renderer could not keep a texture
+ * update from the library).
  */
 rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
                                           SDL_GPUCommandBuffer* command_buffer,
@@ -65,8 +87,8 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
 /**
  * @brief Draws the last uploaded draw list.
  *
- * Solid commands are drawn. Commands with a texture or another material are
- * skipped: this version supports only RKUI_MATERIAL_SOLID.
+ * It draws RKUI_MATERIAL_SOLID and RKUI_MATERIAL_GLYPH commands, and skips
+ * commands of other materials.
  *
  * @param renderer The renderer.
  * @param command_buffer The command buffer of the render pass.
