@@ -1178,8 +1178,9 @@ NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
     const std::span<const Node> nodes = document.dom().nodes();
     NavPicker picker(origin, direction, viewport);
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if ((slot == focus_target_.slot && index == focus_target_.node) ||
-            !can_navigate_to(slot, index)) {
+        // The focused element itself is never in the direction: its box
+        // holds the origin.
+        if (!can_navigate_to(slot, index)) {
             continue;
         }
         picker.consider(index, border_rect(document.boxes()[index]));
@@ -1234,7 +1235,9 @@ NodeIndex Context::next_in_order(std::uint32_t slot, NodeIndex node, bool forwar
     NodeIndex first = no_node;
     OrderKey first_key{};
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if (index == node || !can_navigate_to(slot, index)) {
+        // The current element is never after itself; it is the first one
+        // only when it is the only one, and then the focus does not move.
+        if (!can_navigate_to(slot, index)) {
             continue;
         }
         const OrderKey key = key_of(index);
@@ -1264,9 +1267,7 @@ bool Context::accept(bool pressed) noexcept {
         set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
         return has_focus();
     }
-    if (!accept_held_) {
-        return false;
-    }
+    // A release with no press has no target.
     accept_held_ = false;
     const PointerTarget target = accept_target_;
     accept_target_ = PointerTarget{};

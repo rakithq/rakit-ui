@@ -183,7 +183,10 @@ TEST_CASE("a tabindex value follows the HTML rules for integers") {
                               R"x(</div><div id="c" tabindex="x"></div><div id="d" )x"
                               R"x(tabindex="-"></div><div id="e" tabindex="2147483648"></div>)x"
                               R"x(<div id="f" tabindex="0"></div><div id="g" )x"
-                              R"x(tabindex="2147483647"></div><div id="h" tabindex="-0"></div>)x",
+                              R"x(tabindex="2147483647"></div><div id="h" tabindex="-0"></div>)x"
+                              R"x(<div id="i" tabindex="3000000000"></div><div id="j" )x"
+                              R"x(tabindex="-2147483649"></div><div id="k" )x"
+                              R"x(tabindex="-2147483648"></div>)x",
                               "body { margin: 0 } div { height: 10px }");
     REQUIRE(screen.ok());
     CHECK(navigate(screen, RKUI_NAV_NEXT) == 1);
@@ -201,6 +204,9 @@ TEST_CASE("a tabindex value follows the HTML rules for integers") {
     CHECK(rkui_set_focus(screen.get(), screen.element("c")) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_set_focus(screen.get(), screen.element("d")) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_set_focus(screen.get(), screen.element("e")) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_set_focus(screen.get(), screen.element("i")) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_set_focus(screen.get(), screen.element("j")) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_set_focus(screen.get(), screen.element("k")) == RKUI_OK);
 }
 
 TEST_CASE("-rk-nav properties move the focus to the element with their id") {
@@ -683,4 +689,83 @@ TEST_CASE("a :focus:hover rule gives its var() warning at load") {
     REQUIRE(screen.ok());
 
     CHECK(host.diagnostics.text().contains("--missing"));
+}
+
+TEST_CASE("-rk-nav uses only the first element with the id, also when it cannot get the focus") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<button id="a"></button><button id="b"></button>)x"
+                              R"x(<button id="c"></button><button id="c" disabled></button>)x"
+                              R"x(<button id="d" disabled></button><button id="d"></button>)x",
+                              std::string(column_css) + "\n#a { -rk-nav-down: #d }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+
+    CHECK(focus(screen) == screen.element("b"));
+}
+
+TEST_CASE("a second accept press after the focus moved keeps the first target") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<button id="a" data-on-click="start()"></button>)x"
+                              R"x(<button id="b" data-on-click="quit()"></button>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("start", calls);
+    screen.record("quit", calls);
+    CHECK(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+
+    std::uint32_t used = 7;
+    CHECK(rkui_accept(screen.get(), 1, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("back with no focus goes to the body of the document that was loaded last") {
+    TestHost host;
+    host.files.add("pause.html", R"x(<body data-on-back="resume()"></body>)x");
+    const InputFixture screen(host, R"x(<body data-on-back="pause()"></body>)x", "");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("pause", calls);
+    screen.record("resume", calls);
+    rkui_document pause = 0;
+    REQUIRE(rkui_document_load(screen.get(), "pause.html", 10, &pause) == RKUI_OK);
+
+    CHECK(rkui_back(screen.get(), nullptr) == RKUI_OK);
+
+    REQUIRE(calls.lines.size() == 1);
+    CHECK(calls.lines[0] == "resume()");
+}
+
+TEST_CASE("back with no focus and no body does not go to elements inside the top-level ones") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<div><p data-on-back="pause()"></p></div>)x", "");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("pause", calls);
+
+    std::uint32_t used = 7;
+    CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
+
+    CHECK(used == 0);
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a press in an element gives the focus to its nearest parent that can get it") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<div id="card" tabindex="0"><div id="inner"></div></div>)x",
+                              "body { margin: 0 } #inner { height: 40px }");
+    REQUIRE(screen.ok());
+
+    screen.click(10.0F, 10.0F);
+
+    CHECK(focus(screen) == screen.element("card"));
 }
