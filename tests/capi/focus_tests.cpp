@@ -394,8 +394,6 @@ TEST_CASE("a second accept press while it is held and a release with no press ch
     CHECK(rkui_accept(screen.get(), 1, &used) == RKUI_OK);
     CHECK(used == 1);
 
-    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
-    CHECK(navigate(screen, RKUI_NAV_UP) == 1);
     CHECK(rkui_accept(screen.get(), 1, &used) == RKUI_OK);
     CHECK(used == 1);
     CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
@@ -404,11 +402,15 @@ TEST_CASE("a second accept press while it is held and a release with no press ch
     CHECK(calls.lines[0] == "start()");
 }
 
-TEST_CASE("accept :active stays when a pointer press on a parent ends") {
+TEST_CASE("a pointer press while accept is held stops the accept, as in Chrome") {
     TestHost host;
-    const InputFixture screen(host, R"x(<div id="menu"><button id="a"></button></div>)x",
+    const InputFixture screen(host,
+                              R"x(<div id="menu"><button id="a" data-on-click="start()">)x"
+                              R"x(</button></div>)x",
                               std::string(column_css) + "\n:active { color: #f00 }");
     REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("start", calls);
     CHECK(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
     CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
 
@@ -416,10 +418,27 @@ TEST_CASE("accept :active stays when a pointer press on a parent ends") {
     (void)screen.button(RKUI_POINTER_BUTTON_SECONDARY, true);
     (void)screen.button(RKUI_POINTER_BUTTON_SECONDARY, false);
 
-    CHECK(screen.computed("a", "color") == "rgb(255, 0, 0)");
-    CHECK(screen.computed("menu", "color") == "rgb(0, 0, 0)");
-    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
     CHECK(screen.computed("a", "color") == "rgb(0, 0, 0)");
+    std::uint32_t used = 7;
+    CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a click while accept is held calls the function once") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="a" data-on-click="start()"></button>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("start", calls);
+    CHECK(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+
+    screen.click(10.0F, 10.0F);
+    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+
+    CHECK(calls.lines.size() == 1);
 }
 
 TEST_CASE("back calls the data-on-back function of the focused element or its nearest parent") {
@@ -629,7 +648,7 @@ TEST_CASE("unloading the document of the focus takes the focus away") {
     CHECK(focus(screen) == 0);
     std::uint32_t used = 7;
     CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
-    CHECK(used == 0);
+    CHECK(used == 1);
     CHECK(calls.lines.empty());
 }
 
@@ -768,4 +787,41 @@ TEST_CASE("a press in an element gives the focus to its nearest parent that can 
     screen.click(10.0F, 10.0F);
 
     CHECK(focus(screen) == screen.element("card"));
+}
+
+TEST_CASE("moving the focus away and back during an accept press does not click") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<button id="a" data-on-click="start()"></button>)x"
+                              R"x(<button id="b"></button>)x",
+                              std::string(column_css) + "\n:active { color: #f00 }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("start", calls);
+    CHECK(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+    CHECK(screen.computed("a", "color") == "rgb(0, 0, 0)");
+    CHECK(navigate(screen, RKUI_NAV_UP) == 1);
+    std::uint32_t used = 7;
+    CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
+
+    CHECK(used == 1);
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("spatial navigation never gives the focus to html or body, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"x(<html tabindex="0"><body tabindex="0"><button id="a">)x"
+                              R"x(</button><button id="b"></button></body></html>)x",
+                              column_css);
+    REQUIRE(screen.ok());
+
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+    CHECK(focus(screen) == screen.element("a"));
+    CHECK(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_UP) == 1);
+    CHECK(focus(screen) == screen.element("b"));
 }

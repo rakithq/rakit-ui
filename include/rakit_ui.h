@@ -806,7 +806,8 @@ enum {
  * Only one element of the context has the focus. It gets the :focus style
  * at the next rkui_update. An enabled button and an element with a tabindex
  * attribute can get the focus. Navigation skips an element with
- * tabindex="-1", a disabled button and an element with no box.
+ * tabindex="-1", a disabled button and an element with no box. Spatial
+ * navigation also skips html and body, as Chrome does.
  *
  * RKUI_NAV_UP, RKUI_NAV_DOWN, RKUI_NAV_LEFT and RKUI_NAV_RIGHT use spatial
  * navigation, as Chrome does with spatial navigation on: the focus moves to
@@ -837,15 +838,16 @@ RKUI_API rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction dir
  * @brief Tells the context that the accept button was pressed or released,
  * for example A on a gamepad, or Enter or Space on a keyboard.
  *
- * A press gives the :active style to the focused element and its parents. A
- * release takes it away and clicks the focused element, as a click with the
- * pointer does (see rkui_register_function). There is no click when the
- * focus moved after the press.
+ * A press gives the :active style to the focused element only, as Space
+ * does in a browser. A release takes it away and clicks the element, as a
+ * click with the pointer does (see rkui_register_function). A focus move or
+ * a press of a pointer button before the release stops the press: then
+ * :active goes away at once, and the release does not click.
  *
  * @param context The context.
  * @param pressed 1 for a press, 0 for a release.
- * @param out_used Gets 1 when an element had the focus at the press, else
- * 0. It can be null.
+ * @param out_used Gets 1 when an element had the focus at the press, for
+ * the press and for its release, else 0. It can be null.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT.
  */
 RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32_t* out_used);

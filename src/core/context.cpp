@@ -923,6 +923,9 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
     // pointer, each release takes it away, and a press of another button
     // while the primary button is held stops its click.
     if (pressed && (buttons_held_ & bit) == 0) {
+        // The press takes :active from the element of a held accept key, so
+        // its release does not click, as in a browser.
+        cancel_accept();
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
             click_target_ = hover_target_;
             focus_on_press(hover_target_);
@@ -1104,6 +1107,8 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
     if (target.slot == focus_target_.slot && target.node == focus_target_.node) {
         return false;
     }
+    // As in a browser, a focus move stops a held accept key.
+    cancel_accept();
     set_target_state(focus_target_, &Document::set_focus, no_node);
     focus_target_ = target;
     set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
@@ -1179,8 +1184,9 @@ NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
     NavPicker picker(origin, direction, viewport);
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
         // The focused element itself is never in the direction: its box
-        // holds the origin.
-        if (!can_navigate_to(slot, index)) {
+        // holds the origin. As in Chrome, html and body never get the focus
+        // from spatial navigation, because they hold all other elements.
+        if (Dom::is_html_or_body(nodes[index]) || !can_navigate_to(slot, index)) {
             continue;
         }
         picker.consider(index, border_rect(document.boxes()[index]));
@@ -1260,27 +1266,32 @@ NodeIndex Context::next_in_order(std::uint32_t slot, NodeIndex node, bool forwar
 bool Context::accept(bool pressed) noexcept {
     if (pressed) {
         if (accept_held_) {
-            return accept_target_.slot != no_slot;
+            return accept_used_;
         }
         accept_held_ = true;
+        accept_used_ = has_focus();
         accept_target_ = focus_target_;
         set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
-        return has_focus();
+        return accept_used_;
     }
-    // A release with no press has no target.
-    accept_held_ = false;
-    const PointerTarget target = accept_target_;
-    accept_target_ = PointerTarget{};
-    set_target_state(target, &Document::set_key_active, no_node);
-    if (target.slot == no_slot) {
+    if (!accept_held_) {
         return false;
     }
-    // The click comes last, so that the host function sees the state after
-    // the release.
-    if (target.slot == focus_target_.slot && target.node == focus_target_.node) {
+    accept_held_ = false;
+    const PointerTarget target = accept_target_;
+    cancel_accept();
+    // A focus move or a pointer press during the press took the target
+    // away. The click comes last, so that the host function sees the state
+    // after the release.
+    if (target.slot != no_slot) {
         click(target, target);
     }
-    return true;
+    return accept_used_;
+}
+
+void Context::cancel_accept() noexcept {
+    set_target_state(accept_target_, &Document::set_key_active, no_node);
+    accept_target_ = PointerTarget{};
 }
 
 bool Context::back() noexcept {

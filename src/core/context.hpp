@@ -432,9 +432,14 @@ class Context {
     // The element with the focus.
     PointerTarget focus_target_;
     // The element that had the focus at the press of the accept key, while
-    // the key is held.
+    // the key is held and nothing stopped it.
     PointerTarget accept_target_;
     bool accept_held_ = false;
+    // An element had the focus at the last press of the accept key.
+    bool accept_used_ = false;
+    // Takes the target and its :active away from a held accept key, so
+    // that its release does not click.
+    void cancel_accept() noexcept;
 
     // The pointer is over an element that the UI uses.
     bool pointer_used_ = false;
