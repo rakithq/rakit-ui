@@ -106,7 +106,8 @@ class TextEngine {
 
     explicit TextEngine(const HostAllocator& allocator) noexcept
         : allocator_(allocator), edges_(allocator, RKUI_MEMORY_TAG_TEXT),
-          crossings_(allocator, RKUI_MEMORY_TAG_TEXT) {}
+          crossings_(allocator, RKUI_MEMORY_TAG_TEXT),
+          distances_(allocator, RKUI_MEMORY_TAG_TEXT) {}
     ~TextEngine();
     TextEngine(const TextEngine&) = delete;
     TextEngine& operator=(const TextEngine&) = delete;
@@ -116,10 +117,11 @@ class TextEngine {
     [[nodiscard]] const HostAllocator& allocator() const noexcept { return allocator_; }
     [[nodiscard]] hb_buffer_t* buffer() const noexcept { return buffer_; }
     [[nodiscard]] RasterLibrary* raster_library() const noexcept { return raster_library_; }
-    // Buffers for the glyph images: the edges of an outline and the
-    // crossings of a row.
+    // Buffers for the glyph images: the edges of an outline, the crossings
+    // of a row and the distances of the pixels.
     [[nodiscard]] Array<OutlineEdge>& edges() noexcept { return edges_; }
     [[nodiscard]] Array<EdgeCrossing>& crossings() noexcept { return crossings_; }
+    [[nodiscard]] Array<float>& distances() noexcept { return distances_; }
 
   private:
     HostAllocator allocator_;
@@ -127,6 +129,7 @@ class TextEngine {
     RasterLibrary* raster_library_ = nullptr;
     Array<OutlineEdge> edges_;
     Array<EdgeCrossing> crossings_;
+    Array<float> distances_;
 };
 
 } // namespace rakit::ui

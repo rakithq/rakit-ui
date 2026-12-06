@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/error.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -13,6 +14,11 @@ namespace rakit::ui {
 // from the edge of a glyph to the value 0 or 255 (docs/adr/0003-text-stack.md).
 constexpr float sdf_em_size = 48.0F;
 constexpr int sdf_spread = 6;
+// The largest outline in px and the most edges of a glyph that get an SDF
+// image. A larger glyph does not fit an atlas page; a broken font can have
+// one, and gets no image.
+constexpr int max_sdf_size = 1000;
+constexpr std::size_t max_sdf_edges = 20000;
 
 // An SDF image of a glyph at sdf_em_size: one byte per pixel, rows from the
 // top. 128 is the edge of the glyph, and higher values are inside it.
@@ -70,10 +76,12 @@ struct EdgeCrossing {
 
 // Makes the SDF image of an outline: for each pixel, the distance to the
 // nearest edge, positive inside the glyph (non-zero winding), mapped to 0 to
-// 255 with 128 at the edge and sdf_spread px to each end. `crossings` is a
-// buffer for the work. An outline with no edges gives an empty image.
+// 255 with 128 at the edge and sdf_spread px to each end. `crossings` and
+// `distances` are buffers for the work. An outline with no edges, or larger
+// than max_sdf_size or max_sdf_edges, gives an empty image.
 std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
                                           Array<EdgeCrossing>& crossings,
+                                          Array<float>& distances,
                                           Array<unsigned char>& pixels) noexcept;
 
 } // namespace rakit::ui

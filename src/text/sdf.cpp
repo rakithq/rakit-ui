@@ -128,6 +128,41 @@ namespace {
 
 constexpr float half = 0.5F;
 
+// The pixels of an SDF image in px of the outline: the left side of its first
+// column and the top of its first row.
+struct ImageArea {
+    int left;
+    int top;
+    std::size_t width;
+    std::size_t height;
+};
+
+// Lowers the squared distance of each pixel near an edge, up to the spread
+// around the edge, to its distance to the edge.
+void update_distances(const OutlineEdge& edge, const ImageArea& area,
+                      std::span<float> distances) noexcept {
+    const auto spread = static_cast<float>(sdf_spread);
+    const auto first_column = static_cast<std::size_t>(std::max(
+        0.0F, std::floor(std::min(edge.x0, edge.x1) - spread - static_cast<float>(area.left))));
+    const auto last_column = std::min(
+        area.width, static_cast<std::size_t>(std::ceil(std::max(edge.x0, edge.x1) + spread -
+                                                         static_cast<float>(area.left))));
+    const auto first_row = static_cast<std::size_t>(std::max(
+        0.0F, std::floor(static_cast<float>(area.top) - std::max(edge.y0, edge.y1) - spread)));
+    const auto last_row = std::min(
+        area.height, static_cast<std::size_t>(std::ceil(static_cast<float>(area.top) -
+                                                         std::min(edge.y0, edge.y1) + spread)));
+    for (std::size_t row = first_row; row < last_row; ++row) {
+        const float y_position = static_cast<float>(area.top) - static_cast<float>(row) - half;
+        for (std::size_t column = first_column; column < last_column; ++column) {
+            const float x_position =
+                static_cast<float>(area.left) + static_cast<float>(column) + half;
+            float& distance = distances[(row * area.width) + column];
+            distance = std::min(distance, squared_distance(edge, x_position, y_position));
+        }
+    }
+}
+
 // Finds the crossings of the edges with the line through the centers of the
 // pixels of a row.
 std::expected<void, Error> find_crossings(std::span<const OutlineEdge> edges, float y_position,
@@ -151,22 +186,18 @@ std::expected<void, Error> find_crossings(std::span<const OutlineEdge> edges, fl
     return {};
 }
 
-// The value of the SDF at one point: the signed distance to the nearest edge,
-// from 0 to 255.
-unsigned char sdf_value(std::span<const OutlineEdge> edges, std::span<const EdgeCrossing> crossings,
-                        float x_position, float y_position) noexcept {
+// The value of the SDF at one point, from 0 to 255, from the squared
+// distance to the nearest edge and the inside test (non-zero winding: the
+// sum of the crossings to the right).
+unsigned char sdf_value(float squared, std::span<const EdgeCrossing> crossings,
+                        float x_position) noexcept {
     constexpr float edge_value = 128.0F;
     constexpr float max_value = 255.0F;
-    // Non-zero winding: the sum of the crossings to the right.
     int winding = 0;
     for (const EdgeCrossing& crossing : crossings) {
         winding += crossing.x > x_position ? crossing.direction : 0;
     }
-    float nearest = std::numeric_limits<float>::max();
-    for (const OutlineEdge& edge : edges) {
-        nearest = std::min(nearest, squared_distance(edge, x_position, y_position));
-    }
-    const float distance = std::sqrt(nearest) * (winding != 0 ? 1.0F : -1.0F);
+    const float distance = std::sqrt(squared) * (winding != 0 ? 1.0F : -1.0F);
     const float value = std::clamp(
         edge_value + (distance * edge_value / static_cast<float>(sdf_spread)), 0.0F, max_value);
     return static_cast<unsigned char>(value + half);
@@ -176,10 +207,12 @@ unsigned char sdf_value(std::span<const OutlineEdge> edges, std::span<const Edge
 
 std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
                                           Array<EdgeCrossing>& crossings,
+                                          Array<float>& distances,
                                           Array<unsigned char>& pixels) noexcept {
+    const GlyphImage empty{.width = 0, .height = 0, .left = 0, .top = 0};
     pixels.clear();
-    if (edges.empty()) {
-        return GlyphImage{.width = 0, .height = 0, .left = 0, .top = 0};
+    if (edges.empty() || edges.size() > max_sdf_edges) {
+        return empty;
     }
     float min_x = std::numeric_limits<float>::max();
     float min_y = std::numeric_limits<float>::max();
@@ -191,6 +224,12 @@ std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
         min_y = std::min({min_y, edge.y0, edge.y1});
         max_y = std::max({max_y, edge.y0, edge.y1});
     }
+    // A glyph larger than an atlas page cannot be drawn, so a broken font
+    // with a huge outline costs no time.
+    constexpr auto max_size = static_cast<float>(max_sdf_size);
+    if (!(max_x - min_x <= max_size && max_y - min_y <= max_size)) {
+        return empty;
+    }
     const int left = static_cast<int>(std::floor(min_x)) - sdf_spread;
     const int right = static_cast<int>(std::ceil(max_x)) + sdf_spread;
     const int bottom = static_cast<int>(std::floor(min_y)) - sdf_spread;
@@ -199,6 +238,23 @@ std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
     const auto height = static_cast<std::size_t>(top - bottom);
     if (const std::expected<void, Error> reserved = pixels.reserve(width * height); !reserved) {
         return std::unexpected(reserved.error());
+    }
+    // The squared distance of each pixel to the nearest edge, up to the
+    // spread: each edge changes only the pixels near it.
+    const auto spread = static_cast<float>(sdf_spread);
+    const float far = (spread + 1.0F) * (spread + 1.0F);
+    distances.clear();
+    if (const std::expected<void, Error> reserved = distances.reserve(width * height);
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (std::size_t index = 0; index < width * height; ++index) {
+        distances.push_back_within_capacity(far);
+    }
+    for (const OutlineEdge& edge : edges) {
+        update_distances(edge, ImageArea{.left = left, .top = top, .width = width,
+                                         .height = height},
+                         distances.span());
     }
     for (std::size_t row = 0; row < height; ++row) {
         const float y_position = static_cast<float>(top) - static_cast<float>(row) - half;
@@ -209,7 +265,7 @@ std::expected<GlyphImage, Error> make_sdf(std::span<const OutlineEdge> edges,
         for (std::size_t column = 0; column < width; ++column) {
             const float x_position = static_cast<float>(left) + static_cast<float>(column) + half;
             pixels.push_back_within_capacity(
-                sdf_value(edges, crossings.span(), x_position, y_position));
+                sdf_value(distances[(row * width) + column], crossings.span(), x_position));
         }
     }
     return GlyphImage{

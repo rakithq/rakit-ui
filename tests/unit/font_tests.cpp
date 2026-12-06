@@ -264,12 +264,13 @@ TEST_CASE("an SDF of a square is 255 deep inside, 0 far outside and 128 at its e
     const HostAllocator allocator(counting.interface());
     Array<OutlineEdge> edges(allocator, RKUI_MEMORY_TAG_TEXT);
     Array<EdgeCrossing> crossings(allocator, RKUI_MEMORY_TAG_TEXT);
+    Array<float> distances(allocator, RKUI_MEMORY_TAG_TEXT);
     Array<unsigned char> pixels(allocator, RKUI_MEMORY_TAG_TEXT);
     OutlineSink sink(edges);
     REQUIRE((sink.move_to(0.0F, 0.0F) && sink.line_to(20.0F, 0.0F) && sink.line_to(20.0F, 20.0F) &&
              sink.line_to(0.0F, 20.0F) && sink.close()));
     const std::expected<GlyphImage, Error> image =
-        rakit::ui::make_sdf(edges.span(), crossings, pixels);
+        rakit::ui::make_sdf(edges.span(), crossings, distances, pixels);
     REQUIRE(image.has_value());
     // The image has the spread around the square.
     CHECK(image->width == 20U + (2U * rakit::ui::sdf_spread));
@@ -330,4 +331,22 @@ TEST_CASE("the atlas sends each glyph once and makes a new page when one is full
     // The atlas destroys its pages with it.
     CHECK(textures.textures().empty());
     CHECK(counting.live_allocations() == 0);
+}
+
+TEST_CASE("an outline larger than an atlas page gives an empty SDF image at once") {
+    CountingAllocator counting;
+    const HostAllocator allocator(counting.interface());
+    Array<OutlineEdge> edges(allocator, RKUI_MEMORY_TAG_TEXT);
+    Array<EdgeCrossing> crossings(allocator, RKUI_MEMORY_TAG_TEXT);
+    Array<float> distances(allocator, RKUI_MEMORY_TAG_TEXT);
+    Array<unsigned char> pixels(allocator, RKUI_MEMORY_TAG_TEXT);
+    OutlineSink sink(edges);
+    // A broken font can give a glyph of millions of px.
+    REQUIRE((sink.move_to(0.0F, 0.0F) && sink.line_to(3.0e6F, 0.0F) &&
+             sink.line_to(3.0e6F, 3.0e6F) && sink.close()));
+    const std::expected<GlyphImage, Error> image =
+        rakit::ui::make_sdf(edges.span(), crossings, distances, pixels);
+    REQUIRE(image.has_value());
+    CHECK(image->width == 0);
+    CHECK(pixels.empty());
 }

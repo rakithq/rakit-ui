@@ -227,7 +227,7 @@ std::expected<GlyphImage, Error> Font::render_sdf(std::uint32_t glyph,
         !outlined || allocation_failures() != failures) {
         return std::unexpected(Error::out_of_memory);
     }
-    return make_sdf(edges.span(), engine_->crossings(), pixels);
+    return make_sdf(edges.span(), engine_->crossings(), engine_->distances(), pixels);
 }
 
 } // namespace rakit::ui
