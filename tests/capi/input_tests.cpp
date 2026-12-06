@@ -1327,3 +1327,12 @@ TEST_CASE("an :active rule whose variable only a :hover rule sets warns at load"
     REQUIRE(screen.ok());
     CHECK(host.diagnostics.text().contains("'--from-hover' in the value of 'color' has no value"));
 }
+
+TEST_CASE("a :hover:active rule gives its var() warning at load") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div>)",
+                              "div { width: 100px; height: 50px }\n"
+                              "div:hover:active { color: var(--both) }");
+    REQUIRE(screen.ok());
+    CHECK(host.diagnostics.text().contains("'--both' in the value of 'color' has no value"));
+}
