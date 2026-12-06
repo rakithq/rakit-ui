@@ -1,18 +1,20 @@
 #include "core/context.hpp"
 
 #include "core/array.hpp"
+#include "core/binding.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
-#include "core/event_handlers.hpp"
+#include "core/expression.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/models.hpp"
 #include "core/source_cursor.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
@@ -94,10 +96,36 @@ std::uint16_t element_check(std::uint32_t generation, std::uint16_t tag) noexcep
     return static_cast<std::uint16_t>((generation ^ tag) & element_generation_mask);
 }
 
-std::uint64_t make_element_handle(std::size_t slot, std::uint32_t generation, std::uint16_t tag,
-                                  NodeIndex node) noexcept {
-    return (std::uint64_t{element_check(generation, tag)} << element_check_shift) |
-           (std::uint64_t{slot} << element_slot_shift) | (std::uint64_t{node} + 1);
+// The node field of an element handle is the source node of the element,
+// which stays the same when the bindings change the tree. An element of a
+// data-for copy has no source node of its own: its field is this bit, the
+// low 11 bits of the structure generation of its document and its node in
+// the bound tree (a bound tree has at most 2^20 nodes). The check value has
+// the other bits of the structure generation, so that the handle stops when
+// the nodes change, for the next 2^27 changes.
+constexpr std::uint64_t element_copy_bit = 0x80000000U;
+constexpr unsigned copy_structure_shift = 20;
+constexpr std::uint32_t copy_structure_mask = 0x7FFU;
+constexpr std::uint32_t copy_node_mask = (1U << copy_structure_shift) - 1;
+constexpr unsigned copy_structure_bits = 11;
+
+std::uint16_t copy_check(std::uint32_t generation, std::uint16_t tag,
+                         std::uint32_t structure) noexcept {
+    // Odd, so that each step of the structure generation changes the value.
+    constexpr std::uint32_t structure_mix = 0x9E37U;
+    return element_check(generation ^ ((structure >> copy_structure_bits) * structure_mix), tag);
+}
+
+// The node field of a copy handle.
+std::uint64_t copy_field(NodeIndex node, std::uint32_t structure) noexcept {
+    return element_copy_bit |
+           (std::uint64_t{structure & copy_structure_mask} << copy_structure_shift) | node;
+}
+
+std::uint64_t make_element_handle(std::size_t slot, std::uint16_t check,
+                                  std::uint64_t field) noexcept {
+    return (std::uint64_t{check} << element_check_shift) |
+           (std::uint64_t{slot} << element_slot_shift) | (field + 1);
 }
 
 // True when the rel attribute `rel` has the keyword `keyword` in its list.
@@ -241,6 +269,11 @@ void Context::destroy(Context* context) noexcept {
 }
 
 Context::~Context() {
+    for (const OwnedText& text : call_texts_.span()) {
+        if (text.data != nullptr) {
+            allocator_.deallocate_array(text.data, text.capacity, RKUI_MEMORY_TAG_BINDING);
+        }
+    }
     for (const HostFunction& function : functions_.span()) {
         allocator_.deallocate_array(function.name, function.name_size, RKUI_MEMORY_TAG_CONTEXT);
     }
@@ -650,22 +683,11 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     if (!faces) {
         return std::unexpected(faces.error());
     }
-    const std::expected<Document*, Error> document =
-        Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), faces->span(),
-                         viewport_, allocator_, html_diagnostics);
-    if (!document) {
-        release_fonts(faces->span());
-        return std::unexpected(document.error());
-    }
-    (*document)->set_font_faces(std::move(*faces));
-    if (const std::expected<void, Error> named = (*document)->set_path(path); !named) {
-        destroy_document(*document);
-        return std::unexpected(named.error());
-    }
-    // Get the memory for the draw order first, so that no step after the
-    // slot can fail.
+    // Get the memory for the draw order and the slot first, so that no step
+    // after the document can fail. The bindings need the slot for the
+    // handles of their host function calls.
     if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
-        destroy_document(*document);
+        release_fonts(faces->span());
         return std::unexpected(reserved.error());
     }
     // Look for a free place only when there is one: each loaded document is
@@ -676,16 +698,35 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         ++index;
     }
     if (index == max_documents) {
-        destroy_document(*document);
+        release_fonts(faces->span());
         return std::unexpected(Error::out_of_memory);
     }
     if (index == documents_.size()) {
         const std::expected<void, Error> added = documents_.push_back(
             DocumentSlot{.document = nullptr, .generation = 1, .retired = false});
         if (!added) {
-            destroy_document(*document);
+            release_fonts(faces->span());
             return std::unexpected(added.error());
         }
+    }
+    if (const std::expected<void, Error> read = read_models(); !read) {
+        release_fonts(faces->span());
+        return std::unexpected(read.error());
+    }
+    BindingCall binding_call{.context = this, .slot = static_cast<std::uint32_t>(index)};
+    busy_ = true;
+    const std::expected<Document*, Error> document =
+        Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), faces->span(),
+                         viewport_, allocator_, html_diagnostics, binding_host(binding_call));
+    busy_ = false;
+    if (!document) {
+        release_fonts(faces->span());
+        return std::unexpected(document.error());
+    }
+    (*document)->set_font_faces(std::move(*faces));
+    if (const std::expected<void, Error> named = (*document)->set_path(path); !named) {
+        destroy_document(*document);
+        return std::unexpected(named.error());
     }
     DocumentSlot& slot = documents_[index];
     slot.document = *document;
@@ -752,8 +793,7 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
     if (node == no_node) {
         return 0;
     }
-    return make_element_handle(static_cast<std::size_t>(slot - documents_.data()), slot->generation,
-                               context_tag(this), node);
+    return element_handle(static_cast<std::uint32_t>(slot - documents_.data()), node);
 }
 
 std::expected<Context::ElementRef, Error>
@@ -764,14 +804,28 @@ Context::find_element(std::uint64_t handle) const noexcept {
         return std::unexpected(Error::invalid_handle);
     }
     const DocumentSlot& slot = documents_[slot_index];
-    if (slot.document == nullptr ||
-        (handle >> element_check_shift) != element_check(slot.generation, context_tag(this))) {
+    if (slot.document == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
-    const auto node = static_cast<NodeIndex>(node_plus_one - 1);
+    const std::uint64_t field = node_plus_one - 1;
     const Document& document = *slot.document;
-    if (node >= document.dom().nodes().size() ||
-        document.dom().nodes()[node].kind != NodeKind::element) {
+    NodeIndex node = no_node;
+    if ((field & element_copy_bit) != 0) {
+        node = static_cast<NodeIndex>(field & copy_node_mask);
+        if (field != copy_field(node, document.structure_generation()) ||
+            static_cast<std::uint16_t>(handle >> element_check_shift) !=
+                copy_check(slot.generation, context_tag(this), document.structure_generation()) ||
+            node >= document.dom().nodes().size() || !document.is_copy(node)) {
+            return std::unexpected(Error::invalid_handle);
+        }
+    } else {
+        if ((handle >> element_check_shift) != element_check(slot.generation, context_tag(this))) {
+            return std::unexpected(Error::invalid_handle);
+        }
+        // While data-if removes the element, the handle finds nothing.
+        node = document.bound_of_source(static_cast<NodeIndex>(field));
+    }
+    if (node == no_node || document.dom().nodes()[node].kind != NodeKind::element) {
         return std::unexpected(Error::invalid_handle);
     }
     return ElementRef{
@@ -828,12 +882,164 @@ void Context::set_viewport(const Viewport& viewport) noexcept {
     dirty_ = true;
 }
 
-std::expected<void, Error> Context::update(float delta_time) noexcept {
-    // Transitions use the frame time in a later version.
-    (void)delta_time;
-    if (!dirty_) {
-        return {};
+std::expected<void, Error> Context::read_models() noexcept {
+    struct Warner {
+        static void warn(void* user_data, std::string_view message) noexcept {
+            static_cast<const Context*>(user_data)->report(
+                {}, Diagnostic{
+                        .severity = Severity::warning,
+                        .position = SourcePosition{.line = 0, .column = 0},
+                        .message = message,
+                    });
+        }
+    };
+    busy_ = true;
+    const std::expected<void, Error> read =
+        models_.read(WarningSink{.user_data = this, .warn = &Warner::warn});
+    busy_ = false;
+    return read;
+}
+
+BindingHost Context::binding_host(BindingCall& call) noexcept {
+    return BindingHost{
+        .models = &models_,
+        .user_data = &call,
+        .call = &call_for_binding,
+        .end_values = &end_binding_values,
+    };
+}
+
+std::expected<std::string_view, Error> Context::keep_call_text(std::string_view text) noexcept {
+    if (call_texts_used_ == call_texts_.size()) {
+        if (!call_texts_.push_back(OwnedText{.data = nullptr, .size = 0, .capacity = 0})) {
+            return std::unexpected(Error::out_of_memory);
+        }
     }
+    OwnedText& block = call_texts_[call_texts_used_];
+    const std::size_t size = valid_utf8_size(text);
+    if (size > block.capacity) {
+        const std::expected<char*, Error> data =
+            allocator_.allocate_array<char>(size, RKUI_MEMORY_TAG_BINDING);
+        if (!data) {
+            return std::unexpected(data.error());
+        }
+        if (block.data != nullptr) {
+            allocator_.deallocate_array(block.data, block.capacity, RKUI_MEMORY_TAG_BINDING);
+        }
+        block = OwnedText{.data = *data, .size = 0, .capacity = size};
+    }
+    copy_valid_utf8(text, block.data);
+    block.size = size;
+    ++call_texts_used_;
+    return block.view();
+}
+
+std::expected<rkui_value, NotFound> Context::call_for_binding(void* user_data,
+                                                              std::string_view name,
+                                                              std::span<const rkui_value> arguments,
+                                                              NodeIndex element) noexcept {
+    const auto* call = static_cast<const BindingCall*>(user_data);
+    Context& context = *call->context;
+    const HostFunction* function = context.find_function(name);
+    if (function == nullptr) {
+        return std::unexpected(NotFound::not_found);
+    }
+    const DocumentSlot& slot = context.documents_[call->slot];
+    rkui_value result = boolean_value(false);
+    const rkui_call data{
+        .struct_size = sizeof(rkui_call),
+        .argument_count = static_cast<std::uint32_t>(arguments.size()),
+        .name = name.data(),
+        .name_length = name.size(),
+        .arguments = arguments.data(),
+        .document = make_handle(call->slot, context_tag(&context), slot.generation),
+        .element = element == no_node
+                       ? 0
+                       : make_element_handle(call->slot,
+                                             element_check(slot.generation, context_tag(&context)),
+                                             element),
+        .result = &result,
+    };
+    function->function(function->user_data, &data);
+    if (result.type == RKUI_VALUE_STRING) {
+        const std::string_view text = result.string == nullptr
+                                          ? std::string_view()
+                                          : std::string_view(result.string, result.string_length);
+        const bool bad = first_invalid_utf8(text) != std::string_view::npos;
+        if (bad && !function->reported_bad_text) {
+            context.report({}, Diagnostic{
+                                   .severity = Severity::warning,
+                                   .position = SourcePosition{.line = 0, .column = 0},
+                                   .message = MessageBuilder()
+                                                  .append("the text result of the function '")
+                                                  .append(name)
+                                                  .append("' is not valid UTF-8: each bad byte "
+                                                          "shows as U+FFFD")
+                                                  .view(),
+                               });
+        }
+        // One warning for each function: its calls run at each update.
+        function->reported_bad_text = function->reported_bad_text || bad;
+        const std::expected<std::string_view, Error> kept = context.keep_call_text(text);
+        // With no memory for the text, the result is an empty text.
+        result = string_value(kept ? *kept : std::string_view());
+    } else if (result.type != RKUI_VALUE_NUMBER && result.type != RKUI_VALUE_BOOLEAN) {
+        result = boolean_value(false);
+    }
+    // Only the field of the type has a meaning.
+    if (result.type == RKUI_VALUE_BOOLEAN) {
+        result = boolean_value(result.boolean != 0);
+    } else if (result.type == RKUI_VALUE_NUMBER) {
+        result = number_value(result.number);
+    }
+    return result;
+}
+
+void Context::end_binding_values(void* user_data) noexcept {
+    static_cast<const BindingCall*>(user_data)->context->call_texts_used_ = 0;
+}
+
+std::expected<bool, Error> Context::bind_documents() noexcept {
+    bool changed_any = false;
+    for (const std::uint32_t index : draw_order_.span()) {
+        Document& document = *documents_[index].document;
+        if (!document.needs_bind(models_.version())) {
+            continue;
+        }
+        FileDiagnostics file_diagnostics{.context = this, .path = document.path()};
+        const DiagnosticSink diagnostics(&FileDiagnostics::report, &file_diagnostics);
+        BindingCall call{.context = this, .slot = index};
+        busy_ = true;
+        const std::expected<Document::BindChange, Error> changed =
+            document.bind(binding_host(call), models_.version(), viewport_, diagnostics);
+        busy_ = false;
+        if (!changed) {
+            return std::unexpected(changed.error());
+        }
+        if (*changed == Document::BindChange::nodes) {
+            remap_targets(index, document);
+        }
+        if (*changed != Document::BindChange::none) {
+            changed_any = true;
+            dirty_ = true;
+        }
+    }
+    return changed_any;
+}
+
+void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
+    for (PointerTarget* target :
+         {&hover_target_, &press_target_, &click_target_, &focus_target_, &accept_target_}) {
+        if (target->slot == slot && target->node != no_node) {
+            target->node = document.remap(target->node);
+            if (target->node == no_node) {
+                *target = PointerTarget{};
+            }
+        }
+    }
+}
+
+std::expected<void, Error> Context::style_and_layout() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
         if (document.needs_restyle() && !viewport_changed_) {
@@ -861,8 +1067,35 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
             document.layout(viewport_);
         }
     }
+    return {};
+}
+
+std::expected<void, Error> Context::update(float delta_time) noexcept {
+    // Transitions use the frame time in a later version.
+    (void)delta_time;
+    if (const std::expected<void, Error> read = read_models(); !read) {
+        return read;
+    }
+    const std::expected<bool, Error> bound = bind_documents();
+    if (!bound) {
+        return std::unexpected(bound.error());
+    }
+    if (!dirty_) {
+        return {};
+    }
+    if (const std::expected<void, Error> done = style_and_layout(); !done) {
+        return done;
+    }
+    // A binding can move an element under a pointer that did not move, as
+    // in a browser: find the hover again with the new boxes.
+    if (*bound && pointer_inside_) {
+        (void)pointer_move(pointer_x_, pointer_y_);
+        if (const std::expected<void, Error> done = style_and_layout(); !done) {
+            return done;
+        }
+    }
     // The new boxes can take the focus away, for example with display:
-    // none. Its document then gets its styles and boxes again.
+    // none or a data-if. Its document then gets its styles and boxes again.
     if (const std::uint32_t slot = focus_target_.slot; drop_lost_focus()) {
         Document& document = *documents_[slot].document;
         if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
@@ -884,6 +1117,9 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
 }
 
 bool Context::pointer_move(float x_position, float y_position) noexcept {
+    pointer_x_ = x_position;
+    pointer_y_ = y_position;
+    pointer_inside_ = true;
     // The element under the pointer is in the top document whose hit uses
     // the event. When no document uses it, it is the hit of the top
     // document, for example its body.
@@ -975,22 +1211,39 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
         }
     }
     for (NodeIndex node = first; node != no_node; node = nodes[node].parent) {
-        if (const HandlerCall* call = document.handlers().find_click(node); call != nullptr) {
+        if (const BindingPlan::HandlerCall* call = document.find_call(node, HandlerEvent::click);
+            call != nullptr) {
             call_function(press.slot, node, *call);
             return;
         }
     }
 }
 
-void Context::call_function(std::uint32_t slot, NodeIndex node, const HandlerCall& call) noexcept {
-    Document* document = documents_[slot].document;
-    const HostFunction* function = nullptr;
+const Context::HostFunction* Context::find_function(std::string_view name) const noexcept {
     for (const HostFunction& registered : functions_.span()) {
-        if (std::string_view(registered.name, registered.name_size) == call.name) {
-            function = &registered;
-            break;
+        if (std::string_view(registered.name, registered.name_size) == name) {
+            return &registered;
         }
     }
+    return nullptr;
+}
+
+std::uint64_t Context::element_handle(std::uint32_t slot, NodeIndex node) const noexcept {
+    const DocumentSlot& entry = documents_[slot];
+    const Document& document = *entry.document;
+    if (document.is_copy(node)) {
+        return make_element_handle(
+            slot, copy_check(entry.generation, context_tag(this), document.structure_generation()),
+            copy_field(node, document.structure_generation()));
+    }
+    return make_element_handle(slot, element_check(entry.generation, context_tag(this)),
+                               document.source_of(node));
+}
+
+void Context::call_function(std::uint32_t slot, NodeIndex node,
+                            const BindingPlan::HandlerCall& call) noexcept {
+    Document* document = documents_[slot].document;
+    const HostFunction* function = find_function(call.name);
     if (function == nullptr) {
         report(document->path(), Diagnostic{
                                      .severity = Severity::error,
@@ -1003,15 +1256,115 @@ void Context::call_function(std::uint32_t slot, NodeIndex node, const HandlerCal
                                  });
         return;
     }
-    const std::span<const rkui_value> arguments = document->handlers().arguments(call);
+    // The arguments read the values of the bound tree at the click. A call
+    // in an argument runs as a call of a binding.
+    struct ClickScope {
+        const Context* context = nullptr;
+        std::string_view path;
+        const ModelStore* models = nullptr;
+        const BoundTree* tree = nullptr;
+        std::uint32_t scope = 0;
+        BindingCall* call = nullptr;
+        NodeIndex element = no_node;
+        LookupInfo info{};
+        static std::expected<rkui_value, NotFound> find(void* user_data,
+                                                        std::string_view name) noexcept {
+            auto* self = static_cast<ClickScope*>(user_data);
+            return find_bound_value(*self->models, self->tree->scopes.span(), self->scope, name,
+                                    self->info);
+        }
+        static void report(void* user_data, const EvaluationError& error) noexcept {
+            const auto* self = static_cast<const ClickScope*>(user_data);
+            MessageBuilder message;
+            write_evaluation_error(message, error, self->info);
+            self->context->report(self->path, Diagnostic{
+                                                  .severity = Severity::error,
+                                                  .position = error.position,
+                                                  .message = message.view(),
+                                              });
+        }
+        static std::expected<rkui_value, NotFound> call_host(void* user_data, std::string_view name,
+                                                             std::span<const rkui_value> arguments,
+                                                             SourcePosition /*position*/) noexcept {
+            const auto* self = static_cast<const ClickScope*>(user_data);
+            return call_for_binding(self->call, name, arguments, self->element);
+        }
+    };
+    BindingCall binding_call{.context = this, .slot = slot};
+    ClickScope click_scope{
+        .context = this,
+        .path = document->path(),
+        .models = &models_,
+        .tree = &document->tree(),
+        .scope = document->tree().scope[node],
+        .call = &binding_call,
+        .element = document->is_copy(node) ? no_node : document->source_of(node),
+        .info = LookupInfo{.silent = false, .item_name = {}, .model_name = {}},
+    };
+    const ExpressionScope scope{
+        .user_data = &click_scope,
+        .find = &ClickScope::find,
+        .call = &ClickScope::call_host,
+        .report = &ClickScope::report,
+    };
+    std::array<rkui_value, max_call_arguments> arguments{};
+    busy_ = true;
+    const std::expected<std::size_t, EvaluationError> count =
+        document->plan().expressions().evaluate_arguments(call.call, scope, arguments);
+    busy_ = false;
+    call_texts_used_ = 0;
+    if (!count) {
+        MessageBuilder message;
+        write_evaluation_error(message, count.error(), click_scope.info);
+        report(document->path(), Diagnostic{
+                                     .severity = Severity::error,
+                                     .position = count.error().position,
+                                     .message = message.view(),
+                                 });
+        return;
+    }
+    // Copy the texts of the arguments from models and host functions: the
+    // function can change the models or run an update. Texts in quotes stay
+    // in the document, which stays until the function returns.
+    const auto needs_copy = [&](const rkui_value& argument) noexcept {
+        return argument.type == RKUI_VALUE_STRING && argument.string_length != 0 &&
+               !document->source().owns(argument.string);
+    };
+    // Each click has its own copy, because the function can click again.
+    Array<char> click_text(allocator_, RKUI_MEMORY_TAG_BINDING);
+    std::size_t needed = 0;
+    for (std::size_t index = 0; index < *count; ++index) {
+        needed += needs_copy(arguments.at(index)) ? arguments.at(index).string_length : 0;
+    }
+    if (!click_text.reserve(needed)) {
+        report(document->path(), Diagnostic{
+                                     .severity = Severity::error,
+                                     .position = call.position,
+                                     .message = "out of memory for the arguments: the "
+                                                "function is not called",
+                                 });
+        return;
+    }
+    for (std::size_t index = 0; index < *count; ++index) {
+        rkui_value& argument = arguments.at(index);
+        if (needs_copy(argument)) {
+            const std::size_t offset = click_text.size();
+            click_text.append_within_capacity(
+                std::span<const char>(argument.string, argument.string_length));
+            argument.string = click_text.data() + offset;
+        }
+    }
+    // A click has no use for a result, but the function can write one.
+    rkui_value result = boolean_value(false);
     const rkui_call data{
         .struct_size = sizeof(rkui_call),
-        .argument_count = static_cast<std::uint32_t>(arguments.size()),
+        .argument_count = static_cast<std::uint32_t>(*count),
         .name = call.name.data(),
         .name_length = call.name.size(),
         .arguments = arguments.data(),
         .document = make_handle(slot, context_tag(this), documents_[slot].generation),
-        .element = make_element_handle(slot, documents_[slot].generation, context_tag(this), node),
+        .element = element_handle(slot, node),
+        .result = &result,
     };
     const rkui_function host_function = function->function;
     void* const user_data = function->user_data;
@@ -1022,6 +1375,87 @@ void Context::call_function(std::uint32_t slot, NodeIndex node, const HandlerCal
     if (frame.unloaded) {
         destroy_document(document);
     }
+}
+
+namespace {
+
+// The tag of the model handles of a context: a document handle never finds
+// a model.
+constexpr std::uint16_t model_tag_bit = 0x8000U;
+
+} // namespace
+
+std::expected<std::uint64_t, Error> Context::create_model(std::string_view name) noexcept {
+    return models_.create(name, context_tag(this) ^ model_tag_bit);
+}
+
+std::expected<void, Error> Context::destroy_model(std::uint64_t model) noexcept {
+    return models_.destroy(model, context_tag(this) ^ model_tag_bit);
+}
+
+std::expected<void, Error> Context::bind_value(std::uint64_t model, std::string_view name,
+                                               const rkui_binding* binding) noexcept {
+    return models_.bind(model, context_tag(this) ^ model_tag_bit, name, binding);
+}
+
+std::expected<void, Error> Context::mark_dirty(std::uint64_t model,
+                                               std::string_view name) noexcept {
+    return models_.mark_dirty(model, context_tag(this) ^ model_tag_bit, name);
+}
+
+std::expected<std::expected<std::size_t, NotFound>, Error>
+Context::element_attribute(std::uint64_t element, std::string_view name, char* buffer,
+                           std::size_t capacity) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    const Dom& dom = found->document->dom();
+    for (const Attribute& attribute : dom.attributes(dom.nodes()[found->node])) {
+        if (equals_ignoring_ascii_case(name, attribute.name)) {
+            if (attribute.value.size() <= capacity && !attribute.value.empty()) {
+                attribute.value.copy(buffer, attribute.value.size());
+            }
+            return attribute.value.size();
+        }
+    }
+    return std::expected<std::size_t, NotFound>(std::unexpected(NotFound::not_found));
+}
+
+std::expected<std::size_t, Error> Context::element_text(std::uint64_t element, char* buffer,
+                                                        std::size_t capacity) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    const std::span<const Node> nodes = found->document->dom().nodes();
+    // The nodes in the element come right after it, in document order.
+    std::size_t length = 0;
+    const auto inside = [&](NodeIndex node) noexcept {
+        for (NodeIndex parent = nodes[node].parent; parent != no_node;
+             parent = nodes[parent].parent) {
+            if (parent == found->node) {
+                return true;
+            }
+        }
+        return false;
+    };
+    for (NodeIndex node = found->node + 1; node < nodes.size() && inside(node); ++node) {
+        if (nodes[node].kind == NodeKind::text) {
+            length += nodes[node].name_or_text.size();
+        }
+    }
+    if (length <= capacity) {
+        std::size_t offset = 0;
+        for (NodeIndex node = found->node + 1; node < nodes.size() && inside(node); ++node) {
+            if (nodes[node].kind == NodeKind::text) {
+                const std::string_view text = nodes[node].name_or_text;
+                text.copy(buffer + offset, text.size());
+                offset += text.size();
+            }
+        }
+    }
+    return length;
 }
 
 std::expected<void, Error> Context::register_function(std::string_view name, rkui_function function,
@@ -1058,6 +1492,7 @@ std::expected<void, Error> Context::register_function(std::string_view name, rku
         .name_size = name.size(),
         .function = function,
         .user_data = user_data,
+        .reported_bad_text = false,
     });
     return {};
 }
@@ -1071,6 +1506,7 @@ void Context::set_target_state(const PointerTarget& target, bool (Document::*set
 }
 
 bool Context::pointer_leave() noexcept {
+    pointer_inside_ = false;
     for (const std::uint32_t index : draw_order_.span()) {
         dirty_ = documents_[index].document->set_hover(no_node) || dirty_;
     }
@@ -1083,7 +1519,8 @@ bool Context::pointer_leave() noexcept {
 
 bool Context::can_focus(std::uint32_t slot, NodeIndex node) const noexcept {
     const Document* document = documents_[slot].document;
-    return document != nullptr && document->dom().is_focusable(document->dom().nodes()[node]) &&
+    return document != nullptr && node != no_node &&
+           document->dom().is_focusable(document->dom().nodes()[node]) &&
            document->boxes()[node].displayed;
 }
 
@@ -1329,7 +1766,7 @@ bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
     const Document& document = *documents_[slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
-        if (const HandlerCall* call = document.handlers().find(index, HandlerEvent::back);
+        if (const BindingPlan::HandlerCall* call = document.find_call(index, HandlerEvent::back);
             call != nullptr) {
             call_function(slot, index, *call);
             return true;
@@ -1342,8 +1779,7 @@ std::uint64_t Context::focused_element() const noexcept {
     if (!has_focus()) {
         return 0;
     }
-    return make_element_handle(focus_target_.slot, documents_[focus_target_.slot].generation,
-                               context_tag(this), focus_target_.node);
+    return element_handle(focus_target_.slot, focus_target_.node);
 }
 
 std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {

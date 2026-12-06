@@ -2,8 +2,10 @@
 
 #include "core/context.hpp"
 #include "core/error.hpp"
+#include "core/expression.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/models.hpp"
 #include "core/style.hpp"
 
 #include <cstddef>
@@ -49,6 +51,8 @@ rkui_result to_result(Error error) noexcept {
         return RKUI_ERROR_INVALID_HANDLE;
     case Error::file_read:
         return RKUI_ERROR_FILE_READ;
+    case Error::busy:
+        return RKUI_ERROR_BUSY;
     }
     std::unreachable();
 }
@@ -73,6 +77,15 @@ constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
 // The sizes of rkui_element_layout and rkui_viewport in their first version.
 constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
 constexpr std::size_t viewport_first_size = sizeof(rkui_viewport);
+
+// The size of rkui_binding in its first version.
+constexpr std::size_t binding_first_size = sizeof(rkui_binding);
+
+// True when a host function that the library called during an update or a
+// load calls a function that changes the context.
+bool is_busy(rkui_context* context) noexcept {
+    return context != nullptr && from_handle(context)->busy();
+}
 
 // Writes the used flag of an input call, when the host gave a place for it.
 void set_used(uint32_t* out_used, bool used) noexcept {
@@ -107,6 +120,23 @@ std::expected<Desc, Error> read_desc(const Desc& from_host, std::size_t first_si
     Desc out{};
     std::memcpy(&out, &from_host, from_host.struct_size);
     return out;
+}
+
+// Checks a binding of the host and gives a full copy of it.
+std::expected<rkui_binding, Error> read_binding(const rkui_binding& from_host,
+                                                bool list_allowed) noexcept {
+    std::expected<rkui_binding, Error> binding = read_desc(from_host, binding_first_size);
+    if (!binding) {
+        return binding;
+    }
+    const bool is_list = binding->type == RKUI_BINDING_LIST;
+    if (binding->type > RKUI_BINDING_LIST || (is_list && !list_allowed) ||
+        (binding->flags & ~std::uint32_t{RKUI_BINDING_MANUAL}) != 0 ||
+        (!is_list && binding->data == nullptr) ||
+        (is_list && (binding->list.count == nullptr || binding->list.bind_item == nullptr))) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return binding;
 }
 
 // Checks a host description and makes a context from it.
@@ -172,6 +202,9 @@ extern "C" rkui_result rkui_context_destroy(rkui_context* context) {
     if (context == nullptr) {
         return RKUI_OK;
     }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     Context::destroy(from_handle(context));
     return RKUI_OK;
 }
@@ -184,6 +217,9 @@ extern "C" rkui_result rkui_document_load(rkui_context* context, const char* pat
     *out_document = 0;
     if (context == nullptr || path == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
     }
     const std::expected<std::uint64_t, Error> document =
         from_handle(context)->load_document(std::string_view(path, path_length));
@@ -198,6 +234,9 @@ extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document
     if (context == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (document == 0) {
         return RKUI_OK;
     }
@@ -209,6 +248,9 @@ extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document
 }
 
 extern "C" rkui_result rkui_update(rkui_context* context, float delta_time) {
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (context == nullptr || !is_finite(delta_time) || delta_time < 0.0F) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -311,6 +353,9 @@ extern "C" rkui_result rkui_element_get_layout(rkui_context* context, rkui_eleme
 }
 
 extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewport* viewport) {
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (context == nullptr || viewport == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -337,6 +382,9 @@ extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewp
 extern "C" rkui_result rkui_pointer_move(rkui_context* context, float x_position, float y_position,
                                          uint32_t* out_used) {
     set_used(out_used, false);
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (context == nullptr || !is_finite(x_position) || !is_finite(y_position)) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -347,6 +395,9 @@ extern "C" rkui_result rkui_pointer_move(rkui_context* context, float x_position
 
 extern "C" rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used) {
     set_used(out_used, false);
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (context == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -358,6 +409,9 @@ extern "C" rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_u
 extern "C" rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_button_id button,
                                            uint32_t pressed, uint32_t* out_used) {
     set_used(out_used, false);
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (context == nullptr || button > RKUI_POINTER_BUTTON_MIDDLE || pressed > 1) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -372,6 +426,9 @@ extern "C" rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction d
     if (context == nullptr || direction > RKUI_NAV_PREVIOUS) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     set_used(out_used, from_handle(context)->navigate(direction));
     return RKUI_OK;
 }
@@ -381,6 +438,9 @@ extern "C" rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint
     if (context == nullptr || pressed > 1) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     set_used(out_used, from_handle(context)->accept(pressed == 1));
     return RKUI_OK;
 }
@@ -389,6 +449,9 @@ extern "C" rkui_result rkui_back(rkui_context* context, uint32_t* out_used) {
     set_used(out_used, false);
     if (context == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
     }
     set_used(out_used, from_handle(context)->back());
     return RKUI_OK;
@@ -409,6 +472,9 @@ extern "C" rkui_result rkui_set_focus(rkui_context* context, rkui_element elemen
     if (context == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     const std::expected<void, Error> focused = from_handle(context)->set_focus(element);
     return focused ? RKUI_OK : to_result(focused.error());
 }
@@ -416,10 +482,144 @@ extern "C" rkui_result rkui_set_focus(rkui_context* context, rkui_element elemen
 extern "C" rkui_result rkui_register_function(rkui_context* context, const char* name,
                                               size_t name_length, rkui_function function,
                                               void* user_data) {
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
     if (context == nullptr || name == nullptr || name_length == 0) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     const std::expected<void, Error> registered = from_handle(context)->register_function(
         std::string_view(name, name_length), function, user_data);
     return registered ? RKUI_OK : to_result(registered.error());
+}
+
+extern "C" rkui_result rkui_model_create(rkui_context* context, const char* name,
+                                         size_t name_length, rkui_model* out_model) {
+    if (out_model == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_model = 0;
+    if (context == nullptr || name == nullptr || name_length == 0) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<std::uint64_t, Error> model =
+        from_handle(context)->create_model(std::string_view(name, name_length));
+    if (!model) {
+        return to_result(model.error());
+    }
+    *out_model = *model;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_model_destroy(rkui_context* context, rkui_model model) {
+    if (context == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    if (model == 0) {
+        return RKUI_OK;
+    }
+    const std::expected<void, Error> destroyed = from_handle(context)->destroy_model(model);
+    return destroyed ? RKUI_OK : to_result(destroyed.error());
+}
+
+extern "C" rkui_result rkui_model_bind(rkui_context* context, rkui_model model, const char* name,
+                                       size_t name_length, const rkui_binding* binding) {
+    if (context == nullptr || name == nullptr || name_length == 0) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    std::expected<rkui_binding, Error> checked = rkui_binding{};
+    if (binding != nullptr) {
+        checked = read_binding(*binding, true);
+        if (!checked) {
+            return to_result(checked.error());
+        }
+    }
+    const std::expected<void, Error> bound = from_handle(context)->bind_value(
+        model, std::string_view(name, name_length), binding == nullptr ? nullptr : &*checked);
+    return bound ? RKUI_OK : to_result(bound.error());
+}
+
+extern "C" rkui_result rkui_model_mark_dirty(rkui_context* context, rkui_model model,
+                                             const char* name, size_t name_length) {
+    if (context == nullptr || (name == nullptr && name_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> marked = from_handle(context)->mark_dirty(
+        model, std::string_view(name == nullptr ? "" : name, name_length));
+    return marked ? RKUI_OK : to_result(marked.error());
+}
+
+// NOLINTNEXTLINE(misc-const-correctness): the C API takes the item that a bind changes.
+extern "C" rkui_result rkui_item_bind(rkui_item* item, const char* name, size_t name_length,
+                                      const rkui_binding* binding) {
+    if (item == nullptr || item->list == nullptr || (name == nullptr && name_length != 0) ||
+        binding == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<rkui_binding, Error> checked = read_binding(*binding, false);
+    if (!checked) {
+        return to_result(checked.error());
+    }
+    const std::expected<void, Error> added = rakit::ui::add_item_value(
+        *item, std::string_view(name == nullptr ? "" : name, name_length), *checked);
+    return added ? RKUI_OK : to_result(added.error());
+}
+
+extern "C" rkui_result rkui_element_get_attribute(rkui_context* context, rkui_element element,
+                                                  const char* name, size_t name_length,
+                                                  char* buffer, size_t buffer_size,
+                                                  size_t* out_length, uint32_t* out_found) {
+    if (out_found != nullptr) {
+        *out_found = 0;
+    }
+    if (out_length == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_length = 0;
+    if (context == nullptr || name == nullptr || (buffer == nullptr && buffer_size != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::expected<std::size_t, rakit::ui::NotFound>, Error> length =
+        from_handle(context)->element_attribute(element, std::string_view(name, name_length),
+                                                buffer, buffer_size);
+    if (!length) {
+        return to_result(length.error());
+    }
+    if (*length) {
+        *out_length = **length;
+        if (out_found != nullptr) {
+            *out_found = 1;
+        }
+    }
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_element_get_text(rkui_context* context, rkui_element element,
+                                             char* buffer, size_t buffer_size, size_t* out_length) {
+    if (out_length == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_length = 0;
+    if (context == nullptr || (buffer == nullptr && buffer_size != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::size_t, Error> length =
+        from_handle(context)->element_text(element, buffer, buffer_size);
+    if (!length) {
+        return to_result(length.error());
+    }
+    *out_length = *length;
+    return RKUI_OK;
 }

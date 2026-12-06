@@ -5,7 +5,10 @@
  *
  * The mouse moves over the menu buttons and clicks them. A click calls a
  * function of this program by the name in its data-on-click attribute, and
- * the function writes the call to the log.
+ * the function writes the call to the log. The menu shows the values of the
+ * "game" model of this program: the name of the player, the number of
+ * games, and a list of save slots. The functions change these values, and
+ * the next frame shows them.
  *
  * The keyboard and a gamepad move the focus: the arrow keys, the d-pad and
  * the left stick move it in a direction, Tab and Shift+Tab in focus order.
@@ -13,16 +16,14 @@
  * back. An event that the UI does not use goes to the "game", which writes
  * it to the log.
  *
- *   text                                 opens a window; close it to stop
- *   text --screenshot FILE [X Y [press]] [--keys KEYS]
- *                                        draws one frame to FILE (BMP) and
- *                                        stops; with X and Y, the pointer is
- *                                        there, and "press" holds the button;
- *                                        KEYS is a list such as
- *                                        "down,down,hold" of up, down, left,
- *                                        right, next, previous, accept (a
- *                                        press and a release), hold (a press
- *                                        only) and back
+ *   text           opens a window; close it to stop
+ *   text --screenshot FILE [click X Y]... [X Y [press]] [--keys KEYS]
+ *                  draws one frame to FILE (BMP) and stops; each "click X Y"
+ *                  clicks there first; with X and Y, the pointer is there,
+ *                  and "press" holds the button; KEYS is a list such as
+ *                  "down,down,hold" of up, down, left, right, next,
+ *                  previous, accept (a press and a release), hold (a press
+ *                  only) and back
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -35,7 +36,42 @@
 #include <string.h>
 
 #define WINDOW_WIDTH 960
-#define WINDOW_HEIGHT 640
+#define WINDOW_HEIGHT 720
+#define MAX_SLOTS 4
+#define MAX_CLICKS 8
+
+/* A save slot of the game. */
+typedef struct save_slot {
+    int32_t id;
+    char name[32];
+    double seconds;
+} save_slot;
+
+/* The values that the "game" model shows. */
+typedef struct game_state {
+    char player[32];
+    int32_t plays;
+    int32_t selected;
+    int32_t slot_count;
+    int32_t next_id;
+    save_slot slots[MAX_SLOTS];
+    /* The text of the last format_time result. */
+    char time_text[16];
+} game_state;
+
+static void reset_game(game_state* game) {
+    SDL_memset(game, 0, sizeof(*game));
+    SDL_strlcpy(game->player, "Player One", sizeof(game->player));
+    game->selected = 1;
+    game->next_id = 1;
+    /* Two saves at the start, so that the list has items. */
+    for (; game->slot_count < 2; ++game->slot_count) {
+        save_slot* slot = &game->slots[game->slot_count];
+        slot->id = game->next_id++;
+        SDL_snprintf(slot->name, sizeof(slot->name), "Save %d", (int)slot->id);
+        slot->seconds = 754.0 + 3600.0 * (double)game->slot_count;
+    }
+}
 
 /* The left stick moves the focus when it is pushed this far, then again
  * after a delay, then at an interval while it is held, in seconds. It is
@@ -96,13 +132,120 @@ static void log_call(void* user_data, const rkui_call* call) {
     SDL_Log("call: %s)", text);
 }
 
+/* start_game(...): one more game. */
+static void start_game(void* user_data, const rkui_call* call) {
+    game_state* game = (game_state*)user_data;
+    log_call(NULL, call);
+    ++game->plays;
+}
+
+/* save_game(): adds a save slot, while the list has room. */
+static void save_game(void* user_data, const rkui_call* call) {
+    game_state* game = (game_state*)user_data;
+    save_slot* slot;
+    log_call(NULL, call);
+    if (game->slot_count == MAX_SLOTS) {
+        return;
+    }
+    slot = &game->slots[game->slot_count++];
+    slot->id = game->next_id++;
+    SDL_snprintf(slot->name, sizeof(slot->name), "Save %d", (int)slot->id);
+    slot->seconds = 60.0 * (double)(game->plays + 1);
+    game->selected = slot->id;
+}
+
+/* clear_saves(): removes all save slots. */
+static void clear_saves(void* user_data, const rkui_call* call) {
+    game_state* game = (game_state*)user_data;
+    log_call(NULL, call);
+    game->slot_count = 0;
+    game->selected = 0;
+}
+
+/* select_slot(id): selects a save slot. */
+static void select_slot(void* user_data, const rkui_call* call) {
+    game_state* game = (game_state*)user_data;
+    log_call(NULL, call);
+    if (call->argument_count == 1 && call->arguments[0].type == RKUI_VALUE_NUMBER) {
+        game->selected = (int32_t)call->arguments[0].number;
+    }
+}
+
+/* format_time(seconds): gives the time as "h:mm:ss" text for the bindings. */
+static void format_time(void* user_data, const rkui_call* call) {
+    game_state* game = (game_state*)user_data;
+    int total = 0;
+    if (call->argument_count == 1 && call->arguments[0].type == RKUI_VALUE_NUMBER) {
+        total = (int)call->arguments[0].number;
+    }
+    SDL_snprintf(game->time_text, sizeof(game->time_text), "%d:%02d:%02d", total / 3600,
+                 total / 60 % 60, total % 60);
+    call->result->type = RKUI_VALUE_STRING;
+    call->result->string = game->time_text;
+    call->result->string_length = SDL_strlen(game->time_text);
+}
+
+static uint32_t slot_count(void* user_data) {
+    return (uint32_t)((const game_state*)user_data)->slot_count;
+}
+
+/* Binds the values of one save slot for data-for. */
+static void bind_slot(void* user_data, uint32_t index, rkui_item* item) {
+    game_state* game = (game_state*)user_data;
+    save_slot* slot = &game->slots[index];
+    rkui_binding binding;
+    SDL_memset(&binding, 0, sizeof(binding));
+    binding.struct_size = sizeof(binding);
+    binding.type = RKUI_BINDING_INT32;
+    binding.data = &slot->id;
+    rkui_item_bind(item, "id", 2, &binding);
+    binding.type = RKUI_BINDING_STRING;
+    binding.data = slot->name;
+    rkui_item_bind(item, "name", 4, &binding);
+    binding.type = RKUI_BINDING_DOUBLE;
+    binding.data = &slot->seconds;
+    rkui_item_bind(item, "seconds", 7, &binding);
+}
+
+/* Makes the "game" model and binds the values of `game` to it. */
+static int bind_game(rkui_context* context, game_state* game) {
+    rkui_model model = 0;
+    rkui_binding binding;
+    int ok = rkui_model_create(context, "game", 4, &model) == RKUI_OK;
+    SDL_memset(&binding, 0, sizeof(binding));
+    binding.struct_size = sizeof(binding);
+    binding.type = RKUI_BINDING_STRING;
+    binding.data = game->player;
+    ok = ok && rkui_model_bind(context, model, "player", 6, &binding) == RKUI_OK;
+    binding.type = RKUI_BINDING_INT32;
+    binding.data = &game->plays;
+    ok = ok && rkui_model_bind(context, model, "plays", 5, &binding) == RKUI_OK;
+    binding.data = &game->selected;
+    ok = ok && rkui_model_bind(context, model, "selected", 8, &binding) == RKUI_OK;
+    binding.data = &game->slot_count;
+    ok = ok && rkui_model_bind(context, model, "slot_count", 10, &binding) == RKUI_OK;
+    binding.type = RKUI_BINDING_LIST;
+    binding.data = NULL;
+    binding.list.user_data = game;
+    binding.list.count = slot_count;
+    binding.list.bind_item = bind_slot;
+    ok = ok && rkui_model_bind(context, model, "slots", 5, &binding) == RKUI_OK;
+    return ok;
+}
+
 /* Makes a context that uses the textures of `renderer`, registers the
- * functions of the menu, and loads text.html from the folder of the
- * program. */
-static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer) {
+ * functions of the menu, binds the values of `game`, and loads text.html
+ * from the folder of the program. */
+static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* game) {
     rkui_context_desc desc;
-    static const char* const functions[] = {"start_game", "load_game", "open_options",
-                                            "quit_game",  "set_level", "go_back"};
+    static const struct {
+        const char* name;
+        rkui_function function;
+    } functions[] = {
+        {"start_game", start_game},   {"save_game", save_game},     {"clear_saves", clear_saves},
+        {"select_slot", select_slot}, {"format_time", format_time}, {"quit_game", log_call},
+        {"set_level", log_call},      {"go_back", log_call},        {"play_online", log_call},
+    };
     rkui_context* context = NULL;
     rkui_document document = 0;
     char* path = NULL;
@@ -121,12 +264,18 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer) {
         return NULL;
     }
     for (index = 0; index < SDL_arraysize(functions); ++index) {
-        if (rkui_register_function(context, functions[index], SDL_strlen(functions[index]),
-                                   log_call, NULL) != RKUI_OK) {
-            SDL_Log("cannot register %s", functions[index]);
+        if (rkui_register_function(context, functions[index].name,
+                                   SDL_strlen(functions[index].name), functions[index].function,
+                                   game) != RKUI_OK) {
+            SDL_Log("cannot register %s", functions[index].name);
             rkui_context_destroy(context);
             return NULL;
         }
+    }
+    if (!bind_game(context, game)) {
+        SDL_Log("cannot bind the game model");
+        rkui_context_destroy(context);
+        return NULL;
     }
     if (SDL_asprintf(&path, "%stext.html", SDL_GetBasePath()) < 0 ||
         rkui_document_load(context, path, SDL_strlen(path), &document) != RKUI_OK) {
@@ -177,9 +326,13 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
-/* A place of the pointer for a screenshot, and if the primary button is
- * held there. `keys` is the list of keys after the pointer, or NULL. */
+/* The clicks before a screenshot, then a place of the pointer, and if the
+ * primary button is held there. `keys` is the list of keys after the
+ * pointer, or NULL. */
 typedef struct pointer_state {
+    int click_count;
+    float click_x[MAX_CLICKS];
+    float click_y[MAX_CLICKS];
     int has_pointer;
     float x;
     float y;
@@ -241,20 +394,34 @@ static int apply_keys(rkui_context* context, const char* keys) {
     return 1;
 }
 
-/* Lays out the UI once, then moves the pointer and presses the button as
- * `pointer` says, so that the frame shows :hover and :active. */
+/* Lays out the UI, makes the clicks of `pointer` with an update after each
+ * one, then moves the pointer, presses the button and sends the keys as
+ * `pointer` says, so that the frame shows the new values, :hover, :active
+ * and :focus. */
 static int apply_pointer(rkui_context* context, const pointer_state* pointer) {
     rkui_viewport viewport;
-    if (!pointer->has_pointer && pointer->keys == NULL) {
-        return 1;
-    }
+    int index;
     SDL_memset(&viewport, 0, sizeof(viewport));
     viewport.struct_size = sizeof(viewport);
     viewport.width = (float)WINDOW_WIDTH;
     viewport.height = (float)WINDOW_HEIGHT;
-    return rkui_set_viewport(context, &viewport) == RKUI_OK &&
-           rkui_update(context, 0.0f) == RKUI_OK &&
-           (!pointer->has_pointer ||
+    if (rkui_set_viewport(context, &viewport) != RKUI_OK || rkui_update(context, 0.0f) != RKUI_OK) {
+        return 0;
+    }
+    for (index = 0; index < pointer->click_count; ++index) {
+        if (rkui_pointer_move(context, pointer->click_x[index], pointer->click_y[index], NULL) !=
+                RKUI_OK ||
+            rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, 1, NULL) != RKUI_OK ||
+            rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, 0, NULL) != RKUI_OK ||
+            rkui_update(context, 0.0f) != RKUI_OK) {
+            return 0;
+        }
+    }
+    if (!pointer->has_pointer && pointer->click_count != 0 &&
+        rkui_pointer_leave(context, NULL) != RKUI_OK) {
+        return 0;
+    }
+    return (!pointer->has_pointer ||
             rkui_pointer_move(context, pointer->x, pointer->y, NULL) == RKUI_OK) &&
            (!pointer->pressed ||
             rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, 1, NULL) == RKUI_OK) &&
@@ -276,8 +443,10 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointe
     SDL_GPUTextureTransferInfo destination;
     SDL_GPUFence* fence;
     rkui_context* context = NULL;
+    game_state game;
     int ok = 0;
 
+    reset_game(&game);
     SDL_zero(texture_info);
     texture_info.type = SDL_GPU_TEXTURETYPE_2D;
     texture_info.format = format;
@@ -296,7 +465,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointe
         SDL_Log("cannot make the GPU objects: %s", SDL_GetError());
         goto done;
     }
-    context = create_ui(renderer);
+    context = create_ui(renderer, &game);
     if (context == NULL) {
         goto done;
     }
@@ -515,6 +684,7 @@ static int run_window(SDL_GPUDevice* device) {
     SDL_Window* window;
     rkui_sdl3_gpu_renderer* renderer = NULL;
     rkui_context* context;
+    game_state game;
     Uint64 last_ticks;
     stick_state stick;
     int running = 1;
@@ -529,7 +699,8 @@ static int run_window(SDL_GPUDevice* device) {
         SDL_DestroyWindow(window);
         return 0;
     }
-    context = create_ui(renderer);
+    reset_game(&game);
+    context = create_ui(renderer, &game);
     if (context == NULL) {
         rkui_sdl3_gpu_renderer_destroy(renderer);
         SDL_ReleaseWindowFromGPUDevice(device, window);
@@ -574,6 +745,33 @@ static int run_window(SDL_GPUDevice* device) {
     return ok;
 }
 
+/* Reads the arguments after --screenshot FILE into `pointer`. Gives 0 when
+ * they are not valid. */
+static int read_pointer(int argc, char** argv, pointer_state* pointer) {
+    int index = 3;
+    while (index + 2 < argc && strcmp(argv[index], "click") == 0) {
+        if (pointer->click_count == MAX_CLICKS) {
+            return 0;
+        }
+        pointer->click_x[pointer->click_count] = (float)SDL_atof(argv[index + 1]);
+        pointer->click_y[pointer->click_count] = (float)SDL_atof(argv[index + 2]);
+        ++pointer->click_count;
+        index += 3;
+    }
+    if (index == argc) {
+        return 1;
+    }
+    if (index + 2 > argc || (index + 3 == argc && strcmp(argv[index + 2], "press") != 0) ||
+        index + 3 < argc) {
+        return 0;
+    }
+    pointer->has_pointer = 1;
+    pointer->x = (float)SDL_atof(argv[index]);
+    pointer->y = (float)SDL_atof(argv[index + 1]);
+    pointer->pressed = index + 3 == argc;
+    return 1;
+}
+
 int main(int argc, char** argv) {
     const char* screenshot = NULL;
     pointer_state pointer;
@@ -585,17 +783,11 @@ int main(int argc, char** argv) {
         pointer.keys = argv[argc - 1];
         argc -= 2;
     }
-    if (argc >= 3 && argc <= 6 && argc != 4 && strcmp(argv[1], "--screenshot") == 0 &&
-        (argc != 6 || strcmp(argv[5], "press") == 0)) {
+    if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0 && read_pointer(argc, argv, &pointer)) {
         screenshot = argv[2];
-        if (argc >= 5) {
-            pointer.has_pointer = 1;
-            pointer.x = (float)SDL_atof(argv[3]);
-            pointer.y = (float)SDL_atof(argv[4]);
-            pointer.pressed = argc == 6;
-        }
     } else if (argc != 1 || pointer.keys != NULL) {
-        SDL_Log("usage: %s [--screenshot FILE [X Y [press]] [--keys KEYS]]", argv[0]);
+        SDL_Log("usage: %s [--screenshot FILE [click X Y]... [X Y [press]] [--keys KEYS]]",
+                argv[0]);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */
