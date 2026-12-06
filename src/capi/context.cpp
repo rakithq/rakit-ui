@@ -13,6 +13,7 @@
 #include <cstring>
 #include <expected>
 #include <limits>
+#include <span>
 #include <string_view>
 #include <utility>
 
@@ -341,6 +342,62 @@ rkui_document_query_selector_all(rkui_context* context, rkui_document document,
     }
     *out_count = *count;
     return RKUI_OK;
+}
+
+namespace {
+
+// Calls a change function of the context with a text argument, with the
+// argument checks of the change functions.
+rkui_result
+change_element(rkui_context* context, rkui_element element, const char* text, size_t text_length,
+               std::expected<void, Error> (Context::*change)(std::uint64_t, std::string_view)) {
+    if (context == nullptr || (text == nullptr && text_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> changed = (from_handle(context)->*change)(
+        element, std::string_view(text == nullptr ? "" : text, text_length));
+    return changed ? RKUI_OK : to_result(changed.error());
+}
+
+} // namespace
+
+extern "C" rkui_result rkui_element_add_class(rkui_context* context, rkui_element element,
+                                              const char* name, size_t name_length) {
+    return change_element(context, element, name, name_length, &Context::add_class);
+}
+
+extern "C" rkui_result rkui_element_remove_class(rkui_context* context, rkui_element element,
+                                                 const char* name, size_t name_length) {
+    return change_element(context, element, name, name_length, &Context::remove_class);
+}
+
+extern "C" rkui_result rkui_element_set_attribute(rkui_context* context, rkui_element element,
+                                                  const char* name, size_t name_length,
+                                                  const char* value, size_t value_length) {
+    if (context == nullptr || (name == nullptr && name_length != 0) ||
+        (value == nullptr && value_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> changed = from_handle(context)->set_attribute(
+        element, std::string_view(name == nullptr ? "" : name, name_length),
+        std::string_view(value == nullptr ? "" : value, value_length));
+    return changed ? RKUI_OK : to_result(changed.error());
+}
+
+extern "C" rkui_result rkui_element_remove_attribute(rkui_context* context, rkui_element element,
+                                                     const char* name, size_t name_length) {
+    return change_element(context, element, name, name_length, &Context::remove_attribute);
+}
+
+extern "C" rkui_result rkui_element_set_text(rkui_context* context, rkui_element element,
+                                             const char* text, size_t text_length) {
+    return change_element(context, element, text, text_length, &Context::set_text);
 }
 
 extern "C" rkui_result rkui_element_get_computed_style(rkui_context* context, rkui_element element,

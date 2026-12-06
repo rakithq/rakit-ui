@@ -866,6 +866,120 @@ std::expected<void, Error> Context::visit_matches(std::uint64_t document, std::s
     return {};
 }
 
+namespace {
+
+// True for a class name that a class list can hold: not empty, valid UTF-8
+// and with no ASCII white space, as in a browser.
+bool is_class_name(std::string_view name) noexcept {
+    return !name.empty() && first_invalid_utf8(name) == std::string_view::npos &&
+           name.find_first_of(" \t\n\f\r") == std::string_view::npos;
+}
+
+// True for an attribute name that HTML allows: not empty, valid UTF-8, and
+// with no white space, '"', '\'', '>', '/', '=' or control character.
+bool is_attribute_name(std::string_view name) noexcept {
+    if (name.empty() || first_invalid_utf8(name) != std::string_view::npos) {
+        return false;
+    }
+    constexpr unsigned char first_printable = 0x20;
+    constexpr unsigned char delete_character = 0x7F;
+    return std::ranges::none_of(name, [](char character) noexcept {
+        const auto byte = static_cast<unsigned char>(character);
+        return byte < first_printable || byte == delete_character ||
+               std::string_view(" \"'>/=").contains(character);
+    });
+}
+
+// True for an attribute that the bindings read at the load, so that a change
+// from code would not work: data-model, data-if, data-for, data-class-NAME
+// and data-on-EVENT. `name` can have capitals.
+bool is_binding_attribute(std::string_view name) noexcept {
+    const auto starts_with = [name](std::string_view prefix) noexcept {
+        return name.size() >= prefix.size() &&
+               equals_ignoring_ascii_case(name.substr(0, prefix.size()), prefix);
+    };
+    return equals_ignoring_ascii_case(name, "data-model") ||
+           equals_ignoring_ascii_case(name, "data-if") ||
+           equals_ignoring_ascii_case(name, "data-for") || starts_with("data-class-") ||
+           starts_with("data-on-");
+}
+
+} // namespace
+
+template <class Change>
+std::expected<void, Error> Context::edit_element(std::uint64_t element, Change change) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    Document& document = *documents_[found->slot].document;
+    // A copy has no place in the source tree for the change.
+    if (document.is_copy(found->node)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    if (document.removed_by_text(document.source_of(found->node))) {
+        return std::unexpected(Error::invalid_handle);
+    }
+    if (const std::expected<void, Error> changed =
+            change(document, document.source_of(found->node));
+        !changed) {
+        return changed;
+    }
+    document.edits_changed();
+    return {};
+}
+
+std::expected<void, Error> Context::add_class(std::uint64_t element,
+                                              std::string_view name) noexcept {
+    if (!is_class_name(name)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [name](Document& document, NodeIndex node) noexcept {
+        return document.edits().add_class(node, name);
+    });
+}
+
+std::expected<void, Error> Context::remove_class(std::uint64_t element,
+                                                 std::string_view name) noexcept {
+    if (!is_class_name(name)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [name](Document& document, NodeIndex node) noexcept {
+        return document.edits().remove_class(node, name);
+    });
+}
+
+std::expected<void, Error> Context::set_attribute(std::uint64_t element, std::string_view name,
+                                                  std::string_view value) noexcept {
+    if (!is_attribute_name(name) || is_binding_attribute(name) ||
+        first_invalid_utf8(value) != std::string_view::npos) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [name, value](Document& document, NodeIndex node) noexcept {
+        return document.edits().set_attribute(node, name, value);
+    });
+}
+
+std::expected<void, Error> Context::remove_attribute(std::uint64_t element,
+                                                     std::string_view name) noexcept {
+    if (!is_attribute_name(name) || is_binding_attribute(name)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [name](Document& document, NodeIndex node) noexcept {
+        return document.edits().remove_attribute(node, name);
+    });
+}
+
+std::expected<void, Error> Context::set_text(std::uint64_t element,
+                                             std::string_view text) noexcept {
+    if (first_invalid_utf8(text) != std::string_view::npos) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [text](Document& document, NodeIndex node) noexcept {
+        return document.edits().set_text(node, text);
+    });
+}
+
 std::expected<Context::ElementRef, Error>
 Context::find_element(std::uint64_t handle) const noexcept {
     const std::uint64_t slot_index = (handle >> element_slot_shift) & element_slot_mask;

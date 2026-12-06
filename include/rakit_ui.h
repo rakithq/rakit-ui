@@ -574,6 +574,112 @@ RKUI_API rkui_result rkui_element_get_text(rkui_context* context, rkui_element e
                                            char* buffer, size_t buffer_size, size_t* out_length);
 
 /**
+ * @brief Adds a class to the class attribute of an element, as classList.add
+ * does in a browser.
+ *
+ * The change shows at the next rkui_update, with all other changes: the
+ * reads give the state of the last update until then. A change from code
+ * wins over the bindings of the element: the class stays, also when a
+ * data-class-NAME binding is false.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The class name (UTF-8). It is not empty and has no white space.
+ * @param name_length The length of `name` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_add_class(rkui_context* context, rkui_element element,
+                                            const char* name, size_t name_length);
+
+/**
+ * @brief Removes a class from the class attribute of an element, as
+ * classList.remove does in a browser.
+ *
+ * The rules are the same as for rkui_element_add_class: the change shows at
+ * the next rkui_update, and it wins over a data-class-NAME binding that is
+ * true.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The class name (UTF-8). It is not empty and has no white space.
+ * @param name_length The length of `name` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_remove_class(rkui_context* context, rkui_element element,
+                                               const char* name, size_t name_length);
+
+/**
+ * @brief Sets the value of an attribute of an element, as setAttribute does
+ * in a browser.
+ *
+ * The change shows at the next rkui_update, with all other changes. The
+ * value replaces a `{{ }}` binding of the attribute for good. A change of
+ * the class attribute replaces the class changes before it. Changes of
+ * `style`, `id`, `tabindex` and `disabled` work as in HTML. The binding
+ * attributes `data-model`, `data-if`, `data-for`, `data-class-NAME` and
+ * `data-on-EVENT` cannot change.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The attribute name (UTF-8). It is not empty, and has no white
+ * space, `"`, `'`, `>`, `/`, `=` or control character. The library changes
+ * ASCII capitals to lower case, as in HTML.
+ * @param name_length The length of `name` in bytes.
+ * @param value The value (UTF-8). It can be null when `value_length` is 0.
+ * @param value_length The length of `value` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy and for a binding attribute), RKUI_ERROR_INVALID_HANDLE,
+ * RKUI_ERROR_OUT_OF_MEMORY or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_set_attribute(rkui_context* context, rkui_element element,
+                                                const char* name, size_t name_length,
+                                                const char* value, size_t value_length);
+
+/**
+ * @brief Removes an attribute of an element, as removeAttribute does in a
+ * browser.
+ *
+ * The rules are the same as for rkui_element_set_attribute. An attribute
+ * that the element does not have changes nothing.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The attribute name (UTF-8), with the rules of
+ * rkui_element_set_attribute.
+ * @param name_length The length of `name` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy and for a binding attribute), RKUI_ERROR_INVALID_HANDLE,
+ * RKUI_ERROR_OUT_OF_MEMORY or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_remove_attribute(rkui_context* context, rkui_element element,
+                                                   const char* name, size_t name_length);
+
+/**
+ * @brief Replaces all children of an element with one text, as setting
+ * textContent does in a browser.
+ *
+ * The change shows at the next rkui_update, with all other changes. The old
+ * children are gone for good: their bindings stop, and their handles give
+ * RKUI_ERROR_INVALID_HANDLE (at once for the change and listener functions,
+ * and after the next update for the reads). An empty text leaves the element
+ * with no children.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param text The text (UTF-8). It can be null when `text_length` is 0.
+ * @param text_length The length of `text` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_set_text(rkui_context* context, rkui_element element,
+                                           const char* text, size_t text_length);
+
+/**
  * @brief A rectangle in pixels.
  *
  * This struct is frozen: it never changes, so it has no struct_size.

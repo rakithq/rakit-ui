@@ -102,6 +102,28 @@ class Context {
                                                          std::string_view selector,
                                                          std::span<std::uint64_t> out) noexcept;
 
+    // Adds the class `name` to an element at the next update. Gives
+    // Error::invalid_handle for a handle that is not an element of a loaded
+    // document, and Error::invalid_argument for an element in a data-for
+    // copy or a name that is empty or has white space.
+    std::expected<void, Error> add_class(std::uint64_t element, std::string_view name) noexcept;
+    // Removes the class `name` from an element at the next update, with the
+    // errors of add_class().
+    std::expected<void, Error> remove_class(std::uint64_t element, std::string_view name) noexcept;
+    // Sets an attribute of an element at the next update, with the errors of
+    // add_class(). Gives Error::invalid_argument for a name that is not
+    // valid or that a binding uses, and a value that is not UTF-8.
+    std::expected<void, Error> set_attribute(std::uint64_t element, std::string_view name,
+                                             std::string_view value) noexcept;
+    // Removes an attribute of an element at the next update, with the errors
+    // of set_attribute().
+    std::expected<void, Error> remove_attribute(std::uint64_t element,
+                                                std::string_view name) noexcept;
+    // Replaces the children of an element with one text at the next update,
+    // with the errors of add_class(). Gives Error::invalid_argument for a
+    // text that is not UTF-8.
+    std::expected<void, Error> set_text(std::uint64_t element, std::string_view text) noexcept;
+
     // Writes the computed value of the property `name` of an element into
     // `buffer`, and gives its length. When the length is larger than
     // `capacity`, writes nothing. Gives Error::invalid_handle for a handle
@@ -406,6 +428,12 @@ class Context {
     // cannot find a name.
     void call_function(std::uint32_t slot, NodeIndex node,
                        const BindingPlan::HandlerCall& call) noexcept;
+
+    // Calls `change` with the document and the source node of an element, and
+    // makes the next update bind its document again. Gives the errors of
+    // add_class() for the handle.
+    template <class Change>
+    std::expected<void, Error> edit_element(std::uint64_t element, Change change) noexcept;
 
     // Calls `visit` with the handle of each element of a document that the
     // selector list `selector` matches, in document order, until `visit`

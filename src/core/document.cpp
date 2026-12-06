@@ -434,7 +434,7 @@ Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_o
 std::expected<Document::BindChange, Error>
 Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& viewport,
                const DiagnosticSink& diagnostics) noexcept {
-    std::expected<BoundTree, Error> tree = plan_.expand(source_, host, &diagnostics);
+    std::expected<BoundTree, Error> tree = plan_.expand(source_, host, &diagnostics, &edits_);
     if (!tree) {
         return std::unexpected(tree.error());
     }
@@ -442,6 +442,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     if (structure && same_content(tree_, *tree)) {
         bound_version_ = version;
         bound_once_ = true;
+        edits_changed_ = false;
         return BindChange::none;
     }
     std::expected<InlineStyles, Error> inline_styles =
@@ -486,6 +487,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     take(std::move(*presentation));
     bound_version_ = version;
     bound_once_ = true;
+    edits_changed_ = false;
     return structure ? BindChange::content : BindChange::nodes;
 }
 
