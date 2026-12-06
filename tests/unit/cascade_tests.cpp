@@ -1328,6 +1328,32 @@ TEST_CASE("cascade writes font family names as Chrome does") {
     CHECK(cascade.value("a", "font-family") == "Arial, \"serif\", \"My Font\", x_1");
 }
 
+TEST_CASE("cascade reads a family name from its identifiers, not from the source text") {
+    // The identifiers of the name in #b come from two style sheets.
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                          {
+                              "#b { --first: Noto }",
+                              "#b { --second: Sans }\n"
+                              "#a { font-family: Noto /* a comment */ Sans, Big\\ Font }\n"
+                              "#b { font-family: var(--second) var(--first) }\n"
+                              "#c { font-family: \"inherit\", \"My\\ Font\", A B C D E F G }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", \"Big Font\"");
+    CHECK(cascade.value("b", "font-family") == "\"Sans Noto\"");
+    CHECK(cascade.value("c", "font-family").empty());
+    CHECK(cascade.diagnostics() ==
+          "warning b.css 4:19 the value '\"inherit\", \"My\\ Font\", A B C D E F G' of "
+          "'font-family' is not supported: use font family names, as strings or up to 6 "
+          "identifiers, separated by commas\n");
+}
+
+TEST_CASE("cascade writes a family name in quotes that is a CSS-wide keyword with its quotes") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"#a { font-family: \"inherit\", 'unset' }"});
+
+    CHECK(cascade.value("a", "font-family") == "\"inherit\", \"unset\"");
+}
+
 TEST_CASE("cascade keeps the first font families and shadows of a long list, with a warning") {
     const Cascade cascade(R"(<div id="a"></div>)",
                           {

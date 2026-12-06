@@ -235,15 +235,19 @@ class InlineBuilder {
     }
 
     // The face of `family` that matches the weight and the style of `style`
-    // best, or faces_.size() when the family has no face.
+    // best, or faces_.size() when the family has no face. A generic family
+    // has no face.
     [[nodiscard]] std::size_t best_face(const FontFamily& family,
                                         const Style& style) const noexcept {
         std::size_t best = faces_.size();
+        if (is_generic_family(family)) {
+            return best;
+        }
         int best_style = 0;
         float best_weight = 0.0F;
         for (std::size_t index = 0; index < faces_.size(); ++index) {
             const FontFace& face = faces_[index];
-            if (!same_family_name(face.family, family.quoted ? family.name : normalized(family))) {
+            if (!same_family_name(face.family, family)) {
                 continue;
             }
             const int rank = style_rank(style.font_style, face.style);
@@ -257,27 +261,6 @@ class InlineBuilder {
             }
         }
         return best;
-    }
-
-    // The name of a family with no quotes with one space between its
-    // identifiers, in a buffer of the builder.
-    [[nodiscard]] std::string_view normalized(const FontFamily& family) const noexcept {
-        std::size_t length = 0;
-        bool space = false;
-        for (const char letter : family.name) {
-            if (is_collapsible_space(letter)) {
-                space = length != 0;
-                continue;
-            }
-            if (space && length < name_buffer_.size()) {
-                name_buffer_.at(length++) = ' ';
-            }
-            space = false;
-            if (length < name_buffer_.size()) {
-                name_buffer_.at(length++) = letter;
-            }
-        }
-        return {name_buffer_.data(), length};
     }
 
     [[nodiscard]] FontBoxMetrics metrics_of(const FaceList& list, float size) const noexcept {
@@ -762,9 +745,6 @@ class InlineBuilder {
     bool warned_no_font_ = false;
     bool warned_default_font_ = false;
     bool warned_block_ = false;
-    // Room for a family name, for comparisons. A longer name is cut.
-    static constexpr std::size_t max_family_name = 128;
-    mutable std::array<char, max_family_name> name_buffer_{};
 };
 
 std::expected<InlineContent, Error>

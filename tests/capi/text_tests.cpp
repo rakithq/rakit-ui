@@ -203,6 +203,28 @@ TEST_CASE("text with a family that has no face uses the first face, with one war
           "the text uses the font of the first @font-face rule\n");
 }
 
+TEST_CASE("a generic family matches no face, also a face with the same name in quotes") {
+    TestHost host;
+    add_fonts(host);
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><p>Play</p>)");
+    host.files.add("menu.css",
+                   std::string(noto_face) +
+                       "@font-face { font-family: 'serif'; src: url(fonts/NotoSans-Bold.ttf) }\n"
+                       "@font-face { font-family: monospace; src: url(fonts/NotoSans-Bold.ttf) }\n"
+                       "p { font-family: serif }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(host.diagnostics.text() ==
+          "warning menu.css:3:27 the value 'monospace' of the @font-face descriptor "
+          "'font-family' is not valid\n"
+          "warning menu.css:3:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning menu.html:1:43 no @font-face rule matches the font-family 'serif': the text "
+          "uses the font of the first @font-face rule\n");
+}
+
 TEST_CASE("white space between blocks makes no line and no height") {
     TestHost host;
     add_fonts(host);

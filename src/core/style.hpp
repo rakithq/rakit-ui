@@ -1,8 +1,10 @@
 #pragma once
 
 #include "core/css_tokenizer.hpp"
+#include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -164,13 +166,21 @@ struct LineHeight {
     LineHeightType type;
 };
 
+// The most identifiers of a family name with no quotes that the library
+// reads. A longer name makes the font-family value not valid.
+constexpr std::size_t max_family_words = 6;
+
 // One name of a font-family list.
 struct FontFamily {
-    // The name: the content of a string, or the source text from the first
-    // to the last identifier of a name with no quotes. Compare names with
-    // same_family_name().
-    std::string_view name;
-    bool quoted;
+    // The content of a string, or the identifiers of a name with no quotes,
+    // in order. Compare names with same_family_name().
+    std::array<std::string_view, max_family_words> words{};
+    std::uint8_t word_count = 0;
+    bool quoted = false;
+
+    [[nodiscard]] std::span<const std::string_view> name_words() const noexcept {
+        return std::span(words).first(word_count);
+    }
 };
 
 // The most names of a font-family list that the library keeps. A browser
@@ -188,8 +198,13 @@ struct TextShadow {
 constexpr std::size_t max_text_shadows = 4;
 
 // True when two font family names are the same name: equal in any ASCII
-// case, with each run of white space in a name with no quotes as one space.
+// case, with one space between the identifiers of a name with no quotes.
 bool same_family_name(const FontFamily& family, std::string_view name) noexcept;
+bool same_family_name(const FontFamily& first, const FontFamily& second) noexcept;
+
+// True for a family name with no quotes that is a generic family, such as
+// serif. A generic family matches no @font-face rule.
+bool is_generic_family(const FontFamily& family) noexcept;
 
 // The indices of the four sides in the arrays of a style.
 constexpr std::size_t side_top = 0;
@@ -589,9 +604,20 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
     }
 }
 
+// True for an identifier that is a generic family.
+inline bool is_generic_family_word(std::string_view word) noexcept {
+    constexpr std::array<std::string_view, 9> generic = {
+        "serif",     "sans-serif", "monospace", "cursive",  "fantasy",
+        "system-ui", "math",       "emoji",     "fangsong",
+    };
+    return std::ranges::any_of(generic, [word](std::string_view name) noexcept {
+        return equals_ignoring_ascii_case(word, name);
+    });
+}
+
 // True for a family name that a browser writes with no quotes: one
-// identifier that is not a generic family.
-constexpr bool is_plain_family_name(std::string_view name) noexcept {
+// identifier that is not a generic family or a CSS-wide keyword.
+inline bool is_plain_family_name(std::string_view name) noexcept {
     if (name.empty() || (name[0] >= '0' && name[0] <= '9') || name[0] == '-') {
         return false;
     }
@@ -602,42 +628,11 @@ constexpr bool is_plain_family_name(std::string_view name) noexcept {
             return false;
         }
     }
-    constexpr std::array<std::string_view, 9> generic = {
-        "serif",     "sans-serif", "monospace", "cursive",  "fantasy",
-        "system-ui", "math",       "emoji",     "fangsong",
-    };
-    for (const std::string_view word : generic) {
-        if (word.size() == name.size()) {
-            bool same = true;
-            for (std::size_t index = 0; index < word.size(); ++index) {
-                const char letter = name[index];
-                const char lower =
-                    letter >= 'A' && letter <= 'Z' ? static_cast<char>(letter - 'A' + 'a') : letter;
-                same = same && lower == word[index];
-            }
-            if (same) {
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-constexpr bool is_family_space(char letter) noexcept {
-    return letter == ' ' || letter == '\t' || letter == '\n' || letter == '\r' || letter == '\f';
-}
-
-// Gives each identifier of a family name with no quotes to `use`, in order.
-template <class Use> void for_each_word(std::string_view name, Use use) noexcept {
-    std::size_t start = 0;
-    for (std::size_t position = 0; position <= name.size(); ++position) {
-        if (position == name.size() || is_family_space(name[position])) {
-            if (position > start) {
-                use(name.substr(start, position - start));
-            }
-            start = position + 1;
-        }
-    }
+    constexpr std::array<std::string_view, 4> keywords = {"inherit", "initial", "unset", "default"};
+    return !is_generic_family_word(name) &&
+           std::ranges::none_of(keywords, [name](std::string_view keyword) {
+               return equals_ignoring_ascii_case(name, keyword);
+           });
 }
 
 // Writes a font family list as Chrome does: a name of one identifier with no
@@ -647,23 +642,18 @@ template <class Writer> void write_font_families(Writer& writer, const Style& st
     for (std::size_t index = 0; index < style.font_family_count; ++index) {
         const FontFamily& family = std::span(style.font_families)[index];
         writer.append(index != 0 ? ", " : "");
-        if (family.quoted) {
-            const bool plain = is_plain_family_name(family.name);
-            writer.append(plain ? "" : "\"");
-            writer.append(family.name);
-            writer.append(plain ? "" : "\"");
-            continue;
-        }
-        std::size_t words = 0;
-        for_each_word(family.name, [&words](std::string_view) noexcept { ++words; });
-        writer.append(words > 1 ? "\"" : "");
+        const std::span<const std::string_view> words = family.name_words();
+        // A generic family with no quotes is its keyword.
+        const bool plain =
+            words.size() == 1 && (is_plain_family_name(words[0]) || is_generic_family(family));
+        writer.append(plain ? "" : "\"");
         bool space = false;
-        for_each_word(family.name, [&](std::string_view word) noexcept {
+        for (const std::string_view word : words) {
             writer.append(space ? " " : "");
             writer.append(word);
             space = true;
-        });
-        writer.append(words > 1 ? "\"" : "");
+        }
+        writer.append(plain ? "" : "\"");
     }
 }
 

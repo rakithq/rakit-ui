@@ -380,7 +380,7 @@ class StyleSheetParser {
         const std::size_t block_last =
             tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
         FontFaceRule face{
-            .family = FontFamily{.name = {}, .quoted = false},
+            .family = FontFamily(),
             .min_weight = normal_font_weight,
             .max_weight = normal_font_weight,
             .style = FontStyle::normal,
@@ -401,7 +401,7 @@ class StyleSheetParser {
         }
         face.source_count =
             static_cast<std::uint32_t>(sheet_->font_sources_.size()) - face.first_source;
-        if (face.family.name.empty()) {
+        if (face.family.word_count == 0) {
             warn(keyword.position, "the @font-face rule has no font-family: it has no effect");
             sheet_->font_sources_.truncate(face.first_source);
             return end;
@@ -436,7 +436,7 @@ class StyleSheetParser {
             valid =
                 valid &&
                 apply_value(Property::font_family, value, ValueContext(), scratch).has_value() &&
-                scratch.font_family_count == 1;
+                scratch.font_family_count == 1 && !is_generic_family(scratch.font_families[0]);
             if (valid) {
                 face.family = scratch.font_families[0];
             }

@@ -1064,38 +1064,33 @@ bool is_reserved_family(const Token& token) noexcept {
 }
 
 // Reads one name of a font-family list: a string, or one or more
-// identifiers.
+// identifiers. The name keeps the value of each identifier, with no
+// comments and no escapes.
 std::expected<FontFamily, ValueResult> read_family(TokenCursor& cursor) noexcept {
     if (cursor.done()) {
         return std::unexpected(ValueResult::invalid);
     }
     const Token& first = cursor.next();
-    if (first.type == TokenType::string) {
-        return FontFamily{.name = first.value, .quoted = true};
+    FontFamily family;
+    family.words[0] = first.value;
+    family.word_count = 1;
+    family.quoted = first.type == TokenType::string;
+    if (family.quoted) {
+        return family;
     }
     if (first.type != TokenType::ident) {
         return std::unexpected(ValueResult::invalid);
     }
-    const Token* last = &first;
     while (!cursor.done() && cursor.peek().type == TokenType::ident) {
-        last = &cursor.next();
+        if (family.word_count == family.words.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        family.words.at(family.word_count++) = cursor.next().value;
     }
-    if (last == &first && is_reserved_family(first)) {
+    if (family.word_count == 1 && is_reserved_family(first)) {
         return std::unexpected(ValueResult::invalid);
     }
-    // The identifiers of a name are in one piece of source text.
-    // The iterators of two string views must not meet: the debug standard
-    // library of MSVC stops the program there. Pointers can.
-    const char* const begin = first.text.data();
-    const char* const end = last->text.data() + last->text.size();
-    if (end < begin) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    return FontFamily{
-        // NOLINTNEXTLINE(bugprone-suspicious-stringview-data-usage): the size comes with it.
-        .name = std::string_view(begin, static_cast<std::size_t>(end - begin)),
-        .quoted = false,
-    };
+    return family;
 }
 
 // A font-family list: names separated by commas.
@@ -1778,7 +1773,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::color:
         return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
     case Property::font_family:
-        return "font family names, as strings or identifiers, separated by commas";
+        return "font family names, as strings or up to 6 identifiers, separated by commas";
     case Property::font_weight:
         return "normal, bold, bolder, lighter, or a number from 1 to 1000";
     case Property::font_style:
@@ -2102,24 +2097,68 @@ std::string_view keyword_name(Overflow value) noexcept {
     return name_of(value, overflow_words);
 }
 
-bool same_family_name(const FontFamily& family, std::string_view name) noexcept {
-    std::size_t position = 0;
-    const std::string_view text = family.name;
-    for (std::size_t index = 0; index < text.size(); ++index) {
-        char letter = text[index];
-        if (!family.quoted && is_white_space(letter)) {
-            // A run of white space between identifiers is one space.
-            while (index + 1 < text.size() && is_white_space(text[index + 1])) {
-                ++index;
+namespace {
+
+// The letters of a family name: the content of a string, or the identifiers
+// of a name with no quotes with one space between them.
+class FamilyLetters {
+  public:
+    explicit FamilyLetters(const FontFamily& family) noexcept : words_(family.name_words()) {}
+
+    // The next letter, or false at the end of the name.
+    bool next(char& out) noexcept {
+        while (word_ < words_.size()) {
+            const std::string_view word = words_[word_];
+            if (letter_ < word.size()) {
+                out = word[letter_++];
+                return true;
             }
-            letter = ' ';
+            ++word_;
+            letter_ = 0;
+            if (word_ < words_.size()) {
+                out = ' ';
+                return true;
+            }
         }
-        if (position >= name.size() || to_ascii_lower(letter) != to_ascii_lower(name[position])) {
+        return false;
+    }
+
+  private:
+    std::span<const std::string_view> words_;
+    std::size_t word_ = 0;
+    std::size_t letter_ = 0;
+};
+
+} // namespace
+
+bool same_family_name(const FontFamily& family, std::string_view name) noexcept {
+    FontFamily other;
+    other.words[0] = name;
+    other.word_count = 1;
+    other.quoted = true;
+    return same_family_name(family, other);
+}
+
+bool same_family_name(const FontFamily& first, const FontFamily& second) noexcept {
+    FamilyLetters first_letters(first);
+    FamilyLetters second_letters(second);
+    char first_letter = 0;
+    char second_letter = 0;
+    while (true) {
+        const bool first_more = first_letters.next(first_letter);
+        const bool second_more = second_letters.next(second_letter);
+        if (!first_more || !second_more) {
+            return first_more == second_more;
+        }
+        if (to_ascii_lower(first_letter) != to_ascii_lower(second_letter)) {
             return false;
         }
-        ++position;
     }
-    return position == name.size();
+}
+
+bool is_generic_family(const FontFamily& family) noexcept {
+    return !family.quoted && family.word_count == 1 &&
+           detail::is_generic_family_word(family.words[0]);
 }
 
 std::string_view keyword_name(BoxSizing value) noexcept {
