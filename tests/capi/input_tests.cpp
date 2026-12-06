@@ -1024,3 +1024,12 @@ TEST_CASE("an unload in a nested call keeps the document until the outer call re
     }
     CHECK(host.allocator.live_allocations() == 0);
 }
+
+TEST_CASE("a data-on-click warning is at the start of a value with a character reference") {
+    TestHost host;
+    const InputFixture screen(host, R"html(<div data-on-click="go(&quot;a)"></div>)html",
+                              "div { width: 100px; height: 10px }");
+    REQUIRE(screen.ok());
+    CHECK(host.diagnostics.text() == "warning menu.html:1:60 the data-on-click value is not "
+                                     "valid: the text has no end quote\n");
+}
