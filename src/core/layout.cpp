@@ -1178,16 +1178,16 @@ class LayoutEngine {
         // start, end, self-start and self-end follow the writing mode, so
         // wrap-reverse does not change their side.
         switch (item_alignment(flex, item)) {
+        // A column has no baselines to align, so last baseline falls back
+        // to flex-end, as in Chrome.
         case Alignment::flex_end:
+        case Alignment::last_baseline:
             return free;
         case Alignment::start:
         case Alignment::self_start:
             return flex.wrap_reverse ? free : 0.0F;
-        // A column has no baselines to align, so last baseline falls back
-        // to end.
         case Alignment::end:
         case Alignment::self_end:
-        case Alignment::last_baseline:
             return flex.wrap_reverse ? 0.0F : free;
         case Alignment::center:
             return free * half;

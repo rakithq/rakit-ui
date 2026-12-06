@@ -89,3 +89,7 @@ TEST_CASE("negative free space in reverse directions starts at the start, as in 
 TEST_CASE("a block whose height resolves to zero collapses its margins as in Chrome") {
     CHECK(matches_browser("collapse_zero_height_variants"));
 }
+
+TEST_CASE("last baseline in a wrap-reverse column falls back to flex-end, as in Chrome") {
+    CHECK(matches_browser("flex_column_last_baseline_wrap"));
+}
