@@ -796,6 +796,76 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
     return element_handle(static_cast<std::uint32_t>(slot - documents_.data()), node);
 }
 
+std::expected<std::uint64_t, Error> Context::query_selector(std::uint64_t document,
+                                                            std::string_view selector) noexcept {
+    std::uint64_t found = 0;
+    const std::expected<void, Error> done =
+        visit_matches(document, selector, [&found](std::uint64_t element) noexcept {
+            found = element;
+            return false;
+        });
+    if (!done) {
+        return std::unexpected(done.error());
+    }
+    return found;
+}
+
+std::expected<std::size_t, Error>
+Context::query_selector_all(std::uint64_t document, std::string_view selector,
+                            std::span<std::uint64_t> out) noexcept {
+    std::size_t count = 0;
+    const std::expected<void, Error> counted =
+        visit_matches(document, selector, [&count](std::uint64_t /*element*/) noexcept {
+            ++count;
+            return true;
+        });
+    if (!counted) {
+        return std::unexpected(counted.error());
+    }
+    // Write nothing when the array is too small, as the reads of text do.
+    if (count == 0 || count > out.size()) {
+        return count;
+    }
+    std::size_t written = 0;
+    const std::expected<void, Error> done =
+        visit_matches(document, selector, [&written, out](std::uint64_t element) noexcept {
+            out[written] = element;
+            ++written;
+            return true;
+        });
+    if (!done) {
+        return std::unexpected(done.error());
+    }
+    return count;
+}
+
+template <class Visit>
+std::expected<void, Error> Context::visit_matches(std::uint64_t document, std::string_view selector,
+                                                  Visit visit) noexcept {
+    const DocumentSlot* slot = find_slot(document);
+    if (slot == nullptr) {
+        return std::unexpected(Error::invalid_handle);
+    }
+    const std::expected<StyleSheet*, Error> query =
+        StyleSheet::create_selector_query(selector, allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    const Document& tree = *slot->document;
+    const SelectorMatcher matcher(tree.dom(), ElementStates{.bits = tree.states(), .all = 0});
+    const Rule& rule = (*query)->rules().front();
+    const std::span<const Node> nodes = tree.dom().nodes();
+    const auto slot_index = static_cast<std::uint32_t>(slot - documents_.data());
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (nodes[node].kind == NodeKind::element && matcher.matches_rule(**query, rule, node) &&
+            !visit(element_handle(slot_index, node))) {
+            break;
+        }
+    }
+    allocator_.destroy(*query, RKUI_MEMORY_TAG_DOCUMENT);
+    return {};
+}
+
 std::expected<Context::ElementRef, Error>
 Context::find_element(std::uint64_t handle) const noexcept {
     const std::uint64_t slot_index = (handle >> element_slot_shift) & element_slot_mask;

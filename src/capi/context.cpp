@@ -302,6 +302,47 @@ extern "C" rkui_result rkui_document_find_element_by_id(rkui_context* context,
     return RKUI_OK;
 }
 
+extern "C" rkui_result rkui_document_query_selector(rkui_context* context, rkui_document document,
+                                                    const char* selector, size_t selector_length,
+                                                    rkui_element* out_element) {
+    if (out_element == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_element = 0;
+    if (context == nullptr || (selector == nullptr && selector_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::uint64_t, Error> element = from_handle(context)->query_selector(
+        document, std::string_view(selector == nullptr ? "" : selector, selector_length));
+    if (!element) {
+        return to_result(element.error());
+    }
+    *out_element = *element;
+    return RKUI_OK;
+}
+
+extern "C" rkui_result
+rkui_document_query_selector_all(rkui_context* context, rkui_document document,
+                                 const char* selector, size_t selector_length,
+                                 rkui_element* out_elements, size_t capacity, size_t* out_count) {
+    if (out_count == nullptr) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    *out_count = 0;
+    if (context == nullptr || (selector == nullptr && selector_length != 0) ||
+        (out_elements == nullptr && capacity != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::expected<std::size_t, Error> count = from_handle(context)->query_selector_all(
+        document, std::string_view(selector == nullptr ? "" : selector, selector_length),
+        std::span<std::uint64_t>(out_elements, capacity));
+    if (!count) {
+        return to_result(count.error());
+    }
+    *out_count = *count;
+    return RKUI_OK;
+}
+
 extern "C" rkui_result rkui_element_get_computed_style(rkui_context* context, rkui_element element,
                                                        const char* property, size_t property_length,
                                                        char* buffer, size_t buffer_size,

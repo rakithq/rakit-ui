@@ -448,6 +448,55 @@ RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rku
                                                       rkui_element* out_element);
 
 /**
+ * @brief Finds the first element of a document, in document order, that a
+ * CSS selector list matches, as querySelector does in a browser.
+ *
+ * The selectors are the same as in the style sheets: `*`, type, class, id,
+ * compound selectors, the child and descendant combinators, selector lists
+ * and the pseudo-classes :hover, :active, :focus, :enabled and :disabled. The
+ * query uses the elements and attributes of the last rkui_update, and the
+ * :hover, :active and :focus states of now: an input call changes them at
+ * once.
+ *
+ * @param context The context of the document.
+ * @param document The document.
+ * @param selector The selector list (UTF-8), for example "#menu > .item".
+ * @param selector_length The length of `selector` in bytes.
+ * @param out_element Gets the element, or zero when no element matches.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a selector that
+ * is not valid or that the library does not support), RKUI_ERROR_INVALID_HANDLE
+ * or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_document_query_selector(rkui_context* context, rkui_document document,
+                                                  const char* selector, size_t selector_length,
+                                                  rkui_element* out_element);
+
+/**
+ * @brief Finds all elements of a document that a CSS selector list matches,
+ * in document order, as querySelectorAll does in a browser.
+ *
+ * The selectors are the same as for rkui_document_query_selector. When
+ * `out_count` is larger than `capacity`, the library writes nothing to
+ * `out_elements`: call again with an array of `out_count` handles. To get
+ * only the count, give a null array and a capacity of 0.
+ *
+ * @param context The context of the document.
+ * @param document The document.
+ * @param selector The selector list (UTF-8).
+ * @param selector_length The length of `selector` in bytes.
+ * @param out_elements Gets the elements. It can be null when `capacity` is 0.
+ * @param capacity The number of handles that `out_elements` can hold.
+ * @param out_count Gets the number of elements that match.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a selector that
+ * is not valid or that the library does not support), RKUI_ERROR_INVALID_HANDLE
+ * or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_document_query_selector_all(rkui_context* context, rkui_document document,
+                                                      const char* selector, size_t selector_length,
+                                                      rkui_element* out_elements, size_t capacity,
+                                                      size_t* out_count);
+
+/**
  * @brief Gives the computed value of a CSS property of an element, as text
  * in the form that a browser gives from getComputedStyle, for example
  * "10px" or "rgb(255, 0, 0)".

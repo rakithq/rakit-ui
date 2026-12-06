@@ -169,6 +169,33 @@ struct ElementStates {
     std::uint8_t all = 0;
 };
 
+// Matches the selectors of a style sheet with the elements of a DOM and
+// their states, as the cascade does.
+class SelectorMatcher {
+  public:
+    SelectorMatcher(const Dom& dom, const ElementStates& states) noexcept
+        : dom_(&dom), states_(states) {}
+
+    // True when `selector` matches the element at `index`.
+    [[nodiscard]] bool matches(const StyleSheet& sheet, const Selector& selector,
+                               NodeIndex index) const noexcept;
+    // True when a selector of the selector list of `rule` matches the
+    // element at `index`.
+    [[nodiscard]] bool matches_rule(const StyleSheet& sheet, const Rule& rule,
+                                    NodeIndex index) const noexcept;
+
+  private:
+    [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
+    [[nodiscard]] bool matches_compound(const StyleSheet& sheet, const Compound& compound,
+                                        NodeIndex index) const noexcept;
+    [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept;
+    [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
+                                            NodeIndex index) const noexcept;
+
+    const Dom* dom_;
+    ElementStates states_;
+};
+
 // Computes the style of each element from the style sheets (in cascade
 // order) and the style attributes. The viewport gives vw and vh. Reports a
 // warning for each declaration that does not give a value after var()

@@ -87,6 +87,21 @@ class Context {
     std::expected<std::uint64_t, Error> find_element_by_id(std::uint64_t document,
                                                            std::string_view element_id) noexcept;
 
+    // Gives the handle of the first element (in document order) of a
+    // document that the selector list `selector` matches, or zero when no
+    // element matches. Gives Error::invalid_handle for a handle that is not
+    // a loaded document, and Error::invalid_argument for a selector list
+    // that is not valid or not supported.
+    std::expected<std::uint64_t, Error> query_selector(std::uint64_t document,
+                                                       std::string_view selector) noexcept;
+    // Writes the handles of all elements of a document that the selector
+    // list `selector` matches into `out`, in document order, and gives
+    // their number. When the number is larger than the size of `out`,
+    // writes nothing. Gives the errors of query_selector().
+    std::expected<std::size_t, Error> query_selector_all(std::uint64_t document,
+                                                         std::string_view selector,
+                                                         std::span<std::uint64_t> out) noexcept;
+
     // Writes the computed value of the property `name` of an element into
     // `buffer`, and gives its length. When the length is larger than
     // `capacity`, writes nothing. Gives Error::invalid_handle for a handle
@@ -391,6 +406,13 @@ class Context {
     // cannot find a name.
     void call_function(std::uint32_t slot, NodeIndex node,
                        const BindingPlan::HandlerCall& call) noexcept;
+
+    // Calls `visit` with the handle of each element of a document that the
+    // selector list `selector` matches, in document order, until `visit`
+    // gives false.
+    template <class Visit>
+    std::expected<void, Error> visit_matches(std::uint64_t document, std::string_view selector,
+                                             Visit visit) noexcept;
 
     // The handle of a node of the bound tree of the document in `slot`.
     [[nodiscard]] std::uint64_t element_handle(std::uint32_t slot, NodeIndex node) const noexcept;

@@ -251,6 +251,30 @@ class StyleSheetParser {
         return parse_rules(TokenRange{.begin = 0, .end = tokens_.size()}, 0, 0);
     }
 
+    // Reads all tokens as one selector list, into one rule with no
+    // declarations. Gives false when the list is empty, not valid or not
+    // supported.
+    std::expected<bool, Error> parse_selector_query() noexcept {
+        const TokenRange all = trim(tokens_, TokenRange{.begin = 0, .end = tokens_.size()});
+        if (all.empty()) {
+            return false;
+        }
+        const std::expected<bool, Error> parsed = parse_selector_list(all);
+        if (!parsed || !*parsed) {
+            return parsed;
+        }
+        return sheet_->rules_
+            .push_back(Rule{
+                .first_selector = first_selector_,
+                .selector_count =
+                    static_cast<std::uint32_t>(sheet_->selectors_.size()) - first_selector_,
+                .first_declaration = 0,
+                .declaration_count = 0,
+                .media_block = 0,
+            })
+            .transform([] noexcept { return true; });
+    }
+
   private:
     // The deepest nesting of @media rules. A deeper rule is skipped, so that
     // the parser stays inside a small stack.
@@ -1015,6 +1039,49 @@ std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
     if (const std::expected<void, Error> parsed = StyleSheetParser(self, diagnostics).parse();
         !parsed) {
         return fail(parsed.error());
+    }
+    return sheet;
+}
+
+std::expected<StyleSheet*, Error> StyleSheet::create_selector_query(std::string_view text,
+                                                                    const HostAllocator& allocator,
+                                                                    rkui_memory_tag tag) noexcept {
+    if (first_invalid_utf8(text) != std::string_view::npos) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<StyleSheet*, Error> sheet =
+        allocator.create<StyleSheet>(tag, allocator, tag);
+    if (!sheet) {
+        return sheet;
+    }
+    StyleSheet& self = **sheet;
+    const auto fail = [&](Error error) noexcept {
+        allocator.destroy(*sheet, tag);
+        return std::unexpected(error);
+    };
+    // The tokens refer to this copy, and its capacity never changes.
+    if (const std::expected<void, Error> copied =
+            self.text_.append(std::span<const char>(text.data(), text.size()));
+        !copied) {
+        return fail(copied.error());
+    }
+    if (const std::expected<void, Error> reserved = self.decoded_.reserve(text.size() * 2);
+        !reserved) {
+        return fail(reserved.error());
+    }
+    if (const std::expected<void, Error> tokenized =
+            tokenize_css(std::string_view(self.text_.data(), self.text_.size()),
+                         SourcePosition{.line = 1, .column = 1}, true, self.decoded_, self.tokens_);
+        !tokenized) {
+        return fail(tokenized.error());
+    }
+    const std::expected<bool, Error> parsed =
+        StyleSheetParser(self, DiagnosticSink::none()).parse_selector_query();
+    if (!parsed) {
+        return fail(parsed.error());
+    }
+    if (!*parsed) {
+        return fail(Error::invalid_argument);
     }
     return sheet;
 }

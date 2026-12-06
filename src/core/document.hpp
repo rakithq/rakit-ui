@@ -170,6 +170,9 @@ class Document {
                styles()[node].display != Display::none;
     }
 
+    // The state bits of each node of the bound tree, for the pseudo-classes.
+    [[nodiscard]] std::span<const std::uint8_t> states() const noexcept { return states_.span(); }
+
     // True when the styles changed after the last layout.
     [[nodiscard]] bool needs_layout() const noexcept { return needs_layout_; }
     // True when the state of an element changed after the last restyle.

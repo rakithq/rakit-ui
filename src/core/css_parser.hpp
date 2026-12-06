@@ -155,6 +155,15 @@ class StyleSheet {
            const DiagnosticSink& diagnostics,
            rkui_memory_tag tag = RKUI_MEMORY_TAG_DOCUMENT) noexcept;
 
+    // Parses `text` as one selector list, for a query: a sheet with one
+    // rule that has the selectors and no declarations. Gives
+    // Error::invalid_argument when the text is not UTF-8, or the list is
+    // empty, not valid or not supported, and Error::out_of_memory when the
+    // host has no memory. Destroy the sheet with the tag `tag`.
+    static std::expected<StyleSheet*, Error> create_selector_query(std::string_view text,
+                                                                   const HostAllocator& allocator,
+                                                                   rkui_memory_tag tag) noexcept;
+
     StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept;
 
     [[nodiscard]] std::span<const Rule> rules() const noexcept { return rules_.span(); }
