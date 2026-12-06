@@ -17,6 +17,19 @@
 
 namespace rakit::ui {
 
+class Font;
+
+// A font face of a document: an @font-face rule with its font. The context
+// owns the font; the name of the family is in the text of a style sheet of
+// the document.
+struct FontFace {
+    FontFamily family{};
+    float min_weight = normal_font_weight;
+    float max_weight = normal_font_weight;
+    FontStyle style = FontStyle::normal;
+    Font* font = nullptr;
+};
+
 // The style sheets of a document, in cascade order. Destroys each sheet.
 class StyleSheetList {
   public:
@@ -71,9 +84,16 @@ class Document {
              Array<LayoutScratch> scratch, const HostAllocator& allocator) noexcept
         : dom_(std::move(dom)), sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
-          boxes_(std::move(boxes)), scratch_(std::move(scratch)), allocator_(allocator) {}
+          boxes_(std::move(boxes)), scratch_(std::move(scratch)),
+          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
     [[nodiscard]] const Dom& dom() const noexcept { return dom_; }
+    // The font faces of the @font-face rules of the style sheets, in cascade
+    // order.
+    [[nodiscard]] std::span<const FontFace> font_faces() const noexcept {
+        return font_faces_.span();
+    }
+    void set_font_faces(Array<FontFace> faces) noexcept { font_faces_ = std::move(faces); }
     [[nodiscard]] const ComputedStyles& computed() const noexcept { return computed_; }
     [[nodiscard]] std::span<const Style> styles() const noexcept { return computed_.styles(); }
     [[nodiscard]] std::span<const LayoutBox> boxes() const noexcept { return boxes_.span(); }
@@ -106,6 +126,7 @@ class Document {
     ComputedStyles computed_;
     Array<LayoutBox> boxes_;
     Array<LayoutScratch> scratch_;
+    Array<FontFace> font_faces_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
 };

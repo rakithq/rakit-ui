@@ -137,6 +137,11 @@ rkui_file_interface MemoryFiles::interface() noexcept {
     };
 }
 
+std::size_t MemoryFiles::loads(std::string_view path) const {
+    const auto found = loads_.find(path);
+    return found == loads_.end() ? 0 : found->second;
+}
+
 rkui_result MemoryFiles::load(void* user_data, const char* path, std::size_t path_length,
                               const void** out_data, std::size_t* out_size) noexcept {
     auto* self = static_cast<MemoryFiles*>(user_data);
@@ -147,6 +152,7 @@ rkui_result MemoryFiles::load(void* user_data, const char* path, std::size_t pat
     *out_data = file->second.data();
     *out_size = file->second.size();
     ++self->live_files_;
+    ++self->loads_[file->first];
     return RKUI_OK;
 }
 

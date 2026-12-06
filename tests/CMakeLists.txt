@@ -62,6 +62,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/frame_tests.cpp
         capi/layout_tests.cpp
         capi/style_tests.cpp
+        capi/text_tests.cpp
         capi/version_tests.cpp
     LIBRARIES rakit_ui_test_host)
 

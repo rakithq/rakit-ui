@@ -15,9 +15,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <span>
 #include <string_view>
 
 namespace rakit::ui {
+
+class Font;
+class TextEngine;
 
 // The host callbacks of a context, other than the allocator. A field with
 // null functions means that the host does not give it.
@@ -44,6 +48,7 @@ class Context {
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
+          font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -159,6 +164,50 @@ class Context {
                                                 const Attribute* media,
                                                 const DiagnosticSink& html_diagnostics,
                                                 LoadedSheets& sheets) noexcept;
+    // A font file that documents of the context use. The context keeps one
+    // copy of each file for all documents.
+    struct FontFile {
+        // The path of the file, from the allocator.
+        char* path;
+        std::size_t path_size;
+        Font* font;
+        std::uint32_t users;
+    };
+
+    // Why the context could not give a font.
+    enum class FontFailure : std::uint8_t {
+        not_given,
+        not_a_font,
+        out_of_memory,
+    };
+
+    // Gives the font at `path`, from the file interface or from the fonts
+    // of other documents, and counts one more user of it.
+    std::expected<Font*, FontFailure> acquire_font(std::string_view path) noexcept;
+    // Counts one user less of a font from acquire_font(). The last user
+    // destroys the font.
+    void release_font(Font* font) noexcept;
+    void release_fonts(std::span<const FontFace> faces) noexcept;
+    // How the load of the font of one face failed.
+    enum class FaceFailure : std::uint8_t {
+        no_file,
+        not_a_font,
+        out_of_memory,
+    };
+    // Loads the font of one @font-face rule of `input` from its first source
+    // that loads. `folder` is the folder of the style sheet, and `path` is a
+    // buffer for the paths of the sources. Reports a warning for each source
+    // that does not load.
+    std::expected<Font*, FaceFailure> load_face(const FontFaceRule& rule,
+                                                const StyleSheetInput& input,
+                                                std::string_view folder,
+                                                Array<char>& path) noexcept;
+    // Loads the font of each @font-face rule of `sheets`. Reports each
+    // problem to the sink of its sheet. When no source of a face loads,
+    // gives Error::file_read, Error::parse or Error::out_of_memory, and no
+    // faces.
+    std::expected<Array<FontFace>, Error> load_fonts(const LoadedSheets& sheets) noexcept;
+
     // Loads the style sheets that the stylesheet links of `dom` name, in
     // document order. `html_path` is the path of the document. Reports
     // each error and warning. After a style sheet that cannot load, it tries
@@ -197,6 +246,9 @@ class Context {
     bool dirty_ = false;
     // The draw list changed after the last render.
     bool draw_list_changed_ = false;
+    // The text engine, made with the first font.
+    TextEngine* text_engine_ = nullptr;
+    Array<FontFile> font_files_;
     Array<rkui_vertex> vertices_;
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;

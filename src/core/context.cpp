@@ -15,6 +15,7 @@
 #include "core/text_writer.hpp"
 #include "core/user_agent_sheet.hpp"
 #include "rakit_ui.h"
+#include "text/font.hpp"
 
 #include <algorithm>
 #include <array>
@@ -222,8 +223,12 @@ void Context::destroy(Context* context) noexcept {
 Context::~Context() {
     for (const DocumentSlot& slot : documents_.span()) {
         if (slot.document != nullptr) {
+            release_fonts(slot.document->font_faces());
             allocator_.destroy(slot.document, RKUI_MEMORY_TAG_DOCUMENT);
         }
+    }
+    if (text_engine_ != nullptr) {
+        TextEngine::destroy(text_engine_);
     }
     // The documents use the user agent sheet, so it goes last.
     if (user_agent_sheet_ != nullptr) {
@@ -264,6 +269,168 @@ Context::read_file(std::string_view path) const noexcept {
         return std::unexpected(FileFailure::not_given);
     }
     return FileData{.data = data, .size = size};
+}
+
+std::expected<Font*, Context::FontFailure> Context::acquire_font(std::string_view path) noexcept {
+    for (FontFile& file : font_files_.span()) {
+        if (std::string_view(file.path, file.path_size) == path) {
+            ++file.users;
+            return file.font;
+        }
+    }
+    if (const std::expected<void, Error> reserved = font_files_.reserve_one_more(); !reserved) {
+        return std::unexpected(FontFailure::out_of_memory);
+    }
+    if (text_engine_ == nullptr) {
+        const std::expected<TextEngine*, Error> engine = TextEngine::create(allocator_);
+        if (!engine) {
+            return std::unexpected(FontFailure::out_of_memory);
+        }
+        text_engine_ = *engine;
+    }
+    const std::expected<char*, Error> copy =
+        allocator_.allocate_array<char>(path.size(), RKUI_MEMORY_TAG_TEXT);
+    if (!copy) {
+        return std::unexpected(FontFailure::out_of_memory);
+    }
+    std::ranges::copy(path, *copy);
+    const std::expected<FileData, FileFailure> file = read_file(path);
+    if (!file) {
+        allocator_.deallocate_array(*copy, path.size(), RKUI_MEMORY_TAG_TEXT);
+        return std::unexpected(FontFailure::not_given);
+    }
+    const std::expected<Font*, Error> font = Font::create(
+        *text_engine_,
+        std::span<const unsigned char>(static_cast<const unsigned char*>(file->data), file->size));
+    // The font has its own copy of the bytes.
+    host_.files.release(host_.files.user_data, file->data, file->size);
+    if (!font) {
+        allocator_.deallocate_array(*copy, path.size(), RKUI_MEMORY_TAG_TEXT);
+        return std::unexpected(font.error() == Error::out_of_memory ? FontFailure::out_of_memory
+                                                                    : FontFailure::not_a_font);
+    }
+    font_files_.push_back_within_capacity(
+        FontFile{.path = *copy, .path_size = path.size(), .font = *font, .users = 1});
+    return *font;
+}
+
+void Context::release_font(Font* font) noexcept {
+    for (std::size_t index = 0; index < font_files_.size(); ++index) {
+        FontFile& file = font_files_[index];
+        if (file.font != font) {
+            continue;
+        }
+        if (--file.users == 0) {
+            Font::destroy(file.font);
+            allocator_.deallocate_array(file.path, file.path_size, RKUI_MEMORY_TAG_TEXT);
+            // The order of the files has no meaning, so the last one takes
+            // the free place.
+            file = font_files_[font_files_.size() - 1];
+            font_files_.truncate(font_files_.size() - 1);
+        }
+        return;
+    }
+}
+
+void Context::release_fonts(std::span<const FontFace> faces) noexcept {
+    for (const FontFace& face : faces) {
+        release_font(face.font);
+    }
+}
+
+std::expected<Font*, Context::FaceFailure> Context::load_face(const FontFaceRule& rule,
+                                                              const StyleSheetInput& input,
+                                                              std::string_view folder,
+                                                              Array<char>& path) noexcept {
+    FaceFailure failure = FaceFailure::not_a_font;
+    for (const FontSource& source : input.sheet->sources(rule)) {
+        // A URL or a path from a root has no meaning for the file interface.
+        if (!is_relative_path(source.url)) {
+            input.diagnostics.report(
+                Severity::warning, source.position,
+                MessageBuilder()
+                    .append("the font '")
+                    .append(source.url)
+                    .append("' is not loaded: use a path relative to the CSS file")
+                    .view());
+            continue;
+        }
+        path.clear();
+        if (!path.append(std::span<const char>(folder.data(), folder.size())) ||
+            !path.append(std::span<const char>(source.url.data(), source.url.size()))) {
+            return std::unexpected(FaceFailure::out_of_memory);
+        }
+        const std::string_view resolved(path.data(), path.size());
+        const std::expected<Font*, FontFailure> acquired = acquire_font(resolved);
+        if (acquired) {
+            return *acquired;
+        }
+        if (acquired.error() == FontFailure::out_of_memory) {
+            return std::unexpected(FaceFailure::out_of_memory);
+        }
+        const bool not_given = acquired.error() == FontFailure::not_given;
+        if (not_given) {
+            failure = FaceFailure::no_file;
+        }
+        input.diagnostics.report(Severity::warning, source.position,
+                                 MessageBuilder()
+                                     .append(not_given
+                                                 ? "the file interface could not give the font '"
+                                                 : "the file is not a TTF or OTF font that the "
+                                                   "library can use: '")
+                                     .append(resolved)
+                                     .append("'")
+                                     .view());
+    }
+    input.diagnostics.report(Severity::error, rule.position,
+                             rule.source_count == 0
+                                 ? "the @font-face rule has no source that the library can use: "
+                                   "give a TTF or OTF file with url()"
+                                 : "no source of the @font-face rule loads");
+    return std::unexpected(failure);
+}
+
+std::expected<Array<FontFace>, Error> Context::load_fonts(const LoadedSheets& sheets) noexcept {
+    Array<FontFace> faces(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<char> path(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    std::expected<void, Error> first_failure;
+    for (std::size_t number = 0; number < sheets.inputs.size(); ++number) {
+        const StyleSheetInput& input = sheets.inputs[number];
+        const std::string_view folder = folder_of(sheets.diagnostics[number].path);
+        for (const FontFaceRule& rule : input.sheet->font_faces()) {
+            const std::expected<Font*, FaceFailure> font = load_face(rule, input, folder, path);
+            if (!font && font.error() == FaceFailure::out_of_memory) {
+                release_fonts(faces.span());
+                return std::unexpected(Error::out_of_memory);
+            }
+            // Try the other faces too, so that one load reports each one
+            // that has no font.
+            if (!font) {
+                if (first_failure) {
+                    first_failure = std::unexpected(
+                        font.error() == FaceFailure::no_file ? Error::file_read : Error::parse);
+                }
+                continue;
+            }
+            if (const std::expected<void, Error> added = faces.push_back(FontFace{
+                    .family = rule.family,
+                    .min_weight = rule.min_weight,
+                    .max_weight = rule.max_weight,
+                    .style = rule.style,
+                    .font = *font,
+                });
+                !added) {
+                release_font(*font);
+                release_fonts(faces.span());
+                return std::unexpected(Error::out_of_memory);
+            }
+        }
+    }
+    if (!first_failure) {
+        release_fonts(faces.span());
+        return std::unexpected(first_failure.error());
+    }
+    return faces;
 }
 
 std::expected<void, Error> Context::load_style_sheet(std::string_view path,
@@ -438,15 +605,22 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     for (const StyleSheetInput& input : sheets.inputs.span()) {
         inputs.push_back_within_capacity(input);
     }
+    std::expected<Array<FontFace>, Error> faces = load_fonts(sheets);
+    if (!faces) {
+        return std::unexpected(faces.error());
+    }
     const std::expected<Document*, Error> document =
         Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), viewport_,
                          allocator_, html_diagnostics);
     if (!document) {
+        release_fonts(faces->span());
         return std::unexpected(document.error());
     }
+    (*document)->set_font_faces(std::move(*faces));
     // Get the memory for the draw order first, so that no step after the
     // slot can fail.
     if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
+        release_fonts((*document)->font_faces());
         allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
         return std::unexpected(reserved.error());
     }
@@ -458,6 +632,7 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         ++index;
     }
     if (index == max_documents) {
+        release_fonts((*document)->font_faces());
         allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
         return std::unexpected(Error::out_of_memory);
     }
@@ -465,6 +640,7 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         const std::expected<void, Error> added = documents_.push_back(
             DocumentSlot{.document = nullptr, .generation = 1, .retired = false});
         if (!added) {
+            release_fonts((*document)->font_faces());
             allocator_.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
             return std::unexpected(added.error());
         }
@@ -481,6 +657,7 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (slot == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
+    release_fonts(slot->document->font_faces());
     allocator_.destroy(slot->document, RKUI_MEMORY_TAG_DOCUMENT);
     slot->document = nullptr;
     ++slot->generation;

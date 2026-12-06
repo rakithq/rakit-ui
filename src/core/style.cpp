@@ -925,9 +925,6 @@ constexpr std::array<std::pair<std::string_view, Overflow>, 5> overflow_words = 
     {"auto", Overflow::auto_value},
 };
 
-constexpr float min_font_weight = 1.0F;
-constexpr float max_font_weight = 1000.0F;
-
 // A font weight: normal, bold, bolder, lighter, or a number from 1 to 1000.
 // bolder and lighter change the weight of the parent (CSS Fonts 4, section
 // 2.2).

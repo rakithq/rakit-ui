@@ -1128,7 +1128,7 @@ TEST_CASE("cascade makes a media query with an unknown feature or a bad syntax f
                               "@media (orientation: landscape) { div { width: 1px } }\n"
                               "@media screen and and (width) { div { width: 2px } }\n"
                               "@media (width: red), (width > 1px) { div { height: 3px } }\n"
-                              "@media (width) { @font-face { src: x } div { min-width: 4px } }",
+                              "@media (width) { @page { margin: 0 } div { min-width: 4px } }",
                           });
 
     CHECK(cascade.value("a", "width") == "auto");
@@ -1140,7 +1140,7 @@ TEST_CASE("cascade makes a media query with an unknown feature or a bad syntax f
         "warning a.css 2:8 the media query 'screen and and (width)' is not valid: it never "
         "matches\n"
         "warning a.css 3:8 the value of the media feature 'width' is not valid: it never matches\n"
-        "warning a.css 4:18 the at-rule '@font-face' is not supported\n");
+        "warning a.css 4:18 the at-rule '@page' is not supported\n");
 }
 
 TEST_CASE("cascade gives a warning for an empty query in a media query list") {
@@ -1389,4 +1389,81 @@ TEST_CASE("cascade accepts inline and inline-block display values") {
     CHECK(cascade.value("a", "display") == "inline-block");
     CHECK(cascade.value("b", "display") == "inline");
     CHECK(cascade.diagnostics().empty());
+}
+
+namespace {
+
+// Parses one style sheet and records its warnings.
+struct ParsedSheet {
+    explicit ParsedSheet(std::string_view text) {
+        recorder = FileRecorder{.file = "a.css", .out = &diagnostics};
+        const HostAllocator allocator(counting.interface());
+        const DiagnosticSink sink(&FileRecorder::report, &recorder);
+        const std::expected<StyleSheet*, Error> created = StyleSheet::create(text, allocator, sink);
+        REQUIRE(created.has_value());
+        sheet = *created;
+    }
+    ~ParsedSheet() {
+        if (sheet != nullptr) {
+            HostAllocator(counting.interface()).destroy(sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        }
+    }
+    ParsedSheet(const ParsedSheet&) = delete;
+    ParsedSheet& operator=(const ParsedSheet&) = delete;
+    ParsedSheet(ParsedSheet&&) = delete;
+    ParsedSheet& operator=(ParsedSheet&&) = delete;
+
+    rakit::test::CountingAllocator counting;
+    std::string diagnostics;
+    FileRecorder recorder;
+    StyleSheet* sheet = nullptr;
+};
+
+} // namespace
+
+TEST_CASE("the CSS parser reads the descriptors of @font-face rules") {
+    const ParsedSheet parsed(
+        "@font-face { font-family: 'Noto Sans'; src: url(fonts/a.woff2) format('woff2'),"
+        "  local(Arial), url(\"fonts/a.ttf\") format(truetype), url(b.otf);"
+        "  font-weight: 300 700; font-style: italic; font-display: swap }\n"
+        "@font-face { font-family: Menu Font; src: url(c.ttf) }");
+
+    REQUIRE(parsed.sheet->font_faces().size() == 2);
+    const rakit::ui::FontFaceRule& first = parsed.sheet->font_faces()[0];
+    CHECK(rakit::ui::same_family_name(first.family, "noto sans"));
+    CHECK(first.min_weight == 300.0F);
+    CHECK(first.max_weight == 700.0F);
+    CHECK(first.style == rakit::ui::FontStyle::italic);
+    const std::span<const rakit::ui::FontSource> sources = parsed.sheet->sources(first);
+    REQUIRE(sources.size() == 2);
+    CHECK(sources[0].url == "fonts/a.ttf");
+    CHECK(sources[1].url == "b.otf");
+    const rakit::ui::FontFaceRule& second = parsed.sheet->font_faces()[1];
+    CHECK(rakit::ui::same_family_name(second.family, "Menu  Font") == false);
+    CHECK(rakit::ui::same_family_name(second.family, "menu font"));
+    CHECK(second.min_weight == 400.0F);
+    CHECK(second.style == rakit::ui::FontStyle::normal);
+    CHECK(parsed.diagnostics.empty());
+}
+
+TEST_CASE("the CSS parser warns about @font-face rules that it cannot use") {
+    const ParsedSheet parsed(
+        "@font-face { src: url(a.ttf) }\n"
+        "@font-face { font-family: a, b; unicode-range: U+0-7F; font-weight: heavy; src: x }\n"
+        "@media (width) { @font-face { font-family: c; src: url(c.ttf) } }\n"
+        "@font-face;\n");
+
+    CHECK(parsed.sheet->font_faces().empty());
+    CHECK(parsed.diagnostics ==
+          "warning a.css 1:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 2:27 the value 'a, b' of the @font-face descriptor 'font-family' is not "
+          "valid\n"
+          "warning a.css 2:33 the @font-face descriptor 'unicode-range' is not supported\n"
+          "warning a.css 2:69 the value 'heavy' of the @font-face descriptor 'font-weight' is not "
+          "valid\n"
+          "warning a.css 2:81 an src entry of the @font-face rule must start with url()\n"
+          "warning a.css 2:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 3:18 an @font-face rule in an @media rule is not supported: put it at "
+          "the top of the style sheet\n"
+          "warning a.css 4:1 the @font-face rule has no block: it has no effect\n");
 }

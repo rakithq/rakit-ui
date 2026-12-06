@@ -316,6 +316,9 @@ constexpr float medium_border_width = 3.0F;
 // font-weight: normal and bold.
 constexpr float normal_font_weight = 400.0F;
 constexpr float bold_font_weight = 700.0F;
+// The range of a font-weight number.
+constexpr float min_font_weight = 1.0F;
+constexpr float max_font_weight = 1000.0F;
 // The initial color, opaque black.
 constexpr Color black{.red = 0, .green = 0, .blue = 0, .alpha = 0xFF};
 

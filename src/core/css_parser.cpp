@@ -13,6 +13,7 @@
 #include "rakit_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -124,6 +125,11 @@ class DeclarationParser {
                                     .append("' is not supported")
                                     .view());
         }
+        return skip_block(range);
+    }
+
+    // Skips an at-rule with no warning. Gives the index after it.
+    [[nodiscard]] std::size_t skip_block(TokenRange range) const noexcept {
         std::size_t index = range.begin + 1;
         while (index < range.end) {
             const TokenType type = tokens_[index].type;
@@ -273,6 +279,25 @@ class StyleSheetParser {
                 index = *next;
                 continue;
             }
+            if (type == TokenType::at_keyword &&
+                equals_ignoring_ascii_case(tokens_[index].value, "font-face")) {
+                // An @font-face rule in an @media block applies at all
+                // viewport sizes, so the library does not use it there.
+                if (media_block != 0) {
+                    diagnostics_.report(Severity::warning, tokens_[index].position,
+                                        "an @font-face rule in an @media rule is not "
+                                        "supported: put it at the top of the style sheet");
+                    index = declarations.skip_block(TokenRange{.begin = index, .end = range.end});
+                    continue;
+                }
+                const std::expected<std::size_t, Error> next =
+                    parse_font_face(TokenRange{.begin = index, .end = range.end});
+                if (!next) {
+                    return std::unexpected(next.error());
+                }
+                index = *next;
+                continue;
+            }
             if (type == TokenType::at_keyword) {
                 index = declarations.skip_at_rule(TokenRange{.begin = index, .end = range.end});
                 continue;
@@ -335,6 +360,251 @@ class StyleSheetParser {
             }
         }
         return end;
+    }
+
+    void warn(SourcePosition position, std::string_view message) const noexcept {
+        diagnostics_.report(Severity::warning, position, message);
+    }
+
+    // Reads an @font-face rule at the start of `range`, and gives the index
+    // after it. A rule with no family does not go into the sheet.
+    std::expected<std::size_t, Error> parse_font_face(TokenRange range) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        const std::size_t open = find_top_level(
+            tokens_, TokenRange{.begin = range.begin + 1, .end = range.end}, TokenType::open_curly);
+        if (open == range.end) {
+            warn(keyword.position, "the @font-face rule has no block: it has no effect");
+            return range.end;
+        }
+        const std::size_t end = std::min(block_end(tokens_, open), range.end);
+        const std::size_t block_last =
+            tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
+        FontFaceRule face{
+            .family = FontFamily{.name = {}, .quoted = false},
+            .min_weight = normal_font_weight,
+            .max_weight = normal_font_weight,
+            .style = FontStyle::normal,
+            .first_source = static_cast<std::uint32_t>(sheet_->font_sources_.size()),
+            .source_count = 0,
+            .position = keyword.position,
+        };
+        std::size_t index = open + 1;
+        while (index < block_last) {
+            const std::size_t stop = find_top_level(
+                tokens_, TokenRange{.begin = index, .end = block_last}, TokenType::semicolon);
+            if (const std::expected<void, Error> read =
+                    read_descriptor(trim(tokens_, TokenRange{.begin = index, .end = stop}), face);
+                !read) {
+                return std::unexpected(read.error());
+            }
+            index = stop + 1;
+        }
+        face.source_count =
+            static_cast<std::uint32_t>(sheet_->font_sources_.size()) - face.first_source;
+        if (face.family.name.empty()) {
+            warn(keyword.position, "the @font-face rule has no font-family: it has no effect");
+            sheet_->font_sources_.truncate(face.first_source);
+            return end;
+        }
+        if (const std::expected<void, Error> added = sheet_->font_faces_.push_back(face); !added) {
+            return std::unexpected(added.error());
+        }
+        return end;
+    }
+
+    // Reads one descriptor of an @font-face rule, such as "src: url(a.ttf)".
+    std::expected<void, Error> read_descriptor(TokenRange range, FontFaceRule& face) noexcept {
+        if (range.empty()) {
+            return {};
+        }
+        const Token& name = tokens_[range.begin];
+        const std::size_t colon = find_top_level(tokens_, range, TokenType::colon);
+        if (name.type != TokenType::ident || colon == range.end ||
+            !trim(tokens_, TokenRange{.begin = range.begin + 1, .end = colon}).empty()) {
+            warn(name.position, "expected a descriptor such as 'src: url(font.ttf)'");
+            return {};
+        }
+        const TokenRange value_range =
+            trim(tokens_, TokenRange{.begin = colon + 1, .end = range.end});
+        const std::span<const Token> value =
+            tokens_.subspan(value_range.begin, value_range.end - value_range.begin);
+        const SourcePosition position =
+            value.empty() ? tokens_[colon].position : value.front().position;
+        bool valid = !value.empty();
+        if (equals_ignoring_ascii_case(name.value, "font-family")) {
+            Style scratch;
+            valid =
+                valid &&
+                apply_value(Property::font_family, value, ValueContext(), scratch).has_value() &&
+                scratch.font_family_count == 1;
+            if (valid) {
+                face.family = scratch.font_families[0];
+            }
+        } else if (equals_ignoring_ascii_case(name.value, "src")) {
+            return read_sources(value, position);
+        } else if (equals_ignoring_ascii_case(name.value, "font-weight")) {
+            valid = valid && read_weight_range(value, face);
+        } else if (equals_ignoring_ascii_case(name.value, "font-style")) {
+            valid = valid && read_face_style(value, face);
+        } else if (equals_ignoring_ascii_case(name.value, "font-display")) {
+            // The library loads all fonts with the document, so the display
+            // policy has no effect.
+            return {};
+        } else {
+            warn(name.position, MessageBuilder()
+                                    .append("the @font-face descriptor '")
+                                    .append(name.text)
+                                    .append("' is not supported")
+                                    .view());
+            return {};
+        }
+        if (!valid) {
+            MessageBuilder message;
+            message.append("the value '");
+            write_tokens(value, message);
+            message.append("' of the @font-face descriptor '")
+                .append(name.text)
+                .append("' is not valid");
+            warn(position, message.view());
+        }
+        return {};
+    }
+
+    // font-weight of @font-face: normal, bold or a number, or two of them for
+    // a range.
+    static bool read_weight_range(std::span<const Token> value, FontFaceRule& face) noexcept {
+        std::array<float, 2> weights{};
+        std::size_t count = 0;
+        for (const Token& token : value) {
+            if (token.type == TokenType::whitespace) {
+                continue;
+            }
+            if (count == weights.size()) {
+                return false;
+            }
+            float weight = 0.0F;
+            if (is_ident(token, "normal")) {
+                weight = normal_font_weight;
+            } else if (is_ident(token, "bold")) {
+                weight = bold_font_weight;
+            } else if (token.type == TokenType::number && token.number >= double{min_font_weight} &&
+                       token.number <= double{max_font_weight}) {
+                weight = static_cast<float>(token.number);
+            } else {
+                return false;
+            }
+            weights.at(count++) = weight;
+        }
+        face.min_weight = weights[0];
+        face.max_weight = count == 2 ? weights[1] : weights[0];
+        if (face.min_weight > face.max_weight) {
+            std::swap(face.min_weight, face.max_weight);
+        }
+        return true;
+    }
+
+    // font-style of @font-face: normal, italic, or oblique with angles that
+    // the library does not use.
+    static bool read_face_style(std::span<const Token> value, FontFaceRule& face) noexcept {
+        const TokenRange all = trim(value, TokenRange{.begin = 0, .end = value.size()});
+        const Token& first = value[all.begin];
+        if (is_ident(first, "normal") || is_ident(first, "italic")) {
+            face.style = is_ident(first, "normal") ? FontStyle::normal : FontStyle::italic;
+            return all.end == all.begin + 1;
+        }
+        if (!is_ident(first, "oblique")) {
+            return false;
+        }
+        for (std::size_t index = all.begin + 1; index < all.end; ++index) {
+            const Token& token = value[index];
+            if (token.type != TokenType::whitespace &&
+                (token.type != TokenType::dimension ||
+                 !equals_ignoring_ascii_case(token.value, "deg"))) {
+                return false;
+            }
+        }
+        face.style = FontStyle::oblique;
+        return true;
+    }
+
+    // The src list of @font-face: entries separated by commas. The library
+    // keeps each url() with no format() or with the format truetype or
+    // opentype. It skips local() and other formats with no warning, as a
+    // browser skips a format that it does not support.
+    std::expected<void, Error> read_sources(std::span<const Token> value,
+                                            SourcePosition position) noexcept {
+        std::size_t index = 0;
+        while (index < value.size()) {
+            const std::size_t comma = find_top_level(
+                value, TokenRange{.begin = index, .end = value.size()}, TokenType::comma);
+            const TokenRange entry = trim(value, TokenRange{.begin = index, .end = comma});
+            index = comma + 1;
+            if (entry.empty()) {
+                warn(position, "the src of the @font-face rule has an empty entry");
+                continue;
+            }
+            const Token& first = value[entry.begin];
+            std::string_view url;
+            std::size_t next = entry.begin + 1;
+            if (first.type == TokenType::url) {
+                url = first.value;
+            } else if (first.type == TokenType::function &&
+                       equals_ignoring_ascii_case(first.value, "url")) {
+                const TokenRange inside = trim(value, TokenRange{
+                                                          .begin = entry.begin + 1,
+                                                          .end = block_end(value, entry.begin) - 1,
+                                                      });
+                if (inside.end != inside.begin + 1 ||
+                    value[inside.begin].type != TokenType::string) {
+                    warn(first.position, "the url() of the @font-face rule is not valid");
+                    continue;
+                }
+                url = value[inside.begin].value;
+                next = block_end(value, entry.begin);
+            } else if (first.type == TokenType::function &&
+                       equals_ignoring_ascii_case(first.value, "local")) {
+                // The library has no OS fonts.
+                continue;
+            } else {
+                warn(first.position, "an src entry of the @font-face rule must start with url()");
+                continue;
+            }
+            if (!supported_format(value, TokenRange{.begin = next, .end = entry.end})) {
+                continue;
+            }
+            if (const std::expected<void, Error> added = sheet_->font_sources_.push_back(
+                    FontSource{.url = url, .position = first.position});
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
+    // True when the tokens after the url() of an src entry are empty or a
+    // format() of truetype or opentype.
+    static bool supported_format(std::span<const Token> value, TokenRange range) noexcept {
+        const TokenRange rest = trim(value, range);
+        if (rest.empty()) {
+            return true;
+        }
+        const Token& format = value[rest.begin];
+        if (format.type != TokenType::function ||
+            !equals_ignoring_ascii_case(format.value, "format") ||
+            block_end(value, rest.begin) != rest.end) {
+            return false;
+        }
+        const TokenRange inside =
+            trim(value, TokenRange{.begin = rest.begin + 1, .end = rest.end - 1});
+        if (inside.end != inside.begin + 1) {
+            return false;
+        }
+        const Token& name = value[inside.begin];
+        if (name.type != TokenType::string && name.type != TokenType::ident) {
+            return false;
+        }
+        return equals_ignoring_ascii_case(name.value, "truetype") ||
+               equals_ignoring_ascii_case(name.value, "opentype");
     }
 
     static bool is_media_rule(const Token& keyword) noexcept {
@@ -609,8 +879,9 @@ StyleSheet::StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noex
     : text_(allocator, tag), decoded_(allocator, tag), tokens_(allocator, tag),
       simple_selectors_(allocator, tag), compounds_(allocator, tag), selectors_(allocator, tag),
       declarations_(allocator, tag), rules_(allocator, tag), media_nodes_(allocator, tag),
-      media_blocks_(allocator, tag), link_media_text_(allocator, tag),
-      link_media_decoded_(allocator, tag), link_media_tokens_(allocator, tag) {}
+      media_blocks_(allocator, tag), font_faces_(allocator, tag), font_sources_(allocator, tag),
+      link_media_text_(allocator, tag), link_media_decoded_(allocator, tag),
+      link_media_tokens_(allocator, tag) {}
 
 bool StyleSheet::block_matches(std::uint32_t block, const Viewport& viewport) const noexcept {
     while (block != 0) {

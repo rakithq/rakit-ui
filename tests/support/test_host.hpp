@@ -78,6 +78,8 @@ class MemoryFiles {
     [[nodiscard]] std::size_t live_files() const noexcept { return live_files_; }
     // Releases that did not match a load (wrong data or size).
     [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
+    // The loads of the file at `path` so far.
+    [[nodiscard]] std::size_t loads(std::string_view path) const;
 
   private:
     static rkui_result load(void* user_data, const char* path, std::size_t path_length,
@@ -85,6 +87,7 @@ class MemoryFiles {
     static void release(void* user_data, const void* data, std::size_t size) noexcept;
 
     std::map<std::string, std::string, std::less<>> files_;
+    std::map<std::string, std::size_t, std::less<>> loads_;
     std::size_t live_files_ = 0;
     std::size_t errors_ = 0;
 };
