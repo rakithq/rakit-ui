@@ -278,8 +278,9 @@ std::string compare_focus_with_browser(std::string_view name) {
         }
         return "?";
     };
-    constexpr std::array<std::string_view, 6> keys{"up",    "down", "left",
-                                                   "right", "next", "previous"};
+    constexpr std::array<std::string_view, 6> keys{
+        "up", "down", "left", "right", "next", "previous",
+    };
     std::string differences;
     std::istringstream steps(*focus_file);
     std::string key;
@@ -296,8 +297,10 @@ std::string compare_focus_with_browser(std::string_view name) {
         rkui_element focused = 0;
         (void)rkui_get_focus(fixture.context(), &focused);
         if (const std::string actual = name_of(focused); actual != expected) {
-            differences += "step " + std::to_string(step) + " (" + key + "): the focus is on " +
-                           actual + ", Chrome has " + expected + "\n";
+            std::ostringstream difference;
+            difference << "step " << step << " (" << key << "): the focus is on " << actual
+                       << ", Chrome has " << expected << '\n';
+            differences += difference.str();
         }
     }
     return differences;

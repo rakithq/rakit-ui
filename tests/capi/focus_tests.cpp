@@ -495,7 +495,7 @@ TEST_CASE("back calls an unknown function with an error, and the event is still 
     CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
 
     CHECK(used == 1);
-    CHECK(host.diagnostics.text().find("'close' is not registered") != std::string::npos);
+    CHECK(host.diagnostics.text().contains("'close' is not registered"));
 }
 
 TEST_CASE("a data-on-back value that is not a valid call gives a warning at load") {
@@ -503,7 +503,7 @@ TEST_CASE("a data-on-back value that is not a valid call gives a warning at load
     const InputFixture screen(host, R"x(<body data-on-back="close("></body>)x", "");
     REQUIRE(screen.ok());
 
-    CHECK(host.diagnostics.text().find("the data-on-back value is not valid") != std::string::npos);
+    CHECK(host.diagnostics.text().contains("the data-on-back value is not valid"));
     std::uint32_t used = 7;
     CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
     CHECK(used == 0);
@@ -673,7 +673,7 @@ TEST_CASE("a :focus rule gives its var() warning at load") {
                               "button:focus { color: var(--missing) }");
     REQUIRE(screen.ok());
 
-    CHECK(host.diagnostics.text().find("--missing") != std::string::npos);
+    CHECK(host.diagnostics.text().contains("--missing"));
 }
 
 TEST_CASE("a :focus:hover rule gives its var() warning at load") {
@@ -682,5 +682,5 @@ TEST_CASE("a :focus:hover rule gives its var() warning at load") {
                               "button:focus:hover { color: var(--missing) }");
     REQUIRE(screen.ok());
 
-    CHECK(host.diagnostics.text().find("--missing") != std::string::npos);
+    CHECK(host.diagnostics.text().contains("--missing"));
 }

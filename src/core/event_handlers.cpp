@@ -10,6 +10,7 @@
 #include "rakit_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -245,6 +246,56 @@ class CallParser {
     Array<rkui_value>* arguments_;
 };
 
+// Reads the handler attribute of `node` for `event` into `calls` and
+// `arguments`. An attribute that is not a valid call, or a data-on-click on
+// html or body, gives a warning and no call. Gives Error::out_of_memory when
+// the host has no memory.
+std::expected<void, Error> read_handler(const Dom& dom, NodeIndex index, HandlerEvent event,
+                                        Array<HandlerCall>& calls, Array<rkui_value>& arguments,
+                                        const DiagnosticSink& diagnostics) noexcept {
+    const Node& node = dom.nodes()[index];
+    const std::string_view attribute_name =
+        event == HandlerEvent::click ? "data-on-click" : "data-on-back";
+    const Attribute* attribute = dom.find_attribute(node, attribute_name);
+    if (attribute == nullptr) {
+        return {};
+    }
+    // The UI does not use a pointer over html or body (see
+    // rkui_pointer_move), so a click there must not run a function too.
+    if (event == HandlerEvent::click && Dom::is_html_or_body(node)) {
+        diagnostics.report(Severity::warning, attribute->value_position,
+                           "data-on-click on html or body has no effect: the UI does not use "
+                           "the pointer there, so put it on an element that covers the screen");
+        return {};
+    }
+    const auto first_argument = static_cast<std::uint32_t>(arguments.size());
+    CallParser parser(attribute->value, attribute->value_position, attribute->value_is_source_text,
+                      arguments);
+    const std::expected<std::string_view, SyntaxError> name = parser.parse();
+    if (!name && name.error() == SyntaxError::out_of_memory) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    if (!name) {
+        arguments.truncate(first_argument);
+        diagnostics.report(Severity::warning, parser.position(),
+                           MessageBuilder()
+                               .append("the ")
+                               .append(attribute_name)
+                               .append(" value is not valid: ")
+                               .append(message_of(name.error()))
+                               .view());
+        return {};
+    }
+    return calls.push_back(HandlerCall{
+        .node = index,
+        .event = event,
+        .name = *name,
+        .first_argument = first_argument,
+        .argument_count = static_cast<std::uint32_t>(arguments.size()) - first_argument,
+        .position = attribute->value_position,
+    });
+}
+
 } // namespace
 
 std::expected<EventHandlers, Error>
@@ -253,54 +304,16 @@ EventHandlers::create(const Dom& dom, const HostAllocator& allocator,
     Array<HandlerCall> calls(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<rkui_value> arguments(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     const std::span<const Node> nodes = dom.nodes();
-    constexpr std::array<HandlerEvent, 2> events{HandlerEvent::click, HandlerEvent::back};
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (nodes[index].kind != NodeKind::element) {
+            continue;
+        }
+        constexpr std::array<HandlerEvent, 2> events{HandlerEvent::click, HandlerEvent::back};
         for (const HandlerEvent event : events) {
-            const std::string_view attribute_name =
-                event == HandlerEvent::click ? "data-on-click" : "data-on-back";
-            const Attribute* attribute = nodes[index].kind == NodeKind::element
-                                             ? dom.find_attribute(nodes[index], attribute_name)
-                                             : nullptr;
-            if (attribute == nullptr) {
-                continue;
-            }
-            // The UI does not use a pointer over html or body (see
-            // rkui_pointer_move), so a click there must not run a function too.
-            if (event == HandlerEvent::click && Dom::is_html_or_body(nodes[index])) {
-                diagnostics.report(
-                    Severity::warning, attribute->value_position,
-                    "data-on-click on html or body has no effect: the UI does not use "
-                    "the pointer there, so put it on an element that covers the screen");
-                continue;
-            }
-            const auto first_argument = static_cast<std::uint32_t>(arguments.size());
-            CallParser parser(attribute->value, attribute->value_position,
-                              attribute->value_is_source_text, arguments);
-            const std::expected<std::string_view, SyntaxError> name = parser.parse();
-            if (!name && name.error() == SyntaxError::out_of_memory) {
-                return std::unexpected(Error::out_of_memory);
-            }
-            if (!name) {
-                arguments.truncate(first_argument);
-                diagnostics.report(Severity::warning, parser.position(),
-                                   MessageBuilder()
-                                       .append("the ")
-                                       .append(attribute_name)
-                                       .append(" value is not valid: ")
-                                       .append(message_of(name.error()))
-                                       .view());
-                continue;
-            }
-            if (const std::expected<void, Error> added = calls.push_back(HandlerCall{
-                    .node = index,
-                    .event = event,
-                    .name = *name,
-                    .first_argument = first_argument,
-                    .argument_count = static_cast<std::uint32_t>(arguments.size()) - first_argument,
-                    .position = attribute->value_position,
-                });
-                !added) {
-                return std::unexpected(added.error());
+            if (const std::expected<void, Error> read =
+                    read_handler(dom, index, event, calls, arguments, diagnostics);
+                !read) {
+                return std::unexpected(read.error());
             }
         }
     }

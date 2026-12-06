@@ -3,7 +3,6 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>

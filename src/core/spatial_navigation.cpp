@@ -19,23 +19,28 @@ namespace {
 using Box = NavBox;
 
 double to_layout_unit(float value) noexcept {
-    return std::round(static_cast<double>(value) * 64.0) / 64.0;
+    constexpr double units_per_px = 64.0;
+    return std::round(static_cast<double>(value) * units_per_px) / units_per_px;
 }
 
 Box to_box(NavRect rect) noexcept {
     const double left = to_layout_unit(rect.left);
     const double top = to_layout_unit(rect.top);
-    return {.x = left,
-            .y = top,
-            .width = to_layout_unit(rect.right) - left,
-            .height = to_layout_unit(rect.bottom) - top};
+    return {
+        .x = left,
+        .y = top,
+        .width = to_layout_unit(rect.right) - left,
+        .height = to_layout_unit(rect.bottom) - top,
+    };
 }
 
 NavRect to_rect(const Box& box) noexcept {
-    return {.left = static_cast<float>(box.x),
-            .top = static_cast<float>(box.y),
-            .right = static_cast<float>(box.right()),
-            .bottom = static_cast<float>(box.bottom())};
+    return {
+        .left = static_cast<float>(box.x),
+        .top = static_cast<float>(box.y),
+        .right = static_cast<float>(box.right()),
+        .bottom = static_cast<float>(box.bottom()),
+    };
 }
 
 // The common part of two boxes, or an empty box.
@@ -225,7 +230,7 @@ double distance(NavDirection direction, Box origin, const Box& candidate) noexce
     const EdgePoints points = edge_points(direction, origin, candidate);
     const double x_axis = std::abs(points.exit_x - points.entry_x);
     const double y_axis = std::abs(points.exit_y - points.entry_y);
-    result += std::sqrt(x_axis * x_axis + y_axis * y_axis);
+    result += std::sqrt((x_axis * x_axis) + (y_axis * y_axis));
 
     // A candidate that is not on the same row or column gets a bias of half
     // the size of the origin. Left and right have a larger weight, so that
@@ -235,11 +240,11 @@ double distance(NavDirection direction, Box origin, const Box& candidate) noexce
     if (is_horizontal(direction)) {
         const bool aligned = origin.bottom() > candidate.y && origin.y < candidate.bottom();
         const double bias = aligned ? 0.0 : std::trunc(origin.height / 2.0);
-        result += x_axis + (y_axis + bias) * left_right_weight;
+        result += x_axis + ((y_axis + bias) * left_right_weight);
     } else {
         const bool aligned = origin.right() > candidate.x && origin.x < candidate.right();
         const double bias = aligned ? 0.0 : std::trunc(origin.width / 2.0);
-        result += y_axis + (x_axis + bias) * up_down_weight;
+        result += y_axis + ((x_axis + bias) * up_down_weight);
     }
     return result - alignment(direction, origin, candidate);
 }

@@ -14,6 +14,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/source_cursor.hpp"
+#include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/user_agent_sheet.hpp"
@@ -33,6 +34,16 @@
 
 namespace rakit::ui {
 namespace {
+
+// The border box of a layout box as a rectangle for spatial navigation.
+NavRect border_rect(const LayoutBox& box) noexcept {
+    return {
+        .left = box.x,
+        .top = box.y,
+        .right = box.x + box.width,
+        .bottom = box.y + box.height,
+    };
+}
 
 // A glyph that ends this little past a limit only shows a rounding
 // difference, not overflow.
@@ -1117,8 +1128,7 @@ bool Context::navigate(std::uint32_t direction) noexcept {
 }
 
 bool Context::navigate_spatially(NavDirection direction) noexcept {
-    const NavRect viewport{
-        .left = 0.0F, .top = 0.0F, .right = viewport_.width, .bottom = viewport_.height};
+    const NavRect viewport = viewport_rect();
     if (!has_focus()) {
         // The document that was loaded last is on top.
         for (std::size_t order = draw_order_.size(); order-- > 0;) {
@@ -1152,9 +1162,7 @@ bool Context::navigate_spatially(NavDirection direction) noexcept {
             break;
         }
     }
-    const LayoutBox& box = document.boxes()[focus];
-    const NavRect focus_rect{
-        .left = box.x, .top = box.y, .right = box.x + box.width, .bottom = box.y + box.height};
+    const NavRect focus_rect = border_rect(document.boxes()[focus]);
     const NodeIndex node =
         pick_in_document(slot, search_origin(viewport, &focus_rect, direction), direction);
     if (node == no_node) {
@@ -1165,8 +1173,7 @@ bool Context::navigate_spatially(NavDirection direction) noexcept {
 
 NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
                                     NavDirection direction) const noexcept {
-    const NavRect viewport{
-        .left = 0.0F, .top = 0.0F, .right = viewport_.width, .bottom = viewport_.height};
+    const NavRect viewport = viewport_rect();
     const Document& document = *documents_[slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     NavPicker picker(origin, direction, viewport);
@@ -1175,11 +1182,7 @@ NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
             !can_navigate_to(slot, index)) {
             continue;
         }
-        const LayoutBox& box = document.boxes()[index];
-        picker.consider(index, NavRect{.left = box.x,
-                                       .top = box.y,
-                                       .right = box.x + box.width,
-                                       .bottom = box.y + box.height});
+        picker.consider(index, border_rect(document.boxes()[index]));
     }
     return picker.best() == no_candidate ? no_node : static_cast<NodeIndex>(picker.best());
 }
@@ -1215,9 +1218,12 @@ NodeIndex Context::next_in_order(std::uint32_t slot, NodeIndex node, bool forwar
     const std::span<const Node> nodes = dom.nodes();
     const auto key_of = [&dom, nodes](NodeIndex index) {
         const std::int64_t tab_index = dom.tab_index(nodes[index]);
-        constexpr std::int64_t last_group = std::int64_t{1} << 32;
-        return OrderKey{.group = tab_index > 0 ? tab_index : last_group,
-                        .index = static_cast<std::int64_t>(index)};
+        // After all positive 32-bit tabindex values.
+        constexpr std::int64_t last_group = 0x100000000;
+        return OrderKey{
+            .group = tab_index > 0 ? tab_index : last_group,
+            .index = static_cast<std::int64_t>(index),
+        };
     };
     const bool has_current = node != no_node;
     const OrderKey current = has_current ? key_of(node) : OrderKey{};

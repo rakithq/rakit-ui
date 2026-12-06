@@ -109,9 +109,10 @@ class Dom {
         const std::size_t first_digit = index;
         std::int64_t value = 0;
         // A value outside the 32-bit range is not valid, as in Chrome.
-        constexpr std::int64_t limit = std::int64_t{1} << 31;
+        constexpr std::int64_t limit = 2147483648;
+        constexpr std::int64_t decimal = 10;
         while (index < text.size() && text[index] >= '0' && text[index] <= '9') {
-            value = value * 10 + (text[index] - '0');
+            value = (value * decimal) + (text[index] - '0');
             if (value > limit) {
                 return no_tab_index;
             }

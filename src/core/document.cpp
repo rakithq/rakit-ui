@@ -15,7 +15,6 @@
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>

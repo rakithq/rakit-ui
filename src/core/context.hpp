@@ -396,6 +396,10 @@ class Context {
     // True when navigation can move the focus to the element: it can get
     // the focus and its tabindex is not negative.
     [[nodiscard]] bool can_navigate_to(std::uint32_t slot, NodeIndex node) const noexcept;
+    // The viewport as a rectangle for spatial navigation.
+    [[nodiscard]] NavRect viewport_rect() const noexcept {
+        return {.left = 0.0F, .top = 0.0F, .right = viewport_.width, .bottom = viewport_.height};
+    }
     // True when the focus is on an element of a loaded document.
     [[nodiscard]] bool has_focus() const noexcept { return focus_target_.slot != no_slot; }
     // Moves the focus to `target`, or takes it away for an empty target.
