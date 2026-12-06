@@ -333,6 +333,10 @@ class Cascader {
             return has_state(index, element_state_hover);
         case PseudoClass::active:
             return has_state(index, element_state_active);
+        case PseudoClass::disabled:
+            return dom_->is_disabled(node(index));
+        case PseudoClass::enabled:
+            return dom_->is_enabled(node(index));
         }
         std::unreachable();
     }

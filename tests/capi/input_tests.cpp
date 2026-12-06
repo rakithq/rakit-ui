@@ -9,6 +9,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using rakit::test::TestContext;
@@ -640,7 +641,7 @@ TEST_CASE("a data-on-click value that is not a valid call gives a warning at loa
                               "<div data-on-click=\"go(1,)\"></div>\n"
                               "<div data-on-click=\"go(-)\"></div>\n"
                               "<div data-on-click=\"go(truex)\"></div>\n"
-                              "<div data-on-click=\" go ( 'a b' , .5 , +2E-1 ) \"></div>",
+                              "<div data-on-click=\" $go_1 ( 'a b' , .5 , +2E-1 ) \"></div>",
                               "div { width: 100px; height: 10px }");
     REQUIRE(screen.ok());
     CHECK(host.diagnostics.text() ==
@@ -672,10 +673,11 @@ TEST_CASE("a data-on-click value that is not a valid call gives a warning at loa
           "text in quotes, true or false\n");
     CallRecorder calls;
     screen.record("go", calls);
+    screen.record("$go_1", calls);
     for (int row = 0; row < 14; ++row) {
         screen.click(20.0F, 5.0F + (10.0F * static_cast<float>(row)));
     }
-    CHECK(calls.lines == std::vector<std::string>{"go('a b', 0.5, 0.2)"});
+    CHECK(calls.lines == std::vector<std::string>{"$go_1('a b', 0.5, 0.2)"});
 }
 
 TEST_CASE("registering a name again replaces its function, and a null function removes it") {
@@ -814,4 +816,211 @@ TEST_CASE("a point on the right or bottom edge of a box is outside it") {
     CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
     CHECK(screen.move(20.0F, 50.0F) == 0);
     CHECK(screen.move(0.0F, 0.0F) == 1);
+}
+
+TEST_CASE(":disabled matches a button with the disabled attribute") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"html(<button id="load" disabled></button><button id="play"></button>)html",
+        "button { background-color: #000 }\n"
+        "button:disabled { background-color: #888 }");
+    REQUIRE(screen.ok());
+    CHECK(screen.computed("load", "background-color") == "rgb(136, 136, 136)");
+    CHECK(screen.computed("play", "background-color") == "rgb(0, 0, 0)");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE(
+    ":enabled matches a button with no disabled attribute, so a hover can skip a disabled one") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"html(<button id="load" disabled></button><button id="play"></button>)html",
+        "button { display: block; width: 100px; height: 50px }\n"
+        "button:enabled:hover { background-color: #fff }\n"
+        "div:enabled { color: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.computed("load", "background-color") == "rgba(239, 239, 239, 0.3)");
+    CHECK(screen.move(20.0F, 70.0F) == 1);
+    CHECK(screen.computed("play", "background-color") == "rgb(255, 255, 255)");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a button with no author style gets the default button style of a browser") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div style="font-family: Menu; line-height: 3; color: #f00">
+                                       <button id="play"></button>
+                                       <button id="load" disabled></button></div>)html",
+                              "");
+    REQUIRE(screen.ok());
+    const std::vector<std::pair<std::string_view, std::string_view>> play = {
+        {"display", "inline-block"},
+        {"padding-top", "1px"},
+        {"padding-right", "6px"},
+        {"padding-bottom", "1px"},
+        {"padding-left", "6px"},
+        {"border-top-width", "2px"},
+        {"border-left-style", "outset"},
+        {"border-bottom-color", "rgb(0, 0, 0)"},
+        {"background-color", "rgb(239, 239, 239)"},
+        {"color", "rgb(0, 0, 0)"},
+        {"font-family", "Menu"},
+        {"font-size", "13.3333px"},
+        {"font-weight", "400"},
+        {"line-height", "normal"},
+        {"text-align", "center"},
+        {"box-sizing", "border-box"},
+    };
+    for (const auto& [property, value] : play) {
+        CHECK(screen.computed("play", property) == value);
+    }
+    CHECK(screen.computed("load", "color") == "rgba(16, 16, 16, 0.3)");
+    CHECK(screen.computed("load", "background-color") == "rgba(239, 239, 239, 0.3)");
+    CHECK(screen.computed("load", "border-right-color") == "rgba(118, 118, 118, 0.3)");
+}
+
+namespace {
+
+// Loads "hud.html" over the first document of `screen`: a 100 x 50 px
+// element at (0, 100) with the id "score", data-on-click="score()", and
+// :active and :hover styles. Gives the document.
+rkui_document load_hud(TestHost& host, const InputFixture& screen) {
+    host.files.add("hud.html", R"html(<link rel="stylesheet" href="hud.css">
+                                      <div id="score" data-on-click="score()"></div>)html");
+    host.files.add("hud.css", "#score { margin-top: 100px; width: 100px; height: 50px }\n"
+                              "#score:active { background-color: #fff }");
+    rkui_document hud = 0;
+    CHECK(rkui_document_load(screen.get(), "hud.html", 8, &hud) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    return hud;
+}
+
+} // namespace
+
+TEST_CASE("a press in another document takes :active from the element of the first press") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="play"></div>)",
+                              "#play { width: 100px; height: 50px }\n"
+                              "#play:active { background-color: #fff }");
+    REQUIRE(screen.ok());
+    const rkui_document hud = load_hud(host, screen);
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
+    CHECK(screen.move(20.0F, 120.0F) == 1);
+
+    CHECK(screen.press() == 1);
+
+    CHECK(screen.computed("play", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(screen.computed_in(hud, "score", "background-color") == "rgb(255, 255, 255)");
+}
+
+TEST_CASE("a press and a release in two documents do not click") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div id="menu" data-on-click="menu()"><div></div><div></div>
+                                     <div></div><div></div><div id="play"></div></div>)html",
+                              "#menu div { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    load_hud(host, screen);
+    CallRecorder calls;
+    screen.record("menu", calls);
+    screen.record("score", calls);
+    CHECK(screen.move(20.0F, 220.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(20.0F, 120.0F) == 1);
+    CHECK(screen.release() == 1);
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("events stay used while any press that started on an element is held") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><div id="play"></div></body>)",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.button(RKUI_POINTER_BUTTON_SECONDARY, true) == 1);
+    CHECK(screen.move(400.0F, 30.0F) == 1);
+    CHECK(screen.press() == 1);
+    CHECK(screen.move(400.0F, 31.0F) == 1);
+}
+
+TEST_CASE("removing a name that has no function changes nothing") {
+    TestHost host;
+    const InputFixture screen(host, R"html(<div id="play" data-on-click="play()"></div>)html",
+                              "#play { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_register_function(screen.get(), "play", 4, nullptr, nullptr) == RKUI_OK);
+    screen.click(20.0F, 20.0F);
+    CHECK(host.diagnostics.text() ==
+          "error menu.html:1:70 the function 'play' is not registered\n");
+}
+
+TEST_CASE("a press in a document that is then unloaded does not click in a new document") {
+    TestHost host;
+    const InputFixture screen(host, "<div></div><div></div><div></div><div id=\"last\"></div>",
+                              "div { width: 100px; height: 50px }");
+    REQUIRE(screen.ok());
+    host.files.add("small.html", R"html(<link rel="stylesheet" href="small.css">
+                                        <div id="one" data-on-click="one()">
+                                          <div data-on-click="two()"></div></div>)html");
+    host.files.add("small.css", "div { width: 800px; height: 300px }");
+    CallRecorder calls;
+    screen.record("one", calls);
+    screen.record("two", calls);
+    CHECK(screen.move(20.0F, 170.0F) == 1);
+    CHECK(screen.press() == 1);
+    REQUIRE(rkui_document_unload(screen.get(), screen.document()) == RKUI_OK);
+    rkui_document small = 0;
+    REQUIRE(rkui_document_load(screen.get(), "small.html", 10, &small) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(screen.move(20.0F, 170.0F) == 1);
+
+    CHECK(screen.release() == 1);
+
+    CHECK(calls.lines.empty());
+}
+
+namespace {
+
+// A host function that clicks again inside its call, once, and unloads the
+// document of the call in the inner call. The outer call then reads its
+// arguments.
+struct NestedClicker {
+    const InputFixture* screen = nullptr;
+    int depth = 0;
+    std::string text;
+
+    static void run(void* user_data, const rkui_call* call) {
+        auto* self = static_cast<NestedClicker*>(user_data);
+        ++self->depth;
+        if (self->depth == 1) {
+            self->screen->click(20.0F, 20.0F);
+        } else {
+            CHECK(rkui_document_unload(self->screen->get(), call->document) == RKUI_OK);
+        }
+        self->text.append(call->arguments[0].string, call->arguments[0].string_length);
+    }
+};
+
+} // namespace
+
+TEST_CASE("an unload in a nested call keeps the document until the outer call returns") {
+    TestHost host;
+    {
+        const InputFixture screen(host, R"html(<div id="go" data-on-click="go('x')"></div>)html",
+                                  "#go { width: 100px; height: 50px }");
+        REQUIRE(screen.ok());
+        NestedClicker clicker;
+        clicker.screen = &screen;
+        CHECK(rkui_register_function(screen.get(), "go", 2, &NestedClicker::run, &clicker) ==
+              RKUI_OK);
+
+        screen.click(20.0F, 20.0F);
+
+        CHECK(clicker.depth == 2);
+        CHECK(clicker.text == "xx");
+        CHECK(host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT) == 0);
+    }
+    CHECK(host.allocator.live_allocations() == 0);
 }

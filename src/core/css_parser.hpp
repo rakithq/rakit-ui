@@ -50,6 +50,8 @@ enum class SimpleSelectorKind : std::uint8_t {
 enum class PseudoClass : std::uint8_t {
     hover,
     active,
+    disabled,
+    enabled,
 };
 
 struct SimpleSelector {

@@ -919,9 +919,6 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
         const bool used = pointer_used_ || press_used_;
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = PointerTarget{};
-        if (buttons_held_ == 0) {
-            press_used_ = false;
-        }
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
             // The click comes last, so that the host function sees the
             // state after the release.

@@ -73,8 +73,17 @@ class Dom {
     // True for a form control that is disabled: a button with the disabled
     // attribute.
     [[nodiscard]] bool is_disabled(const Node& node) const noexcept {
-        return node.kind == NodeKind::element && node.name_or_text == "button" &&
-               find_attribute(node, "disabled") != nullptr;
+        return is_form_control(node) && find_attribute(node, "disabled") != nullptr;
+    }
+
+    // True for a form control that is not disabled.
+    [[nodiscard]] bool is_enabled(const Node& node) const noexcept {
+        return is_form_control(node) && find_attribute(node, "disabled") == nullptr;
+    }
+
+    // True for an element that can be disabled: a button.
+    [[nodiscard]] static bool is_form_control(const Node& node) noexcept {
+        return node.kind == NodeKind::element && node.name_or_text == "button";
     }
 
   private:
