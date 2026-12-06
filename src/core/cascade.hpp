@@ -18,6 +18,11 @@
 
 namespace rakit::ui {
 
+// The states of an element that pseudo-classes match: one byte of bits for
+// each node.
+constexpr std::uint8_t element_state_hover = 1U;
+constexpr std::uint8_t element_state_active = 2U;
+
 // A custom property of an element, such as "--accent: #f80", with each
 // var() in its value already replaced.
 struct CustomProperty {
@@ -153,13 +158,28 @@ class ComputedStyles {
     Array<Token> tokens_;
 };
 
+// The states of the elements for the cascade.
+struct ElementStates {
+    // The state bits of each node (element_state_hover), or empty when no
+    // element has a state.
+    std::span<const std::uint8_t> bits;
+    // State bits that each element gets, so that the rules with :hover or
+    // :active can apply and give their warnings.
+    std::uint8_t all = 0;
+};
+
 // Computes the style of each element from the style sheets (in cascade
 // order) and the style attributes. The viewport gives vw and vh. Reports a
 // warning for each declaration that does not give a value after var()
-// substitution. Gives Error::out_of_memory when the host has no memory.
+// substitution. `reported` keeps one flag for each declaration, so that
+// more than one call with the same array reports each warning once: the
+// first call makes the flags. Null: the call has its own flags. Gives
+// Error::out_of_memory when the host has no memory.
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-               const Viewport& viewport, const HostAllocator& allocator) noexcept;
+               const Viewport& viewport, const HostAllocator& allocator,
+               const ElementStates& states = ElementStates(),
+               Array<std::uint8_t>* reported = nullptr) noexcept;
 
 } // namespace rakit::ui

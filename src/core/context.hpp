@@ -7,6 +7,7 @@
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
@@ -51,6 +52,7 @@ class Context {
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
+          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
           line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -103,6 +105,24 @@ class Context {
     // and makes a new draw list. Gives Error::out_of_memory when the host
     // has no memory; the next update tries again.
     std::expected<void, Error> update(float delta_time) noexcept;
+
+    // Moves the pointer to a place in viewport coordinates. Gives true when
+    // the UI used the event.
+    bool pointer_move(float x_position, float y_position) noexcept;
+
+    // Takes :hover from all elements, because the pointer left the
+    // viewport. Gives true when the pointer was over an element that the UI
+    // used.
+    bool pointer_leave() noexcept;
+
+    // Presses or releases the pointer button `button` (0 to 2). Gives true
+    // when the UI used the event. A press and a release of button 0 click.
+    bool pointer_button(std::uint32_t button, bool pressed) noexcept;
+
+    // Registers a host function by its name, or removes it when `function`
+    // is null. Gives Error::out_of_memory when the host has no memory.
+    std::expected<void, Error> register_function(std::string_view name, rkui_function function,
+                                                 void* user_data) noexcept;
 
     // Gives the draw list of the last update. `changed` is true when it is
     // different from the draw list of the last call.
@@ -303,6 +323,63 @@ class Context {
     bool dirty_ = false;
     // The draw list changed after the last render.
     bool draw_list_changed_ = false;
+    // An element of the document in a slot, for the pointer.
+    struct PointerTarget {
+        std::uint32_t slot = no_slot;
+        NodeIndex node = no_node;
+    };
+    static constexpr std::uint32_t no_slot = 0xFFFFFFFFU;
+    // Gives a state with `set` (Document::set_hover or set_active) to the
+    // element of `target`, when its document is still loaded.
+    void set_target_state(const PointerTarget& target, bool (Document::*set)(NodeIndex),
+                          NodeIndex node) noexcept;
+
+    // Calls the data-on-click function of the element that a press of the
+    // primary button at `press` and its release at `release` click: the
+    // nearest element that holds both, or a parent of it.
+    void click(const PointerTarget& press, const PointerTarget& release) noexcept;
+    // Calls the host function of `call`, an attribute of `node` in the
+    // document in `slot`. Reports an error when no function has its name.
+    void call_function(std::uint32_t slot, NodeIndex node, const HandlerCall& call) noexcept;
+
+    // A host function that the UI can call by its name.
+    struct HostFunction {
+        // The name, from the allocator.
+        char* name;
+        std::size_t name_size;
+        rkui_function function;
+        void* user_data;
+    };
+    Array<HostFunction> functions_;
+
+    // A host function call that runs now. A document that the function
+    // unloads stays in memory until the call returns, because the call
+    // points into it.
+    struct CallFrame {
+        Document* document;
+        bool unloaded;
+        CallFrame* outer;
+    };
+    CallFrame* calls_ = nullptr;
+
+    // True when the pointer is over an element that the UI uses, or a press
+    // that started on such an element is held.
+    [[nodiscard]] bool pointer_or_press_used() const noexcept {
+        return pointer_used_ || (buttons_held_ != 0 && press_used_);
+    }
+
+    // The pointer is over an element that the UI uses.
+    bool pointer_used_ = false;
+    // The element with :hover that the pointer is over.
+    PointerTarget hover_target_;
+    // The element that the first press of the buttons that are held now
+    // started on, and if the UI used that press.
+    PointerTarget press_target_;
+    bool press_used_ = false;
+    // The element of the last press of the primary button.
+    PointerTarget click_target_;
+    // One bit for each pointer button that is held now.
+    std::uint32_t buttons_held_ = 0;
     // The text engine, made with the first font.
     TextEngine* text_engine_ = nullptr;
     Array<FontFile> font_files_;

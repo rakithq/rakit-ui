@@ -6,6 +6,7 @@
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
@@ -13,8 +14,10 @@
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
+#include <cstdint>
 #include <expected>
 #include <span>
+#include <string_view>
 #include <utility>
 
 namespace rakit::ui {
@@ -72,14 +75,22 @@ class Document {
     Document(Dom dom, StyleSheetList sheet_list, Array<StyleSheetInput> sheets,
              InlineStyles inline_styles, ComputedStyles computed, InlineContent inline_content,
              Array<GlyphPlace> places, Array<LayoutBox> boxes, Array<LayoutScratch> scratch,
+             Array<std::uint8_t> states, EventHandlers handlers,
              const HostAllocator& allocator) noexcept
         : dom_(std::move(dom)), sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
           inline_content_(std::move(inline_content)), places_(std::move(places)),
-          boxes_(std::move(boxes)), scratch_(std::move(scratch)),
+          boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
+          handlers_(std::move(handlers)), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
     [[nodiscard]] const Dom& dom() const noexcept { return dom_; }
+    [[nodiscard]] const EventHandlers& handlers() const noexcept { return handlers_; }
+    // The path of the HTML file, as the host gave it to the load.
+    [[nodiscard]] std::string_view path() const noexcept { return {path_.data(), path_.size()}; }
+    // Keeps a copy of the path of the HTML file. Gives Error::out_of_memory
+    // when the host has no memory.
+    std::expected<void, Error> set_path(std::string_view path) noexcept;
     // The font faces of the @font-face rules of the style sheets, in cascade
     // order.
     [[nodiscard]] std::span<const FontFace> font_faces() const noexcept {
@@ -103,6 +114,24 @@ class Document {
 
     // True when the styles changed after the last layout.
     [[nodiscard]] bool needs_layout() const noexcept { return needs_layout_; }
+    // True when the state of an element changed after the last restyle.
+    [[nodiscard]] bool needs_restyle() const noexcept { return needs_restyle_; }
+
+    // The element under a point in viewport coordinates, from the
+    // boxes of the last layout: the last element in document order whose
+    // border box holds the point, because it is drawn last, and that does
+    // not have pointer-events: none. In the viewport
+    // but outside all boxes, it is the html element, as in a browser. Gives
+    // no_node when no element is there.
+    [[nodiscard]] NodeIndex hit_test(float x_position, float y_position,
+                                     const Viewport& viewport) const noexcept;
+
+    // Gives :hover to `node` and its parents, and takes it from all other
+    // elements. no_node takes it from all elements. Gives true when an
+    // element changed: then the document needs a restyle.
+    bool set_hover(NodeIndex node) noexcept;
+    // Gives :active to `node` and its parents, as set_hover() gives :hover.
+    bool set_active(NodeIndex node) noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old
@@ -113,6 +142,13 @@ class Document {
     void layout(const Viewport& viewport) noexcept;
 
   private:
+    // Sets or clears the bit `state` of `node` and its parents. no_node does
+    // nothing.
+    void set_state(NodeIndex node, std::uint8_t state, bool set) noexcept;
+    // Moves the bit `state` from `current` and its parents to `node` and its
+    // parents, and sets `current` to `node`. Gives true when it changed.
+    bool move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept;
+
     Dom dom_;
     // The computed styles refer to the text of the sheets and of the DOM, so
     // these stay as long as the document.
@@ -125,9 +161,18 @@ class Document {
     Array<GlyphPlace> places_;
     Array<LayoutBox> boxes_;
     Array<LayoutScratch> scratch_;
+    // The state bits of each node, for the pseudo-classes.
+    Array<std::uint8_t> states_;
+    EventHandlers handlers_;
+    Array<char> path_;
     Array<FontFace> font_faces_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
+    bool needs_restyle_ = false;
+    // The element with :hover that the pointer is over, or no_node.
+    NodeIndex hover_node_ = no_node;
+    // The element with :active that a press started on, or no_node.
+    NodeIndex active_node_ = no_node;
 };
 
 } // namespace rakit::ui

@@ -114,3 +114,7 @@ TEST_CASE("text in flex containers gives the boxes of Chrome") {
 TEST_CASE("lines of text give the boxes of Chrome") {
     CHECK(matches_browser_text("text_lines"));
 }
+
+TEST_CASE("buttons with the default style give the boxes of Chrome") {
+    CHECK(matches_browser("buttons"));
+}

@@ -146,8 +146,9 @@ class Cascader {
   public:
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-             const Viewport& viewport, const HostAllocator& allocator) noexcept
-        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets),
+             const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
+             Array<std::uint8_t>* reported) noexcept
+        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets), states_(states),
           inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
           styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -158,7 +159,8 @@ class Cascader {
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+          media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -232,12 +234,15 @@ class Cascader {
         }
         first_declaration_numbers_.push_back_within_capacity(count);
         const std::size_t inline_count = inline_styles_->declaration_count();
-        if (const std::expected<void, Error> reserved = reported_.reserve(count + inline_count);
-            !reserved) {
-            return reserved;
-        }
-        for (std::size_t index = 0; index < count + inline_count; ++index) {
-            reported_.push_back_within_capacity(0);
+        // An array of the caller keeps its flags from an earlier call.
+        if (flags_->empty()) {
+            if (const std::expected<void, Error> reserved = flags_->reserve(count + inline_count);
+                !reserved) {
+                return reserved;
+            }
+            for (std::size_t index = 0; index < count + inline_count; ++index) {
+                flags_->push_back_within_capacity(0);
+            }
         }
         return evaluate_media();
     }
@@ -311,9 +316,34 @@ class Cascader {
                 }
                 break;
             }
+            case SimpleSelectorKind::pseudo_class:
+                if (!matches_pseudo_class(simple.pseudo_class, index)) {
+                    return false;
+                }
+                break;
             }
         }
         return true;
+    }
+
+    [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept {
+        return (states_.all & state) != 0 ||
+               (!states_.bits.empty() && (states_.bits[index] & state) != 0);
+    }
+
+    [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
+                                            NodeIndex index) const noexcept {
+        switch (pseudo_class) {
+        case PseudoClass::hover:
+            return has_state(index, element_state_hover);
+        case PseudoClass::active:
+            return has_state(index, element_state_active);
+        case PseudoClass::disabled:
+            return dom_->is_disabled(node(index));
+        case PseudoClass::enabled:
+            return dom_->is_enabled(node(index));
+        }
+        std::unreachable();
     }
 
     // Matches the compounds from right to left. After a failed child
@@ -454,7 +484,7 @@ class Cascader {
     }
 
     void warn(const Candidate& candidate, std::string_view message) noexcept {
-        std::uint8_t& reported = reported_[candidate.declaration_number];
+        std::uint8_t& reported = (*flags_)[candidate.declaration_number];
         if (reported != 0) {
             return;
         }
@@ -919,6 +949,7 @@ class Cascader {
     const Dom* dom_;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
+    ElementStates states_;
     DiagnosticSink inline_diagnostics_;
     Viewport viewport_;
     HostAllocator allocator_;
@@ -934,6 +965,8 @@ class Cascader {
     Array<std::uint32_t> first_media_results_;
     // 1 when the viewport matches a sheet or an @media block, else 0.
     Array<std::uint8_t> media_results_;
+    // The warning flags of the caller, or reported_.
+    Array<std::uint8_t>* flags_;
     // The custom properties of the current element.
     std::uint32_t first_entry_ = 0;
     std::uint32_t entry_count_ = 0;
@@ -959,8 +992,11 @@ class Cascader {
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-               const Viewport& viewport, const HostAllocator& allocator) noexcept {
-    return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator).run();
+               const Viewport& viewport, const HostAllocator& allocator,
+               const ElementStates& states, Array<std::uint8_t>* reported) noexcept {
+    return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
+                    reported)
+        .run();
 }
 
 } // namespace rakit::ui

@@ -70,6 +70,30 @@ class Dom {
         return nullptr;
     }
 
+    // True for a form control that is disabled: a button with the disabled
+    // attribute.
+    [[nodiscard]] bool is_disabled(const Node& node) const noexcept {
+        return is_form_control(node) && find_attribute(node, "disabled") != nullptr;
+    }
+
+    // True for a form control that is not disabled.
+    [[nodiscard]] bool is_enabled(const Node& node) const noexcept {
+        return is_form_control(node) && find_attribute(node, "disabled") == nullptr;
+    }
+
+    // True for the html or the body element. The UI does not use a pointer
+    // over them, so that a document over the game does not take all of its
+    // input.
+    [[nodiscard]] static bool is_html_or_body(const Node& node) noexcept {
+        return node.kind == NodeKind::element &&
+               (node.name_or_text == "html" || node.name_or_text == "body");
+    }
+
+    // True for an element that can be disabled: a button.
+    [[nodiscard]] static bool is_form_control(const Node& node) noexcept {
+        return node.kind == NodeKind::element && node.name_or_text == "button";
+    }
+
   private:
     Array<Node> nodes_;
     Array<Attribute> attributes_;

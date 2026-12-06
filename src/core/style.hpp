@@ -145,6 +145,12 @@ enum class TextOverflow : std::uint8_t {
     ellipsis,
 };
 
+// The values of pointer-events that the library supports.
+enum class PointerEvents : std::uint8_t {
+    auto_value,
+    none,
+};
+
 enum class Overflow : std::uint8_t {
     visible,
     hidden,
@@ -228,6 +234,7 @@ enum class Property : std::uint8_t {
     white_space,
     text_overflow,
     text_shadow,
+    pointer_events,
     overflow_x,
     overflow_y,
     display,
@@ -318,6 +325,7 @@ constexpr bool inherits(Property property) noexcept {
     case Property::text_align:
     case Property::white_space:
     case Property::text_shadow:
+    case Property::pointer_events:
         return true;
     default:
         return false;
@@ -378,6 +386,7 @@ struct Style {
     std::array<TextShadow, max_text_shadows> text_shadows{};
     std::uint8_t text_shadow_count = 0;
     TextOverflow text_overflow = TextOverflow::clip;
+    PointerEvents pointer_events = PointerEvents::auto_value;
     Overflow overflow_x = Overflow::visible;
     Overflow overflow_y = Overflow::visible;
     Display display = Display::inline_level;
@@ -527,6 +536,7 @@ std::string_view keyword_name(FontStyle value) noexcept;
 std::string_view keyword_name(TextAlign value) noexcept;
 std::string_view keyword_name(WhiteSpace value) noexcept;
 std::string_view keyword_name(TextOverflow value) noexcept;
+std::string_view keyword_name(PointerEvents value) noexcept;
 std::string_view keyword_name(Overflow value) noexcept;
 std::string_view keyword_name(BoxSizing value) noexcept;
 std::string_view keyword_name(BorderStyle value) noexcept;
@@ -742,6 +752,9 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::text_overflow:
         writer.append(keyword_name(style.text_overflow));
+        return;
+    case Property::pointer_events:
+        writer.append(keyword_name(style.pointer_events));
         return;
     case Property::text_shadow:
         if (style.text_shadow_count == 0) {

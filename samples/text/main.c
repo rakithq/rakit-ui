@@ -3,8 +3,14 @@
  * atlas uses the textures of the backend, so the program makes the renderer
  * before the context. The text stays sharp at 14, 32 and 96 px.
  *
- *   text                       opens a window; close it to stop
- *   text --screenshot FILE     draws one frame to FILE (BMP) and stops
+ * The mouse moves over the menu buttons and clicks them. A click calls a
+ * function of this program by the name in its data-on-click attribute, and
+ * the function writes the call to the log.
+ *
+ *   text                                 opens a window; close it to stop
+ *   text --screenshot FILE [X Y [press]] draws one frame to FILE (BMP) and
+ *                                        stops; with X and Y, the pointer is
+ *                                        there, and "press" holds the button
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -42,13 +48,41 @@ static void report(void* user_data, const rkui_diagnostic* diagnostic) {
             (int)diagnostic->message_length, diagnostic->message);
 }
 
-/* Makes a context that uses the textures of `renderer`, and loads text.html
- * from the folder of the program. */
+/* Writes a call of a function from the UI to the log, for example
+ * "start_game('new', 1)". */
+static void log_call(void* user_data, const rkui_call* call) {
+    char text[256];
+    size_t length = 0;
+    uint32_t index;
+    (void)user_data;
+    length += (size_t)SDL_snprintf(text, sizeof(text), "%.*s(", (int)call->name_length, call->name);
+    for (index = 0; index < call->argument_count && length < sizeof(text); ++index) {
+        const rkui_value* value = &call->arguments[index];
+        const char* separator = index == 0 ? "" : ", ";
+        if (value->type == RKUI_VALUE_NUMBER) {
+            length += (size_t)SDL_snprintf(text + length, sizeof(text) - length, "%s%g", separator,
+                                           value->number);
+        } else if (value->type == RKUI_VALUE_STRING) {
+            length += (size_t)SDL_snprintf(text + length, sizeof(text) - length, "%s'%.*s'",
+                                           separator, (int)value->string_length, value->string);
+        } else {
+            length += (size_t)SDL_snprintf(text + length, sizeof(text) - length, "%s%s", separator,
+                                           value->boolean ? "true" : "false");
+        }
+    }
+    SDL_Log("click: %s)", text);
+}
+
+/* Makes a context that uses the textures of `renderer`, registers the
+ * functions of the menu, and loads text.html from the folder of the
+ * program. */
 static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer) {
     rkui_context_desc desc;
+    static const char* const functions[] = {"start_game", "load_game", "open_options", "quit_game"};
     rkui_context* context = NULL;
     rkui_document document = 0;
     char* path = NULL;
+    size_t index;
     SDL_memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
     desc.version = RKUI_VERSION;
@@ -61,6 +95,14 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer) {
         rkui_context_create(&desc, &context) != RKUI_OK) {
         SDL_Log("cannot make the Rakit UI context");
         return NULL;
+    }
+    for (index = 0; index < SDL_arraysize(functions); ++index) {
+        if (rkui_register_function(context, functions[index], SDL_strlen(functions[index]),
+                                   log_call, NULL) != RKUI_OK) {
+            SDL_Log("cannot register %s", functions[index]);
+            rkui_context_destroy(context);
+            return NULL;
+        }
     }
     if (SDL_asprintf(&path, "%stext.html", SDL_GetBasePath()) < 0 ||
         rkui_document_load(context, path, SDL_strlen(path), &document) != RKUI_OK) {
@@ -111,8 +153,35 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
+/* A place of the pointer for a screenshot, and if the primary button is
+ * held there. */
+typedef struct pointer_state {
+    int has_pointer;
+    float x;
+    float y;
+    int pressed;
+} pointer_state;
+
+/* Lays out the UI once, then moves the pointer and presses the button as
+ * `pointer` says, so that the frame shows :hover and :active. */
+static int apply_pointer(rkui_context* context, const pointer_state* pointer) {
+    rkui_viewport viewport;
+    if (!pointer->has_pointer) {
+        return 1;
+    }
+    SDL_memset(&viewport, 0, sizeof(viewport));
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = (float)WINDOW_WIDTH;
+    viewport.height = (float)WINDOW_HEIGHT;
+    return rkui_set_viewport(context, &viewport) == RKUI_OK &&
+           rkui_update(context, 0.0f) == RKUI_OK &&
+           rkui_pointer_move(context, pointer->x, pointer->y, NULL) == RKUI_OK &&
+           (!pointer->pressed ||
+            rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, 1, NULL) == RKUI_OK);
+}
+
 /* Draws one frame to an offscreen texture and saves it as a BMP file. */
-static int save_screenshot(SDL_GPUDevice* device, const char* file) {
+static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointer_state* pointer) {
     const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
     const Uint32 pitch = WINDOW_WIDTH * 4;
     SDL_GPUTextureCreateInfo texture_info;
@@ -148,6 +217,10 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file) {
     }
     context = create_ui(renderer);
     if (context == NULL) {
+        goto done;
+    }
+    if (!apply_pointer(context, pointer)) {
+        SDL_Log("cannot move the pointer");
         goto done;
     }
     command_buffer = SDL_AcquireGPUCommandBuffer(device);
@@ -194,6 +267,36 @@ done:
     return ok;
 }
 
+/* Gives the mouse events of the window to the UI. The UI has CSS px, which
+ * are pixels of the swapchain, and SDL gives the mouse in window points. */
+static void handle_event(rkui_context* context, SDL_Window* window, const SDL_Event* event) {
+    const float density = SDL_GetWindowPixelDensity(window);
+    switch (event->type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        rkui_pointer_move(context, event->motion.x * density, event->motion.y * density, NULL);
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        rkui_pointer_button_id button = RKUI_POINTER_BUTTON_PRIMARY;
+        if (event->button.button == SDL_BUTTON_RIGHT) {
+            button = RKUI_POINTER_BUTTON_SECONDARY;
+        } else if (event->button.button == SDL_BUTTON_MIDDLE) {
+            button = RKUI_POINTER_BUTTON_MIDDLE;
+        } else if (event->button.button != SDL_BUTTON_LEFT) {
+            break;
+        }
+        rkui_pointer_move(context, event->button.x * density, event->button.y * density, NULL);
+        rkui_pointer_button(context, button, event->button.down ? 1 : 0, NULL);
+        break;
+    }
+    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
+        rkui_pointer_leave(context, NULL);
+        break;
+    default:
+        break;
+    }
+}
+
 /* Shows the UI in a window until the window closes. */
 static int run_window(SDL_GPUDevice* device) {
     SDL_Window* window;
@@ -229,6 +332,7 @@ static int run_window(SDL_GPUDevice* device) {
         const float delta_time = (float)(ticks - last_ticks) / (float)SDL_NS_PER_SECOND;
         last_ticks = ticks;
         while (SDL_PollEvent(&event)) {
+            handle_event(context, window, &event);
             if (event.type == SDL_EVENT_QUIT) {
                 running = 0;
             }
@@ -256,12 +360,21 @@ static int run_window(SDL_GPUDevice* device) {
 
 int main(int argc, char** argv) {
     const char* screenshot = NULL;
+    pointer_state pointer;
     SDL_GPUDevice* device;
     int ok;
-    if (argc == 3 && strcmp(argv[1], "--screenshot") == 0) {
+    SDL_zero(pointer);
+    if (argc >= 3 && argc <= 6 && argc != 4 && strcmp(argv[1], "--screenshot") == 0 &&
+        (argc != 6 || strcmp(argv[5], "press") == 0)) {
         screenshot = argv[2];
+        if (argc >= 5) {
+            pointer.has_pointer = 1;
+            pointer.x = (float)SDL_atof(argv[3]);
+            pointer.y = (float)SDL_atof(argv[4]);
+            pointer.pressed = argc == 6;
+        }
     } else if (argc != 1) {
-        SDL_Log("usage: %s [--screenshot FILE]", argv[0]);
+        SDL_Log("usage: %s [--screenshot FILE [X Y [press]]]", argv[0]);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */
@@ -275,7 +388,7 @@ int main(int argc, char** argv) {
         SDL_Quit();
         return 1;
     }
-    ok = screenshot != NULL ? save_screenshot(device, screenshot) : run_window(device);
+    ok = screenshot != NULL ? save_screenshot(device, screenshot, &pointer) : run_window(device);
     SDL_DestroyGPUDevice(device);
     SDL_Quit();
     return ok ? 0 : 1;

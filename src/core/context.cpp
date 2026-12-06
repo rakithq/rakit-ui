@@ -7,6 +7,7 @@
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
@@ -229,6 +230,9 @@ void Context::destroy(Context* context) noexcept {
 }
 
 Context::~Context() {
+    for (const HostFunction& function : functions_.span()) {
+        allocator_.deallocate_array(function.name, function.name_size, RKUI_MEMORY_TAG_CONTEXT);
+    }
     for (const DocumentSlot& slot : documents_.span()) {
         if (slot.document != nullptr) {
             destroy_document(slot.document);
@@ -643,6 +647,10 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(document.error());
     }
     (*document)->set_font_faces(std::move(*faces));
+    if (const std::expected<void, Error> named = (*document)->set_path(path); !named) {
+        destroy_document(*document);
+        return std::unexpected(named.error());
+    }
     // Get the memory for the draw order first, so that no step after the
     // slot can fail.
     if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
@@ -680,7 +688,19 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (slot == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
-    destroy_document(slot->document);
+    // A host function that runs now can point into the document: it goes
+    // when the outermost function with the document returns.
+    CallFrame* frame = nullptr;
+    for (CallFrame* call = calls_; call != nullptr; call = call->outer) {
+        if (call->document == slot->document) {
+            frame = call;
+        }
+    }
+    if (frame != nullptr) {
+        frame->unloaded = true;
+    } else {
+        destroy_document(slot->document);
+    }
     slot->document = nullptr;
     ++slot->generation;
     // The next generation would give the same element check values as the
@@ -688,6 +708,19 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     slot->retired = (slot->generation & element_generation_mask) == 0;
     const auto index = static_cast<std::uint32_t>(slot - documents_.data());
     draw_order_.erase_first(index);
+    // A new document can get this slot: the pointer must not find its
+    // elements with the old node indices. The UI still uses the release of
+    // a press that started in this document.
+    if (hover_target_.slot == index) {
+        hover_target_ = PointerTarget{};
+        pointer_used_ = false;
+    }
+    if (press_target_.slot == index) {
+        press_target_ = PointerTarget{};
+    }
+    if (click_target_.slot == index) {
+        click_target_ = PointerTarget{};
+    }
     dirty_ = true;
     return {};
 }
@@ -791,6 +824,15 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     if (!dirty_) {
         return {};
     }
+    for (const std::uint32_t index : draw_order_.span()) {
+        Document& document = *documents_[index].document;
+        if (document.needs_restyle() && !viewport_changed_) {
+            if (const std::expected<void, Error> restyled = document.restyle(viewport_);
+                !restyled) {
+                return restyled;
+            }
+        }
+    }
     if (viewport_changed_) {
         // Lengths in vw and vh depend on the viewport. When the host has no
         // memory, the next update computes all styles again.
@@ -820,6 +862,200 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
     dirty_ = false;
     draw_list_changed_ = true;
     return {};
+}
+
+bool Context::pointer_move(float x_position, float y_position) noexcept {
+    // The element under the pointer is in the top document whose hit uses
+    // the event. When no document uses it, it is the hit of the top
+    // document, for example its body.
+    std::size_t target_order = draw_order_.size();
+    NodeIndex target = no_node;
+    bool used = false;
+    for (std::size_t order = draw_order_.size(); order-- > 0 && !used;) {
+        const Document& document = *documents_[draw_order_[order]].document;
+        const NodeIndex node = document.hit_test(x_position, y_position, viewport_);
+        used = node != no_node && !Dom::is_html_or_body(document.dom().nodes()[node]);
+        if (used || target == no_node) {
+            target_order = order;
+            target = node;
+        }
+    }
+    for (std::size_t order = 0; order < draw_order_.size(); ++order) {
+        Document& document = *documents_[draw_order_[order]].document;
+        dirty_ = document.set_hover(order == target_order ? target : no_node) || dirty_;
+    }
+    hover_target_ = target_order < draw_order_.size()
+                        ? PointerTarget{.slot = draw_order_[target_order], .node = target}
+                        : PointerTarget{};
+    pointer_used_ = used;
+    return pointer_or_press_used();
+}
+
+bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
+    const std::uint32_t bit = 1U << button;
+    // As in a browser, each press moves :active to the element under the
+    // pointer, each release takes it away, and a press of another button
+    // while the primary button is held stops its click.
+    if (pressed && (buttons_held_ & bit) == 0) {
+        if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            click_target_ = hover_target_;
+        } else {
+            click_target_ = PointerTarget{};
+        }
+        set_target_state(press_target_, &Document::set_active, no_node);
+        press_target_ = hover_target_;
+        press_used_ = pointer_or_press_used();
+        set_target_state(press_target_, &Document::set_active, press_target_.node);
+        buttons_held_ |= bit;
+    } else if (!pressed && (buttons_held_ & bit) != 0) {
+        buttons_held_ &= ~bit;
+        const bool used = pointer_used_ || press_used_;
+        set_target_state(press_target_, &Document::set_active, no_node);
+        press_target_ = PointerTarget{};
+        if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            // The click comes last, so that the host function sees the
+            // state after the release.
+            const PointerTarget press = click_target_;
+            click_target_ = PointerTarget{};
+            click(press, hover_target_);
+        }
+        return used;
+    }
+    return pointer_or_press_used();
+}
+
+void Context::click(const PointerTarget& press, const PointerTarget& release) noexcept {
+    if (press.slot == no_slot || press.slot != release.slot || press.node == no_node ||
+        release.node == no_node) {
+        return;
+    }
+    const Document& document = *documents_[press.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    // A parent always comes before its children, so the node with the
+    // larger index cannot hold the other one.
+    NodeIndex first = press.node;
+    NodeIndex second = release.node;
+    while (first != second) {
+        if (first == no_node || second == no_node) {
+            return;
+        }
+        if (first > second) {
+            first = nodes[first].parent;
+        } else {
+            second = nodes[second].parent;
+        }
+    }
+    // A click in a disabled button does nothing, as in a browser.
+    for (NodeIndex node = first; node != no_node; node = nodes[node].parent) {
+        if (document.dom().is_disabled(nodes[node])) {
+            return;
+        }
+    }
+    for (NodeIndex node = first; node != no_node; node = nodes[node].parent) {
+        if (const HandlerCall* call = document.handlers().find_click(node); call != nullptr) {
+            call_function(press.slot, node, *call);
+            return;
+        }
+    }
+}
+
+void Context::call_function(std::uint32_t slot, NodeIndex node, const HandlerCall& call) noexcept {
+    Document* document = documents_[slot].document;
+    const HostFunction* function = nullptr;
+    for (const HostFunction& registered : functions_.span()) {
+        if (std::string_view(registered.name, registered.name_size) == call.name) {
+            function = &registered;
+            break;
+        }
+    }
+    if (function == nullptr) {
+        report(document->path(), Diagnostic{
+                                     .severity = Severity::error,
+                                     .position = call.position,
+                                     .message = MessageBuilder()
+                                                    .append("the function '")
+                                                    .append(call.name)
+                                                    .append("' is not registered")
+                                                    .view(),
+                                 });
+        return;
+    }
+    const std::span<const rkui_value> arguments = document->handlers().arguments(call);
+    const rkui_call data{
+        .struct_size = sizeof(rkui_call),
+        .argument_count = static_cast<std::uint32_t>(arguments.size()),
+        .name = call.name.data(),
+        .name_length = call.name.size(),
+        .arguments = arguments.data(),
+        .document = make_handle(slot, context_tag(this), documents_[slot].generation),
+        .element = make_element_handle(slot, documents_[slot].generation, context_tag(this), node),
+    };
+    const rkui_function host_function = function->function;
+    void* const user_data = function->user_data;
+    CallFrame frame{.document = document, .unloaded = false, .outer = calls_};
+    calls_ = &frame;
+    host_function(user_data, &data);
+    calls_ = frame.outer;
+    if (frame.unloaded) {
+        destroy_document(document);
+    }
+}
+
+std::expected<void, Error> Context::register_function(std::string_view name, rkui_function function,
+                                                      void* user_data) noexcept {
+    for (std::size_t index = 0; index < functions_.size(); ++index) {
+        HostFunction& registered = functions_[index];
+        if (std::string_view(registered.name, registered.name_size) != name) {
+            continue;
+        }
+        if (function != nullptr) {
+            registered.function = function;
+            registered.user_data = user_data;
+            return {};
+        }
+        allocator_.deallocate_array(registered.name, registered.name_size, RKUI_MEMORY_TAG_CONTEXT);
+        registered = functions_[functions_.size() - 1];
+        functions_.truncate(functions_.size() - 1);
+        return {};
+    }
+    if (function == nullptr) {
+        return {};
+    }
+    if (const std::expected<void, Error> reserved = functions_.reserve_one_more(); !reserved) {
+        return reserved;
+    }
+    const std::expected<char*, Error> copy =
+        allocator_.allocate_array<char>(name.size(), RKUI_MEMORY_TAG_CONTEXT);
+    if (!copy) {
+        return std::unexpected(copy.error());
+    }
+    std::ranges::copy(name, *copy);
+    functions_.push_back_within_capacity(HostFunction{
+        .name = *copy,
+        .name_size = name.size(),
+        .function = function,
+        .user_data = user_data,
+    });
+    return {};
+}
+
+void Context::set_target_state(const PointerTarget& target, bool (Document::*set)(NodeIndex),
+                               NodeIndex node) noexcept {
+    if (target.slot == no_slot || documents_[target.slot].document == nullptr) {
+        return;
+    }
+    dirty_ = (documents_[target.slot].document->*set)(node) || dirty_;
+}
+
+bool Context::pointer_leave() noexcept {
+    for (const std::uint32_t index : draw_order_.span()) {
+        dirty_ = documents_[index].document->set_hover(no_node) || dirty_;
+    }
+    const bool used = pointer_or_press_used();
+    pointer_used_ = false;
+    // A press or a release with no move after this is outside all elements.
+    hover_target_ = PointerTarget{};
+    return used;
 }
 
 void Context::render(rkui_draw_list& out) noexcept {

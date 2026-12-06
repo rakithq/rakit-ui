@@ -6,6 +6,7 @@
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/event_handlers.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
@@ -14,6 +15,7 @@
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -57,6 +59,21 @@ std::expected<Array<GlyphPlace>, Error> make_places(const InlineContent& content
     return places;
 }
 
+// True when a rule of the sheets has :hover or :active, which no element has
+// at the load.
+bool uses_states(std::span<const StyleSheetInput> sheets) noexcept {
+    for (const StyleSheetInput& input : sheets) {
+        for (const SimpleSelector& simple : input.sheet->simple_selectors()) {
+            if (simple.kind == SimpleSelectorKind::pseudo_class &&
+                (simple.pseudo_class == PseudoClass::hover ||
+                 simple.pseudo_class == PseudoClass::active)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 } // namespace
 
 std::expected<Document*, Error>
@@ -68,10 +85,31 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (!inline_styles) {
         return std::unexpected(inline_styles.error());
     }
-    std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator);
+    // The warning flags are shared by more cascades: the later ones give
+    // states to each element, so that the rules with :hover and :active
+    // give their warnings at the load too.
+    Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    std::expected<ComputedStyles, Error> computed = compute_styles(
+        dom, *inline_styles, sheets, diagnostics, viewport, allocator, ElementStates(), &reported);
     if (!computed) {
         return std::unexpected(computed.error());
+    }
+    // An :active rule can override a :hover rule, so each state alone and
+    // both together get a cascade.
+    if (uses_states(sheets)) {
+        constexpr std::array<std::uint8_t, 3> check_states = {
+            element_state_hover,
+            element_state_active,
+            static_cast<std::uint8_t>(element_state_hover | element_state_active),
+        };
+        for (const std::uint8_t states : check_states) {
+            if (const std::expected<ComputedStyles, Error> checked =
+                    compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
+                                   ElementStates{.bits = {}, .all = states}, &reported);
+                !checked) {
+                return std::unexpected(checked.error());
+            }
+        }
     }
     Array<StyleSheetInput> quiet_sheets(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     if (const std::expected<void, Error> reserved = quiet_sheets.reserve(sheets.size());
@@ -94,9 +132,14 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (const std::expected<void, Error> reserved = scratch.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
     }
+    Array<std::uint8_t> states(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = states.reserve(count); !reserved) {
+        return std::unexpected(reserved.error());
+    }
     for (std::size_t index = 0; index < count; ++index) {
         boxes.push_back_within_capacity(LayoutBox{});
         scratch.push_back_within_capacity(LayoutScratch{});
+        states.push_back_within_capacity(0);
     }
     report_deep_element(dom, diagnostics, scratch.span());
     std::expected<InlineContent, Error> content =
@@ -108,15 +151,21 @@ Document::create(Dom dom, StyleSheetList sheet_list, std::span<const StyleSheetI
     if (!places) {
         return std::unexpected(places.error());
     }
+    std::expected<EventHandlers, Error> handlers =
+        EventHandlers::create(dom, allocator, diagnostics);
+    if (!handlers) {
+        return std::unexpected(handlers.error());
+    }
     return allocator.create<Document>(
         RKUI_MEMORY_TAG_DOCUMENT, std::move(dom), std::move(sheet_list), std::move(quiet_sheets),
         std::move(*inline_styles), std::move(*computed), std::move(*content), std::move(*places),
-        std::move(boxes), std::move(scratch), allocator);
+        std::move(boxes), std::move(scratch), std::move(states), std::move(*handlers), allocator);
 }
 
 std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
-    std::expected<ComputedStyles, Error> computed = compute_styles(
-        dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport, allocator_);
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom_, inline_styles_, sheets_.span(), DiagnosticSink::none(), viewport,
+                       allocator_, ElementStates{.bits = states_.span(), .all = 0});
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -135,7 +184,68 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept 
     inline_content_ = std::move(*content);
     places_ = std::move(*places);
     needs_layout_ = true;
+    needs_restyle_ = false;
     return {};
+}
+
+std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
+    if (const std::expected<void, Error> reserved = path_.reserve(path.size()); !reserved) {
+        return reserved;
+    }
+    for (const char character : path) {
+        path_.push_back_within_capacity(character);
+    }
+    return {};
+}
+
+NodeIndex Document::hit_test(float x_position, float y_position,
+                             const Viewport& viewport) const noexcept {
+    const std::span<const Node> nodes = dom_.nodes();
+    NodeIndex root = no_node;
+    for (auto index = static_cast<NodeIndex>(nodes.size()); index-- > 0;) {
+        const LayoutBox& box = boxes_[index];
+        if (nodes[index].kind != NodeKind::element || !box.displayed) {
+            continue;
+        }
+        if (styles()[index].pointer_events != PointerEvents::none && x_position >= box.x &&
+            x_position < box.x + box.width && y_position >= box.y &&
+            y_position < box.y + box.height) {
+            return index;
+        }
+        if (nodes[index].parent == no_node && nodes[index].name_or_text == "html") {
+            root = index;
+        }
+    }
+    const bool in_viewport = x_position >= 0.0F && x_position < viewport.width &&
+                             y_position >= 0.0F && y_position < viewport.height;
+    return in_viewport ? root : no_node;
+}
+
+bool Document::set_hover(NodeIndex node) noexcept {
+    return move_state(hover_node_, node, element_state_hover);
+}
+
+bool Document::set_active(NodeIndex node) noexcept {
+    return move_state(active_node_, node, element_state_active);
+}
+
+bool Document::move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept {
+    if (node == current) {
+        return false;
+    }
+    set_state(current, state, false);
+    set_state(node, state, true);
+    current = node;
+    needs_restyle_ = true;
+    return true;
+}
+
+void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept {
+    const std::span<const Node> nodes = dom_.nodes();
+    for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
+        const unsigned bits = states_[index];
+        states_[index] = static_cast<std::uint8_t>(set ? bits | state : bits & ~unsigned{state});
+    }
 }
 
 void Document::layout(const Viewport& viewport) noexcept {

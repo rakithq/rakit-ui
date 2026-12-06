@@ -10,6 +10,15 @@ std::string_view user_agent_sheet() noexcept {
            "footer, article, aside, figure, figcaption, form, blockquote, pre, address, hr "
            "{ display: block }\n"
            "button, input { display: inline-block }\n"
+           // Chrome's button style, but font-family inherits: the library
+           // has no system fonts.
+           "button { padding: 1px 6px; border: 2px outset #000; background-color: #efefef; "
+           "color: #000; font-style: normal; font-weight: normal; font-size: 13.333333px; "
+           "line-height: normal; letter-spacing: normal; text-align: center; text-shadow: none; "
+           "box-sizing: border-box }\n"
+           // 0x4d is the alpha 0.3.
+           "button:disabled { color: #1010104d; background-color: #efefef4d; "
+           "border-color: #7676764d }\n"
            "b, strong { font-weight: bolder }\n"
            "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"
