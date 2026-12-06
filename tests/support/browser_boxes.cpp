@@ -6,12 +6,14 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
 #include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace rakit::test {
 namespace {
@@ -62,6 +64,100 @@ void add_shared_files(const std::filesystem::path& folder, TestHost& host) {
     }
 }
 
+// A rectangle of Chrome, in CSS px.
+struct Rect {
+    double x;
+    double y;
+    double width;
+    double height;
+};
+
+// Compares the box of one element with the box of Chrome: `first` is the
+// first word after the id, and `lines` gives the rest. Gives a line for a
+// difference, else an empty text.
+std::string compare_box(rkui_context* context, rkui_document document,
+                        const std::string& element_id, const std::string& first,
+                        std::istringstream& lines, float tolerance) {
+    std::array<double, 4> expected{};
+    const bool has_box = first != "none";
+    if (has_box) {
+        expected[0] = std::stod(first);
+        lines >> expected[1] >> expected[2] >> expected[3];
+    }
+    rkui_element element = 0;
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(rkui_element_layout);
+    if (rkui_document_find_element_by_id(context, document, element_id.data(), element_id.size(),
+                                         &element) != RKUI_OK ||
+        rkui_element_get_layout(context, element, &layout) != RKUI_OK) {
+        return element_id + ": not found\n";
+    }
+    const bool same = has_box ? layout.has_box == 1 &&
+                                    near(layout.border_box.x, expected[0], tolerance) &&
+                                    near(layout.border_box.y, expected[1], tolerance) &&
+                                    near(layout.border_box.width, expected[2], tolerance) &&
+                                    near(layout.border_box.height, expected[3], tolerance)
+                              : layout.has_box == 0;
+    if (same) {
+        return {};
+    }
+    std::ostringstream line;
+    line << element_id << ": " << format_box(layout) << ", Chrome: ";
+    if (has_box) {
+        line << expected[0] << ' ' << expected[1] << ' ' << expected[2] << ' ' << expected[3];
+    } else {
+        line << "none";
+    }
+    return line.str() + "\n";
+}
+
+// Checks that the center of each glyph quad of the draw list is in a
+// rectangle of the text of Chrome, so that the library draws the glyphs
+// where Chrome draws the text.
+std::string compare_glyphs(rkui_context* context, const std::vector<Rect>& text) {
+    if (text.empty()) {
+        return {};
+    }
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    if (rkui_render(context, &list) != RKUI_OK) {
+        return "no draw list\n";
+    }
+    // A glyph can stand out of the text rectangle a little: a rectangle
+    // has the line height of its font, and italic glyphs lean.
+    constexpr double slack = 2.0;
+    std::string differences;
+    for (std::uint32_t command = 0; command < list.command_count; ++command) {
+        const rkui_draw_command& draw = list.commands[command];
+        if (draw.material != RKUI_MATERIAL_GLYPH) {
+            continue;
+        }
+        for (std::uint32_t index = draw.index_offset; index < draw.index_offset + draw.index_count;
+             index += 6) {
+            const std::uint32_t first =
+                list.index_size == 2 ? static_cast<const std::uint16_t*>(list.indices)[index]
+                                     : static_cast<const std::uint32_t*>(list.indices)[index];
+            const rkui_vertex& corner = list.vertices[draw.vertex_offset + first];
+            const rkui_vertex& opposite = list.vertices[draw.vertex_offset + first + 2];
+            const double center_x = static_cast<double>(corner.x + opposite.x) / 2.0;
+            const double center_y = static_cast<double>(corner.y + opposite.y) / 2.0;
+            bool inside = false;
+            for (const Rect& rect : text) {
+                inside = inside ||
+                         (center_x >= rect.x - slack && center_x <= rect.x + rect.width + slack &&
+                          center_y >= rect.y - slack && center_y <= rect.y + rect.height + slack);
+            }
+            if (!inside) {
+                std::ostringstream line;
+                line << "a glyph at " << center_x << ' ' << center_y
+                     << " is not where Chrome draws text\n";
+                differences += line.str();
+            }
+        }
+    }
+    return differences;
+}
+
 } // namespace
 
 std::string read_browser_file(std::string_view path) {
@@ -96,43 +192,20 @@ std::string compare_with_browser(std::string_view name, float tolerance) {
         return "the fixture does not load:\n" + host.diagnostics.text();
     }
     std::string differences = host.diagnostics.text();
+    std::vector<Rect> text;
     std::string element_id;
     while (lines >> element_id) {
-        std::string first;
-        lines >> first;
-        std::array<double, 4> expected{};
-        const bool has_box = first != "none";
-        if (has_box) {
-            expected[0] = std::stod(first);
-            lines >> expected[1] >> expected[2] >> expected[3];
-        }
-        rkui_element element = 0;
-        rkui_element_layout layout{};
-        layout.struct_size = sizeof(rkui_element_layout);
-        if (rkui_document_find_element_by_id(context.get(), document, element_id.data(),
-                                             element_id.size(), &element) != RKUI_OK ||
-            rkui_element_get_layout(context.get(), element, &layout) != RKUI_OK) {
-            differences += element_id + ": not found\n";
+        if (element_id == "#text") {
+            Rect rect{};
+            lines >> rect.x >> rect.y >> rect.width >> rect.height;
+            text.push_back(rect);
             continue;
         }
-        const bool same = has_box ? layout.has_box == 1 &&
-                                        near(layout.border_box.x, expected[0], tolerance) &&
-                                        near(layout.border_box.y, expected[1], tolerance) &&
-                                        near(layout.border_box.width, expected[2], tolerance) &&
-                                        near(layout.border_box.height, expected[3], tolerance)
-                                  : layout.has_box == 0;
-        if (!same) {
-            std::ostringstream line;
-            line << element_id << ": " << format_box(layout) << ", Chrome: ";
-            if (has_box) {
-                line << expected[0] << ' ' << expected[1] << ' ' << expected[2] << ' '
-                     << expected[3];
-            } else {
-                line << "none";
-            }
-            differences += line.str() + "\n";
-        }
+        std::string first;
+        lines >> first;
+        differences += compare_box(context.get(), document, element_id, first, lines, tolerance);
     }
+    differences += compare_glyphs(context.get(), text);
     return differences;
 }
 
