@@ -641,6 +641,20 @@ TEST_CASE("a flex container in a flex row aligns on the baseline of its first it
     CHECK(box_of(screen, "column").y - box_of(screen, "x").y == 34.0F - 17.0F);
 }
 
+TEST_CASE("a column-reverse flex container aligns on the baseline of its top item") {
+    const TextScreen screen(R"(<div class="row"><div id="column" class="column"><div>A</div>)"
+                            R"(<div class="big">B</div></div><div id="x">x</div></div>)",
+                            ".row { display: flex; align-items: baseline } "
+                            ".column { display: flex; flex-direction: column-reverse } "
+                            ".big { font-size: 32px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    // The big "B" is at the top: its baseline is 34 px below the top of the
+    // column, and the baseline of "x" is 17 px below its top.
+    CHECK(box_of(screen, "x").y - box_of(screen, "column").y == 34.0F - 17.0F);
+}
+
 TEST_CASE("a tab in pre text goes to the next tab stop") {
     const TextScreen screen("<div><pre id=\"one\" class=\"ib\">a\tb</pre></div>"
                             "<div><pre id=\"three\" class=\"ib\">abc\tb</pre></div>",

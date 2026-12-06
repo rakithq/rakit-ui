@@ -1549,14 +1549,23 @@ class LayoutEngine {
     // item and the last baseline of its last item, from the top of its
     // border box (CSS Flexbox 1, section 8.5).
     void set_flex_baselines(NodeIndex container, ContentResult& result) const noexcept {
+        // In a column, the first item is the top one and the last item is
+        // the bottom one, also in column-reverse, as in Chrome.
+        const FlexDirection direction = styles_[container].flex_direction;
+        const bool column =
+            direction == FlexDirection::column || direction == FlexDirection::column_reverse;
+        NodeIndex first = no_node;
         NodeIndex last = no_node;
         for (NodeIndex item = first_box(container); item != no_node; item = following_box(item)) {
-            if (last == no_node) {
-                result.first_baseline = boxes_[item].y + first_baseline_of(item);
+            if (first == no_node || (column && boxes_[item].y < boxes_[first].y)) {
+                first = item;
             }
-            last = item;
+            if (last == no_node || !column || boxes_[item].y >= boxes_[last].y) {
+                last = item;
+            }
         }
-        if (last != no_node) {
+        if (first != no_node) {
+            result.first_baseline = boxes_[first].y + first_baseline_of(first);
             result.last_baseline = boxes_[last].y + last_baseline_of(last);
         }
     }
