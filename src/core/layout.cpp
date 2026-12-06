@@ -512,6 +512,7 @@ class LayoutEngine {
             result.content_height = layout_flex(index, content_width, content_height, limits);
             result.top = strut_of(box.margin.top);
             result.has_content = true;
+            set_flex_baselines(index, result);
         } else {
             const bool root = is_formatting_root(index);
             const bool collapse_top = !root && box.border.top == 0.0F && box.padding.top == 0.0F;
@@ -1497,6 +1498,22 @@ class LayoutEngine {
         const Style& style = styles_[item];
         return flex.row && item_alignment(flex, item) == alignment &&
                !style.margin[side_top].is_auto() && !style.margin[side_bottom].is_auto();
+    }
+
+    // The baselines of a flex container: the first baseline of its first
+    // item and the last baseline of its last item, from the top of its
+    // border box (CSS Flexbox 1, section 8.5).
+    void set_flex_baselines(NodeIndex container, ContentResult& result) const noexcept {
+        NodeIndex last = no_node;
+        for (NodeIndex item = first_box(container); item != no_node; item = following_box(item)) {
+            if (last == no_node) {
+                result.first_baseline = boxes_[item].y + first_baseline_of(item);
+            }
+            last = item;
+        }
+        if (last != no_node) {
+            result.last_baseline = boxes_[last].y + last_baseline_of(last);
+        }
     }
 
     // The first and the last baseline of a flex item from the top of its

@@ -571,3 +571,17 @@ TEST_CASE("an inline box gets no part on a line where it has nothing") {
     // The space at the end of the line hangs out of the box.
     CHECK(box_of(screen, "trail").width == box_of(screen, "no-space").width);
 }
+
+TEST_CASE("a flex container in a flex row aligns on the baseline of its first item") {
+    const TextScreen screen(R"(<div class="row"><div id="column" class="column"><div>A</div>)"
+                            R"(<div>B</div></div><div id="x" class="big">x</div></div>)",
+                            ".row { display: flex; align-items: baseline } "
+                            ".column { display: flex; flex-direction: column } "
+                            ".big { font-size: 32px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    (void)screen.draw();
+
+    // The baseline of "A" is 17 px below the top of the column, and the
+    // baseline of the big "x" is 34 px below its top.
+    CHECK(box_of(screen, "column").y - box_of(screen, "x").y == 34.0F - 17.0F);
+}
