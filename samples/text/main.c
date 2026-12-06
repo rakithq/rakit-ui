@@ -38,8 +38,13 @@
 #define WINDOW_HEIGHT 640
 
 /* The left stick moves the focus when it is pushed this far, then again
- * after a delay, then at an interval while it is held, in seconds. */
+ * after a delay, then at an interval while it is held, in seconds. It is
+ * free again below the release distance, and it changes to the other axis
+ * only when that axis is larger by the margin, so that noise near a
+ * threshold or a diagonal does not move the focus. */
 #define STICK_THRESHOLD 16000
+#define STICK_RELEASE 12000
+#define STICK_MARGIN 4000
 #define REPEAT_DELAY 0.4f
 #define REPEAT_INTERVAL 0.12f
 
@@ -182,13 +187,15 @@ typedef struct pointer_state {
     const char* keys;
 } pointer_state;
 
+/* The names of the directions, in the order of rkui_nav_direction. */
+static const char* const direction_names[] = {"up", "down", "left", "right", "next", "previous"};
+
 /* Moves the focus, and gives the event to the game when the UI does not use
  * it. */
 static void navigate(rkui_context* context, rkui_nav_direction direction) {
-    static const char* const names[] = {"up", "down", "left", "right", "next", "previous"};
     uint32_t used = 0;
     if (rkui_navigate(context, direction, &used) == RKUI_OK && !used) {
-        SDL_Log("game: %s", names[direction]);
+        SDL_Log("game: %s", direction_names[direction]);
     }
 }
 
@@ -203,15 +210,15 @@ static void go_back(rkui_context* context) {
 /* Sends the keys of a list such as "down,down,hold" (see the top of this
  * file), with an update after each key, as frames would do. */
 static int apply_keys(rkui_context* context, const char* keys) {
-    static const char* const names[] = {"up", "down", "left", "right", "next", "previous"};
     const char* key = keys;
     while (key != NULL && *key != '\0') {
         const char* end = SDL_strchr(key, ',');
         const size_t length = end != NULL ? (size_t)(end - key) : SDL_strlen(key);
         size_t index;
         int known = 0;
-        for (index = 0; index < SDL_arraysize(names); ++index) {
-            if (SDL_strlen(names[index]) == length && SDL_strncmp(key, names[index], length) == 0) {
+        for (index = 0; index < SDL_arraysize(direction_names); ++index) {
+            if (SDL_strlen(direction_names[index]) == length &&
+                SDL_strncmp(key, direction_names[index], length) == 0) {
                 navigate(context, (rkui_nav_direction)index);
                 known = 1;
             }
@@ -344,6 +351,8 @@ done:
 /* The direction of the left stick, for moves that repeat while it is held. */
 typedef struct stick_state {
     int held;
+    /* The gamepad that holds the stick. */
+    SDL_JoystickID which;
     rkui_nav_direction direction;
     /* The time until the next move, in seconds. */
     float wait;
@@ -351,13 +360,17 @@ typedef struct stick_state {
 
 /* Moves the focus when the left stick of `gamepad` points in a new
  * direction. */
-static void handle_stick(rkui_context* context, SDL_Gamepad* gamepad, stick_state* stick) {
+static void handle_stick(rkui_context* context, SDL_JoystickID which, stick_state* stick) {
+    SDL_Gamepad* gamepad = SDL_GetGamepadFromID(which);
     const int x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX);
     const int y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
     const int horizontal = SDL_abs(x) >= SDL_abs(y);
     const int distance = horizontal ? SDL_abs(x) : SDL_abs(y);
     rkui_nav_direction direction;
-    if (distance < STICK_THRESHOLD) {
+    if (stick->held && stick->which != which) {
+        return;
+    }
+    if (distance < (stick->held ? STICK_RELEASE : STICK_THRESHOLD)) {
         stick->held = 0;
         return;
     }
@@ -366,10 +379,16 @@ static void handle_stick(rkui_context* context, SDL_Gamepad* gamepad, stick_stat
     } else {
         direction = y < 0 ? RKUI_NAV_UP : RKUI_NAV_DOWN;
     }
-    if (stick->held && stick->direction == direction) {
-        return;
+    if (stick->held) {
+        const int held_horizontal =
+            stick->direction == RKUI_NAV_LEFT || stick->direction == RKUI_NAV_RIGHT;
+        const int held_distance = held_horizontal ? SDL_abs(x) : SDL_abs(y);
+        if (stick->direction == direction || distance < held_distance + STICK_MARGIN) {
+            return;
+        }
     }
     stick->held = 1;
+    stick->which = which;
     stick->direction = direction;
     stick->wait = REPEAT_DELAY;
     navigate(context, direction);
@@ -456,12 +475,14 @@ static void handle_event(rkui_context* context, SDL_Window* window, const SDL_Ev
         break;
     case SDL_EVENT_GAMEPAD_REMOVED:
         SDL_CloseGamepad(SDL_GetGamepadFromID(event->gdevice.which));
-        stick->held = 0;
+        if (stick->which == event->gdevice.which) {
+            stick->held = 0;
+        }
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ||
             event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-            handle_stick(context, SDL_GetGamepadFromID(event->gaxis.which), stick);
+            handle_stick(context, event->gaxis.which, stick);
         }
         break;
     case SDL_EVENT_MOUSE_MOTION:
