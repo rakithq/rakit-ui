@@ -460,3 +460,32 @@ TEST_CASE("computed min-width and min-height give auto only for a flex item, as 
     CHECK(screen.computed("item", "min-height") == "auto");
     CHECK(screen.computed("set", "min-width") == "5px");
 }
+
+TEST_CASE("the margins of an empty first child and of an empty child after content collapse "
+          "through them") {
+    const Screen screen("<html><body style=\"margin: 0\">"
+                        "<div id=\"p\"><div style=\"margin-bottom: 30px\"></div>"
+                        "<div id=\"a\" style=\"height: 10px\"></div>"
+                        "<div style=\"margin-bottom: 40px\"></div>"
+                        "<div id=\"b\" style=\"height: 10px; margin-top: 5px\"></div></div>"
+                        "</body></html>");
+
+    CHECK(screen.box("p") == "0 30 800 60");
+    CHECK(screen.box("a") == "0 30 800 10");
+    CHECK(screen.box("b") == "0 80 800 10");
+}
+
+TEST_CASE("a new viewport height alone changes vh at the next update") {
+    const Screen screen(R"(<div id="a" style="height: 10vh"></div>)");
+    REQUIRE(set_viewport(screen.context(), 800.0F, 300.0F) == RKUI_OK);
+    REQUIRE(rkui_update(screen.context(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.box("a") == "0 0 800 30");
+}
+
+TEST_CASE("a hidden child of a flex container gives 0px for a min size of auto") {
+    const Screen screen("<div style=\"display: flex\">"
+                        "<div id=\"hidden\" style=\"display: none\"></div></div>");
+
+    CHECK(screen.computed("hidden", "min-width") == "0px");
+}

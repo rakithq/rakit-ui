@@ -376,7 +376,7 @@ class LayoutEngine {
 
         BlockResult result{
             .border_height = box.height,
-            .top = collapse_top ? content.top : strut_of(box.margin.top),
+            .top = content.top,
             .bottom = strut_of(box.margin.bottom),
             .through = false,
         };
@@ -441,6 +441,7 @@ class LayoutEngine {
         ContentResult result{};
         if (styles_[index].display == Display::flex) {
             result.content_height = layout_flex(index, content_width, content_height, limits);
+            result.top = strut_of(box.margin.top);
             result.has_content = true;
         } else {
             const bool root = is_formatting_root(index);

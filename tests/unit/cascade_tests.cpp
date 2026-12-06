@@ -1159,3 +1159,18 @@ TEST_CASE("cascade gives a warning for an empty query in a media query list") {
           "warning a.css 3:14 the media query list has an empty query: it never matches\n"
           "warning a.css 3:16 the media query list has an empty query: it never matches\n");
 }
+
+TEST_CASE("cascade makes a boolean media feature false when its value is zero") {
+    constexpr std::string_view sheet = "@media (width) { div { width: 1px } }";
+
+    CHECK(value_at(sheet, 0.0F, 10.0F) == "auto");
+    CHECK(value_at(sheet, 1.0F, 10.0F) == "1px");
+}
+
+TEST_CASE("cascade gives flex with only a basis a grow factor of 1") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"#a { flex: 10px }"});
+
+    CHECK(cascade.value("a", "flex-grow") == "1");
+    CHECK(cascade.value("a", "flex-shrink") == "1");
+    CHECK(cascade.value("a", "flex-basis") == "10px");
+}
