@@ -115,6 +115,51 @@ TEST_CASE("lines of text give the boxes of Chrome") {
     CHECK(matches_browser_text("text_lines"));
 }
 
+TEST_CASE("small and large text on light and dark gives the boxes of Chrome") {
+    CHECK(matches_browser_text("text_sharp"));
+}
+
+namespace {
+
+// The mean absolute difference of the pixels of the library and Chrome in the
+// box of an element of text_sharp.html, from 0 to 255, or 255 when the
+// fixture does not load.
+double image_score(const char* element_id) {
+    const rakit::test::ImageScore result =
+        rakit::test::compare_image_with_browser("text_sharp", element_id);
+    if (!result.error.empty()) {
+        std::fprintf(stderr, "text_sharp.html: %s", result.error.c_str());
+        return 255.0;
+    }
+    std::fprintf(stderr, "text_sharp.html %s: %.2f\n", element_id, result.score);
+    return result.score;
+}
+
+} // namespace
+
+// The scores of develop before coverage glyphs, when each glyph was an SDF
+// image at 48 px per em with a 2 px soft edge.
+constexpr double sdf_score_dark_14 = 13.01;
+constexpr double sdf_score_dark_32 = 7.71;
+constexpr double sdf_score_light_14 = 10.25;
+constexpr double sdf_score_light_32 = 5.98;
+
+TEST_CASE("14 px text is at most half as far from the pixels of Chrome as SDF glyphs were") {
+#ifdef RAKIT_UI_TEST_HINTING
+    CHECK(image_score("dark-14") <= sdf_score_dark_14 / 2.0);
+    CHECK(image_score("light-14") <= sdf_score_light_14 / 2.0);
+#else
+    // stb_truetype gives no hinting, so its glyphs are less like Chrome.
+    CHECK(image_score("dark-14") <= sdf_score_dark_14);
+    CHECK(image_score("light-14") <= sdf_score_light_14);
+#endif
+}
+
+TEST_CASE("32 px text is not farther from the pixels of Chrome than SDF glyphs were") {
+    CHECK(image_score("dark-32") <= sdf_score_dark_32);
+    CHECK(image_score("light-32") <= sdf_score_light_32);
+}
+
 TEST_CASE("buttons with the default style give the boxes of Chrome") {
     CHECK(matches_browser("buttons"));
 }

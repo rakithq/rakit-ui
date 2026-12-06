@@ -533,6 +533,8 @@ class Context {
     // The glyph atlas, made with the first glyph when the host has a
     // texture interface.
     GlyphAtlas* atlas_ = nullptr;
+    // True when build_draw_list() cleared a full atlas.
+    bool atlas_cleared_ = false;
     // A line of a run with text-overflow: ellipsis, during the draw of the
     // run: the glyphs that end after `cut` are hidden, and the ellipsis
     // starts at `ellipsis_x`. A line that fits has no cut.

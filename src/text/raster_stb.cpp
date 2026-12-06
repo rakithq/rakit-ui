@@ -1,5 +1,5 @@
-// SDF glyph images with stb_truetype: the build option
-// RAKIT_UI_TEXT_RASTERIZER=stb.
+// Glyph outlines with stb_truetype: the build option
+// RAKIT_UI_TEXT_RASTERIZER=stb. It gives no hinting.
 #include "text/raster.hpp"
 
 #include "core/error.hpp"
@@ -31,7 +31,6 @@ struct RasterFace {
     // The user data of stb_truetype.
     rkui_allocator callbacks = allocator.callbacks();
     stbtt_fontinfo info{};
-    float scale = 0.0F;
 };
 
 } // namespace rakit::ui
@@ -76,7 +75,6 @@ create_raster_face(const RasterLibrary* library, const HostAllocator& allocator,
         return std::unexpected(Error::parse);
     }
     face.info.userdata = &face.callbacks;
-    face.scale = stbtt_ScaleForMappingEmToPixels(&face.info, sdf_em_size);
     return created;
 }
 
@@ -86,7 +84,8 @@ void destroy_raster_face(RasterFace* face) noexcept {
 }
 
 std::expected<void, Error> raster_outline(const RasterFace* face, std::uint32_t glyph,
-                                          OutlineSink& sink) noexcept {
+                                          float em_size, bool hinted, OutlineSink& sink) noexcept {
+    (void)hinted;
     stbtt_vertex* vertices = nullptr;
     const int count = stbtt_GetGlyphShape(&face->info, static_cast<int>(glyph), &vertices);
     // stb_truetype gives no shape when it has no memory, too: Font sees
@@ -94,7 +93,7 @@ std::expected<void, Error> raster_outline(const RasterFace* face, std::uint32_t 
     if (count <= 0 || vertices == nullptr) {
         return {};
     }
-    const float scale = face->scale;
+    const float scale = stbtt_ScaleForMappingEmToPixels(&face->info, em_size);
     std::expected<void, Error> result;
     for (const stbtt_vertex& vertex :
          std::span<const stbtt_vertex>(vertices, static_cast<std::size_t>(count))) {

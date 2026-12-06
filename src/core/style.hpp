@@ -345,11 +345,18 @@ constexpr float max_font_weight = 1000.0F;
 // The initial color, opaque black.
 constexpr Color black{.red = 0, .green = 0, .blue = 0, .alpha = 0xFF};
 
+// The largest font size in device px with coverage glyphs, when the host
+// gives 0 (rkui_viewport.bitmap_text_limit).
+constexpr float default_bitmap_text_limit = 32.0F;
+
 // The size of the screen in CSS px, and the device pixels in one CSS px.
 struct Viewport {
-    float width;
-    float height;
-    float pixel_ratio;
+    float width = 0.0F;
+    float height = 0.0F;
+    float pixel_ratio = 1.0F;
+    // The largest font size in device px with coverage glyphs; below 0, no
+    // text has them.
+    float bitmap_text_limit = default_bitmap_text_limit;
 };
 
 // What a value can depend on: the font sizes for em and rem, and the

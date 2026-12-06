@@ -1,0 +1,275 @@
+#include "draw_list_image.hpp"
+
+#include "rakit_ui.h"
+#include "test_host.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <vector>
+
+namespace rakit::test {
+namespace {
+
+constexpr float color_max = 255.0F;
+// The coverage correction of the glyph shaders, as in Skia.
+constexpr float gamma = 1.2F;
+constexpr float contrast = 0.2F;
+
+// A color target with three 8-bit channels, as floats from 0 to 1.
+struct Target {
+    std::uint32_t width;
+    std::uint32_t height;
+    std::vector<std::array<float, 3>> pixels;
+};
+
+// An axis-aligned quad of the draw list: the place on the screen and in the
+// texture, and the color of its first vertex.
+struct ScreenQuad {
+    float left;
+    float top;
+    float right;
+    float bottom;
+    float u0;
+    float v0;
+    float u1;
+    float v1;
+    std::array<std::uint8_t, 4> color;
+};
+
+// The value of an R8 texture at (u, v) with linear filtering and the edge
+// clamped, from 0 to 1.
+float sample(const FakeTextures::Texture& texture, float u_position, float v_position) {
+    const float x_position = (u_position * static_cast<float>(texture.width)) - 0.5F;
+    const float y_position = (v_position * static_cast<float>(texture.height)) - 0.5F;
+    const float x_floor = std::floor(x_position);
+    const float y_floor = std::floor(y_position);
+    const float x_part = x_position - x_floor;
+    const float y_part = y_position - y_floor;
+    const auto texel = [&texture](float column, float row) {
+        const auto max_column = static_cast<float>(texture.width - 1);
+        const auto max_row = static_cast<float>(texture.height - 1);
+        const auto x_index = static_cast<std::size_t>(std::clamp(column, 0.0F, max_column));
+        const auto y_index = static_cast<std::size_t>(std::clamp(row, 0.0F, max_row));
+        return static_cast<float>(texture.pixels[(y_index * texture.width) + x_index]) / color_max;
+    };
+    const float top =
+        (texel(x_floor, y_floor) * (1.0F - x_part)) + (texel(x_floor + 1.0F, y_floor) * x_part);
+    const float bottom = (texel(x_floor, y_floor + 1.0F) * (1.0F - x_part)) +
+                         (texel(x_floor + 1.0F, y_floor + 1.0F) * x_part);
+    return (top * (1.0F - y_part)) + (bottom * y_part);
+}
+
+// The texture value of a quad at the center of pixel (column, row). The
+// texture coordinates change linearly, also outside the quad, as for the
+// helper pixels of a GPU.
+float value_at(const FakeTextures::Texture& texture, const ScreenQuad& quad, std::int64_t column,
+               std::int64_t row) {
+    const float center_x = static_cast<float>(column) + 0.5F;
+    const float center_y = static_cast<float>(row) + 0.5F;
+    const float u_position =
+        quad.u0 + ((quad.u1 - quad.u0) * (center_x - quad.left) / (quad.right - quad.left));
+    const float v_position =
+        quad.v0 + ((quad.v1 - quad.v0) * (center_y - quad.top) / (quad.bottom - quad.top));
+    return sample(texture, u_position, v_position);
+}
+
+// The coverage of RKUI_MATERIAL_GLYPH at pixel (column, row), as
+// backends/sdl3_gpu/shaders/glyph.frag gives it before the correction.
+float glyph_coverage(const FakeTextures::Texture& texture, const ScreenQuad& quad,
+                     std::int64_t column, std::int64_t row) {
+    // fwidth() of a GPU: the differences in the 2 x 2 block of the pixel.
+    const std::int64_t block_column = column - (column % 2);
+    const std::int64_t block_row = row - (row % 2);
+    const float distance = value_at(texture, quad, column, row);
+    const float change_x =
+        value_at(texture, quad, block_column + 1, row) - value_at(texture, quad, block_column, row);
+    const float change_y =
+        value_at(texture, quad, column, block_row + 1) - value_at(texture, quad, column, block_row);
+    const float width = std::fabs(change_x) + std::fabs(change_y);
+    if (width == 0.0F) {
+        return distance >= 0.5F ? 1.0F : 0.0F;
+    }
+    return std::clamp(((distance - 0.5F) / width) + 0.5F, 0.0F, 1.0F);
+}
+
+// Corrects a coverage for the luminance of the text color, as correct() in
+// the glyph shaders of backends/sdl3_gpu does (Skia: contrast 0.2, gamma
+// 1.2).
+float correct_coverage(float coverage, const std::array<std::uint8_t, 4>& color) {
+    const auto linear_channel = [](std::uint8_t value) {
+        return std::pow(static_cast<float>(value) / color_max, gamma);
+    };
+    const float linear = (0.2126F * linear_channel(color[0])) +
+                         (0.7152F * linear_channel(color[1])) +
+                         (0.0722F * linear_channel(color[2]));
+    const float text = std::pow(linear, 1.0F / gamma);
+    const float background = 1.0F - text;
+    const float linear_text = std::pow(text, gamma);
+    const float linear_background = std::pow(background, gamma);
+    const float boosted = coverage + ((1.0F - coverage) * contrast * linear_background * coverage);
+    if (std::fabs(text - background) < 1.0F / 256.0F) {
+        return boosted;
+    }
+    const float wanted =
+        std::pow((linear_text * boosted) + ((1.0F - boosted) * linear_background), 1.0F / gamma);
+    return std::clamp((wanted - background) / (text - background), 0.0F, 1.0F);
+}
+
+// Rounds a channel to 8 bits, as a color target of 8 bits keeps it.
+float quantize(float value) {
+    return std::round(std::clamp(value, 0.0F, 1.0F) * color_max) / color_max;
+}
+
+void draw_quad(Target& target, const rkui_draw_command& command, const ScreenQuad& quad,
+               const FakeTextures::Texture* texture) {
+    float clip_left = 0.0F;
+    float clip_top = 0.0F;
+    auto clip_right = static_cast<float>(target.width);
+    auto clip_bottom = static_cast<float>(target.height);
+    if (command.use_scissor != 0) {
+        clip_left = std::max(clip_left, command.scissor.x);
+        clip_top = std::max(clip_top, command.scissor.y);
+        clip_right = std::min(clip_right, command.scissor.x + command.scissor.width);
+        clip_bottom = std::min(clip_bottom, command.scissor.y + command.scissor.height);
+    }
+    // A pixel belongs to the quad when its center is in it, with the left
+    // and top edges in and the right and bottom edges out.
+    const auto first_column = static_cast<std::int64_t>(std::ceil(quad.left - 0.5F));
+    const auto end_column = static_cast<std::int64_t>(std::ceil(quad.right - 0.5F));
+    const auto first_row = static_cast<std::int64_t>(std::ceil(quad.top - 0.5F));
+    const auto end_row = static_cast<std::int64_t>(std::ceil(quad.bottom - 0.5F));
+    for (std::int64_t row = first_row; row < end_row; ++row) {
+        const float center_y = static_cast<float>(row) + 0.5F;
+        if (center_y < clip_top || center_y >= clip_bottom) {
+            continue;
+        }
+        for (std::int64_t column = first_column; column < end_column; ++column) {
+            const float center_x = static_cast<float>(column) + 0.5F;
+            if (center_x < clip_left || center_x >= clip_right) {
+                continue;
+            }
+            float alpha = static_cast<float>(quad.color[3]) / color_max;
+            if (command.material == RKUI_MATERIAL_GLYPH) {
+                alpha *= correct_coverage(glyph_coverage(*texture, quad, column, row), quad.color);
+            } else if (command.material == RKUI_MATERIAL_GLYPH_COVERAGE) {
+                alpha *= correct_coverage(value_at(*texture, quad, column, row), quad.color);
+            }
+            std::array<float, 3>& pixel =
+                target.pixels[(static_cast<std::size_t>(row) * target.width) +
+                              static_cast<std::size_t>(column)];
+            const auto blend = [alpha](float& target_value, std::uint8_t source) {
+                target_value = quantize((static_cast<float>(source) / color_max * alpha) +
+                                        (target_value * (1.0F - alpha)));
+            };
+            blend(pixel[0], quad.color[0]);
+            blend(pixel[1], quad.color[1]);
+            blend(pixel[2], quad.color[2]);
+        }
+    }
+}
+
+std::uint32_t index_at(const rkui_draw_list& draw_list, std::uint32_t index) {
+    return draw_list.index_size == 2 ? static_cast<const std::uint16_t*>(draw_list.indices)[index]
+                                     : static_cast<const std::uint32_t*>(draw_list.indices)[index];
+}
+
+// The rectangle of the quad whose first vertex is `first`: the library
+// writes each rectangle as 4 vertices.
+ScreenQuad quad_at(const rkui_draw_list& draw_list, std::uint32_t first) {
+    constexpr std::uint32_t vertices_per_quad = 4;
+    const rkui_vertex& corner = draw_list.vertices[first];
+    ScreenQuad quad{
+        .left = corner.x,
+        .top = corner.y,
+        .right = corner.x,
+        .bottom = corner.y,
+        .u0 = corner.u,
+        .v0 = corner.v,
+        .u1 = corner.u,
+        .v1 = corner.v,
+        .color = {corner.color[0], corner.color[1], corner.color[2], corner.color[3]},
+    };
+    for (std::uint32_t vertex = first; vertex < first + vertices_per_quad; ++vertex) {
+        const rkui_vertex& point = draw_list.vertices[vertex];
+        if (point.x < quad.left) {
+            quad.left = point.x;
+            quad.u0 = point.u;
+        }
+        if (point.x > quad.right) {
+            quad.right = point.x;
+            quad.u1 = point.u;
+        }
+        if (point.y < quad.top) {
+            quad.top = point.y;
+            quad.v0 = point.v;
+        }
+        if (point.y > quad.bottom) {
+            quad.bottom = point.y;
+            quad.v1 = point.v;
+        }
+    }
+    return quad;
+}
+
+} // namespace
+
+GrayImage draw_image(const rkui_draw_list& draw_list, const FakeTextures& textures,
+                     std::uint32_t width, std::uint32_t height) {
+    Target target{
+        .width = width,
+        .height = height,
+        .pixels = std::vector<std::array<float, 3>>(static_cast<std::size_t>(width) * height,
+                                                    std::array<float, 3>{1.0F, 1.0F, 1.0F}),
+    };
+    constexpr std::uint32_t indices_per_quad = 6;
+    for (std::uint32_t command_index = 0; command_index < draw_list.command_count;
+         ++command_index) {
+        const rkui_draw_command& command = draw_list.commands[command_index];
+        const FakeTextures::Texture* texture = nullptr;
+        if (command.material != RKUI_MATERIAL_SOLID) {
+            const auto found = textures.textures().find(command.texture);
+            if (found == textures.textures().end()) {
+                continue;
+            }
+            texture = &found->second;
+        }
+        // The library writes each rectangle as 6 indices.
+        for (std::uint32_t index = command.index_offset;
+             index + indices_per_quad <= command.index_offset + command.index_count;
+             index += indices_per_quad) {
+            const ScreenQuad quad =
+                quad_at(draw_list, command.vertex_offset + index_at(draw_list, index));
+            if (quad.right > quad.left && quad.bottom > quad.top) {
+                draw_quad(target, command, quad, texture);
+            }
+        }
+    }
+    GrayImage image{.width = width, .height = height, .pixels = {}};
+    image.pixels.reserve(target.pixels.size());
+    for (const std::array<float, 3>& pixel : target.pixels) {
+        const float sum = std::round(pixel[0] * color_max) + std::round(pixel[1] * color_max) +
+                          std::round(pixel[2] * color_max);
+        image.pixels.push_back(static_cast<unsigned char>((static_cast<int>(sum) + 1) / 3));
+    }
+    return image;
+}
+
+double mean_difference(const GrayImage& first, const GrayImage& second, std::uint32_t left,
+                       std::uint32_t top, std::uint32_t right, std::uint32_t bottom) {
+    std::uint64_t sum = 0;
+    for (std::uint32_t row = top; row < bottom; ++row) {
+        for (std::uint32_t column = left; column < right; ++column) {
+            const int one = first.pixels[(static_cast<std::size_t>(row) * first.width) + column];
+            const int two = second.pixels[(static_cast<std::size_t>(row) * second.width) + column];
+            sum += static_cast<std::uint64_t>(std::abs(one - two));
+        }
+    }
+    const std::uint64_t count = static_cast<std::uint64_t>(right - left) * (bottom - top);
+    return count == 0 ? 0.0 : static_cast<double>(sum) / static_cast<double>(count);
+}
+
+} // namespace rakit::test

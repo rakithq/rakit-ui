@@ -39,6 +39,8 @@ user data pointer for each font.
    and a system file with no heap and no file access. CMake
    FetchContent downloads the pinned release archives and checks their
    SHA-256. stb_truetype is one header in `third_party/stb`.
+   [ADR 0004](0004-coverage-glyphs-for-small-text.md) adds the auto-hinter
+   module of FreeType and a fix of its base module.
 5. Memory:
    - All memory of the text module has the tag `RKUI_MEMORY_TAG_TEXT`.
      Third-party blocks start with a header that keeps the allocator and the
@@ -63,6 +65,9 @@ user data pointer for each font.
    spread of 6 px, in an atlas of R8 textures from the host texture
    interface. The material `RKUI_MATERIAL_GLYPH` tells the host to draw them
    with an SDF shader.
+   [ADR 0004](0004-coverage-glyphs-for-small-text.md) changes this: small
+   text gets coverage glyphs at the size of device pixels, and SDF glyphs
+   stay for large text.
 
 ## Consequences
 

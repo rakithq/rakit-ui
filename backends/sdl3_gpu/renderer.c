@@ -1,6 +1,7 @@
 /* Rakit UI SDL3 GPU backend. See rakit_ui_sdl3_gpu.h. */
 #include "rakit_ui_sdl3_gpu.h"
 
+#include "glyph_coverage_frag_spv.h"
 #include "glyph_frag_spv.h"
 #include "rakit_ui.h"
 #include "solid_frag_spv.h"
@@ -25,6 +26,7 @@ struct rkui_sdl3_gpu_renderer {
     SDL_GPUDevice* device;
     SDL_GPUGraphicsPipeline* pipeline;
     SDL_GPUGraphicsPipeline* glyph_pipeline;
+    SDL_GPUGraphicsPipeline* coverage_pipeline;
     SDL_GPUSampler* sampler;
     /* The texture updates from the library since the last upload. The
      * library makes them during rkui_update, outside of a command buffer. */
@@ -164,8 +166,11 @@ rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureF
         create_pipeline(device, color_format, solid_frag_spv, solid_frag_spv_size, 0);
     renderer->glyph_pipeline =
         create_pipeline(device, color_format, glyph_frag_spv, glyph_frag_spv_size, 1);
+    renderer->coverage_pipeline = create_pipeline(device, color_format, glyph_coverage_frag_spv,
+                                                  glyph_coverage_frag_spv_size, 1);
     {
-        /* The SDF shader needs linear filtering. */
+        /* The SDF shader needs linear filtering. Coverage quads are on whole
+         * pixels, so the filter does not change them. */
         SDL_GPUSamplerCreateInfo sampler_info;
         SDL_zero(sampler_info);
         sampler_info.min_filter = SDL_GPU_FILTER_LINEAR;
@@ -177,7 +182,7 @@ rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureF
         renderer->sampler = SDL_CreateGPUSampler(device, &sampler_info);
     }
     if (renderer->pipeline == NULL || renderer->glyph_pipeline == NULL ||
-        renderer->sampler == NULL) {
+        renderer->coverage_pipeline == NULL || renderer->sampler == NULL) {
         rkui_sdl3_gpu_renderer_destroy(renderer);
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
@@ -195,6 +200,7 @@ rkui_result rkui_sdl3_gpu_renderer_destroy(rkui_sdl3_gpu_renderer* renderer) {
     SDL_ReleaseGPUTransferBuffer(renderer->device, renderer->texture_transfer);
     SDL_ReleaseGPUGraphicsPipeline(renderer->device, renderer->pipeline);
     SDL_ReleaseGPUGraphicsPipeline(renderer->device, renderer->glyph_pipeline);
+    SDL_ReleaseGPUGraphicsPipeline(renderer->device, renderer->coverage_pipeline);
     SDL_ReleaseGPUSampler(renderer->device, renderer->sampler);
     SDL_free(renderer->updates);
     SDL_free(renderer->pending_bytes);
@@ -545,6 +551,8 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
             pipeline = renderer->pipeline;
         } else if (command->material == RKUI_MATERIAL_GLYPH && command->texture != 0) {
             pipeline = renderer->glyph_pipeline;
+        } else if (command->material == RKUI_MATERIAL_GLYPH_COVERAGE && command->texture != 0) {
+            pipeline = renderer->coverage_pipeline;
         } else {
             continue;
         }
@@ -552,7 +560,7 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
             SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
             bound = pipeline;
         }
-        if (command->material == RKUI_MATERIAL_GLYPH) {
+        if (command->material != RKUI_MATERIAL_SOLID) {
             SDL_GPUTextureSamplerBinding atlas;
             atlas.texture = (SDL_GPUTexture*)(uintptr_t)command->texture;
             atlas.sampler = renderer->sampler;

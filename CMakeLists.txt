@@ -47,6 +47,7 @@ target_compile_definitions(rakit_ui_core PRIVATE
 # or stb_truetype (docs/adr/0003-text-stack.md). Internal, as the core.
 include(RakitTextDependencies)
 add_library(rakit_ui_text OBJECT
+    src/text/coverage.cpp
     src/text/font.cpp
     src/text/glyph_atlas.cpp
     src/text/memory.cpp

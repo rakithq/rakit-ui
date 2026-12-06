@@ -1,6 +1,7 @@
 /*
  * The FreeType options of Rakit UI: the default options of the release, with
- * no file access, no environment, no compressed fonts and no hinting.
+ * no file access, no environment, no compressed fonts and no bytecode
+ * hinting.
  * FT_CONFIG_OPTIONS_H names this file (cmake/RakitTextDependencies.cmake).
  */
 #ifndef RAKIT_FTOPTION_H
@@ -30,8 +31,15 @@
 #undef FT_CONFIG_OPTION_USE_ZLIB
 #undef TT_CONFIG_OPTION_BDF
 
-/* The SDF images come from outlines with no hinting. */
+/*
+ * No bytecode interpreter: the auto-hinter gives the light hinting of all
+ * TrueType fonts, so the instructions in a font file never run. CFF fonts use
+ * the light mode of the CFF hinter. The auto-hinter has
+ * only its Latin and other alphabetic scripts: milestone 1 shows Latin text.
+ */
 #undef TT_CONFIG_OPTION_BYTECODE_INTERPRETER
 #undef TT_CONFIG_OPTION_SUBPIXEL_HINTING
+#undef AF_CONFIG_OPTION_CJK
+#undef AF_CONFIG_OPTION_INDIC
 
 #endif

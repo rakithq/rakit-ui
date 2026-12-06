@@ -2,6 +2,7 @@
 
 #include "core/dom.hpp"
 #include "core/inline_content.hpp"
+#include "core/pixels.hpp"
 #include "core/style.hpp"
 
 #include <algorithm>
@@ -68,13 +69,6 @@ bool is_definite(Length length, float basis) noexcept {
 // the core.
 float magnitude(float value) noexcept {
     return std::max(value, -value);
-}
-
-// The largest whole number that is not larger than `value`, for lengths
-// inside max_length.
-float floor_pixels(float value) noexcept {
-    const auto whole = static_cast<float>(static_cast<std::int64_t>(value));
-    return whole > value ? whole - 1.0F : whole;
 }
 
 // The ascent and the descent of a box on a line, with the half-leading of

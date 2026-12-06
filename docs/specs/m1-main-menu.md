@@ -136,7 +136,7 @@ The proof is a sample program: a game main menu and a settings screen, made from
 - **Repository:** `rakithq/rakit-ui`. Milestone 1 also makes the first version of `rakithq/rakit-template` (CMake presets, CI workflow, C API rules, ABI check), and `rakit-ui` uses it.
 - **Modules:**
   - **Core** (`rakit::ui`): context, HTML parser, CSS parser and cascade, DOM, flexbox layout, transitions, binding and expressions, input and spatial navigation, draw list. Depends only on the C++ standard library.
-  - **Text** (`rakit::ui::text`): font loading, shaping with HarfBuzz, rasterizing with FreeType (stb_truetype as a build option), SDF glyph atlas, line breaking. Milestone 1 supports Latin script.
+  - **Text** (`rakit::ui::text`): font loading, shaping with HarfBuzz, rasterizing with FreeType (stb_truetype as a build option), a glyph atlas (coverage glyphs for small text, SDF glyphs for large text), line breaking. Milestone 1 supports Latin script.
   - **C API** (`rakit::ui::c`, header `rakit_ui.h`, prefix `rkui_`): the stable contract. The C++ API is a convenience layer over the same core.
   - **SDL3 GPU backend**: draws a draw list. Includes reference shaders.
   - **Desktop helpers** (`rakit::ui::desktop`, optional): the default desktop file interface with file change watch for hot reload. This is the only module that makes OS calls.

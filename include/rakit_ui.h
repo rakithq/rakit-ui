@@ -619,11 +619,24 @@ typedef struct rkui_viewport {
     /** @brief The height in CSS px. 100vh is this height. */
     float height;
     /**
-     * @brief The device pixels in one CSS px, for @media resolution queries.
-     * 0 means 1. The library does not scale the draw list: for a screen with
-     * a high pixel density, the host scales it.
+     * @brief The device pixels in one CSS px, for @media resolution queries
+     * and for glyph images. 0 means 1. The library does not scale the draw
+     * list: for a screen with a high pixel density, the host scales it by
+     * this ratio. Glyph images of RKUI_MATERIAL_GLYPH_COVERAGE have the size
+     * of device pixels, and the library puts them and the baselines of text
+     * on whole device pixels. For glyphs, a ratio below 0.25 acts as 0.25,
+     * and a ratio above 256 acts as 256.
      */
     float pixel_ratio;
+    /**
+     * @brief The largest font size in device pixels (the font size in CSS px
+     * multiplied by the pixel ratio) that gets RKUI_MATERIAL_GLYPH_COVERAGE
+     * glyphs. Larger text gets RKUI_MATERIAL_GLYPH glyphs. 0 means 32, and a
+     * value above 256 acts as 256. A value below 0 gives RKUI_MATERIAL_GLYPH glyphs for all text:
+     * use it when the host scales or moves the draw list by other amounts than the pixel ratio, for
+     * example in an animation.
+     */
+    float bitmap_text_limit;
 } rkui_viewport;
 
 /**
@@ -659,10 +672,29 @@ enum {
      * 0.5 at the edge of a glyph, and higher inside. The distance from the
      * edge to 0 or 1 is 6 pixels of the atlas, where a glyph is 48 px per em.
      * A reference shader takes w = fwidth(d) (the change of d over one screen
-     * pixel) and gives the vertex color with its alpha multiplied by
-     * smoothstep(0.5 - w, 0.5 + w, d). See backends/sdl3_gpu/shaders/glyph.frag.
+     * pixel), gets the coverage clamp((d - 0.5) / w + 0.5, 0, 1), corrects it
+     * for the text color as for RKUI_MATERIAL_GLYPH_COVERAGE, and gives the
+     * vertex color with its alpha multiplied by the result. See
+     * backends/sdl3_gpu/shaders/glyph.frag.
      */
-    RKUI_MATERIAL_GLYPH = 1
+    RKUI_MATERIAL_GLYPH = 1,
+    /**
+     * @brief Glyphs of small text from a glyph atlas: an
+     * RKUI_TEXTURE_FORMAT_R8 texture of coverage images at the size of
+     * device pixels.
+     *
+     * The texture of the command is the atlas page, and u and v of each
+     * vertex point into it. Each quad covers whole device pixels, one pixel
+     * of the atlas for each, so linear and nearest filtering give the same
+     * values. The value c is the part of the pixel inside the glyph, from 0
+     * to 1. A reference shader corrects c for the luminance of the text
+     * color, as Chrome does (contrast 0.2, gamma 1.2), and gives the vertex
+     * color with its alpha multiplied by the result. Blending is the normal
+     * blending of the color target. See
+     * backends/sdl3_gpu/shaders/glyph_coverage.frag and
+     * docs/adr/0004-coverage-glyphs-for-small-text.md.
+     */
+    RKUI_MATERIAL_GLYPH_COVERAGE = 2
 };
 
 /**

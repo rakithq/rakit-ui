@@ -24,6 +24,14 @@
  *                  "down,down,hold" of up, down, left, right, next,
  *                  previous, accept (a press and a release), hold (a press
  *                  only) and back
+ *
+ * Put "--scale S" first, with S from 1 to 8, to scale the UI up by S as a
+ * game can do, for example in a zoom animation: the program multiplies the
+ * positions of the draw list by S, and the library gives SDF glyphs for all
+ * text (a bitmap text limit below 0), so the text stays sharp at each scale.
+ * SDF glyphs get thin below about 12 device px, so the program does not
+ * scale down. With --scale, the click and pointer places of --screenshot are
+ * in px of the UI before the scale.
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -38,6 +46,19 @@
 #define WINDOW_WIDTH 960
 #define WINDOW_HEIGHT 720
 #define MAX_SLOTS 4
+
+/* The scale of the UI from --scale: 1 for no scale. */
+static float ui_scale = 1.0f;
+
+/* The copy of the draw list with scaled positions, for --scale. */
+typedef struct scaled_list {
+    rkui_vertex* vertices;
+    uint32_t vertex_capacity;
+    rkui_draw_command* commands;
+    uint32_t command_capacity;
+} scaled_list;
+
+static scaled_list scaled_copy;
 #define MAX_CLICKS 8
 
 /* A save slot of the game. */
@@ -288,27 +309,82 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
     return context;
 }
 
+/* Sets the viewport of the UI for a target of width x height pixels: the
+ * target size, or a smaller one with --scale. The same size again does
+ * nothing, so each frame can set it. */
+static int set_viewport(rkui_context* context, Uint32 width, Uint32 height) {
+    rkui_viewport viewport;
+    SDL_memset(&viewport, 0, sizeof(viewport));
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = (float)width / ui_scale;
+    viewport.height = (float)height / ui_scale;
+    viewport.bitmap_text_limit = ui_scale == 1.0f ? 0.0f : -1.0f;
+    return rkui_set_viewport(context, &viewport) == RKUI_OK;
+}
+
+/* Copies `list` into `copy` with the positions and the scissor rectangles
+ * multiplied by ui_scale. Gives 0 when there is no memory. */
+static int scale_draw_list(const rkui_draw_list* list, scaled_list* copy, rkui_draw_list* out) {
+    uint32_t index;
+    if (list->vertex_count > copy->vertex_capacity) {
+        rkui_vertex* vertices =
+            SDL_realloc(copy->vertices, list->vertex_count * sizeof(rkui_vertex));
+        if (vertices == NULL) {
+            return 0;
+        }
+        copy->vertices = vertices;
+        copy->vertex_capacity = list->vertex_count;
+    }
+    if (list->command_count > copy->command_capacity) {
+        rkui_draw_command* commands =
+            SDL_realloc(copy->commands, list->command_count * sizeof(rkui_draw_command));
+        if (commands == NULL) {
+            return 0;
+        }
+        copy->commands = commands;
+        copy->command_capacity = list->command_count;
+    }
+    for (index = 0; index < list->vertex_count; ++index) {
+        copy->vertices[index] = list->vertices[index];
+        copy->vertices[index].x *= ui_scale;
+        copy->vertices[index].y *= ui_scale;
+    }
+    for (index = 0; index < list->command_count; ++index) {
+        copy->commands[index] = list->commands[index];
+        copy->commands[index].scissor.x *= ui_scale;
+        copy->commands[index].scissor.y *= ui_scale;
+        copy->commands[index].scissor.width *= ui_scale;
+        copy->commands[index].scissor.height *= ui_scale;
+    }
+    *out = *list;
+    out->vertices = copy->vertices;
+    out->commands = copy->commands;
+    return 1;
+}
+
 /* Runs one UI frame and records the copy and the draw into the command
  * buffer, with a dark clear color. */
 static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
                       SDL_GPUCommandBuffer* command_buffer, SDL_GPUTexture* target, Uint32 width,
                       Uint32 height, float delta_time) {
     rkui_draw_list draw_list;
+    rkui_draw_list drawn;
     SDL_GPUColorTargetInfo color_target;
     SDL_GPURenderPass* pass;
-    rkui_viewport viewport;
     SDL_memset(&draw_list, 0, sizeof(draw_list));
     draw_list.struct_size = sizeof(draw_list);
-    /* The UI fills the target. The same size again does nothing, so each
-     * frame can set it. */
-    SDL_memset(&viewport, 0, sizeof(viewport));
-    viewport.struct_size = sizeof(viewport);
-    viewport.width = (float)width;
-    viewport.height = (float)height;
-    if (rkui_set_viewport(context, &viewport) != RKUI_OK ||
-        rkui_update(context, delta_time) != RKUI_OK ||
-        rkui_render(context, &draw_list) != RKUI_OK ||
-        rkui_sdl3_gpu_renderer_upload(renderer, command_buffer, &draw_list) != RKUI_OK) {
+    /* The UI fills the target. */
+    if (!set_viewport(context, width, height) || rkui_update(context, delta_time) != RKUI_OK ||
+        rkui_render(context, &draw_list) != RKUI_OK) {
+        SDL_Log("cannot make the UI frame");
+        return 0;
+    }
+    drawn = draw_list;
+    if (ui_scale != 1.0f && !scale_draw_list(&draw_list, &scaled_copy, &drawn)) {
+        SDL_Log("cannot scale the UI frame");
+        return 0;
+    }
+    if (rkui_sdl3_gpu_renderer_upload(renderer, command_buffer, &drawn) != RKUI_OK) {
         SDL_Log("cannot make the UI frame");
         return 0;
     }
@@ -399,13 +475,9 @@ static int apply_keys(rkui_context* context, const char* keys) {
  * `pointer` says, so that the frame shows the new values, :hover, :active
  * and :focus. */
 static int apply_pointer(rkui_context* context, const pointer_state* pointer) {
-    rkui_viewport viewport;
     int index;
-    SDL_memset(&viewport, 0, sizeof(viewport));
-    viewport.struct_size = sizeof(viewport);
-    viewport.width = (float)WINDOW_WIDTH;
-    viewport.height = (float)WINDOW_HEIGHT;
-    if (rkui_set_viewport(context, &viewport) != RKUI_OK || rkui_update(context, 0.0f) != RKUI_OK) {
+    if (!set_viewport(context, WINDOW_WIDTH, WINDOW_HEIGHT) ||
+        rkui_update(context, 0.0f) != RKUI_OK) {
         return 0;
     }
     for (index = 0; index < pointer->click_count; ++index) {
@@ -634,7 +706,7 @@ static void handle_buttons(rkui_context* context, const SDL_Event* event) {
  * in window points. */
 static void handle_event(rkui_context* context, SDL_Window* window, const SDL_Event* event,
                          stick_state* stick) {
-    const float density = SDL_GetWindowPixelDensity(window);
+    const float density = SDL_GetWindowPixelDensity(window) / ui_scale;
     handle_buttons(context, event);
     switch (event->type) {
     case SDL_EVENT_GAMEPAD_ADDED:
@@ -778,6 +850,17 @@ int main(int argc, char** argv) {
     SDL_GPUDevice* device;
     int ok;
     SDL_zero(pointer);
+    /* The scale comes first. */
+    if (argc >= 3 && strcmp(argv[1], "--scale") == 0) {
+        ui_scale = (float)SDL_atof(argv[2]);
+        if (!(ui_scale >= 1.0f && ui_scale <= 8.0f)) {
+            SDL_Log("the scale must be from 1 to 8");
+            return 2;
+        }
+        argv[2] = argv[0];
+        argv += 2;
+        argc -= 2;
+    }
     /* The keys come last. */
     if (argc >= 5 && strcmp(argv[argc - 2], "--keys") == 0) {
         pointer.keys = argv[argc - 1];
@@ -786,7 +869,8 @@ int main(int argc, char** argv) {
     if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0 && read_pointer(argc, argv, &pointer)) {
         screenshot = argv[2];
     } else if (argc != 1 || pointer.keys != NULL) {
-        SDL_Log("usage: %s [--screenshot FILE [click X Y]... [X Y [press]] [--keys KEYS]]",
+        SDL_Log("usage: %s [--scale S] [--screenshot FILE [click X Y]... [X Y [press]] "
+                "[--keys KEYS]]",
                 argv[0]);
         return 2;
     }
@@ -802,6 +886,8 @@ int main(int argc, char** argv) {
         return 1;
     }
     ok = screenshot != NULL ? save_screenshot(device, screenshot, &pointer) : run_window(device);
+    SDL_free(scaled_copy.vertices);
+    SDL_free(scaled_copy.commands);
     SDL_DestroyGPUDevice(device);
     SDL_Quit();
     return ok ? 0 : 1;

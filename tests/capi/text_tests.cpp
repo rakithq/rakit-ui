@@ -4,8 +4,11 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -363,17 +366,17 @@ TEST_CASE("text gives glyph commands with the atlas texture of the texture inter
     const rkui_draw_list list = screen.draw();
 
     // One quad for each of the 4 glyphs, in one command.
-    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 4);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 4);
     REQUIRE(list.command_count == 1);
     const rkui_draw_command& command = list.commands[0];
-    CHECK(command.material == RKUI_MATERIAL_GLYPH);
+    CHECK(command.material == RKUI_MATERIAL_GLYPH_COVERAGE);
     CHECK(screen.host.textures.textures().size() == 1);
     CHECK(screen.host.textures.textures().count(command.texture) == 1);
     CHECK(screen.host.textures.created() == 1);
     // One upload for each glyph image.
     CHECK(screen.host.textures.updates() == 4);
     CHECK(screen.host.textures.errors() == 0);
-    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
+    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
     REQUIRE(first != nullptr);
     CHECK(first->color[0] == 255);
     CHECK(first->color[1] == 128);
@@ -393,10 +396,10 @@ TEST_CASE("the same glyph again uses its place in the atlas") {
     REQUIRE(screen.loaded == RKUI_OK);
     const rkui_draw_list list = screen.draw();
 
-    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 5);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 5);
     CHECK(screen.host.textures.updates() == 1);
-    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
-    const rkui_vertex* fifth = quad_vertex(list, RKUI_MATERIAL_GLYPH, 4);
+    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+    const rkui_vertex* fifth = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 4);
     REQUIRE(first != nullptr);
     REQUIRE(fifth != nullptr);
     CHECK(first->u == fifth->u);
@@ -410,8 +413,8 @@ TEST_CASE("spaces give no glyph quads, and the background comes before the text"
 
     REQUIRE(list.command_count == 2);
     CHECK(list.commands[0].material == RKUI_MATERIAL_SOLID);
-    CHECK(list.commands[1].material == RKUI_MATERIAL_GLYPH);
-    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 2);
+    CHECK(list.commands[1].material == RKUI_MATERIAL_GLYPH_COVERAGE);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 2);
 }
 
 TEST_CASE("a text shadow draws the glyphs again under the text, with its offset and color") {
@@ -420,10 +423,10 @@ TEST_CASE("a text shadow draws the glyphs again under the text, with its offset 
     REQUIRE(screen.loaded == RKUI_OK);
     const rkui_draw_list list = screen.draw();
 
-    REQUIRE(quads_of(list, RKUI_MATERIAL_GLYPH) == 3);
-    const rkui_vertex* blue = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
-    const rkui_vertex* red = quad_vertex(list, RKUI_MATERIAL_GLYPH, 1);
-    const rkui_vertex* text = quad_vertex(list, RKUI_MATERIAL_GLYPH, 2);
+    REQUIRE(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 3);
+    const rkui_vertex* blue = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+    const rkui_vertex* red = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 1);
+    const rkui_vertex* text = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 2);
     REQUIRE(text != nullptr);
     // The last shadow is drawn first.
     CHECK(blue->color[2] == 255);
@@ -438,7 +441,7 @@ namespace {
 // True when the first `count` glyph quads start left of `limit`.
 bool quads_start_before(const rkui_draw_list& list, std::size_t count, float limit) {
     for (std::size_t quad = 0; quad < count; ++quad) {
-        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH, quad);
+        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, quad);
         if (vertex == nullptr || vertex->x >= limit) {
             return false;
         }
@@ -457,21 +460,278 @@ TEST_CASE("text-overflow ellipsis cuts a line that overflows and draws an ellips
     REQUIRE(screen.loaded == RKUI_OK);
     const rkui_draw_list list = screen.draw();
 
-    const std::size_t quads = quads_of(list, RKUI_MATERIAL_GLYPH);
+    const std::size_t quads = quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE);
     // Fewer glyphs than the 18 letters, then the ellipsis of the cut line,
     // then the ellipsis of the second div.
     REQUIRE(quads > 2);
     CHECK(quads < 18 + 1);
     CHECK(quads_start_before(list, quads - 1, 60.0F));
-    const rkui_vertex* last_letter = quad_vertex(list, RKUI_MATERIAL_GLYPH, quads - 3);
-    const rkui_vertex* ellipsis = quad_vertex(list, RKUI_MATERIAL_GLYPH, quads - 2);
-    const rkui_vertex* alone = quad_vertex(list, RKUI_MATERIAL_GLYPH, quads - 1);
+    const rkui_vertex* last_letter = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, quads - 3);
+    const rkui_vertex* ellipsis = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, quads - 2);
+    const rkui_vertex* alone = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, quads - 1);
     REQUIRE((last_letter != nullptr && ellipsis != nullptr && alone != nullptr));
-    // The same glyph has the same place in the atlas.
-    CHECK(ellipsis->u == alone->u);
-    CHECK(ellipsis->v == alone->v);
     CHECK(ellipsis->x > last_letter->x);
     CHECK(ellipsis->y == alone->y - 22.0F);
+}
+
+namespace {
+
+// The rectangle of quad `quad` of the commands with `material`: the corner
+// with the smallest x and y, and the opposite corner.
+struct QuadBox {
+    float left;
+    float top;
+    float right;
+    float bottom;
+    float u0;
+    float u1;
+};
+
+QuadBox quad_box(const rkui_draw_list& list, rkui_material material, std::size_t quad) {
+    const rkui_vertex* first = quad_vertex(list, material, quad);
+    CHECK(first != nullptr);
+    if (first == nullptr) {
+        return {};
+    }
+    QuadBox box{
+        .left = first->x,
+        .top = first->y,
+        .right = first->x,
+        .bottom = first->y,
+        .u0 = first->u,
+        .u1 = first->u,
+    };
+    for (std::size_t corner = 1; corner < 4; ++corner) {
+        const rkui_vertex& vertex = first[corner];
+        if (vertex.x < box.left) {
+            box.left = vertex.x;
+            box.u0 = vertex.u;
+        }
+        if (vertex.x > box.right) {
+            box.right = vertex.x;
+            box.u1 = vertex.u;
+        }
+        box.top = std::min(box.top, vertex.y);
+        box.bottom = std::max(box.bottom, vertex.y);
+    }
+    return box;
+}
+
+bool whole(float value) {
+    return value == std::floor(value);
+}
+
+// Sets the viewport of a screen with a pixel ratio and a bitmap text limit.
+rkui_result set_glyph_viewport(const TextScreen& screen, float pixel_ratio, float limit) {
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = 400.0F;
+    viewport.height = 300.0F;
+    viewport.pixel_ratio = pixel_ratio;
+    viewport.bitmap_text_limit = limit;
+    return rkui_set_viewport(screen.context.get(), &viewport);
+}
+
+} // namespace
+
+TEST_CASE("small text gives coverage glyphs on whole px, at the size of the font") {
+    const TextScreen screen("<p>Play</p>", "p { margin: 0 }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 0);
+    REQUIRE(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 4);
+    REQUIRE(list.command_count == 1);
+    CHECK(list.commands[0].texture != 0);
+    for (std::size_t quad = 0; quad < 4; ++quad) {
+        const QuadBox box = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, quad);
+        CHECK(whole(box.left));
+        CHECK(whole(box.top));
+        CHECK(whole(box.right));
+        CHECK(whole(box.bottom));
+        // One px of the image for each px of the screen.
+        const float page = 1024.0F;
+        CHECK(std::fabs(((box.u1 - box.u0) * page) - (box.right - box.left)) < 0.01F);
+    }
+    // "P" is about 0.71 em high: 11 or 12 px at 16 px.
+    const QuadBox letter = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+    CHECK(letter.bottom - letter.top >= 11.0F);
+    CHECK(letter.bottom - letter.top <= 13.0F);
+}
+
+TEST_CASE("text up to 32 px gives coverage glyphs, and larger text gives SDF glyphs") {
+    const TextScreen screen(
+        R"(<p class="limit">A</p><p class="large">A</p>)",
+        "p { margin: 0 } .limit { font-size: 32px } .large { font-size: 33px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 1);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 1);
+}
+
+TEST_CASE("the bitmap text limit of the viewport sets which text gets coverage glyphs") {
+    const TextScreen screen(
+        R"(<p class="small">A</p><p class="medium">A</p>)",
+        "p { margin: 0 } .small { font-size: 16px } .medium { font-size: 24px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    CHECK(quads_of(screen.draw(), RKUI_MATERIAL_GLYPH_COVERAGE) == 2);
+
+    REQUIRE(set_glyph_viewport(screen, 1.0F, 20.0F) == RKUI_OK);
+    rkui_draw_list list = screen.draw();
+    // A change of the limit alone makes a new draw list.
+    CHECK(list.changed == 1);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 1);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 1);
+
+    // Below 0: no coverage glyphs, for a host that scales the draw list.
+    REQUIRE(set_glyph_viewport(screen, 1.0F, -1.0F) == RKUI_OK);
+    list = screen.draw();
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 0);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 2);
+
+    // 0 is the default limit of 32 px.
+    REQUIRE(set_glyph_viewport(screen, 1.0F, 0.0F) == RKUI_OK);
+    CHECK(quads_of(screen.draw(), RKUI_MATERIAL_GLYPH_COVERAGE) == 2);
+}
+
+TEST_CASE("a host with the first rkui_viewport gets the default bitmap text limit") {
+    const TextScreen screen(
+        R"(<p class="small">A</p><p class="large">A</p>)",
+        "p { margin: 0 } .small { font-size: 32px } .large { font-size: 33px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    REQUIRE(set_glyph_viewport(screen, 1.0F, 1.0F) == RKUI_OK);
+    CHECK(quads_of(screen.draw(), RKUI_MATERIAL_GLYPH) == 2);
+    // The struct of an old header ends before bitmap_text_limit, so the
+    // library does not read the field: here it has a value that it must
+    // not use.
+    rkui_viewport viewport{};
+    viewport.struct_size = offsetof(rkui_viewport, bitmap_text_limit);
+    viewport.width = 400.0F;
+    viewport.height = 300.0F;
+    viewport.bitmap_text_limit = -1.0F;
+    REQUIRE(rkui_set_viewport(screen.context.get(), &viewport) == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 1);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 1);
+}
+
+TEST_CASE("a bitmap text limit above 256 acts as 256") {
+    const TextScreen screen(
+        R"(<p class="small">A</p><p class="large">A</p>)",
+        "p { margin: 0 } .small { font-size: 256px } .large { font-size: 257px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    REQUIRE(set_glyph_viewport(screen, 1.0F, 1000.0F) == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 1);
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 1);
+}
+
+TEST_CASE("a bitmap text limit that is not finite is an invalid argument") {
+    const TextScreen screen("<p>A</p>", "");
+    REQUIRE(screen.loaded == RKUI_OK);
+    CHECK(set_glyph_viewport(screen, 1.0F, std::numeric_limits<float>::quiet_NaN()) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(set_glyph_viewport(screen, 1.0F, std::numeric_limits<float>::infinity()) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the pixel ratio gives coverage glyphs at the size of device px") {
+    const TextScreen screen("<p>A</p>", "p { margin: 0 }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const QuadBox normal = quad_box(screen.draw(), RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+
+    // 16 px text at 2 device px for each CSS px is 32 device px: still
+    // under the limit, with twice the px in the image.
+    REQUIRE(set_glyph_viewport(screen, 2.0F, 0.0F) == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+    REQUIRE(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 1);
+    const QuadBox sharp = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+    const float page = 1024.0F;
+    const float image_width = (sharp.u1 - sharp.u0) * page;
+    CHECK(std::fabs(image_width - (2.0F * (sharp.right - sharp.left))) < 0.01F);
+    CHECK(image_width > (normal.u1 - normal.u0) * page * 1.5F);
+    // The corners are on whole device px: halves of CSS px.
+    CHECK(whole(sharp.left * 2.0F));
+    CHECK(whole(sharp.top * 2.0F));
+
+    // At 3 device px for each CSS px, the 48 device px text gets SDF glyphs.
+    REQUIRE(set_glyph_viewport(screen, 3.0F, 0.0F) == RKUI_OK);
+    CHECK(quads_of(screen.draw(), RKUI_MATERIAL_GLYPH) == 1);
+}
+
+TEST_CASE("glyphs stay at their line with a very large or very small pixel ratio") {
+    const TextScreen screen("<p>Ab</p><p class=\"large\">Ab</p>",
+                            "p { margin: 0 } .large { font-size: 48px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    for (const float ratio : {3.0e38F, 1.0e-30F}) {
+        REQUIRE(set_glyph_viewport(screen, ratio, 0.0F) == RKUI_OK);
+        const rkui_draw_list list = screen.draw();
+        REQUIRE(list.vertex_count > 0);
+        // The first line is from y = 0 to 22 and the second from 22 to 87.
+        for (std::uint32_t index = 0; index < list.vertex_count; ++index) {
+            const rkui_vertex& vertex = list.vertices[index];
+            CHECK(std::isfinite(vertex.x));
+            CHECK(vertex.y >= -10.0F);
+            CHECK(vertex.y <= 100.0F);
+        }
+    }
+}
+
+TEST_CASE("a line a part of a px lower draws its glyphs at the same whole px") {
+    const TextScreen screen("<p>A</p><p class=\"low\">A</p><p class=\"large\">A</p>"
+                            "<p class=\"large low\">A</p>",
+                            "p { margin: 0; height: 60px; box-sizing: border-box }"
+                            " .low { padding-top: 0.3px }"
+                            " .large { font-size: 48px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    const QuadBox small = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+    const QuadBox small_low = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, 1);
+    CHECK(small_low.top - small.top == 60.0F);
+    const QuadBox large = quad_box(list, RKUI_MATERIAL_GLYPH, 0);
+    const QuadBox large_low = quad_box(list, RKUI_MATERIAL_GLYPH, 1);
+    // The SDF quad has a top that is not whole: allow for float rounding.
+    CHECK(std::fabs(large_low.top - large.top - 60.0F) < 0.001F);
+}
+
+TEST_CASE("a coverage glyph a quarter px right uses another image at the same whole px") {
+    const TextScreen screen("<p>A</p><p class=\"right\">A</p>",
+                            "p { margin: 0 } .right { padding-left: 0.25px }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+
+    const QuadBox plain = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
+    const QuadBox moved = quad_box(list, RKUI_MATERIAL_GLYPH_COVERAGE, 1);
+    CHECK(moved.u0 != plain.u0);
+    CHECK(moved.left - plain.left <= 1.0F);
+    CHECK(screen.host.textures.updates() == 2);
+}
+
+TEST_CASE("text sized in vw keeps the atlas in its budget while the viewport changes") {
+    const TextScreen screen("<p>ABCDEFGHIJKLMNOPQRSTUVWXYZ abcdefghijklmnopqrstuvwxyz</p>",
+                            "p { margin: 0; font-size: 3vw; white-space: nowrap }");
+    REQUIRE(screen.loaded == RKUI_OK);
+    // 3vw is from 18 to 32 px: each width gives a new size of coverage
+    // glyphs.
+    std::size_t quads = 0;
+    constexpr int widths = 1864;
+    for (int step = 0; step <= widths; ++step) {
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(viewport);
+        viewport.width = 600.0F + (static_cast<float>(step) * 0.25F);
+        viewport.height = 300.0F;
+        REQUIRE(rkui_set_viewport(screen.context.get(), &viewport) == RKUI_OK);
+        const rkui_draw_list list = screen.draw();
+        CHECK(screen.host.textures.textures().size() <= 8);
+        quads = quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE);
+    }
+    // The atlas started again when it was full, but the next update draws
+    // all glyphs again.
+    CHECK(quads_of(screen.draw(), RKUI_MATERIAL_GLYPH_COVERAGE) == 52);
+    CHECK(quads <= 52);
+    CHECK(screen.host.textures.errors() == 0);
 }
 
 TEST_CASE("text with no texture interface gets its place but no glyph commands") {
@@ -558,7 +818,7 @@ bool update_with_failures(std::size_t allowed) {
         rkui_draw_list list{};
         list.struct_size = sizeof(list);
         CHECK(rkui_render(context.get(), &list) == RKUI_OK);
-        CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) == 8);
+        CHECK(quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE) == 8);
         drawn = result == RKUI_OK;
     }
     CHECK(host.allocator.live_allocations() == 0);
@@ -584,17 +844,16 @@ TEST_CASE("text in a flex row is drawn in its anonymous flex item") {
     const rkui_draw_list list = screen.draw();
 
     // "Loose" starts at the left edge of the row, on its first line. The
-    // quad of a glyph starts a little to the left of its origin: the SDF
-    // image has a border.
-    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH, 0);
+    // quad of a glyph can start a little to the left of its origin.
+    const rkui_vertex* first = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 0);
     REQUIRE(first != nullptr);
     CHECK(first->x >= 6.0F);
     CHECK(first->x < 12.0F);
     CHECK(first->y > 8.0F);
     CHECK(first->y < 30.0F);
     // "more" comes after "span", on the same line.
-    const rkui_vertex* span_start = quad_vertex(list, RKUI_MATERIAL_GLYPH, 5);
-    const rkui_vertex* more = quad_vertex(list, RKUI_MATERIAL_GLYPH, 9);
+    const rkui_vertex* span_start = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 5);
+    const rkui_vertex* more = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, 9);
     REQUIRE(more != nullptr);
     CHECK(more->x > span_start->x);
     CHECK(more->y > 8.0F);
