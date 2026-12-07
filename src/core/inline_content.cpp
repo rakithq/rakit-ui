@@ -399,9 +399,7 @@ class InlineBuilder {
             return add_text(index, node.parent);
         }
         const Display display = styles_[index].display;
-        // An img element is a replaced element: on a line, it is one box, as
-        // an inline-block.
-        const bool replaced = node.name_or_text == "img";
+        const bool replaced = is_replaced(node);
         if (display == Display::inline_block || display == Display::block ||
             display == Display::flex || replaced) {
             if (display != Display::inline_block && !replaced && !warned_block_) {

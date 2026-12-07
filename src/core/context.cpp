@@ -2,6 +2,7 @@
 
 #include "core/array.hpp"
 #include "core/binding.hpp"
+#include "core/box_transform.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
@@ -112,17 +113,6 @@ float spread_radius(float radius, float spread) noexcept {
         amount *= 1.0F + (ratio * ratio * ratio);
     }
     return std::max(radius + amount, 0.0F);
-}
-
-// The resolved value of a length that can be a percentage of `size`.
-double resolve_length(Length length, double size) noexcept {
-    constexpr double hundred = 100.0;
-    if (length.type == LengthType::mixed) {
-        return static_cast<double>(length.value) +
-               (static_cast<double>(length.percent) * size / hundred);
-    }
-    return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
-                                              : static_cast<double>(length.value);
 }
 
 // The color of a gradient stop. A color hint gets half of each color stop
@@ -460,47 +450,6 @@ template <class T> class RestoreValue {
     T& value_;
     T saved_;
 };
-
-// The CSS transform of a box: its functions in order, around the transform
-// origin.
-Affine box_transform(const LayoutBox& box, const Style& style) noexcept {
-    const auto width = static_cast<double>(box.width);
-    const auto height = static_cast<double>(box.height);
-    const double origin_x =
-        static_cast<double>(box.x) + resolve_length(style.transform_origin[0], width);
-    const double origin_y =
-        static_cast<double>(box.y) + resolve_length(style.transform_origin[1], height);
-    Affine result = translation(origin_x, origin_y);
-    for (std::size_t index = 0; index < style.transform_count; ++index) {
-        const TransformFunction& function = std::span(style.transforms)[index];
-        switch (function.kind) {
-        case TransformKind::translate:
-            result = result * translation(resolve_length(function.offset[0], width),
-                                          resolve_length(function.offset[1], height));
-            break;
-        case TransformKind::scale:
-            result = result * scaling(static_cast<double>(function.factor[0]),
-                                      static_cast<double>(function.factor[1]));
-            break;
-        case TransformKind::rotate:
-            result = result * rotation(static_cast<double>(function.angle));
-            break;
-        case TransformKind::matrix: {
-            const MatrixParts matrix = matrix_of(function);
-            result = result * Affine{
-                                  .a = static_cast<double>(matrix.a),
-                                  .b = static_cast<double>(matrix.b),
-                                  .c = static_cast<double>(matrix.c),
-                                  .d = static_cast<double>(matrix.d),
-                                  .e = static_cast<double>(matrix.e),
-                                  .f = static_cast<double>(matrix.f),
-                              };
-            break;
-        }
-        }
-    }
-    return result * translation(-origin_x, -origin_y);
-}
 
 // The border box of a layout box as a rectangle for spatial navigation.
 NavRect border_rect(const LayoutBox& box) noexcept {
@@ -2370,7 +2319,7 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
                         ? PointerTarget{.slot = draw_order_[target_order], .node = target}
                         : PointerTarget{};
     pointer_used_ = used;
-    slide(x_position);
+    slide();
     return pointer_or_press_used();
 }
 
@@ -2571,7 +2520,7 @@ void Context::start_slide(const PointerTarget& press) noexcept {
     }
     slide_target_ = press;
     slide_start_ = document.range_value(press.node);
-    slide(pointer_x_);
+    slide();
 }
 
 void Context::end_slide() noexcept {
@@ -2584,7 +2533,7 @@ void Context::end_slide() noexcept {
     send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, target.slot, target.node);
 }
 
-void Context::slide(float x_position) noexcept {
+void Context::slide() noexcept {
     if (slide_target_.slot == no_slot || slide_target_.node == no_node) {
         return;
     }
@@ -2596,9 +2545,15 @@ void Context::slide(float x_position) noexcept {
         end_slide();
         return;
     }
+    // A transform with no inverse leaves the value as it is.
+    const std::expected<Point, NoInverse> local =
+        document.local_point(node, pointer_x_, pointer_y_);
+    if (!local) {
+        return;
+    }
     const LayoutBox& box = document.boxes()[node];
     const float track = box.width - range_thumb_width;
-    const float offset = x_position - box.x - (range_thumb_width / 2.0F);
+    const float offset = static_cast<float>(local->x) - box.x - (range_thumb_width / 2.0F);
     const double fraction =
         track > 0.0F ? std::clamp(static_cast<double>(offset / track), 0.0, 1.0) : 0.0;
     const Node& element = document.dom().nodes()[node];
@@ -3633,7 +3588,7 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     }
     // A transform applies to the box and all of its children.
     const RestoreValue restore_transform(transform_);
-    if (style.transform_count != 0) {
+    if (takes_transform(document.dom().nodes()[node], style)) {
         transform_ = transform_ * box_transform(box, style);
     }
     const Document::NodeImages images = images_of(document, node);

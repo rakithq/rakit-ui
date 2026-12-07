@@ -30,5 +30,12 @@ body { margin: 0; padding: 16px; font: 14px Noto Sans; color: #e2e8f0; }
 .faded { opacity: 0.5; background-color: #22c55e; border-radius: 12px; }
 .faded .inner { width: 60px; height: 40px; margin-top: 6px; background-color: #1e3a8a; }
 .turned { background-color: #8b5cf6; border-radius: 12px; transform: rotate(-8deg) scale(0.9); }
+/* The pointer finds the button where it is drawn: in the turned tile, and
+ * moved back by half of its size from the middle of the tile. */
+.press { display: block; width: 90px; height: 32px; margin: 14px 0 0 50%; border: 0;
+         border-radius: 8px; font-family: inherit; font-size: 14px; color: #f8fafc;
+         background-color: #4c1d95; transform: translate(-50%, 0) rotate(-6deg); }
+.press:hover { background-color: #2563eb; }
+.press:active { background-color: #ea580c; }
 .glow { background-color: #020617; font-weight: bold; font-size: 22px; color: #ffffff;
         text-shadow: 0 0 6px #38bdf8, 2px 2px 0 #1d4ed8; }

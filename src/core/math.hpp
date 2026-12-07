@@ -1,6 +1,8 @@
 #pragma once
 
 #include <cstdint>
+#include <expected>
+#include <limits>
 
 namespace rakit::ui {
 
@@ -120,6 +122,12 @@ constexpr double angle_of(double y_value, double x_value) noexcept {
     return y_value < 0.0 ? -degrees : degrees;
 }
 
+// A point in px.
+struct Point {
+    double x = 0.0;
+    double y = 0.0;
+};
+
 // A 2D affine transform, as CSS matrix(a, b, c, d, e, f): a point (x, y)
 // goes to (a x + c y + e, b x + d y + f).
 struct Affine {
@@ -159,6 +167,34 @@ constexpr Affine operator*(const Affine& first, const Affine& second) noexcept {
         .d = (first.b * second.c) + (first.d * second.d),
         .e = (first.a * second.e) + (first.c * second.f) + first.e,
         .f = (first.b * second.e) + (first.d * second.f) + first.f,
+    };
+}
+
+// The reason why a transform has no inverse: it puts all points on one line
+// or on one point, as scale(0) does, or so near to one that its inverse is
+// too large for a double.
+enum class NoInverse : std::uint8_t {
+    singular,
+};
+
+// The transform that moves each point back to where `transform` took it from.
+constexpr std::expected<Affine, NoInverse> inverse(const Affine& transform) noexcept {
+    const double determinant = (transform.a * transform.d) - (transform.b * transform.c);
+    // Below the smallest normal double, the inverse can be too large for a
+    // double. The comparison is also false for NaN.
+    constexpr double smallest = std::numeric_limits<double>::min();
+    const double size = determinant < 0.0 ? -determinant : determinant;
+    if (!(size >= smallest)) {
+        return std::unexpected(NoInverse::singular);
+    }
+    const double reciprocal = 1.0 / determinant;
+    return Affine{
+        .a = transform.d * reciprocal,
+        .b = -transform.b * reciprocal,
+        .c = -transform.c * reciprocal,
+        .d = transform.a * reciprocal,
+        .e = ((transform.c * transform.f) - (transform.d * transform.e)) * reciprocal,
+        .f = ((transform.b * transform.e) - (transform.a * transform.f)) * reciprocal,
     };
 }
 

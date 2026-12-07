@@ -940,6 +940,9 @@ struct MatrixParts {
 // The matrix of a TransformKind::matrix function. Its translation is in px.
 MatrixParts matrix_of(const TransformFunction& function) noexcept;
 
+// The resolved value of a length that can be a percentage of `size`.
+double resolve_length(Length length, double size) noexcept;
+
 namespace detail {
 
 // Writes a number with six significant digits, as a browser gives it, with
