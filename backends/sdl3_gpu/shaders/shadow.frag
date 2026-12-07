@@ -1,72 +1,236 @@
-// Reference fragment shader for RKUI_MATERIAL_SHADOW: the shape of the
-// material data, blurred with a Gaussian blur of standard deviation `blur`.
-// An outer shadow shows outside the clip (the border box); an inset shadow
-// shows inside the clip (the padding box) and outside the shape.
+// Generated from slang/shadow.slang by scripts/generate-reference-shaders.sh.
+// Do not change this file: change the Slang source and run the script.
 #version 450
-#extension GL_GOOGLE_include_directive : require
+layout(row_major) uniform;
+layout(row_major) buffer;
+struct Material_0
+{
+    vec4 shape_rect_0;
+    vec4  shape_radii_0[2];
+    vec4 clip_rect_0;
+    vec4  clip_radii_0[2];
+    vec4 border_widths_0;
+    vec4  border_colors_0[4];
+    vec4 geometry_0;
+    vec4 slice_0;
+    vec4 slice_widths_0;
+    vec4 params_0;
+    vec4  stop_colors_0[8];
+    vec4  stop_offsets_0[2];
+};
 
-layout(location = 0) in vec4 in_color;
-layout(location = 1) in vec2 in_uv;
-
-layout(location = 0) out vec4 out_color;
-
-#include "material.glsl"
-
-const float pi = 3.14159265;
-
-// An approximation of the error function with a maximum error of 5e-4
-// (Abramowitz and Stegun, 7.1.27).
-vec2 erf_approximation(vec2 x) {
-    vec2 sign_of_x = sign(x);
-    vec2 a = abs(x);
-    vec2 t = 1.0 + (0.278393 + (0.230389 + (0.000972 + 0.078108 * a) * a) * a) * a;
-    t *= t;
-    return sign_of_x - sign_of_x / (t * t);
+layout(binding = 0, set = 3)
+layout(std140) uniform block_Material_0
+{
+    vec4 shape_rect_0;
+    vec4  shape_radii_0[2];
+    vec4 clip_rect_0;
+    vec4  clip_radii_0[2];
+    vec4 border_widths_0;
+    vec4  border_colors_0[4];
+    vec4 geometry_0;
+    vec4 slice_0;
+    vec4 slice_widths_0;
+    vec4 params_0;
+    vec4  stop_colors_0[8];
+    vec4  stop_offsets_0[2];
+}material_0;
+float saturate_0(float x_0)
+{
+    return clamp(x_0, 0.0, 1.0);
 }
 
-// The blurred coverage of one row of the shape: the integral over x of the
-// Gaussian times the row. `offset` is the point from the center of the shape,
-// `row` the vertical distance of the row from the center.
-float blurred_row(float x, float row, float sigma, vec2 radius, vec2 half_size) {
-    // The half width of the row: smaller at the corners, on the ellipse.
-    float into_corner = max(abs(row) - (half_size.y - radius.y), 0.0);
-    float ratio = radius.y > 0.0 ? min(into_corner / radius.y, 1.0) : 0.0;
-    float half_width = half_size.x - radius.x + radius.x * sqrt(max(1.0 - ratio * ratio, 0.0));
-    vec2 ends = 0.5 + 0.5 * erf_approximation((x + vec2(-half_width, half_width)) *
-                                              (sqrt(0.5) / sigma));
-    return ends.y - ends.x;
+vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
+{
+    vec2 _S1;
+    if((offset_0.x) < 0.0)
+    {
+        if((offset_0.y) < 0.0)
+        {
+            _S1 = radii_top_0.xy;
+        }
+        else
+        {
+            _S1 = radii_bottom_0.zw;
+        }
+        return _S1;
+    }
+    if((offset_0.y) < 0.0)
+    {
+        _S1 = radii_top_0.zw;
+    }
+    else
+    {
+        _S1 = radii_bottom_0.xy;
+    }
+    return _S1;
 }
 
-// The coverage of the shape blurred with the Gaussian blur `sigma`. It
-// integrates exactly over x and takes samples over y.
-float blurred_coverage(vec2 p, float sigma) {
-    vec4 rect = material.shape_rect;
-    vec2 half_size = rect.zw * 0.5;
-    if (half_size.x <= 0.0 || half_size.y <= 0.0) {
+vec2 erf_approximation_0(vec2 x_1)
+{
+    vec2 _S2 = vec2((ivec2(sign((x_1)))));
+    vec2 a_0 = abs(x_1);
+    vec2 t_0 = 1.0 + (0.27839300036430359 + (0.23038899898529053 + (0.00097200000891461968 + 0.07810799777507782 * a_0) * a_0) * a_0) * a_0;
+    vec2 t_1 = t_0 * t_0;
+    return _S2 - _S2 / (t_1 * t_1);
+}
+
+float blurred_row_0(float x_2, float row_0, float sigma_0, vec2 radius_0, vec2 half_size_0)
+{
+    float _S3 = radius_0.y;
+    float _S4 = max(abs(row_0) - (half_size_0.y - _S3), 0.0);
+    float ratio_0;
+    if(_S3 > 0.0)
+    {
+        ratio_0 = min(_S4 / _S3, 1.0);
+    }
+    else
+    {
+        ratio_0 = 0.0;
+    }
+    float _S5 = radius_0.x;
+    float half_width_0 = half_size_0.x - _S5 + _S5 * sqrt(max(1.0 - ratio_0 * ratio_0, 0.0));
+    vec2 ends_0 = 0.5 + 0.5 * erf_approximation_0((x_2 + vec2(- half_width_0, half_width_0)) * (sqrt(0.5) / sigma_0));
+    return ends_0.y - ends_0.x;
+}
+
+float blurred_coverage_0(vec2 p_0, float sigma_1)
+{
+    vec4 rect_0 = material_0.shape_rect_0;
+    vec2 half_size_1 = material_0.shape_rect_0.zw * 0.5;
+    bool _S6;
+    if((half_size_1.x) <= 0.0)
+    {
+        _S6 = true;
+    }
+    else
+    {
+        _S6 = (half_size_1.y) <= 0.0;
+    }
+    if(_S6)
+    {
         return 0.0;
     }
-    vec2 offset = p - (rect.xy + half_size);
-    vec2 radius = min(corner_radii(offset, material.shape_radii), half_size);
-    // The rows within 3 sigma of the point give almost all of the value.
-    float low = clamp(offset.y - 3.0 * sigma, -half_size.y, half_size.y);
-    float high = clamp(offset.y + 3.0 * sigma, -half_size.y, half_size.y);
-    const int samples = 8;
-    float step_size = (high - low) / float(samples);
-    float value = 0.0;
-    for (int index = 0; index < samples; ++index) {
-        float row = low + (float(index) + 0.5) * step_size;
-        float distance = offset.y - row;
-        float weight = exp(-(distance * distance) / (2.0 * sigma * sigma)) /
-                       (sqrt(2.0 * pi) * sigma);
-        value += blurred_row(offset.x, row, sigma, radius, half_size) * weight * step_size;
+    vec2 offset_1 = p_0 - (rect_0.xy + half_size_1);
+    vec2 _S7 = min(corner_radii_0(offset_1, material_0.shape_radii_0[0], material_0.shape_radii_0[1]), half_size_1);
+    float _S8 = offset_1.y;
+    float _S9 = 3.0 * sigma_1;
+    float _S10 = half_size_1.y;
+    float _S11 = - _S10;
+    float low_0 = clamp(_S8 - _S9, _S11, _S10);
+    float _S12 = (clamp(_S8 + _S9, _S11, _S10) - low_0) / 8.0;
+    int index_0 = 0;
+    float value_0 = 0.0;
+    for(;;)
+    {
+        if(index_0 < 8)
+        {
+        }
+        else
+        {
+            break;
+        }
+        float row_1 = low_0 + (float(index_0) + 0.5) * _S12;
+        float distance_0 = _S8 - row_1;
+        float value_1 = value_0 + blurred_row_0(offset_1.x, row_1, sigma_1, _S7, half_size_1) * (exp(- (distance_0 * distance_0) / (2.0 * sigma_1 * sigma_1)) / (sqrt(6.2831854820251465) * sigma_1)) * _S12;
+        index_0 = index_0 + 1;
+        value_0 = value_1;
     }
-    return clamp(value, 0.0, 1.0);
+    return saturate_0(value_0);
 }
 
-void main() {
-    float sigma = material.params.x;
-    float shape = sigma > 0.0 ? blurred_coverage(in_uv, sigma) : shape_coverage(in_uv);
-    float clip = rounded_rect_coverage(in_uv, material.clip_rect, material.clip_radii);
-    float coverage = has_flag(flag_inset) ? clip * (1.0 - shape) : shape * (1.0 - clip);
-    out_color = vec4(in_color.rgb, in_color.a * coverage);
+float rounded_rect_distance_0(vec2 p_1, vec4 rect_1, vec4 radii_top_1, vec4 radii_bottom_1)
+{
+    vec2 half_size_2 = rect_1.zw * 0.5;
+    vec2 offset_2 = p_1 - (rect_1.xy + half_size_2);
+    vec2 _S13 = min(corner_radii_0(offset_2, radii_top_1, radii_bottom_1), half_size_2);
+    vec2 edge_0 = abs(offset_2) - half_size_2;
+    vec2 q_0 = edge_0 + _S13;
+    bool _S14;
+    if((q_0.x) > 0.0)
+    {
+        _S14 = (q_0.y) > 0.0;
+    }
+    else
+    {
+        _S14 = false;
+    }
+    if(_S14)
+    {
+        _S14 = (_S13.x) > 0.0;
+    }
+    else
+    {
+        _S14 = false;
+    }
+    if(_S14)
+    {
+        _S14 = (_S13.y) > 0.0;
+    }
+    else
+    {
+        _S14 = false;
+    }
+    if(_S14)
+    {
+        float size_0 = length(q_0 / _S13);
+        return (size_0 - 1.0) / max(length(q_0 / (_S13 * _S13) / max(size_0, 9.99999997475242708e-07)), 9.99999997475242708e-07);
+    }
+    return length(max(edge_0, vec2(0.0))) + min(max(edge_0.x, edge_0.y), 0.0);
 }
+
+float pixel_size_0(vec2 p_2)
+{
+    return max(0.5 * (length(dFdx(p_2)) + length(dFdy(p_2))), 9.99999997475242708e-07);
+}
+
+float rounded_rect_coverage_0(vec2 p_3, vec4 rect_2, vec4 radii_top_2, vec4 radii_bottom_2)
+{
+    return saturate_0(0.5 - rounded_rect_distance_0(p_3, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
+}
+
+float shape_coverage_0(vec2 p_4)
+{
+    return rounded_rect_coverage_0(p_4, material_0.shape_rect_0, material_0.shape_radii_0[0], material_0.shape_radii_0[1]);
+}
+
+bool has_flag_0(uint flag_0)
+{
+    return (uint(material_0.params_0.y) & flag_0) != 0U;
+}
+
+layout(location = 0)
+out vec4 entryPointParam_main_0;
+
+layout(location = 0)
+in vec4 input_color_0;
+
+layout(location = 1)
+in vec2 input_uv_0;
+
+void main()
+{
+    float sigma_2 = material_0.params_0.x;
+    float shape_0;
+    if(sigma_2 > 0.0)
+    {
+        shape_0 = blurred_coverage_0(input_uv_0, sigma_2);
+    }
+    else
+    {
+        shape_0 = shape_coverage_0(input_uv_0);
+    }
+    float clip_0 = rounded_rect_coverage_0(input_uv_0, material_0.clip_rect_0, material_0.clip_radii_0[0], material_0.clip_radii_0[1]);
+    float coverage_0;
+    if(has_flag_0(1U))
+    {
+        coverage_0 = clip_0 * (1.0 - shape_0);
+    }
+    else
+    {
+        coverage_0 = shape_0 * (1.0 - clip_0);
+    }
+    entryPointParam_main_0 = vec4(input_color_0.xyz, input_color_0.w * coverage_0);
+    return;
+}
+

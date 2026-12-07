@@ -1,47 +1,185 @@
-// Reference fragment shader for RKUI_MATERIAL_NINE_SLICE: an image in nine
-// parts that fills the shape of the material data. The corners keep their
-// size, the sides stretch on one axis, and the center stretches on both.
+// Generated from slang/nine_slice.slang by scripts/generate-reference-shaders.sh.
+// Do not change this file: change the Slang source and run the script.
 #version 450
-#extension GL_GOOGLE_include_directive : require
+layout(row_major) uniform;
+layout(row_major) buffer;
+struct Material_0
+{
+    vec4 shape_rect_0;
+    vec4  shape_radii_0[2];
+    vec4 clip_rect_0;
+    vec4  clip_radii_0[2];
+    vec4 border_widths_0;
+    vec4  border_colors_0[4];
+    vec4 geometry_0;
+    vec4 slice_0;
+    vec4 slice_widths_0;
+    vec4 params_0;
+    vec4  stop_colors_0[8];
+    vec4  stop_offsets_0[2];
+};
 
-layout(location = 0) in vec4 in_color;
-layout(location = 1) in vec2 in_uv;
+layout(binding = 0, set = 3)
+layout(std140) uniform block_Material_0
+{
+    vec4 shape_rect_0;
+    vec4  shape_radii_0[2];
+    vec4 clip_rect_0;
+    vec4  clip_radii_0[2];
+    vec4 border_widths_0;
+    vec4  border_colors_0[4];
+    vec4 geometry_0;
+    vec4 slice_0;
+    vec4 slice_widths_0;
+    vec4 params_0;
+    vec4  stop_colors_0[8];
+    vec4  stop_offsets_0[2];
+}material_0;
+layout(binding = 0, set = 2)
+uniform sampler2D image_0;
 
-layout(location = 0) out vec4 out_color;
-
-// SDL GPU puts the samplers of a fragment shader in set 2.
-layout(set = 2, binding = 0) uniform sampler2D image;
-
-#include "material.glsl"
-
-// Changes a place on one axis of the box (from `low` to `high`) to a texture
-// coordinate. `start` and `end` are the sizes of the two sides on the screen;
-// `start_texture` and `end_texture` are the insets in texture coordinates.
-float slice_axis(float place, float low, float high, float start, float end,
-                 float start_texture, float end_texture) {
-    float size = high - low;
-    // When the sides do not fit, they get smaller by the same factor.
-    float factor = start + end > size ? size / max(start + end, 1e-6) : 1.0;
-    start *= factor;
-    end *= factor;
-    float local = place - low;
-    if (local < start) {
-        return local / max(start, 1e-6) * start_texture;
-    }
-    if (local > size - end) {
-        return 1.0 - (size - local) / max(end, 1e-6) * end_texture;
-    }
-    float middle = max(size - start - end, 1e-6);
-    return start_texture + (local - start) / middle * (1.0 - start_texture - end_texture);
+float saturate_0(float x_0)
+{
+    return clamp(x_0, 0.0, 1.0);
 }
 
-void main() {
-    vec4 rect = material.shape_rect;
-    vec4 slice = material.slice;
-    vec4 widths = material.slice_widths;
-    vec2 coordinates = vec2(
-        slice_axis(in_uv.x, rect.x, rect.x + rect.z, widths.w, widths.y, slice.w, slice.y),
-        slice_axis(in_uv.y, rect.y, rect.y + rect.w, widths.x, widths.z, slice.x, slice.z));
-    vec4 texel = texture(image, coordinates);
-    out_color = straight(texel * vec4(in_color.rgb * in_color.a, in_color.a) * shape_coverage(in_uv));
+float slice_axis_0(float place_0, float low_0, float high_0, float start_0, float end_0, float start_texture_0, float end_texture_0)
+{
+    float size_0 = high_0 - low_0;
+    float _S1 = start_0 + end_0;
+    float factor_0;
+    if(_S1 > size_0)
+    {
+        factor_0 = size_0 / max(_S1, 9.99999997475242708e-07);
+    }
+    else
+    {
+        factor_0 = 1.0;
+    }
+    float _S2 = start_0 * factor_0;
+    float _S3 = end_0 * factor_0;
+    float local_0 = place_0 - low_0;
+    if(local_0 < _S2)
+    {
+        return local_0 / max(_S2, 9.99999997475242708e-07) * start_texture_0;
+    }
+    if(local_0 > (size_0 - _S3))
+    {
+        return 1.0 - (size_0 - local_0) / max(_S3, 9.99999997475242708e-07) * end_texture_0;
+    }
+    return start_texture_0 + (local_0 - _S2) / max(size_0 - _S2 - _S3, 9.99999997475242708e-07) * (1.0 - start_texture_0 - end_texture_0);
 }
+
+vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
+{
+    vec2 _S4;
+    if((offset_0.x) < 0.0)
+    {
+        if((offset_0.y) < 0.0)
+        {
+            _S4 = radii_top_0.xy;
+        }
+        else
+        {
+            _S4 = radii_bottom_0.zw;
+        }
+        return _S4;
+    }
+    if((offset_0.y) < 0.0)
+    {
+        _S4 = radii_top_0.zw;
+    }
+    else
+    {
+        _S4 = radii_bottom_0.xy;
+    }
+    return _S4;
+}
+
+float rounded_rect_distance_0(vec2 p_0, vec4 rect_0, vec4 radii_top_1, vec4 radii_bottom_1)
+{
+    vec2 half_size_0 = rect_0.zw * 0.5;
+    vec2 offset_1 = p_0 - (rect_0.xy + half_size_0);
+    vec2 _S5 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
+    vec2 edge_0 = abs(offset_1) - half_size_0;
+    vec2 q_0 = edge_0 + _S5;
+    bool _S6;
+    if((q_0.x) > 0.0)
+    {
+        _S6 = (q_0.y) > 0.0;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = (_S5.x) > 0.0;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = (_S5.y) > 0.0;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        float size_1 = length(q_0 / _S5);
+        return (size_1 - 1.0) / max(length(q_0 / (_S5 * _S5) / max(size_1, 9.99999997475242708e-07)), 9.99999997475242708e-07);
+    }
+    return length(max(edge_0, vec2(0.0))) + min(max(edge_0.x, edge_0.y), 0.0);
+}
+
+float pixel_size_0(vec2 p_1)
+{
+    return max(0.5 * (length(dFdx(p_1)) + length(dFdy(p_1))), 9.99999997475242708e-07);
+}
+
+float rounded_rect_coverage_0(vec2 p_2, vec4 rect_1, vec4 radii_top_2, vec4 radii_bottom_2)
+{
+    return saturate_0(0.5 - rounded_rect_distance_0(p_2, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+}
+
+float shape_coverage_0(vec2 p_3)
+{
+    return rounded_rect_coverage_0(p_3, material_0.shape_rect_0, material_0.shape_radii_0[0], material_0.shape_radii_0[1]);
+}
+
+vec4 straight_0(vec4 premultiplied_0)
+{
+    float _S7 = premultiplied_0.w;
+    vec4 _S8;
+    if(_S7 > 0.0)
+    {
+        _S8 = vec4(premultiplied_0.xyz / _S7, _S7);
+    }
+    else
+    {
+        _S8 = vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    return _S8;
+}
+
+layout(location = 0)
+out vec4 entryPointParam_main_0;
+
+layout(location = 0)
+in vec4 input_color_0;
+
+layout(location = 1)
+in vec2 input_uv_0;
+
+void main()
+{
+    float _S9 = material_0.shape_rect_0.x;
+    float _S10 = material_0.shape_rect_0.y;
+    entryPointParam_main_0 = straight_0((texture((image_0), (vec2(slice_axis_0(input_uv_0.x, _S9, _S9 + material_0.shape_rect_0.z, material_0.slice_widths_0.w, material_0.slice_widths_0.y, material_0.slice_0.w, material_0.slice_0.y), slice_axis_0(input_uv_0.y, _S10, _S10 + material_0.shape_rect_0.w, material_0.slice_widths_0.x, material_0.slice_widths_0.z, material_0.slice_0.x, material_0.slice_0.z))))) * vec4(input_color_0.xyz * input_color_0.w, input_color_0.w) * shape_coverage_0(input_uv_0));
+    return;
+}
+

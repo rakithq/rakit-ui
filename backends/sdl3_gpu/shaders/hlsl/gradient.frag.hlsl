@@ -1,41 +1,213 @@
-// Reference fragment shader for RKUI_MATERIAL_GRADIENT, in HLSL: a linear or
-// radial gradient that fills the shape of the material data.
-// ../gradient.frag has the same code in GLSL.
-#include "material.hlsli"
+// Generated from slang/gradient.slang by scripts/generate-reference-shaders.sh.
+// Do not change this file: change the Slang source and run the script.
+#pragma pack_matrix(column_major)
+#ifdef SLANG_HLSL_ENABLE_NVAPI
+#include "nvHLSLExtns.h"
+#endif
 
-float stop_offset(int index) {
-    return stop_offsets[index / 4][index % 4];
+#ifndef __DXC_VERSION_MAJOR
+// warning X3557: loop doesn't seem to do anything, forcing loop to unroll
+#pragma warning(disable : 3557)
+#endif
+
+struct Material_0
+{
+    float4 shape_rect_0;
+    float4  shape_radii_0[2L];
+    float4 clip_rect_0;
+    float4  clip_radii_0[2L];
+    float4 border_widths_0;
+    float4  border_colors_0[4L];
+    float4 geometry_0;
+    float4 slice_0;
+    float4 slice_widths_0;
+    float4 params_0;
+    float4  stop_colors_0[8L];
+    float4  stop_offsets_0[2L];
+};
+
+cbuffer material_0 : register(b0)
+{
+    Material_0 material_0;
+}
+bool has_flag_0(uint flag_0)
+{
+    return (uint(material_0.params_0.y) & flag_0) != 0U;
 }
 
-float4 premultiplied_stop(int index) {
-    float4 color = stop_colors[index];
-    return float4(color.rgb * color.a, color.a);
-}
-
-// The place of p on the gradient line: 0 at the start, 1 at the end.
-float gradient_place(float2 p) {
-    if (has_flag(flag_radial)) {
-        float2 radius = max(geometry.zw, 1e-6);
-        return length((p - geometry.xy) / radius);
+float gradient_place_0(float2 p_0)
+{
+    float4 geometry_1 = material_0.geometry_0;
+    if(has_flag_0(2U))
+    {
+        return length((p_0 - geometry_1.xy) / max(geometry_1.zw, (float2)9.99999997475242708e-07f));
     }
-    float2 line_direction = geometry.zw - geometry.xy;
-    float size = dot(line_direction, line_direction);
-    return size > 0.0 ? dot(p - geometry.xy, line_direction) / size : 0.0;
+    float2 _S1 = geometry_1.xy;
+    float2 line_direction_0 = geometry_1.zw - _S1;
+    float size_0 = dot(line_direction_0, line_direction_0);
+    float _S2;
+    if(size_0 > 0.0f)
+    {
+        _S2 = dot(p_0 - _S1, line_direction_0) / size_0;
+    }
+    else
+    {
+        _S2 = 0.0f;
+    }
+    return _S2;
 }
 
-float4 main(Varyings input) : SV_Target0 {
-    int count = int(params.z);
-    float place = gradient_place(input.uv);
-    float4 color = premultiplied_stop(0);
-    for (int index = 1; index < count; ++index) {
-        float start = stop_offset(index - 1);
-        float end = stop_offset(index);
-        if (place >= end) {
-            color = premultiplied_stop(index);
-        } else if (place > start) {
-            float part = (place - start) / max(end - start, 1e-6);
-            color = lerp(premultiplied_stop(index - 1), premultiplied_stop(index), part);
+float4 premultiplied_stop_0(int index_0)
+{
+    float _S3 = material_0.stop_colors_0[index_0].w;
+    return float4(material_0.stop_colors_0[index_0].xyz * _S3, _S3);
+}
+
+float stop_offset_0(int index_1)
+{
+    return material_0.stop_offsets_0[index_1 / 4L][index_1 % 4L];
+}
+
+float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0)
+{
+    float2 _S4;
+    if((offset_0.x) < 0.0f)
+    {
+        if((offset_0.y) < 0.0f)
+        {
+            _S4 = radii_top_0.xy;
         }
+        else
+        {
+            _S4 = radii_bottom_0.zw;
+        }
+        return _S4;
     }
-    return straight(color * input.color.a * shape_coverage(input.uv));
+    if((offset_0.y) < 0.0f)
+    {
+        _S4 = radii_top_0.zw;
+    }
+    else
+    {
+        _S4 = radii_bottom_0.xy;
+    }
+    return _S4;
 }
+
+float rounded_rect_distance_0(float2 p_1, float4 rect_0, float4 radii_top_1, float4 radii_bottom_1)
+{
+    float2 half_size_0 = rect_0.zw * 0.5f;
+    float2 offset_1 = p_1 - (rect_0.xy + half_size_0);
+    float2 _S5 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
+    float2 edge_0 = abs(offset_1) - half_size_0;
+    float2 q_0 = edge_0 + _S5;
+    bool _S6;
+    if((q_0.x) > 0.0f)
+    {
+        _S6 = (q_0.y) > 0.0f;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = (_S5.x) > 0.0f;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        _S6 = (_S5.y) > 0.0f;
+    }
+    else
+    {
+        _S6 = false;
+    }
+    if(_S6)
+    {
+        float size_1 = length(q_0 / _S5);
+        return (size_1 - 1.0f) / max(length(q_0 / (_S5 * _S5) / max(size_1, 9.99999997475242708e-07f)), 9.99999997475242708e-07f);
+    }
+    return length(max(edge_0, (float2)0.0f)) + min(max(edge_0.x, edge_0.y), 0.0f);
+}
+
+float pixel_size_0(float2 p_2)
+{
+    return max(0.5f * (length(ddx(p_2)) + length(ddy(p_2))), 9.99999997475242708e-07f);
+}
+
+float rounded_rect_coverage_0(float2 p_3, float4 rect_1, float4 radii_top_2, float4 radii_bottom_2)
+{
+    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
+}
+
+float shape_coverage_0(float2 p_4)
+{
+    return rounded_rect_coverage_0(p_4, material_0.shape_rect_0, material_0.shape_radii_0[int(0)], material_0.shape_radii_0[1L]);
+}
+
+float4 straight_0(float4 premultiplied_0)
+{
+    float _S7 = premultiplied_0.w;
+    float4 _S8;
+    if(_S7 > 0.0f)
+    {
+        _S8 = float4(premultiplied_0.xyz / _S7, _S7);
+    }
+    else
+    {
+        _S8 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return _S8;
+}
+
+struct Varyings_0
+{
+    float4 position_0 : SV_Position;
+    float4 color_0 : COLOR0;
+    float2 uv_0 : TEXCOORD0;
+};
+
+float4 main(Varyings_0 input_0) : SV_TARGET
+{
+    int _S9 = int(material_0.params_0.z);
+    float _S10 = gradient_place_0(input_0.uv_0);
+    float4 color_1 = premultiplied_stop_0(int(0));
+    int index_2 = 1L;
+    for(;;)
+    {
+        if(index_2 < _S9)
+        {
+        }
+        else
+        {
+            break;
+        }
+        int _S11 = index_2 - 1L;
+        float start_0 = stop_offset_0(_S11);
+        float end_0 = stop_offset_0(index_2);
+        if(_S10 >= end_0)
+        {
+            color_1 = premultiplied_stop_0(index_2);
+        }
+        else
+        {
+            float4 color_2;
+            if(_S10 > start_0)
+            {
+                color_2 = lerp(premultiplied_stop_0(_S11), premultiplied_stop_0(index_2), (float4)((_S10 - start_0) / max(end_0 - start_0, 9.99999997475242708e-07f)));
+            }
+            else
+            {
+                color_2 = color_1;
+            }
+            color_1 = color_2;
+        }
+        index_2 = index_2 + 1L;
+    }
+    return straight_0(color_1 * input_0.color_0.w * shape_coverage_0(input_0.uv_0));
+}
+

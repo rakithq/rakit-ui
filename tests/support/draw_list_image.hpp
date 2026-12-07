@@ -23,8 +23,8 @@ struct GrayImage {
 // mean of red, green and blue, as scripts/record-browser-images.py makes the
 // images of Chrome.
 //
-// It copies each step of the reference shaders (glyph.frag and
-// glyph_coverage.frag), so a change to a shader must also change this file: the pixel centers that
+// It copies each step of the reference shaders (glyph.slang and
+// glyph_coverage.slang), so a change to a shader must also change this file: the pixel centers that
 // a quad covers, linear filtering with the edge clamped, fwidth() from the differences in each 2 x
 // 2 block of pixels, the coverage correction for the text color, and blending of 8-bit colors.
 GrayImage draw_image(const rkui_draw_list& draw_list, const FakeTextures& textures,

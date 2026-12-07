@@ -122,8 +122,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja and glslang
-        run: sudo apt-get update && sudo apt-get install -y ninja-build glslang-tools
+      - name: Install Ninja
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
 
       # Ubuntu 24.04 has no SDL3 package, so build the pinned release once and
       # keep it in the cache.
@@ -149,12 +149,13 @@ jobs:
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
 
-      # The backend uses the GLSL shaders by default; build it with the HLSL
-      # reference shaders too, so that both sets stay correct.
-      - name: Build the backend with the HLSL shaders
+      # The GLSL and HLSL reference shaders come from the Slang sources. The
+      # build downloaded the pinned slangc; the files in the repository must
+      # be what it makes.
+      - name: Check the generated reference shaders
         run: |
-          cmake --preset ci-samples -B build/ci-samples-hlsl -DRAKIT_UI_SHADER_LANGUAGE=HLSL
-          cmake --build build/ci-samples-hlsl --target rakit_ui_sdl3_gpu styles
+          sh scripts/generate-reference-shaders.sh build/ci-samples/_deps/rakit_ui_slang-src/bin/slangc
+          git diff --exit-code -- backends/sdl3_gpu/shaders
 
       # Without SDL3, the configure step only warns and skips the samples.
       - name: Check that the sample was built

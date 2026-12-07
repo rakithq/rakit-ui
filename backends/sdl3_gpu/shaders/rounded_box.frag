@@ -1,60 +1,214 @@
-// Reference fragment shader for RKUI_MATERIAL_ROUNDED_BOX: a box with round
-// corners, filled with the vertex color, and a border on top of it. The
-// border color of each side starts on the line from the outer corner to the
-// inner corner, as in a browser.
+// Generated from slang/rounded_box.slang by scripts/generate-reference-shaders.sh.
+// Do not change this file: change the Slang source and run the script.
 #version 450
-#extension GL_GOOGLE_include_directive : require
+layout(row_major) uniform;
+layout(row_major) buffer;
+struct Material_0
+{
+    vec4 shape_rect_0;
+    vec4  shape_radii_0[2];
+    vec4 clip_rect_0;
+    vec4  clip_radii_0[2];
+    vec4 border_widths_0;
+    vec4  border_colors_0[4];
+    vec4 geometry_0;
+    vec4 slice_0;
+    vec4 slice_widths_0;
+    vec4 params_0;
+    vec4  stop_colors_0[8];
+    vec4  stop_offsets_0[2];
+};
 
-layout(location = 0) in vec4 in_color;
-layout(location = 1) in vec2 in_uv;
+layout(binding = 0, set = 3)
+layout(std140) uniform block_Material_0
+{
+    vec4 shape_rect_0;
+    vec4  shape_radii_0[2];
+    vec4 clip_rect_0;
+    vec4  clip_radii_0[2];
+    vec4 border_widths_0;
+    vec4  border_colors_0[4];
+    vec4 geometry_0;
+    vec4 slice_0;
+    vec4 slice_widths_0;
+    vec4 params_0;
+    vec4  stop_colors_0[8];
+    vec4  stop_offsets_0[2];
+}material_0;
+float saturate_0(float x_0)
+{
+    return clamp(x_0, 0.0, 1.0);
+}
 
-layout(location = 0) out vec4 out_color;
-
-#include "material.glsl"
-
-// The side of the border that the point p is in: 0 top, 1 right, 2 bottom,
-// 3 left. It is the side with the smallest distance to its outer edge,
-// measured in border widths.
-int border_side(vec2 p) {
-    vec4 rect = material.shape_rect;
-    vec4 widths = max(material.border_widths, vec4(1e-6));
-    vec4 distances = vec4(p.y - rect.y, rect.x + rect.z - p.x, rect.y + rect.w - p.y, p.x - rect.x);
-    vec4 parts = distances / widths;
-    // A side with no width gets no pixels.
-    parts += vec4(lessThanEqual(material.border_widths, vec4(0.0))) * 1e9;
-    int side = 0;
-    float smallest = parts.x;
-    for (int index = 1; index < 4; ++index) {
-        if (parts[index] < smallest) {
-            smallest = parts[index];
-            side = index;
+vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
+{
+    vec2 _S1;
+    if((offset_0.x) < 0.0)
+    {
+        if((offset_0.y) < 0.0)
+        {
+            _S1 = radii_top_0.xy;
         }
+        else
+        {
+            _S1 = radii_bottom_0.zw;
+        }
+        return _S1;
     }
-    return side;
+    if((offset_0.y) < 0.0)
+    {
+        _S1 = radii_top_0.zw;
+    }
+    else
+    {
+        _S1 = radii_bottom_0.xy;
+    }
+    return _S1;
 }
 
-void main() {
-    vec4 rect = material.shape_rect;
-    vec4 widths = material.border_widths;
-    // The inner shape: the padding box, with each radius made smaller by the
-    // border width on its axis.
-    vec4 inner_rect = vec4(rect.x + widths.w, rect.y + widths.x, rect.z - widths.y - widths.w,
-                           rect.w - widths.x - widths.z);
-    vec4 shrink_top = vec4(widths.w, widths.x, widths.y, widths.x);
-    vec4 shrink_bottom = vec4(widths.y, widths.z, widths.w, widths.z);
-    vec4 inner_radii[2];
-    inner_radii[0] = max(material.shape_radii[0] - shrink_top, vec4(0.0));
-    inner_radii[1] = max(material.shape_radii[1] - shrink_bottom, vec4(0.0));
-
-    float outer = shape_coverage(in_uv);
-    float inner = 0.0;
-    if (inner_rect.z > 0.0 && inner_rect.w > 0.0) {
-        inner = rounded_rect_coverage(in_uv, inner_rect, inner_radii);
+float rounded_rect_distance_0(vec2 p_0, vec4 rect_0, vec4 radii_top_1, vec4 radii_bottom_1)
+{
+    vec2 half_size_0 = rect_0.zw * 0.5;
+    vec2 offset_1 = p_0 - (rect_0.xy + half_size_0);
+    vec2 _S2 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
+    vec2 edge_0 = abs(offset_1) - half_size_0;
+    vec2 q_0 = edge_0 + _S2;
+    bool _S3;
+    if((q_0.x) > 0.0)
+    {
+        _S3 = (q_0.y) > 0.0;
     }
-    vec4 border = material.border_colors[border_side(in_uv)];
-    float border_alpha = border.a * (1.0 - inner);
-    // The border goes over the fill, with premultiplied colors.
-    vec3 color = border.rgb * border_alpha + in_color.rgb * in_color.a * (1.0 - border_alpha);
-    float alpha = border_alpha + in_color.a * (1.0 - border_alpha);
-    out_color = straight(vec4(color, alpha) * outer);
+    else
+    {
+        _S3 = false;
+    }
+    if(_S3)
+    {
+        _S3 = (_S2.x) > 0.0;
+    }
+    else
+    {
+        _S3 = false;
+    }
+    if(_S3)
+    {
+        _S3 = (_S2.y) > 0.0;
+    }
+    else
+    {
+        _S3 = false;
+    }
+    if(_S3)
+    {
+        float size_0 = length(q_0 / _S2);
+        return (size_0 - 1.0) / max(length(q_0 / (_S2 * _S2) / max(size_0, 9.99999997475242708e-07)), 9.99999997475242708e-07);
+    }
+    return length(max(edge_0, vec2(0.0))) + min(max(edge_0.x, edge_0.y), 0.0);
 }
+
+float pixel_size_0(vec2 p_1)
+{
+    return max(0.5 * (length(dFdx(p_1)) + length(dFdy(p_1))), 9.99999997475242708e-07);
+}
+
+float rounded_rect_coverage_0(vec2 p_2, vec4 rect_1, vec4 radii_top_2, vec4 radii_bottom_2)
+{
+    return saturate_0(0.5 - rounded_rect_distance_0(p_2, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+}
+
+float shape_coverage_0(vec2 p_3)
+{
+    return rounded_rect_coverage_0(p_3, material_0.shape_rect_0, material_0.shape_radii_0[0], material_0.shape_radii_0[1]);
+}
+
+int border_side_0(vec2 p_4)
+{
+    float _S4 = p_4.y;
+    float _S5 = material_0.shape_rect_0.y;
+    float _S6 = material_0.shape_rect_0.x;
+    float _S7 = p_4.x;
+    vec4 parts_0 = vec4(_S4 - _S5, _S6 + material_0.shape_rect_0.z - _S7, _S5 + material_0.shape_rect_0.w - _S4, _S7 - _S6) / max(material_0.border_widths_0, vec4(9.99999997475242708e-07)) + mix(vec4(0.0), vec4(1.0e+09), lessThanEqual(material_0.border_widths_0,vec4(0.0)));
+    float smallest_0 = parts_0.x;
+    int side_0 = 0;
+    int index_0 = 1;
+    for(;;)
+    {
+        if(index_0 < 4)
+        {
+        }
+        else
+        {
+            break;
+        }
+        int _S8 = index_0;
+        if((parts_0[index_0]) < smallest_0)
+        {
+            smallest_0 = parts_0[_S8];
+            side_0 = index_0;
+        }
+        index_0 = index_0 + 1;
+    }
+    return side_0;
+}
+
+vec4 straight_0(vec4 premultiplied_0)
+{
+    float _S9 = premultiplied_0.w;
+    vec4 _S10;
+    if(_S9 > 0.0)
+    {
+        _S10 = vec4(premultiplied_0.xyz / _S9, _S9);
+    }
+    else
+    {
+        _S10 = vec4(0.0, 0.0, 0.0, 0.0);
+    }
+    return _S10;
+}
+
+layout(location = 0)
+out vec4 entryPointParam_main_0;
+
+layout(location = 0)
+in vec4 input_color_0;
+
+layout(location = 1)
+in vec2 input_uv_0;
+
+void main()
+{
+    float _S11 = material_0.border_widths_0.w;
+    float _S12 = material_0.border_widths_0.x;
+    float _S13 = material_0.border_widths_0.y;
+    float _S14 = material_0.shape_rect_0.z - _S13 - _S11;
+    float _S15 = material_0.border_widths_0.z;
+    float _S16 = material_0.shape_rect_0.w - _S12 - _S15;
+    vec4 inner_rect_0 = vec4(material_0.shape_rect_0.x + _S11, material_0.shape_rect_0.y + _S12, _S14, _S16);
+    const vec4 _S17 = vec4(0.0);
+    vec4 _S18 = max(material_0.shape_radii_0[0] - vec4(_S11, _S12, _S13, _S12), _S17);
+    vec4 _S19 = max(material_0.shape_radii_0[1] - vec4(_S13, _S15, _S11, _S15), _S17);
+    float outer_0 = shape_coverage_0(input_uv_0);
+    bool _S20;
+    if(_S14 > 0.0)
+    {
+        _S20 = _S16 > 0.0;
+    }
+    else
+    {
+        _S20 = false;
+    }
+    float inner_0;
+    if(_S20)
+    {
+        inner_0 = rounded_rect_coverage_0(input_uv_0, inner_rect_0, _S18, _S19);
+    }
+    else
+    {
+        inner_0 = 0.0;
+    }
+    float border_alpha_0 = material_0.border_colors_0[border_side_0(input_uv_0)].w * (1.0 - inner_0);
+    float _S21 = 1.0 - border_alpha_0;
+    entryPointParam_main_0 = straight_0(vec4(material_0.border_colors_0[border_side_0(input_uv_0)].xyz * border_alpha_0 + input_color_0.xyz * input_color_0.w * _S21, border_alpha_0 + input_color_0.w * _S21) * outer_0);
+    return;
+}
+

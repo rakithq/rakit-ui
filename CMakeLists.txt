@@ -19,7 +19,7 @@ include(RakitBuild)
 
 option(RAKIT_UI_BUILD_TESTS "Build the tests of Rakit UI" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_UI_BUILD_SAMPLES
-    "Build the SDL3 GPU backend and the sample programs (needs SDL3 and glslangValidator)" OFF)
+    "Build the SDL3 GPU backend and the sample programs (needs SDL3; downloads slangc)" OFF)
 
 # The core: all behavior, in C++. Internal; tests at module seams use it.
 add_library(rakit_ui_core OBJECT

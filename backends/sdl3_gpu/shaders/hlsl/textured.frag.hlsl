@@ -1,41 +1,187 @@
-// Reference fragment shader for RKUI_MATERIAL_TEXTURED, in HLSL: an image
-// that fills the shape of the material data. ../textured.frag has the same
-// code in GLSL.
-#include "material.hlsli"
+// Generated from slang/textured.slang by scripts/generate-reference-shaders.sh.
+// Do not change this file: change the Slang source and run the script.
+#pragma pack_matrix(column_major)
+#ifdef SLANG_HLSL_ENABLE_NVAPI
+#include "nvHLSLExtns.h"
+#endif
 
-// SDL GPU puts the samplers of a fragment shader in space 2. The renderer
-// gives a sampler with repeat on both axes.
-Texture2D<float4> image : register(t0, space2);
-SamplerState image_sampler : register(s0, space2);
+#ifndef __DXC_VERSION_MAJOR
+// warning X3557: loop doesn't seem to do anything, forcing loop to unroll
+#pragma warning(disable : 3557)
+#endif
 
-// The coverage of the copies on one axis: on an axis with no repeat, only the
-// part from 0 to 1 has the image, with a soft edge of one pixel.
-float axis_coverage(float place, float pixels_per_unit) {
-    float inside = min(place, 1.0 - place) * pixels_per_unit;
-    return saturate(inside + 0.5);
+struct Material_0
+{
+    float4 shape_rect_0;
+    float4  shape_radii_0[2L];
+    float4 clip_rect_0;
+    float4  clip_radii_0[2L];
+    float4 border_widths_0;
+    float4  border_colors_0[4L];
+    float4 geometry_0;
+    float4 slice_0;
+    float4 slice_widths_0;
+    float4 params_0;
+    float4  stop_colors_0[8L];
+    float4  stop_offsets_0[2L];
+};
+
+cbuffer material_0 : register(b0)
+{
+    Material_0 material_0;
+}
+Texture2D<float4 > image_texture_0 : register(t0);
+
+SamplerState image_sampler_0 : register(s0);
+
+float pixel_size_0(float2 p_0)
+{
+    return max(0.5f * (length(ddx(p_0)) + length(ddy(p_0))), 9.99999997475242708e-07f);
 }
 
-float4 main(Varyings input) : SV_Target0 {
-    float2 size = max(geometry.zw, 1e-6);
-    float2 place = (input.uv - geometry.xy) / size;
-    float2 texture_size;
-    image.GetDimensions(texture_size.x, texture_size.y);
-    float2 pixels = size / pixel_size(input.uv);
-    float coverage = shape_coverage(input.uv);
-    float2 coordinates = place;
-    // With no repeat, the sample stays half a texel inside the image, so that
-    // linear filtering does not take the other side of the image.
-    float2 half_texel = 0.5 / texture_size;
-    if (!has_flag(flag_repeat_x)) {
-        coverage *= axis_coverage(place.x, pixels.x);
-        coordinates.x = clamp(place.x, half_texel.x, 1.0 - half_texel.x);
+float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0)
+{
+    float2 _S1;
+    if((offset_0.x) < 0.0f)
+    {
+        if((offset_0.y) < 0.0f)
+        {
+            _S1 = radii_top_0.xy;
+        }
+        else
+        {
+            _S1 = radii_bottom_0.zw;
+        }
+        return _S1;
     }
-    if (!has_flag(flag_repeat_y)) {
-        coverage *= axis_coverage(place.y, pixels.y);
-        coordinates.y = clamp(place.y, half_texel.y, 1.0 - half_texel.y);
+    if((offset_0.y) < 0.0f)
+    {
+        _S1 = radii_top_0.zw;
     }
-    // SampleGrad with the derivatives of the place keeps the derivatives
-    // smooth where a repeat starts again.
-    float4 texel = image.SampleGrad(image_sampler, coordinates, ddx(place), ddy(place));
-    return straight(texel * float4(input.color.rgb * input.color.a, input.color.a) * coverage);
+    else
+    {
+        _S1 = radii_bottom_0.xy;
+    }
+    return _S1;
 }
+
+float rounded_rect_distance_0(float2 p_1, float4 rect_0, float4 radii_top_1, float4 radii_bottom_1)
+{
+    float2 half_size_0 = rect_0.zw * 0.5f;
+    float2 offset_1 = p_1 - (rect_0.xy + half_size_0);
+    float2 _S2 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
+    float2 edge_0 = abs(offset_1) - half_size_0;
+    float2 q_0 = edge_0 + _S2;
+    bool _S3;
+    if((q_0.x) > 0.0f)
+    {
+        _S3 = (q_0.y) > 0.0f;
+    }
+    else
+    {
+        _S3 = false;
+    }
+    if(_S3)
+    {
+        _S3 = (_S2.x) > 0.0f;
+    }
+    else
+    {
+        _S3 = false;
+    }
+    if(_S3)
+    {
+        _S3 = (_S2.y) > 0.0f;
+    }
+    else
+    {
+        _S3 = false;
+    }
+    if(_S3)
+    {
+        float size_0 = length(q_0 / _S2);
+        return (size_0 - 1.0f) / max(length(q_0 / (_S2 * _S2) / max(size_0, 9.99999997475242708e-07f)), 9.99999997475242708e-07f);
+    }
+    return length(max(edge_0, (float2)0.0f)) + min(max(edge_0.x, edge_0.y), 0.0f);
+}
+
+float rounded_rect_coverage_0(float2 p_2, float4 rect_1, float4 radii_top_2, float4 radii_bottom_2)
+{
+    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+}
+
+float shape_coverage_0(float2 p_3)
+{
+    return rounded_rect_coverage_0(p_3, material_0.shape_rect_0, material_0.shape_radii_0[int(0)], material_0.shape_radii_0[1L]);
+}
+
+bool has_flag_0(uint flag_0)
+{
+    return (uint(material_0.params_0.y) & flag_0) != 0U;
+}
+
+float axis_coverage_0(float place_0, float pixels_per_unit_0)
+{
+    return saturate(min(place_0, 1.0f - place_0) * pixels_per_unit_0 + 0.5f);
+}
+
+float4 straight_0(float4 premultiplied_0)
+{
+    float _S4 = premultiplied_0.w;
+    float4 _S5;
+    if(_S4 > 0.0f)
+    {
+        _S5 = float4(premultiplied_0.xyz / _S4, _S4);
+    }
+    else
+    {
+        _S5 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+    }
+    return _S5;
+}
+
+struct Varyings_0
+{
+    float4 position_0 : SV_Position;
+    float4 color_0 : COLOR0;
+    float2 uv_0 : TEXCOORD0;
+};
+
+float4 main(Varyings_0 input_0) : SV_TARGET
+{
+    float2 _S6 = max(material_0.geometry_0.zw, (float2)9.99999997475242708e-07f);
+    float2 place_1 = (input_0.uv_0 - material_0.geometry_0.xy) / _S6;
+    uint texture_width_0;
+    uint texture_height_0;
+    image_texture_0.GetDimensions(image_sampler_0, texture_width_0, texture_height_0);
+    float2 pixels_0 = _S6 / pixel_size_0(input_0.uv_0);
+    float coverage_0 = shape_coverage_0(input_0.uv_0);
+    float2 coordinates_0 = place_1;
+    float2 half_texel_0 = 0.5f / float2(float(texture_width_0), float(texture_height_0));
+    float coverage_1;
+    if(!has_flag_0(4U))
+    {
+        float _S7 = place_1.x;
+        float coverage_2 = coverage_0 * axis_coverage_0(_S7, pixels_0.x);
+        float _S8 = half_texel_0.x;
+        coordinates_0[int(0)] = clamp(_S7, _S8, 1.0f - _S8);
+        coverage_1 = coverage_2;
+    }
+    else
+    {
+        coverage_1 = coverage_0;
+    }
+    if(!has_flag_0(8U))
+    {
+        float _S9 = place_1.y;
+        float coverage_3 = coverage_1 * axis_coverage_0(_S9, pixels_0.y);
+        float _S10 = half_texel_0.y;
+        coordinates_0[1L] = clamp(_S9, _S10, 1.0f - _S10);
+        coverage_1 = coverage_3;
+    }
+    else
+    {
+    }
+    return straight_0(image_texture_0.SampleGrad(image_sampler_0, coordinates_0, ddx(place_1), ddy(place_1)) * float4(input_0.color_0.xyz * input_0.color_0.w, input_0.color_0.w) * coverage_1);
+}
+

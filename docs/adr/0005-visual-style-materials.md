@@ -62,10 +62,18 @@ starts with `struct_size`, so it can get new members at its end.
     document uses it. A url in a style sheet is relative to that file.
 11. `-rk-nine-slice: url() t r b l` gives a NINE_SLICE command over the border
     box in place of the border. The insets are image px and CSS px.
-12. Shaders: each material has a GLSL and an HLSL reference shader in
-    `backends/sdl3_gpu/shaders/`. glslangValidator compiles both to SPIR-V,
-    `RAKIT_UI_SHADER_LANGUAGE` selects the set of the backend, and CI builds
-    both.
+12. Shaders: one Slang source for each material in
+    `backends/sdl3_gpu/shaders/slang`, with shared modules for the material
+    data and shapes (`shapes.slang`) and the text coverage correction
+    (`text.slang`). The build downloads slangc of the pinned release
+    2026.23.1 (with its SHA-256) and compiles the sources to the SPIR-V of
+    the backend. `scripts/generate-reference-shaders.sh` makes the GLSL and
+    HLSL references from the same sources, into `shaders/` and
+    `shaders/hlsl/`; they are in the repository for engine developers, and CI
+    fails when they are not what the script makes. One source keeps the two
+    languages the same, and D3D12 (DXIL) and Metal can come from it later.
+    The move from GLSL kept the output of the text shaders pixel-identical on
+    the GPU.
 
 ## Consequences
 
@@ -79,4 +87,7 @@ starts with `struct_size`, so it can get new members at its end.
   and merge commands.
 - The draw list is the same on each compiler: the core computes square roots
   and sines with + - * / only (`src/core/math.hpp`).
-- A game that ships the library must also ship the Wuffs license.
+- A game that ships the library must also ship the Wuffs license. Only the
+  build uses Slang, so a game does not ship it.
+- The generated HLSL uses registers with no space. A D3D12 backend needs the
+  spaces of SDL GPU, so it gets them from the Slang sources then.
