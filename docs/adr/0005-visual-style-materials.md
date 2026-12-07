@@ -56,8 +56,9 @@ starts with `struct_size`, so it can get new members at its end.
    the element and its parents; u and v stay. Text under a scale or rotation
    gets SDF glyphs. Under a rotation that is not a multiple of 90 degrees,
    solid boxes become rounded boxes, and quads with a shape get 1 px more on
-   each side, so that their edges get coverage. Hit tests do not follow
-   transforms yet (ticket M1-20).
+   each side, so that their edges get coverage. Hit tests use the inverse of
+   the same matrix, so that the pointer finds an element where it is drawn.
+   A matrix with no inverse, such as scale(0), gets no hit.
 10. Images: PNG files through the file interface, decoded by Wuffs 0.3.6
     (the stable release; Apache License 2.0, in THIRD_PARTY_NOTICES.md). Wuffs
     makes no allocations: the library gives it memory from the host

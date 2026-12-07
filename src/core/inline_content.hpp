@@ -16,6 +16,12 @@
 
 namespace rakit::ui {
 
+// True for a replaced element, an img: on a line, it is one box, as an
+// inline-block.
+[[nodiscard]] inline bool is_replaced(const Node& node) noexcept {
+    return node.kind == NodeKind::element && node.name_or_text == "img";
+}
+
 // The inline content of a document: the text, the inline elements and the
 // inline-blocks of each block container, with whitespace processed and text
 // shaped, ready for line layout. It depends only on the styles, not on the

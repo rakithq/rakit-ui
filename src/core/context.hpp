@@ -600,8 +600,9 @@ class Context {
     // on an enabled range.
     void start_slide(const PointerTarget& press) noexcept;
     // Sets the value of the range that the pointer moves to the place of
-    // the pointer, as in Chrome.
-    void slide(float x_position) noexcept;
+    // the pointer along the drawn track, also under a transform, as in
+    // Chrome.
+    void slide() noexcept;
     // Sets the value of the range `node` of the document in `slot`, or writes
     // it to the host value of its data-value, and gives input. Gives the
     // range after the input listeners, with no node when the value did not

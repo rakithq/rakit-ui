@@ -5,10 +5,11 @@
  * shaders. A tile lifts with CSS transitions when the mouse is over it.
  *
  *   styles                       opens a window; close it to stop
- *   styles --screenshot FILE [X Y SECONDS]
+ *   styles --screenshot FILE [X Y SECONDS [press]]
  *                                draws one frame to FILE (BMP) and stops;
  *                                with X Y SECONDS, the pointer is at X, Y
- *                                and the transitions ran for SECONDS
+ *                                and the transitions ran for SECONDS; with
+ *                                press, the primary button is down there
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -115,17 +116,19 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
-/* Where the pointer is for a screenshot, and how long the transitions run
- * before it. */
+/* Where the pointer is for a screenshot, if the primary button is down, and
+ * how long the transitions run before it. */
 typedef struct hover_shot {
     int active;
+    int pressed;
     float x;
     float y;
     float seconds;
 } hover_shot;
 
-/* Moves the pointer for a screenshot and runs the transitions that the hover
- * starts for the time of the shot, in frames of 1/60 s. */
+/* Moves the pointer for a screenshot, presses the primary button when the
+ * shot asks for it, and runs the transitions that the hover starts for the
+ * time of the shot, in frames of 1/60 s. */
 static int run_hover(rkui_context* context, const hover_shot* hover) {
     rkui_viewport viewport;
     uint32_t used = 0;
@@ -136,6 +139,8 @@ static int run_hover(rkui_context* context, const hover_shot* hover) {
     viewport.height = (float)WINDOW_HEIGHT;
     if (rkui_set_viewport(context, &viewport) != RKUI_OK || rkui_update(context, 0.0f) != RKUI_OK ||
         rkui_pointer_move(context, hover->x, hover->y, &used) != RKUI_OK ||
+        (hover->pressed &&
+         rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, 1, &used) != RKUI_OK) ||
         rkui_update(context, 0.0f) != RKUI_OK) {
         return 0;
     }
@@ -311,16 +316,18 @@ int main(int argc, char** argv) {
     SDL_GPUDevice* device;
     int ok;
     SDL_zero(hover);
-    if ((argc == 3 || argc == 6) && strcmp(argv[1], "--screenshot") == 0) {
+    if ((argc == 3 || argc == 6 || (argc == 7 && strcmp(argv[6], "press") == 0)) &&
+        strcmp(argv[1], "--screenshot") == 0) {
         screenshot = argv[2];
-        if (argc == 6) {
+        hover.pressed = argc == 7;
+        if (argc >= 6) {
             hover.active = 1;
             hover.x = (float)SDL_atof(argv[3]);
             hover.y = (float)SDL_atof(argv[4]);
             hover.seconds = (float)SDL_atof(argv[5]);
         }
     } else if (argc != 1) {
-        SDL_Log("usage: %s [--screenshot FILE [X Y SECONDS]]", argv[0]);
+        SDL_Log("usage: %s [--screenshot FILE [X Y SECONDS [press]]]", argv[0]);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */
