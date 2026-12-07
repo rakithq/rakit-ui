@@ -273,6 +273,50 @@ std::array<float, max_gradient_stops> stop_offsets(const Image& image, double le
     return result;
 }
 
+// Gives a value back its old value at the end of a scope.
+template <class T> class RestoreValue {
+  public:
+    explicit RestoreValue(T& value) noexcept : value_(value), saved_(value) {}
+    RestoreValue(const RestoreValue&) = delete;
+    RestoreValue& operator=(const RestoreValue&) = delete;
+    RestoreValue(RestoreValue&&) = delete;
+    RestoreValue& operator=(RestoreValue&&) = delete;
+    ~RestoreValue() { value_ = saved_; }
+
+  private:
+    T& value_;
+    T saved_;
+};
+
+// The CSS transform of a box: its functions in order, around the transform
+// origin.
+Affine box_transform(const LayoutBox& box, const Style& style) noexcept {
+    const auto width = static_cast<double>(box.width);
+    const auto height = static_cast<double>(box.height);
+    const double origin_x =
+        static_cast<double>(box.x) + resolve_length(style.transform_origin[0], width);
+    const double origin_y =
+        static_cast<double>(box.y) + resolve_length(style.transform_origin[1], height);
+    Affine result = translation(origin_x, origin_y);
+    for (std::size_t index = 0; index < style.transform_count; ++index) {
+        const TransformFunction& function = std::span(style.transforms)[index];
+        switch (function.kind) {
+        case TransformKind::translate:
+            result = result * translation(resolve_length(function.offset[0], width),
+                                          resolve_length(function.offset[1], height));
+            break;
+        case TransformKind::scale:
+            result = result * scaling(static_cast<double>(function.factor[0]),
+                                      static_cast<double>(function.factor[1]));
+            break;
+        case TransformKind::rotate:
+            result = result * rotation(static_cast<double>(function.angle));
+            break;
+        }
+    }
+    return result * translation(-origin_x, -origin_y);
+}
+
 // The border box of a layout box as a rectangle for spatial navigation.
 NavRect border_rect(const LayoutBox& box) noexcept {
     return {
@@ -2571,6 +2615,18 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (!box.displayed) {
         return {};
     }
+    // Opacity applies to the box and all of its children.
+    const Style& style = document.styles()[node];
+    const RestoreValue restore_opacity(opacity_);
+    opacity_ *= style.opacity;
+    if (opacity_ <= 0.0F) {
+        return {};
+    }
+    // A transform applies to the box and all of its children.
+    const RestoreValue restore_transform(transform_);
+    if (style.transform_count != 0) {
+        transform_ = transform_ * box_transform(box, style);
+    }
     if (const std::expected<void, Error> painted = paint_background(box, document.styles()[node]);
         !painted) {
         return painted;
@@ -2819,7 +2875,10 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const float device_x = (x_position + glyph.x_offset) * ratio;
     const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
     const auto page = static_cast<float>(atlas_->page_size());
-    if (device_size <= std::min(viewport_.bitmap_text_limit, max_bitmap_text_size)) {
+    // A scale or a rotation would make coverage images soft, so text under
+    // one gets SDF glyphs.
+    if (device_size <= std::min(viewport_.bitmap_text_limit, max_bitmap_text_size) &&
+        transform_.is_translation()) {
         // A coverage image at the real size, with its origin at one of
         // subpixel_steps places in a px. Its left side is on a whole px.
         constexpr auto steps = static_cast<float>(subpixel_steps);
@@ -2953,7 +3012,7 @@ std::expected<void, Error> Context::add_rounded_box(const LayoutBox& box, const 
     for (std::size_t side = 0; side < side_count; ++side) {
         std::span(data.border_widths)[side] = border ? style.border_width(side) : 0.0F;
         const ColorValue& value = std::span(style.border_color)[side];
-        const Color side_color = value.is_current ? style.color : value.color;
+        const Color side_color = faded(value.is_current ? style.color : value.color);
         const std::span<std::uint8_t, 4> target(std::span(data.border_colors)[side]);
         target[0] = side_color.red;
         target[1] = side_color.green;
@@ -3111,7 +3170,7 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
     const std::array<float, max_gradient_stops> offsets = stop_offsets(image, line.length);
     for (std::size_t index = 0; index < image.stop_count; ++index) {
         const ColorValue& value = std::span(image.stops)[index].color;
-        const Color color = value.is_current ? style.color : value.color;
+        const Color color = faded(value.is_current ? style.color : value.color);
         const std::expected<void, Error> added = gradient_stops_.push_back(rkui_gradient_stop{
             .offset = std::span(offsets)[index],
             .color = {color.red, color.green, color.blue, color.alpha},
@@ -3136,6 +3195,25 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
 }
 
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
+    // Under a rotation, a solid rectangle would have jagged edges, so it is
+    // a rounded box with no radius: its shader gives the edges coverage.
+    if (!transform_.is_axis_aligned()) {
+        rkui_material_data data{};
+        data.shape.rect =
+            rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+        return add_quad(RKUI_MATERIAL_ROUNDED_BOX, 0,
+                        Quad{
+                            .left = box.x,
+                            .top = box.y,
+                            .right = box.x + box.width,
+                            .bottom = box.y + box.height,
+                            .u0 = box.x,
+                            .v0 = box.y,
+                            .u1 = box.x + box.width,
+                            .v1 = box.y + box.height,
+                        },
+                        color, &data);
+    }
     // Solid rectangles do not read the texture coordinates, so they are 0.
     return add_quad(RKUI_MATERIAL_SOLID, 0,
                     Quad{
@@ -3151,10 +3229,51 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
                     color);
 }
 
+// A quad with 1 px more on each side, in its positions and its local u and v.
+Context::Quad Context::widened(Quad quad) noexcept {
+    quad.left -= 1.0F;
+    quad.top -= 1.0F;
+    quad.right += 1.0F;
+    quad.bottom += 1.0F;
+    quad.u0 -= 1.0F;
+    quad.v0 -= 1.0F;
+    quad.u1 += 1.0F;
+    quad.v1 += 1.0F;
+    return quad;
+}
+
+void Context::transform_corners(rkui_material material,
+                                std::span<rkui_vertex, vertices_per_quad> corners) const noexcept {
+    if (transform_.is_identity()) {
+        return;
+    }
+    Affine transform = transform_;
+    if (material == RKUI_MATERIAL_GLYPH_COVERAGE) {
+        // Coverage glyphs stay on whole device px.
+        const auto ratio = static_cast<double>(
+            std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio));
+        transform.e =
+            static_cast<double>(nearest_pixels(static_cast<float>(transform.e * ratio))) / ratio;
+        transform.f =
+            static_cast<double>(nearest_pixels(static_cast<float>(transform.f * ratio))) / ratio;
+    }
+    for (rkui_vertex& corner : corners) {
+        const auto x_position = static_cast<double>(corner.x);
+        const auto y_position = static_cast<double>(corner.y);
+        corner.x = static_cast<float>(transform.x_of(x_position, y_position));
+        corner.y = static_cast<float>(transform.y_of(x_position, y_position));
+    }
+}
+
+Color Context::faded(Color color) const noexcept {
+    constexpr float half = 0.5F;
+    color.alpha = static_cast<std::uint8_t>((static_cast<float>(color.alpha) * opacity_) + half);
+    return color;
+}
+
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
                                              const Quad& quad, Color color,
                                              const rkui_material_data* data) noexcept {
-    constexpr std::uint32_t vertices_per_rectangle = 4;
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
@@ -3163,7 +3282,7 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
         (host_.index_size == 2 &&
-         vertex_count + vertices_per_rectangle - commands_[commands_.size() - 1].vertex_offset >
+         vertex_count + vertices_per_quad - commands_[commands_.size() - 1].vertex_offset >
              max_vertices_16_bit)) {
         const auto index_count = static_cast<std::uint32_t>(
             host_.index_size == 2 ? indices16_.size() : indices32_.size());
@@ -3186,6 +3305,10 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         }
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];
+    color = faded(color);
+    // Under a rotation, the edge pixels of a shape can be outside the quad,
+    // so the quad of a material with a shape gets 1 px more on each side.
+    const Quad area = data != nullptr && !transform_.is_axis_aligned() ? widened(quad) : quad;
     const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
                                       float v_coordinate) noexcept {
         rkui_vertex vertex{};
@@ -3199,12 +3322,14 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         vertex.color[3] = color.alpha;
         return vertex;
     };
-    const std::array<rkui_vertex, vertices_per_rectangle> corners = {
-        make_vertex(quad.left, quad.top, quad.u0, quad.v0),
-        make_vertex(quad.right, quad.top, quad.u1, quad.v0),
-        make_vertex(quad.right, quad.bottom, quad.u1, quad.v1),
-        make_vertex(quad.left, quad.bottom, quad.u0, quad.v1),
+    std::array<rkui_vertex, vertices_per_quad> corners = {
+        make_vertex(area.left, area.top, area.u0, area.v0),
+        make_vertex(area.right, area.top, area.u1, area.v0),
+        make_vertex(area.right, area.bottom, area.u1, area.v1),
+        make_vertex(area.left, area.bottom, area.u0, area.v1),
     };
+    // The transform moves the positions only: u and v stay in local space.
+    transform_corners(material, corners);
     for (const rkui_vertex& corner : corners) {
         if (const std::expected<void, Error> added = vertices_.push_back(corner); !added) {
             return added;

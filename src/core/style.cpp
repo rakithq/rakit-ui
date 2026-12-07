@@ -91,6 +91,9 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     },
     PropertyInfo{.name = "box-shadow", .property = Property::box_shadow},
     PropertyInfo{.name = "background-image", .property = Property::background_image},
+    PropertyInfo{.name = "opacity", .property = Property::opacity},
+    PropertyInfo{.name = "transform", .property = Property::transform},
+    PropertyInfo{.name = "transform-origin", .property = Property::transform_origin},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -477,6 +480,20 @@ std::expected<float, ValueResult> parse_font_size(const Token& token,
                        hundred);
     }
     return length->value;
+}
+
+// An alpha value: a number or a percentage, clamped to the range from 0 to 1.
+std::expected<float, ValueResult> parse_alpha(const Token& token) noexcept {
+    constexpr double hundred = 100.0;
+    double value = 0.0;
+    if (token.type == TokenType::number) {
+        value = token.number;
+    } else if (token.type == TokenType::percentage) {
+        value = token.number / hundred;
+    } else {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return static_cast<float>(std::clamp(value, 0.0, 1.0));
 }
 
 std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
@@ -1804,6 +1821,161 @@ std::expected<void, ValueResult> apply_background_image(std::span<const Token> v
     return {};
 }
 
+// The arguments of a transform function, separated by commas: one or two
+// tokens with no other parts.
+struct FunctionArguments {
+    std::array<const Token*, 2> tokens{};
+    std::size_t count = 0;
+};
+
+std::expected<FunctionArguments, ValueResult>
+read_function_arguments(std::span<const Token> arguments) noexcept {
+    FunctionArguments result;
+    std::size_t position = 0;
+    while (position < arguments.size()) {
+        TokenCursor cursor(next_argument(arguments, position));
+        if (cursor.done() || result.count == result.tokens.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        result.tokens.at(result.count++) = &cursor.next();
+        if (!cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    if (result.count == 0 || arguments[arguments.size() - 1].type == TokenType::comma) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return result;
+}
+
+// The transform functions: the kind of each one, and the axis of its one
+// argument for the X and Y forms (-1 for one or two arguments).
+struct TransformName {
+    std::string_view name;
+    TransformKind kind;
+    int axis;
+};
+
+constexpr std::array<TransformName, 7> transform_names = {
+    {
+        {.name = "translate", .kind = TransformKind::translate, .axis = -1},
+        {.name = "translatex", .kind = TransformKind::translate, .axis = 0},
+        {.name = "translatey", .kind = TransformKind::translate, .axis = 1},
+        {.name = "scale", .kind = TransformKind::scale, .axis = -1},
+        {.name = "scalex", .kind = TransformKind::scale, .axis = 0},
+        {.name = "scaley", .kind = TransformKind::scale, .axis = 1},
+        {.name = "rotate", .kind = TransformKind::rotate, .axis = -1},
+    },
+};
+
+// Reads one argument of a transform function into the axis `axis` of
+// `function`: a length or percentage for translate, a number for scale, an
+// angle for rotate.
+std::expected<void, ValueResult> read_transform_argument(const Token& token, std::size_t axis,
+                                                         const ValueContext& context,
+                                                         TransformFunction& function) noexcept {
+    switch (function.kind) {
+    case TransformKind::translate:
+        return use_value(parse_length(token, context,
+                                      LengthRules{.allow_negative = true, .allow_percent = true}),
+                         function.offset.at(axis));
+    case TransformKind::scale:
+        if (token.type != TokenType::number) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return use_value(limited(token.number), function.factor.at(axis));
+    case TransformKind::rotate:
+        return use_value(parse_angle(token), function.angle);
+    }
+    return std::unexpected(ValueResult::invalid);
+}
+
+// One function of a transform list: translate, translateX, translateY,
+// scale, scaleX, scaleY or rotate.
+std::expected<TransformFunction, ValueResult>
+parse_transform_function(std::span<const Token> tokens, std::size_t index,
+                         const ValueContext& context) noexcept {
+    const Token& token = tokens[index];
+    const TransformName* found = nullptr;
+    for (const TransformName& name : transform_names) {
+        if (token.type == TokenType::function &&
+            equals_ignoring_ascii_case(token.value, name.name)) {
+            found = &name;
+        }
+    }
+    if (found == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::expected<FunctionArguments, ValueResult> arguments =
+        read_function_arguments(function_arguments(tokens, index));
+    if (!arguments) {
+        return std::unexpected(arguments.error());
+    }
+    // The X and Y forms and rotate take one argument.
+    const bool one_argument = found->axis >= 0 || found->kind == TransformKind::rotate;
+    if (one_argument && arguments->count != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    TransformFunction function{
+        .kind = found->kind,
+        .offset = {pixels(0.0F), pixels(0.0F)},
+        .factor = {1.0F, 1.0F},
+        .angle = 0.0F,
+    };
+    for (std::size_t number = 0; number < arguments->count; ++number) {
+        const std::size_t axis = found->axis >= 0 ? static_cast<std::size_t>(found->axis) : number;
+        if (const std::expected<void, ValueResult> read =
+                read_transform_argument(*arguments->tokens.at(number), axis, context, function);
+            !read) {
+            return std::unexpected(read.error());
+        }
+    }
+    // scale(x) scales both axes by x.
+    if (found->kind == TransformKind::scale && found->axis < 0 && arguments->count == 1) {
+        function.factor[1] = function.factor[0];
+    }
+    return function;
+}
+
+// A transform value: none, or a list of transform functions.
+std::expected<void, ValueResult>
+apply_transform(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    TokenCursor first(value);
+    if (!first.done() && is_ident(first.peek(), "none")) {
+        first.next();
+        if (!first.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.transform_count = 0;
+        return {};
+    }
+    std::array<TransformFunction, max_transform_functions> functions{};
+    std::size_t count = 0;
+    bool too_long = false;
+    std::size_t index = 0;
+    while (index < value.size()) {
+        if (value[index].type == TokenType::whitespace) {
+            ++index;
+            continue;
+        }
+        const std::expected<TransformFunction, ValueResult> function =
+            parse_transform_function(value, index, context);
+        if (!function) {
+            return std::unexpected(function.error());
+        }
+        if (count < functions.size()) {
+            functions.at(count++) = *function;
+        } else {
+            too_long = true;
+        }
+        index = block_end(value, index);
+    }
+    style.transforms = functions;
+    style.transform_count = static_cast<std::uint8_t>(count);
+    return too_long ? std::unexpected(ValueResult::list_too_long)
+                    : std::expected<void, ValueResult>();
+}
+
 // The font shorthand: optional style and weight, a size, an optional line
 // height after '/', and a family list. The longhands that the value does not
 // give get their initial values.
@@ -2264,6 +2436,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
     case Property::font_style:
         return use_value(parse_font_style(parts), style.font_style);
+    case Property::transform_origin:
+        return use_value(parse_position(parts, 0, context), style.transform_origin);
     case Property::border_top_left_radius:
     case Property::border_top_right_radius:
     case Property::border_bottom_right_radius:
@@ -2368,6 +2542,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_gap(*token, context), style.column_gap);
     case Property::background_color:
         return use_value(parse_resolved_color(*token, context.color), style.background_color);
+    case Property::opacity:
+        return use_value(parse_alpha(*token), style.opacity);
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -2532,6 +2708,12 @@ std::string_view expected_value(Property property) noexcept {
         return "none, or shadows of inset, 2 to 4 lengths and a color, separated by commas";
     case Property::background_image:
         return "none, url(), linear-gradient() or radial-gradient()";
+    case Property::opacity:
+        return "a number or a percentage";
+    case Property::transform:
+        return "none, or translate(), scale() and rotate() functions and their X and Y forms";
+    case Property::transform_origin:
+        return "1 or 2 lengths, percentages or keywords such as left and top";
     case Property::margin:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
@@ -2573,6 +2755,8 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_box_shadow(value, context, style);
     case Property::background_image:
         return apply_background_image(value, context, style);
+    case Property::transform:
+        return apply_transform(value, context, style);
     case Property::border_radius: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -2766,6 +2950,16 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         return;
     case Property::background_image:
         target.background_image = from.background_image;
+        return;
+    case Property::opacity:
+        target.opacity = from.opacity;
+        return;
+    case Property::transform:
+        target.transforms = from.transforms;
+        target.transform_count = from.transform_count;
+        return;
+    case Property::transform_origin:
+        target.transform_origin = from.transform_origin;
         return;
     default:
         return;

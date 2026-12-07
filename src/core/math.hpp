@@ -82,4 +82,67 @@ constexpr SineCosine sine_cosine(double degrees) noexcept {
     }
 }
 
+// A 2D affine transform, as CSS matrix(a, b, c, d, e, f): a point (x, y)
+// goes to (a x + c y + e, b x + d y + f).
+struct Affine {
+    double a = 1.0;
+    double b = 0.0;
+    double c = 0.0;
+    double d = 1.0;
+    double e = 0.0;
+    double f = 0.0;
+
+    [[nodiscard]] constexpr bool is_identity() const noexcept {
+        return is_translation() && e == 0.0 && f == 0.0;
+    }
+    // True when the transform only moves points.
+    [[nodiscard]] constexpr bool is_translation() const noexcept {
+        return a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0;
+    }
+    // True when lines along the axes stay along the axes: no rotation other
+    // than by a multiple of 90 degrees.
+    [[nodiscard]] constexpr bool is_axis_aligned() const noexcept {
+        return (b == 0.0 && c == 0.0) || (a == 0.0 && d == 0.0);
+    }
+    [[nodiscard]] constexpr double x_of(double x_position, double y_position) const noexcept {
+        return (a * x_position) + (c * y_position) + e;
+    }
+    [[nodiscard]] constexpr double y_of(double x_position, double y_position) const noexcept {
+        return (b * x_position) + (d * y_position) + f;
+    }
+};
+
+// The transform that applies `second` first, then `first`.
+constexpr Affine operator*(const Affine& first, const Affine& second) noexcept {
+    return Affine{
+        .a = (first.a * second.a) + (first.c * second.b),
+        .b = (first.b * second.a) + (first.d * second.b),
+        .c = (first.a * second.c) + (first.c * second.d),
+        .d = (first.b * second.c) + (first.d * second.d),
+        .e = (first.a * second.e) + (first.c * second.f) + first.e,
+        .f = (first.b * second.e) + (first.d * second.f) + first.f,
+    };
+}
+
+constexpr Affine translation(double horizontal, double vertical) noexcept {
+    return Affine{.a = 1.0, .b = 0.0, .c = 0.0, .d = 1.0, .e = horizontal, .f = vertical};
+}
+
+constexpr Affine scaling(double horizontal, double vertical) noexcept {
+    return Affine{.a = horizontal, .b = 0.0, .c = 0.0, .d = vertical, .e = 0.0, .f = 0.0};
+}
+
+// A rotation by `degrees`, clockwise on the screen, where y goes down.
+constexpr Affine rotation(double degrees) noexcept {
+    const SineCosine angle = sine_cosine(degrees);
+    return Affine{
+        .a = angle.cosine,
+        .b = angle.sine,
+        .c = -angle.sine,
+        .d = angle.cosine,
+        .e = 0.0,
+        .f = 0.0,
+    };
+}
+
 } // namespace rakit::ui

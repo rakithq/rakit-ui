@@ -254,11 +254,12 @@ struct GradientStop {
 // The most color stops of a gradient that the library keeps.
 constexpr std::size_t max_gradient_stops = 8;
 
-// The default angle of a linear gradient: to the bottom.
-constexpr float default_gradient_angle = 180.0F;
 // The center of a box, in percent, for the default center of a radial
 // gradient and the default transform origin.
 constexpr float center_percent = 50.0F;
+
+// The default angle of a linear gradient: to the bottom.
+constexpr float default_gradient_angle = 180.0F;
 
 // A value of background-image: none, a url or a gradient.
 struct Image {
@@ -287,6 +288,26 @@ struct Image {
     std::array<GradientStop, max_gradient_stops> stops{};
     std::uint8_t stop_count = 0;
 };
+
+enum class TransformKind : std::uint8_t {
+    translate,
+    scale,
+    rotate,
+};
+
+// One function of a transform list.
+struct TransformFunction {
+    TransformKind kind;
+    // translate: x and y, px or a percentage of the border box.
+    std::array<Length, 2> offset;
+    // scale: the x and y factors.
+    std::array<float, 2> factor;
+    // rotate: the angle in degrees, clockwise.
+    float angle;
+};
+
+// The most functions of a transform list that the library keeps.
+constexpr std::size_t max_transform_functions = 8;
 
 // The radii of one corner of a border: px or a percentage of the width
 // (horizontal) or the height (vertical) of the border box.
@@ -387,6 +408,9 @@ enum class Property : std::uint8_t {
     border_bottom_left_radius,
     box_shadow,
     background_image,
+    opacity,
+    transform,
+    transform_origin,
     // Shorthands.
     margin,
     padding,
@@ -406,7 +430,7 @@ enum class Property : std::uint8_t {
     border_radius,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::background_image) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transform_origin) + 1;
 constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
@@ -555,6 +579,16 @@ struct Style {
     std::array<BoxShadow, max_box_shadows> box_shadows{};
     std::uint8_t box_shadow_count = 0;
     Image background_image{};
+    // From 0 to 1.
+    float opacity = 1.0F;
+    std::array<TransformFunction, max_transform_functions> transforms{};
+    std::uint8_t transform_count = 0;
+    // The x and y of the transform origin: px, or a percentage of the border
+    // box.
+    std::array<Length, 2> transform_origin{
+        Length{.value = center_percent, .type = LengthType::percent},
+        Length{.value = center_percent, .type = LengthType::percent},
+    };
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -947,6 +981,38 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
 }
 
+// Writes a transform list with each function in its long form: translate(x,
+// y), scale(x, y) and rotate(angle in deg).
+template <class Writer> void write_transforms(Writer& writer, const Style& style) noexcept {
+    if (style.transform_count == 0) {
+        writer.append("none");
+    }
+    for (std::size_t index = 0; index < style.transform_count; ++index) {
+        const TransformFunction& function = std::span(style.transforms)[index];
+        writer.append(index != 0 ? " " : "");
+        switch (function.kind) {
+        case TransformKind::translate:
+            writer.append("translate(");
+            write_length(writer, function.offset[0]);
+            writer.append(", ");
+            write_length(writer, function.offset[1]);
+            break;
+        case TransformKind::scale:
+            writer.append("scale(");
+            write_number(writer, function.factor[0]);
+            writer.append(", ");
+            write_number(writer, function.factor[1]);
+            break;
+        case TransformKind::rotate:
+            writer.append("rotate(");
+            write_number(writer, function.angle);
+            writer.append("deg");
+            break;
+        }
+        writer.append(")");
+    }
+}
+
 // Writes a background-image value, as a browser computes it.
 template <class Writer>
 void write_image(Writer& writer, const Image& image, Color current) noexcept {
@@ -1137,6 +1203,17 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::background_image:
         detail::write_image(writer, style.background_image, style.color);
+        return;
+    case Property::opacity:
+        detail::write_number(writer, style.opacity);
+        return;
+    case Property::transform:
+        detail::write_transforms(writer, style);
+        return;
+    case Property::transform_origin:
+        detail::write_length(writer, style.transform_origin[0]);
+        writer.append(" ");
+        detail::write_length(writer, style.transform_origin[1]);
         return;
     default:
         // The length properties are above, and a shorthand has no computed

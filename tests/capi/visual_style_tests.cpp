@@ -1,10 +1,13 @@
+#include "browser_boxes.hpp"
 #include "draw_list_text.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -427,4 +430,228 @@ TEST_CASE("a radial gradient sizes its ending shape by the closest side or corne
               R"html(radial-gradient(circle closest-corner at 20px 10px, red, blue)"></div>)html");
 
     CHECK(matches_golden("gradient_radial_sizes", frame_text(context.get())));
+}
+
+TEST_CASE("opacity is a number from 0 to 1, from a number or a percentage") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(computed(host, context.get(), R"(<div id="box" style="opacity: 0.5"></div>)",
+                   "opacity") == "0.5");
+    CHECK(computed(host, context.get(), R"(<div id="box" style="opacity: 25%"></div>)",
+                   "opacity") == "0.25");
+    CHECK(computed(host, context.get(), R"(<div id="box" style="opacity: 1.5"></div>)",
+                   "opacity") == "1");
+    CHECK(computed(host, context.get(), R"(<div id="box" style="opacity: -2"></div>)", "opacity") ==
+          "0");
+    CHECK(computed(host, context.get(), R"(<div id="box"></div>)", "opacity") == "1");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("opacity multiplies the alpha of the element and its children, with border colors") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The child gets 0.5 from the parent and 0.5 of its own: 0.25.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-color: #ff0000; )html"
+              R"html(opacity: 0.5"><div style="width: 50px; height: 20px; opacity: 0.5; )html"
+              R"html(background-color: #0000ff; border: 2px solid #00ff0080"></div></div>)html");
+
+    CHECK(matches_golden("opacity_children", frame_text(context.get())));
+}
+
+TEST_CASE("an element with opacity 0 and its children give no commands") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(
+        host, context.get(),
+        R"html(<div style="width: 100px; height: 50px; background-color: #ff0000; )html"
+        R"html(opacity: 0"><div style="height: 20px; background-color: blue"></div></div>)html");
+
+    CHECK(matches_golden("empty", frame_text(context.get())));
+}
+
+TEST_CASE("transform keeps a list of translate, scale and rotate functions") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="transform: translate(10px, 20%) )html"
+                   R"html(rotate(0.25turn) scale(2) translateY(3px) scaleX(-1)"></div>)html",
+                   "transform") ==
+          "translate(10px, 20%) rotate(90deg) scale(2, 2) translate(0px, 3px) scale(-1, 1)");
+    CHECK(computed(host, context.get(), R"(<div id="box"></div>)", "transform") == "none");
+    CHECK(computed(host, context.get(),
+                   R"(<div id="box" style="transform-origin: right 10px"></div>)",
+                   "transform-origin") == "100% 10px");
+    CHECK(computed(host, context.get(), R"(<div id="box"></div>)", "transform-origin") ==
+          "50% 50%");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a translate moves the vertices of the element and its children") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // 50% of the border box width of 100px is 50px.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-color: #ff0000; )html"
+              R"html(transform: translate(50%, 5px)"><div style="width: 20px; height: 10px; )html"
+              R"html(background-color: #0000ff"></div></div>)html");
+
+    CHECK(matches_golden("transform_translate", frame_text(context.get())));
+}
+
+TEST_CASE("rotate and scale turn the vertices around the transform origin, not u and v") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The origin is the center (50, 25). rotate(90deg) then scale(2, 1).
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-color: #ff0000; )html"
+              R"html(border-radius: 4px; transform: rotate(90deg) scaleX(2)"></div>)html");
+
+    CHECK(matches_golden("transform_rotate", frame_text(context.get())));
+}
+
+TEST_CASE("under a rotation that is not a multiple of 90deg, a box gets smooth edges") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // A solid box becomes a rounded box, and the quad is 1px larger on each
+    // side, so that the shader can give the edge pixels their coverage.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-color: #ff0000; )html"
+              R"html(transform: rotate(45deg)"></div>)html");
+
+    CHECK(matches_golden("transform_rotate_45", frame_text(context.get())));
+}
+
+namespace {
+
+// The materials of the commands of a frame, one character each: 'c' for
+// coverage glyphs, 'g' for SDF glyphs and '-' for the others. A '!' after
+// a 'c' tells that a coverage glyph is not on whole px.
+std::string frame_materials(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &draw_list) == RKUI_OK);
+    std::string materials;
+    for (const rkui_draw_command& command :
+         std::span(draw_list.commands, draw_list.command_count)) {
+        if (command.material == RKUI_MATERIAL_GLYPH_COVERAGE) {
+            materials += 'c';
+            // Coverage glyphs must be on whole px, with a pixel ratio of 1.
+            for (const rkui_vertex& vertex :
+                 std::span(draw_list.vertices, draw_list.vertex_count)
+                     .subspan(command.vertex_offset, std::size_t{command.index_count} / 6 * 4)) {
+                if (vertex.x != std::floor(vertex.x) || vertex.y != std::floor(vertex.y)) {
+                    materials += '!';
+                    break;
+                }
+            }
+        } else if (command.material == RKUI_MATERIAL_GLYPH) {
+            materials += 'g';
+        } else {
+            materials += '-';
+        }
+    }
+    return materials;
+}
+
+} // namespace
+
+TEST_CASE("text under a scale or a rotation uses SDF glyphs, and under a translate coverage") {
+    TestHost host;
+    host.files.add("fonts/NotoSans-Regular.ttf",
+                   rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf"));
+    host.files.add("text.css",
+                   "@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = 400.0F;
+    viewport.height = 300.0F;
+    REQUIRE(rkui_set_viewport(context.get(), &viewport) == RKUI_OK);
+    const auto materials = [&](const std::string& transform) {
+        host.files.add("text.html", R"(<link rel="stylesheet" href="text.css">)"
+                                    R"(<p style="font: 14px Noto Sans; transform: )" +
+                                        transform + R"(">Play</p>)");
+        rkui_document document = 0;
+        CHECK(rkui_document_load(context.get(), "text.html", 9, &document) == RKUI_OK);
+        const std::string result = frame_materials(context.get());
+        CHECK(rkui_document_unload(context.get(), document) == RKUI_OK);
+        return result;
+    };
+
+    CHECK(materials("none") == "c");
+    CHECK(materials("translate(10.3px, 2px)") == "c");
+    CHECK(materials("scale(2)") == "g");
+    CHECK(materials("rotate(10deg)") == "g");
+}
+
+TEST_CASE("transform is not valid with extra arguments, a scale with a unit or a trailing comma") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const std::string html =
+        R"html(<div id="box" style="transform: translateX(1px, 2px)"></div>)html"
+        R"html(<p style="transform: scale(2px)"></p>)html"
+        R"html(<p style="transform: translate(1px, 2px, 3px)"></p>)html"
+        R"html(<p style="transform: translate(1px,)"></p>)html";
+
+    CHECK(computed(host, context.get(), html, "transform") == "none");
+    const std::string expected = "of 'transform' is not supported: use none, or translate(), "
+                                 "scale() and rotate() functions and their X and Y forms\n";
+    CHECK(host.diagnostics.text() ==
+          "warning style.html:1:33 the value 'translateX(1px, 2px)' " + expected +
+              "warning style.html:1:82 the value 'scale(2px)' " + expected +
+              "warning style.html:1:119 the value 'translate(1px, 2px, 3px)' " + expected +
+              "warning style.html:1:170 the value 'translate(1px,)' " + expected);
+}
+
+TEST_CASE("transform keeps the first 8 functions, with a warning") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const std::string html =
+        R"html(<div id="box" style="transform: scale(1) scale(2) scale(3) scale(4) scale(5) )html"
+        R"html(scale(6) scale(7) scale(8) scale(9)"></div>)html";
+
+    CHECK(computed(host, context.get(), html, "transform") ==
+          "scale(1, 1) scale(2, 2) scale(3, 3) scale(4, 4) scale(5, 5) scale(6, 6) scale(7, 7) "
+          "scale(8, 8)");
+    CHECK(host.diagnostics.text() == "warning style.html:1:33 the value of 'transform' has more "
+                                     "than 8 functions: the library uses only the first ones\n");
+}
+
+TEST_CASE("the transform of a child comes after the transform of its parent") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The parent moves by (10px, 50% of 40px). The child turns around its
+    // own center (25, 5) first.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 40px; background-color: #ff0000; )html"
+              R"html(transform: translate(10px, 50%)"><div style="width: 50px; height: 10px; )html"
+              R"html(background-color: #0000ff; transform: rotate(90deg)"></div></div>)html");
+
+    CHECK(matches_golden("transform_nested", frame_text(context.get())));
+}
+
+TEST_CASE("opacity multiplies the alpha of the gradient stops") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; opacity: 0.5; background-image: )html"
+              R"html(linear-gradient(to right, red, #0000ff80)"></div>)html");
+
+    CHECK(matches_golden("opacity_gradient", frame_text(context.get())));
 }

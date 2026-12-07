@@ -14,6 +14,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
+#include "core/math.hpp"
 #include "core/models.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
@@ -360,6 +361,8 @@ class Context {
     find_source_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
+    // The vertices of a quad of the draw list.
+    static constexpr std::size_t vertices_per_quad = 4;
     // A rectangle of the draw list in px, and its texture coordinates.
     struct Quad {
         float left;
@@ -371,6 +374,16 @@ class Context {
         float u1;
         float v1;
     };
+    // A quad with 1 px more on each side, in its positions and its local u
+    // and v.
+    static Quad widened(Quad quad) noexcept;
+    // Moves the positions of the corners of a quad by the transform of the
+    // box that build_draw_list() paints.
+    void transform_corners(rkui_material material,
+                           std::span<rkui_vertex, vertices_per_quad> corners) const noexcept;
+    // `color` with its alpha multiplied by the opacity of the box that
+    // build_draw_list() paints.
+    [[nodiscard]] Color faded(Color color) const noexcept;
     // Adds a quad to the last command when it has the same material and
     // texture, else to a new command. A quad with material data always gets
     // a new command, because each command has one material data.
@@ -724,6 +737,12 @@ class Context {
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;
     Array<rkui_draw_command> commands_;
+    // The product of the opacity of the box that build_draw_list() paints
+    // and of its parents.
+    float opacity_ = 1.0F;
+    // The transform of the box that build_draw_list() paints: its own CSS
+    // transform after the transforms of its parents.
+    Affine transform_{};
     // One for each command.
     Array<rkui_material_data> material_data_;
     Array<rkui_gradient_stop> gradient_stops_;

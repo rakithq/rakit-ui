@@ -1,0 +1,4 @@
+changed 1
+vertices 0
+indices 0 (16-bit)
+commands 0
