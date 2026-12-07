@@ -1101,10 +1101,10 @@ TEST_CASE("html parser stops the checks for slot content after 4194304 steps, wi
     source += "</template>";
     for (const std::string_view outer : {"b-x", "c-x"}) {
         source.append("<template id=\"").append(outer).append("\"><a-x>");
-        for (const std::string_view to : {"", " slot=\"q\""}) {
+        for (const std::string_view target : {"", " slot=\"q\""}) {
             for (int slot = 0; slot < 125; ++slot) {
                 const std::string number = std::to_string(slot);
-                source.append("<slot name=\"n").append(number).append("\"").append(to);
+                source.append("<slot name=\"n").append(number).append("\"").append(target);
                 source.append("><slot name=\"m").append(number).append("\"></slot></slot>");
             }
         }
