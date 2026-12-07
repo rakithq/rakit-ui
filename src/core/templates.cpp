@@ -40,6 +40,10 @@ bool is_template(const Node& node) noexcept {
     return node.kind == NodeKind::element && node.name_or_text == "template";
 }
 
+bool is_link(const Node& node) noexcept {
+    return node.kind == NodeKind::element && node.name_or_text == "link";
+}
+
 bool is_slot(const Node& node) noexcept {
     return node.kind == NodeKind::element && node.name_or_text == "slot";
 }
@@ -113,6 +117,14 @@ class Expander {
     std::expected<void, Error> find_definitions() noexcept {
         for (NodeIndex index = 0; index < source_.size(); ++index) {
             const Node& node = source_[index];
+            if (is_link(node) && is_in_template(index)) {
+                // A copy of the link for each use would load the sheet
+                // again for each use.
+                diagnostics_.report(Severity::warning, node.position,
+                                    "a link in a template is not used: put it in the head of the "
+                                    "document");
+                continue;
+            }
             if (!is_template(node)) {
                 continue;
             }
@@ -194,7 +206,7 @@ class Expander {
     // nodes in it.
     std::expected<void, Error> copy(NodeIndex index, NodeIndex parent, std::uint32_t use) noexcept {
         const Node& node = source_[index];
-        if (is_template(node)) {
+        if (is_template(node) || (use != no_use && is_link(node))) {
             return {};
         }
         if (use == no_use && is_slot(node)) {

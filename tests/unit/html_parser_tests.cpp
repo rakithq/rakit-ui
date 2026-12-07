@@ -970,3 +970,18 @@ TEST_CASE("html parser gives out_of_memory and keeps no memory when the host has
     // The parse needs some allocations, and the expansion more.
     CHECK(failures >= 10);
 }
+
+TEST_CASE("html parser gives a warning for a link in a template, and leaves it out of each use") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\">\n<link rel=\"stylesheet\" href=\"item.css\">x</template>"
+              "<menu-item></menu-item><menu-item></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  \"\\n\"\n"
+                         "  \"x\"\n"
+                         "menu-item\n"
+                         "  \"\\n\"\n"
+                         "  \"x\"\n");
+    CHECK(result.diagnostics == "warning 2:1 a link in a template is not used: put it in the "
+                                "head of the document\n");
+}

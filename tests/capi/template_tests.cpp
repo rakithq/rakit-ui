@@ -1,0 +1,69 @@
+// Tests of templates and custom tags through the C API: the expanded elements
+// take part in the cascade, the bindings and the find functions.
+#include "binding_fixture.hpp"
+#include "rakit_test.hpp"
+#include "rakit_ui.h"
+#include "test_host.hpp"
+
+#include <cstdint>
+#include <string>
+
+using rakit::test::bind;
+using rakit::test::BindingFixture;
+using rakit::test::messages;
+using rakit::test::same;
+using rakit::test::Show;
+using rakit::test::TestHost;
+
+TEST_CASE("template expansion gives elements that the cascade styles, also across the tag") {
+    TestHost host;
+    BindingFixture screen(host,
+                          R"(<template id="menu-item"><span id="label" class="label"><slot></slot>
+</span></template><div class="menu"><menu-item id="play" class="wide">Play</menu-item></div>)",
+                          "menu-item { display: block; height: 20px }\n"
+                          ".wide { width: 200px }\n"
+                          "menu-item.wide > .label { color: #ff0000 }\n"
+                          ".menu span { background-color: #00ff00 }",
+                          Show::boxes);
+    REQUIRE(screen.ok());
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.style("play", "width"), "200px"));
+    CHECK(same(screen.style("play", "display"), "block"));
+    CHECK(same(screen.style("label", "color"), "rgb(255, 0, 0)"));
+    CHECK(same(screen.style("label", "background-color"), "rgb(0, 255, 0)"));
+    CHECK(same(screen.text("label"), "Play\n"));
+    CHECK(messages(host).empty());
+}
+
+TEST_CASE("template expansion: bindings in a template use the model around each use") {
+    TestHost host;
+    BindingFixture screen(host, R"(<template id="score-line"><b class="line">{{score}}</b>
+</template><div data-model="red"><score-line id="a"></score-line></div>
+<div data-model="blue"><score-line id="b"></score-line></div>)");
+    REQUIRE(screen.ok());
+    const std::int32_t red_score = 3;
+    const std::int32_t blue_score = 7;
+    bind(screen.get(), screen.model("red"), "score", RKUI_BINDING_INT32, &red_score);
+    bind(screen.get(), screen.model("blue"), "score", RKUI_BINDING_INT32, &blue_score);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.text("a"), "3\n"));
+    CHECK(same(screen.text("b"), "7\n"));
+    CHECK(messages(host).empty());
+}
+
+TEST_CASE("template expansion: a binding error in a template comes once, not once for each use") {
+    TestHost host;
+    BindingFixture screen(host, R"(<template id="score-line"><b>{{score}} {{1 +}}</b></template>
+<div data-model="hud"><score-line></score-line><score-line></score-line></div>)");
+    REQUIRE(screen.ok());
+    CHECK(screen.model("hud") != 0);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    REQUIRE(screen.update());
+    CHECK(same(messages(host), "warning screen.html:1:85 the {{ }} expression is not valid: "
+                               "expected an operator or the end\n"
+                               "error screen.html:1:73 the value 'score' is not bound in the "
+                               "model 'hud'\n"));
+}
