@@ -48,7 +48,7 @@ struct SizeLimits {
 // and for a percentage of an indefinite basis. A percentage of a large
 // basis stays inside max_length, as a length does, so that sums of a few
 // sizes stay finite.
-float resolve(Length length, float basis) noexcept {
+float resolve(const Length& length, float basis) noexcept {
     if (length.type == LengthType::pixels) {
         return length.value;
     }
@@ -65,7 +65,7 @@ float resolve(Length length, float basis) noexcept {
 
 // True when a size has a value in px: a length, or a percentage of a
 // definite basis.
-bool is_definite(Length length, float basis) noexcept {
+bool is_definite(const Length& length, float basis) noexcept {
     return length.type == LengthType::pixels ||
            ((length.type == LengthType::percent || length.type == LengthType::mixed) &&
             basis >= 0.0F);
@@ -368,8 +368,9 @@ class LayoutEngine {
     // The limits of a content size from min and max sizes, which give a
     // border box size for box-sizing: border-box. A min size of auto is 0
     // here.
-    [[nodiscard]] static SizeLimits limits_of(Length min_size, Length max_size, float basis,
-                                              float edges, const Style& style) noexcept {
+    [[nodiscard]] static SizeLimits limits_of(const Length& min_size, const Length& max_size,
+                                              float basis, float edges,
+                                              const Style& style) noexcept {
         const float to_content = style.box_sizing == BoxSizing::border_box ? edges : 0.0F;
         SizeLimits limits{.min = 0.0F, .max = no_limit};
         if (is_definite(max_size, basis)) {
@@ -382,7 +383,7 @@ class LayoutEngine {
     }
 
     // The content size from a width or height that has a value.
-    [[nodiscard]] static float specified_content(Length size, float basis, float edges,
+    [[nodiscard]] static float specified_content(const Length& size, float basis, float edges,
                                                  const Style& style) noexcept {
         const float value = resolve(size, basis);
         return std::max(style.box_sizing == BoxSizing::border_box ? value - edges : value, 0.0F);
@@ -1977,7 +1978,7 @@ class LayoutEngine {
 
     // A gap in px: normal is 0 in a flex container.
     // A gap is 0 or more, also for a mixed length of a transition.
-    [[nodiscard]] static float gap_of(Length gap, float basis) noexcept {
+    [[nodiscard]] static float gap_of(const Length& gap, float basis) noexcept {
         return gap.type == LengthType::normal ? 0.0F : std::max(resolve(gap, basis), 0.0F);
     }
 
