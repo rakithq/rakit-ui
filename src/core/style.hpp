@@ -507,10 +507,11 @@ enum class Property : std::uint8_t {
     overflow,
     border_radius,
     transition,
+    inset,
 };
 
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::transition) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::inset) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
 constexpr bool is_shorthand(Property property) noexcept {

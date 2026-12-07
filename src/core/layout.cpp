@@ -407,6 +407,31 @@ class LayoutEngine {
             }
             return resolve(start, size) + margin_start;
         };
+        // With both insets, auto margins take the free space (CSS Position
+        // 3, section 5.1): equal margins, or start margin 0 when it is
+        // negative.
+        const auto share = [](const Length& start, const Length& end, const Length& margin_start,
+                              const Length& margin_end, float size, float box_size,
+                              float& used_start, float& used_end) noexcept {
+            if (start.is_auto() || end.is_auto() ||
+                (!margin_start.is_auto() && !margin_end.is_auto())) {
+                return;
+            }
+            const float free = size - resolve(start, size) - resolve(end, size) - box_size -
+                               used_start - used_end;
+            if (margin_start.is_auto() && margin_end.is_auto()) {
+                used_start = std::max(free * half, 0.0F);
+                used_end = free - used_start;
+            } else if (margin_start.is_auto()) {
+                used_start = free;
+            } else {
+                used_end = free;
+            }
+        };
+        share(style.inset[side_left], style.inset[side_right], style.margin[side_left],
+              style.margin[side_right], width, box.width, box.margin.left, box.margin.right);
+        share(style.inset[side_top], style.inset[side_bottom], style.margin[side_top],
+              style.margin[side_bottom], height, box.height, box.margin.top, box.margin.bottom);
         StaticPlace static_place = static_place_of(index);
         if (const NodeIndex parent = nodes_[index].parent;
             parent != no_node && styles_[parent].display == Display::flex) {

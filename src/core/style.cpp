@@ -130,6 +130,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "overflow", .property = Property::overflow},
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
+    PropertyInfo{.name = "inset", .property = Property::inset},
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -147,6 +148,12 @@ constexpr std::array<Property, side_count> margin_longhands = {
     Property::margin_right,
     Property::margin_bottom,
     Property::margin_left,
+};
+constexpr std::array<Property, side_count> inset_longhands = {
+    Property::top,
+    Property::right,
+    Property::bottom,
+    Property::left,
 };
 constexpr std::array<Property, side_count> padding_longhands = {
     Property::padding_top,
@@ -2793,6 +2800,8 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     switch (property) {
     case Property::margin:
         return apply_sides(parts, margin, style.margin);
+    case Property::inset:
+        return apply_sides(parts, margin, style.inset);
     case Property::padding:
         return apply_sides(parts, padding, style.padding);
     case Property::border_width:
@@ -3019,6 +3028,8 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
     switch (property) {
     case Property::margin:
         return margin_longhands;
+    case Property::inset:
+        return inset_longhands;
     case Property::padding:
         return padding_longhands;
     case Property::border:
@@ -3193,6 +3204,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::rk_nine_slice:
         return "none, or url() and 1 to 4 numbers of 0 or more";
     case Property::margin:
+    case Property::inset:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
         return "1 to 4 lengths or percentages of 0 or more";
