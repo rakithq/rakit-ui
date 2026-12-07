@@ -3609,6 +3609,15 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     return {};
 }
 
+std::expected<void, Error>
+Context::paint_canvas_background(const LayoutBox& box, const Style& style,
+                                 const Document::NodeImages& images) noexcept {
+    // The canvas has the background color of the canvas element already.
+    Style canvas_style = style;
+    canvas_style.background_color = Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    return paint_background(box, canvas_style, images);
+}
+
 // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
 std::expected<void, Error> Context::paint_box(const Document& document, NodeIndex node) noexcept {
     const LayoutBox& box = document.boxes()[node];
@@ -3628,14 +3637,9 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
         transform_ = transform_ * box_transform(box, style);
     }
     const Document::NodeImages images = images_of(document, node);
-    // The canvas has the background color of the canvas element already.
-    Style canvas_style;
-    if (node == canvas_node_) {
-        canvas_style = style;
-        canvas_style.background_color = Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
-    }
-    if (const std::expected<void, Error> painted =
-            paint_background(box, node == canvas_node_ ? canvas_style : style, images);
+    if (const std::expected<void, Error> painted = node == canvas_node_
+                                                       ? paint_canvas_background(box, style, images)
+                                                       : paint_background(box, style, images);
         !painted) {
         return painted;
     }

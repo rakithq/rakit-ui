@@ -378,6 +378,12 @@ class Context {
     // faces.
     std::expected<Array<FontFace>, Error> load_fonts(const LoadedSheets& sheets) noexcept;
 
+    // Paints the background of the canvas element, whose background color
+    // fills the viewport already. A function of its own, so that its copy of
+    // the style is not on the stack of each level of paint_box() (a debug
+    // build keeps it there).
+    std::expected<void, Error> paint_canvas_background(const LayoutBox& box, const Style& style,
+                                                       const Document::NodeImages& images) noexcept;
     // Loads the style sheets that the stylesheet links of `dom` name, in
     // document order. `html_path` is the path of the document. Reports
     // each error and warning. After a style sheet that cannot load, it tries
