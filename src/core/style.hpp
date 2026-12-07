@@ -616,6 +616,11 @@ struct TransitionTokens {
     // True when the tokens are a value of the transition shorthand: the
     // longhand is its part of each item.
     bool shorthand = false;
+    // True for tokens after var() substitution: they are at `first` in the
+    // token list of the computed styles, and the cascade sets `data` at its
+    // end, also in the styles that inherit them.
+    bool substituted = false;
+    std::uint32_t first = 0;
 
     [[nodiscard]] std::span<const Token> tokens() const noexcept {
         return data == nullptr ? std::span<const Token>() : std::span(data, size);

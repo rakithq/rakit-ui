@@ -155,7 +155,6 @@ class Cascader {
           allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          transition_copies_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -184,8 +183,14 @@ class Cascader {
             }
             blockify(index);
         }
-        for (const TransitionCopy& copy : transition_copies_.span()) {
-            std::span(copy.style->transitions)[copy.slot].data = tokens_.data() + copy.first;
+        // The token list does not move any more: point each substituted
+        // transition value at its tokens, also the inherited copies.
+        for (Style& style : styles_.span()) {
+            for (TransitionTokens& value : style.transitions) {
+                if (value.substituted) {
+                    value.data = tokens_.span().subspan(value.first).data();
+                }
+            }
         }
         return ComputedStyles(std::move(styles_), std::move(custom_properties_),
                               std::move(tokens_));
@@ -771,20 +776,21 @@ class Cascader {
 
     // A transition value keeps its tokens. After var() substitution they are
     // in the scratch list, so the value gets a copy in the token list of the
-    // computed styles. run() points the style at the copy at the end, when
-    // the list does not move any more.
+    // computed styles. run() points the value at the copy at the end, when
+    // the list does not move any more; until then, no code reads it.
     std::expected<void, Error>
     keep_transition_tokens(Property property, std::span<const Token> value, Style& style) noexcept {
         const auto first = static_cast<std::uint32_t>(tokens_.size());
         if (const std::expected<void, Error> added = tokens_.append(value); !added) {
             return added;
         }
-        return transition_copies_.push_back(TransitionCopy{
-            .style = &style,
-            .slot = static_cast<std::uint32_t>(property) -
-                    static_cast<std::uint32_t>(Property::transition_property),
-            .first = first,
-        });
+        TransitionTokens& kept =
+            std::span(style.transitions)[static_cast<std::size_t>(property) -
+                                         static_cast<std::size_t>(Property::transition_property)];
+        kept.data = nullptr;
+        kept.substituted = true;
+        kept.first = first;
+        return {};
     }
 
     // Finds the winning declaration of each longhand. A shorthand takes part
@@ -893,7 +899,12 @@ class Cascader {
             const Candidate* winner = winners[static_cast<std::size_t>(property)];
             const CssWideKeyword keyword =
                 winner == nullptr ? CssWideKeyword::inherit : css_wide_keyword(value_of(*winner));
-            if (keyword == CssWideKeyword::inherit || keyword == CssWideKeyword::unset) {
+            // color: currentcolor is the color of the parent.
+            const std::span<const Token> value =
+                winner == nullptr ? std::span<const Token>() : trim_white_space(value_of(*winner));
+            const bool current = property == Property::color && value.size() == 1 &&
+                                 is_ident(value[0], "currentcolor");
+            if (keyword == CssWideKeyword::inherit || keyword == CssWideKeyword::unset || current) {
                 style.from_parent =
                     static_cast<std::uint8_t>(style.from_parent | inherited_bit(property));
             }
@@ -914,15 +925,6 @@ class Cascader {
     Array<Style> styles_;
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
-    // A transition value after var() substitution: its tokens start at
-    // `first` in tokens_. The style lives in styles_, which does not move
-    // during run().
-    struct TransitionCopy {
-        Style* style;
-        std::uint32_t slot;
-        std::uint32_t first;
-    };
-    Array<TransitionCopy> transition_copies_;
     Array<Candidate> candidates_;
     Array<CustomWinner> custom_winners_;
     Array<Token> scratch_;

@@ -633,8 +633,9 @@ class Context {
     // dispatch_pending(). When the host has no memory, the event is lost.
     void add_pending(rkui_event_type type, std::uint32_t slot) noexcept;
     // Keeps an event for each transition that came to its end, for
-    // dispatch_pending(). When the host has no memory, the events are lost.
-    void add_transition_ends() noexcept;
+    // dispatch_pending(). When the host has no memory, it keeps none and
+    // gives Error::out_of_memory: the next update tries again.
+    std::expected<void, Error> add_transition_ends() noexcept;
     // Calls the listeners of the waiting events, in order.
     void dispatch_pending() noexcept;
     // The parts of the public functions before dispatch_pending().

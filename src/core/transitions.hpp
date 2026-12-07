@@ -106,15 +106,21 @@ class Transitions {
         double elapsed = 0.0;
         Easing easing;
         LinearPoints points;
+        // A change of styles stopped it: it goes away at the end of the
+        // change.
+        bool stopped = false;
     };
 
     // The output of the timing function at the time now: 0 before the end
     // of the delay.
     [[nodiscard]] static double eased_progress(const Running& running) noexcept;
     [[nodiscard]] static AnimatedValue value_now(const Running& running) noexcept;
-    // The index in running_ of the transition of `property` of `node`, or
-    // running_.size().
+    // During a change of styles: the index in running_ of the transition of
+    // `property` of `node` that is not stopped, or running_.size().
     [[nodiscard]] std::size_t find(NodeIndex node, Property property) const noexcept;
+    // During a change of styles: the index of the first transition of `node`
+    // in the sorted transitions, or searchable_.
+    [[nodiscard]] std::size_t first_of(NodeIndex node) const noexcept;
     // Removes the transitions whose node is no_node, and keeps the order of
     // the others.
     void remove_marked() noexcept;
@@ -142,8 +148,11 @@ class Transitions {
                                                Property property) noexcept;
 
     HostAllocator allocator_;
-    // In node order.
+    // In node order, but during a change of styles.
     Array<Running> running_;
+    // During a change of styles: the transitions before it, which are in
+    // node order.
+    std::size_t searchable_ = 0;
     Array<EndedTransition> ended_;
 };
 

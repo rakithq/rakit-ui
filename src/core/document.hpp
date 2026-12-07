@@ -320,6 +320,11 @@ class Document {
         return transitions_.ended();
     }
     void clear_ended_transitions() noexcept { transitions_.clear_ended(); }
+    // Computes the shown styles again when the last try had no memory.
+    // Gives Error::out_of_memory when the host still has none.
+    std::expected<void, Error> show_transitions(const Viewport& viewport) noexcept {
+        return needs_shown_ ? refresh_shown(viewport) : std::expected<void, Error>();
+    }
 
   private:
     // The computed styles, the inline content and the glyph places of a

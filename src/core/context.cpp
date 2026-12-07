@@ -64,8 +64,9 @@ constexpr std::size_t radius_count = 2 * corner_count;
 std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
     constexpr float hundred = 100.0F;
     const auto resolve = [](Length length, float size) noexcept {
+        // A mixed length of a transition can be below 0: a radius is 0 then.
         if (length.type == LengthType::mixed) {
-            return length.value + (length.percent * size / hundred);
+            return std::max(length.value + (length.percent * size / hundred), 0.0F);
         }
         return length.type == LengthType::percent ? length.value * size / hundred : length.value;
     };
@@ -1611,25 +1612,35 @@ void Context::add_pending(rkui_event_type type, std::uint32_t slot) noexcept {
     }
 }
 
-void Context::add_transition_ends() noexcept {
+std::expected<void, Error> Context::add_transition_ends() noexcept {
+    std::size_t count = 0;
+    for (const std::uint32_t slot : draw_order_.span()) {
+        count += documents_[slot].document->ended_transitions().size();
+    }
+    if (count == 0) {
+        return {};
+    }
+    if (const std::expected<void, Error> reserved =
+            pending_events_.reserve(pending_events_.size() + count);
+        !reserved) {
+        return reserved;
+    }
     for (const std::uint32_t slot : draw_order_.span()) {
         Document& document = *documents_[slot].document;
         for (const EndedTransition& ended : document.ended_transitions()) {
-            // When the host has no memory, the event is lost.
-            if (!pending_events_.push_back(PendingEvent{
-                    .type = RKUI_EVENT_TRANSITION_END,
-                    .slot = slot,
-                    .generation = documents_[slot].generation,
-                    .source = document.source_of(ended.node),
-                    .target = element_handle(slot, ended.node),
-                    .property = ended.property,
-                    .elapsed = ended.elapsed,
-                })) {
-                break;
-            }
+            pending_events_.push_back_within_capacity(PendingEvent{
+                .type = RKUI_EVENT_TRANSITION_END,
+                .slot = slot,
+                .generation = documents_[slot].generation,
+                .source = document.source_of(ended.node),
+                .target = element_handle(slot, ended.node),
+                .property = ended.property,
+                .elapsed = ended.elapsed,
+            });
         }
         document.clear_ended_transitions();
     }
+    return {};
 }
 
 void Context::dispatch_pending() noexcept {
@@ -2048,6 +2059,11 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
     }
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
+        // The shown styles of a restyle or a bind that had no memory for
+        // the values of the transitions: never draw the styles without them.
+        if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
+            return shown;
+        }
         if (document.needs_layout()) {
             if (const std::expected<void, Error> loaded = load_images(document); !loaded) {
                 return loaded;
@@ -2258,7 +2274,9 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
         dirty_ = dirty_ || *advanced;
     }
     // The events know their elements before the bindings change the nodes.
-    add_transition_ends();
+    if (const std::expected<void, Error> added = add_transition_ends(); !added) {
+        return added;
+    }
     const std::expected<void, Error> updated = update_frame();
     // The blur of a focused element that the update took away.
     dispatch_pending();
@@ -2302,6 +2320,9 @@ std::expected<void, Error> Context::update_frame() noexcept {
         Document& document = *documents_[slot].document;
         if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
             return fail(restyled.error());
+        }
+        if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
+            return fail(shown.error());
         }
         document.layout(viewport_);
     }

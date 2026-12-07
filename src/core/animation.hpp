@@ -22,7 +22,8 @@ struct AnimatedValue {
     // opacity, flex-grow, flex-shrink, font-size and the border widths.
     float number = 0.0F;
     LineHeight line_height{.value = 0.0F, .type = LineHeightType::normal};
-    // accent-color: auto.
+    // accent-color: auto. A border color: currentcolor, which follows the
+    // color of the element and has no transition of its own.
     bool flag = false;
     // The number of transform functions or shadows.
     std::uint8_t count = 0;

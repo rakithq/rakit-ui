@@ -341,12 +341,17 @@ class LayoutEngine {
 
     // Percentages of paddings and margins are parts of the width of the
     // containing block, also for the top and the bottom.
+    // A mixed length of a transition can resolve below 0: a padding is 0
+    // then, as calc() in a browser.
     [[nodiscard]] static Edges padding_of(const Style& style, float containing_width) noexcept {
+        const auto padding = [&](std::size_t side) noexcept {
+            return std::max(resolve(style.padding.at(side), containing_width), 0.0F);
+        };
         return Edges{
-            .top = resolve(style.padding[side_top], containing_width),
-            .right = resolve(style.padding[side_right], containing_width),
-            .bottom = resolve(style.padding[side_bottom], containing_width),
-            .left = resolve(style.padding[side_left], containing_width),
+            .top = padding(side_top),
+            .right = padding(side_right),
+            .bottom = padding(side_bottom),
+            .left = padding(side_left),
         };
     }
 
@@ -1942,8 +1947,9 @@ class LayoutEngine {
     }
 
     // A gap in px: normal is 0 in a flex container.
+    // A gap is 0 or more, also for a mixed length of a transition.
     [[nodiscard]] static float gap_of(Length gap, float basis) noexcept {
-        return gap.type == LengthType::normal ? 0.0F : resolve(gap, basis);
+        return gap.type == LengthType::normal ? 0.0F : std::max(resolve(gap, basis), 0.0F);
     }
 
     // Lays out the content of a flex container (CSS Flexbox 1, section 9).

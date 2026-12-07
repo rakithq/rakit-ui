@@ -521,3 +521,121 @@ TEST_CASE("a transition follows its element when a binding changes the nodes bef
     CHECK(screen.computed("play", "background-color") == "rgb(191, 191, 191)");
     CHECK(host.diagnostics.text().empty());
 }
+
+TEST_CASE("transition inherit takes the transition values of a parent that uses var()") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="p"><div id="c"></div></div>)",
+                              "#p { --time: 1s; transition: opacity var(--time) linear }\n"
+                              "#c { transition: inherit }");
+    REQUIRE(screen.ok());
+
+    CHECK(transition_values(screen, "c") == "P[opacity] D[1s] T[linear] L[0s]");
+}
+
+TEST_CASE("a currentcolor value follows the color transition and has no transition of its own") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="menu"><div id="e"></div><div id="cur"></div></div>)",
+                              "#menu { color: #000 }\n"
+                              "#e { color: #000; width: 10px; height: 10px; border: 1px solid; "
+                              "box-shadow: 1px 1px currentcolor; text-shadow: 1px 1px; "
+                              "transition: all 1s linear, color 2s linear }\n"
+                              "#e.on { color: #fff }\n"
+                              "#menu.on { color: #fff; transition: color 1s linear }\n"
+                              "#cur { color: currentcolor }");
+    REQUIRE(screen.ok());
+    EndRecorder ends{.screen = &screen, .lines = {}, .current = 0};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("menu"),
+                                      RKUI_EVENT_TRANSITION_END, &EndRecorder::record, &ends,
+                                      &listener) == RKUI_OK);
+    set_class(screen, "e", "on", true);
+    set_class(screen, "menu", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.5F);
+
+    CHECK(screen.computed("e", "color") == "rgb(64, 64, 64)");
+    CHECK(screen.computed("e", "border-top-color") == "rgb(64, 64, 64)");
+    CHECK(screen.computed("e", "box-shadow") == "rgb(64, 64, 64) 1px 1px 0px 0px");
+    CHECK(screen.computed("e", "text-shadow") == "rgb(64, 64, 64) 1px 1px 0px");
+    // A child with color: currentcolor takes the color of its parent.
+    CHECK(screen.computed("cur", "color") == "rgb(128, 128, 128)");
+    step(screen, 1.5F);
+    REQUIRE(ends.lines.size() == 2);
+    CHECK(ends.lines.at(0) == "menu color 1");
+    CHECK(ends.lines.at(1) == "e color 2");
+}
+
+TEST_CASE("a transition past its end values keeps paddings and gaps of 0 or more") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="frame"><div id="box"><div id="a"></div>)"
+                              R"(<div id="b"></div></div></div>)",
+                              "#frame { width: 400px }\n"
+                              "#box { display: flex; height: 10px; padding-left: 10px; "
+                              "column-gap: 10px; transition: padding-left 1s "
+                              "cubic-bezier(0.5, -1.5, 0.5, 2.5), column-gap 1s "
+                              "cubic-bezier(0.5, -1.5, 0.5, 2.5) }\n"
+                              "#box.on { padding-left: 50%; column-gap: 50% }\n"
+                              "#a, #b { width: 10px; height: 10px }");
+    REQUIRE(screen.ok());
+    set_class(screen, "box", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.2F);
+
+    CHECK(screen.computed("box", "padding-left") == "0px");
+    CHECK(screen.layout("b").border_box.x == screen.layout("a").border_box.x + 10.0F);
+}
+
+TEST_CASE("an update that has no memory for a transition end event fails and gives it later") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<div id="menu"><div id="play"></div></div>)",
+        "#play { width: 10px; height: 10px; opacity: 1; transition: opacity 0.5s linear }\n"
+        "#play.on { opacity: 0 }");
+    REQUIRE(screen.ok());
+    EndRecorder ends{.screen = &screen, .lines = {}, .current = 0};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("menu"),
+                                      RKUI_EVENT_TRANSITION_END, &EndRecorder::record, &ends,
+                                      &listener) == RKUI_OK);
+    set_class(screen, "play", "on", true);
+    step(screen, 0.0F);
+    step(screen, 0.25F);
+
+    host.allocator.fail_after(0);
+    CHECK(rkui_update(screen.get(), 0.5F) == RKUI_ERROR_OUT_OF_MEMORY);
+    host.allocator.fail_after(1000000);
+    step(screen, 0.0F);
+
+    REQUIRE(ends.lines.size() == 1);
+    CHECK(ends.lines.at(0) == "play opacity 0.5");
+}
+
+TEST_CASE("an update that has no memory for the start of a transition fails, never shows its end") {
+    for (std::size_t allowed = 0; allowed < 64; ++allowed) {
+        TestHost host;
+        const InputFixture screen(host, hover_html, hover_css);
+        REQUIRE(screen.ok());
+        CHECK(screen.move(20.0F, 20.0F) == 1);
+
+        host.allocator.fail_after(allowed);
+        const rkui_result result = rkui_update(screen.get(), 0.0F);
+        host.allocator.fail_after(1000000);
+
+        std::array<char, 64> buffer{};
+        std::size_t length = 0;
+        REQUIRE(rkui_element_get_computed_style(screen.get(), screen.element("play"),
+                                                "background-color", 16, buffer.data(),
+                                                buffer.size(), &length) == RKUI_OK);
+        if (result == RKUI_OK) {
+            CHECK(std::string(buffer.data(), length) == "rgb(0, 0, 0)");
+        } else {
+            CHECK(result == RKUI_ERROR_OUT_OF_MEMORY);
+        }
+        step(screen, 0.0F);
+        CHECK(screen.computed("play", "background-color") == "rgb(0, 0, 0)");
+    }
+}

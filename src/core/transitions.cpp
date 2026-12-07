@@ -164,6 +164,11 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
     // The transitions follow their nodes. A node that went away stops its
     // transitions.
     bool changed = !change.remap.empty() && follow_nodes(change.remap);
+    sort();
+    // find() searches the sorted transitions from before the change. The
+    // change stops transitions with a mark and adds new ones at the end, so
+    // that each step is quick also with many transitions.
+    searchable_ = running_.size();
     const std::span<const Node> nodes = change.dom->nodes();
     for (NodeIndex old_node = 0; old_node < change.before.size(); ++old_node) {
         const NodeIndex node = change.remap.empty() ? old_node : change.remap[old_node];
@@ -181,9 +186,7 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
             .width = has_box ? change.boxes[node].width : 0.0F,
             .height = has_box ? change.boxes[node].height : 0.0F,
         };
-        const bool has_running = std::ranges::any_of(
-            running_.span(), [node](const Running& running) { return running.node == node; });
-        if (!has_running && !has_settings(*element.after)) {
+        if (first_of(node) == searchable_ && !has_settings(*element.after)) {
             continue;
         }
         for (std::size_t number = 0; number < longhand_count; ++number) {
@@ -198,24 +201,32 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
             changed = changed || *property_changed;
         }
     }
+    for (Running& running : running_.span()) {
+        running.node = running.stopped ? no_node : running.node;
+    }
+    remove_marked();
     return changed;
 }
 
 std::expected<bool, Error> Transitions::change_property(const ElementChange& element,
                                                         Property property) noexcept {
     const std::size_t index = find(element.node, property);
-    if (index == running_.size() && !has_settings(*element.after)) {
+    const bool has_running = index != running_.size();
+    if (!has_running && !has_settings(*element.after)) {
         return false;
     }
     const AnimatedValue before = read_animated(property, *element.before);
     const AnimatedValue after = read_animated(property, *element.after);
+    if (!has_running && same_animated(property, before, after)) {
+        return false;
+    }
     Setting setting{};
     const bool matched = find_setting(*element.after, property, setting);
     const bool can_start = matched && element.rendered && combined_duration(setting) > 0.0;
     double shortening = 1.0;
     AnimatedValue reversing_start = before;
     bool changed = false;
-    if (index != running_.size()) {
+    if (has_running) {
         Running& running = running_[index];
         if (matched && element.rendered && same_animated(property, running.end, after)) {
             return false;
@@ -227,8 +238,7 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
         const double factor =
             (eased_progress(running) * running.shortening) + (1.0 - running.shortening);
         const AnimatedValue old_end = running.end;
-        running.node = no_node;
-        remove_marked();
+        running.stopped = true;
         changed = true;
         if (reverses) {
             shortening = std::clamp(factor < 0.0 ? -factor : factor, 0.0, 1.0);
@@ -330,9 +340,18 @@ AnimatedValue Transitions::value_now(const Running& running) noexcept {
     return interpolate(running.property, running.from, running.goal, eased_progress(running));
 }
 
+std::size_t Transitions::first_of(NodeIndex node) const noexcept {
+    const std::span<const Running> sorted = running_.span().first(searchable_);
+    const auto found = std::ranges::lower_bound(sorted, node, {}, &Running::node);
+    return found != sorted.end() && found->node == node
+               ? static_cast<std::size_t>(found - sorted.begin())
+               : searchable_;
+}
+
 std::size_t Transitions::find(NodeIndex node, Property property) const noexcept {
-    for (std::size_t index = 0; index < running_.size(); ++index) {
-        if (running_[index].node == node && running_[index].property == property) {
+    for (std::size_t index = first_of(node); index < searchable_ && running_[index].node == node;
+         ++index) {
+        if (running_[index].property == property && !running_[index].stopped) {
             return index;
         }
     }
