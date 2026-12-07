@@ -432,12 +432,11 @@ class Expander {
         for (NodeIndex child = first; child != no_node; child = source_[child].next_sibling) {
             const Node& node = source_[child];
             if (steps_left_ == 0) {
-                if (!reported_steps_) {
-                    reported_steps_ = true;
-                    diagnostics_.report(Severity::warning, node.position,
-                                        "the slots of the templates need too many steps to "
-                                        "check for content: the rest count as content");
-                }
+                // Each later check stops at the same node, so the repeat
+                // filter keeps this to one warning.
+                diagnostics_.report(Severity::warning, node.position,
+                                    "the slots of the templates need too many steps to check "
+                                    "for content: the rest count as content");
                 return true;
             }
             --steps_left_;
@@ -526,7 +525,6 @@ class Expander {
     NodeIndex last_root_ = no_node;
     // The nodes that the checks for content of slots can still look at.
     std::uint32_t steps_left_ = max_content_steps;
-    bool reported_steps_ = false;
 };
 
 } // namespace

@@ -1147,3 +1147,16 @@ TEST_CASE("html parser gives a warning for a template id that HTML keeps for oth
           "warning 2:1 the template id 'missing-glyph' is a name that HTML keeps for other "
           "elements\n");
 }
+
+TEST_CASE("html parser gives each of many warnings in a template once") {
+    // More warnings than the first table of the repeat filter holds.
+    std::string source = "<template id=\"menu-item\">";
+    for (int tag = 0; tag < 20; ++tag) {
+        source.append("<no-item-").append(std::to_string(tag)).append(">");
+        source.append("</no-item-").append(std::to_string(tag)).append(">");
+    }
+    source += "</template><menu-item></menu-item><menu-item></menu-item>";
+    const ParseResult result = parse(source);
+    CHECK(result.ok);
+    CHECK(std::ranges::count(result.diagnostics, '\n') == 20);
+}
