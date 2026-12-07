@@ -947,3 +947,45 @@ TEST_CASE("a focused text input scrolls its text so that the caret shows") {
     CHECK(rectangles(screen.get()).ends_with("4 3 1 18 000000ff\n"));
     CHECK(glyph_lefts(screen.get()).starts_with("5 "));
 }
+
+TEST_CASE("a click on a label clicks and focuses its input, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"html(<body><label id="sub"><input id="box" type="checkbox"><span>Sub</span></label>)html"
+        R"html(<label id="for" for="name">Name</label><input id="name"></body>)html",
+        "body { display: flex; flex-direction: column; align-items: flex-start }\n"
+        "label { display: block; width: 100px; height: 30px }\n"
+        "input:checked { background-color: #fff }");
+    REQUIRE(screen.ok());
+    rkui_element focus = 0;
+
+    screen.click(80.0F, 20.0F);
+    CHECK(screen.computed("box", "background-color") == "rgb(255, 255, 255)");
+    CHECK(rkui_get_focus(screen.get(), &focus) == RKUI_OK);
+    CHECK(focus == screen.element("box"));
+
+    screen.click(80.0F, 50.0F);
+    CHECK(rkui_get_focus(screen.get(), &focus) == RKUI_OK);
+    CHECK(focus == screen.element("name"));
+    CHECK(screen.computed("box", "background-color") == "rgb(255, 255, 255)");
+}
+
+TEST_CASE("accent-color gives the fill color of checkboxes and ranges, and inherits") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body><input id="box" type="checkbox" checked>)"
+                              R"(<input id="volume" type="range" value="0"></body>)",
+                              "body { display: flex; accent-color: #ff0000 }\n"
+                              "#volume { accent-color: auto }");
+    REQUIRE(screen.ok());
+    CHECK(screen.computed("box", "accent-color") == "rgb(255, 0, 0)");
+    CHECK(screen.computed("volume", "accent-color") == "auto");
+
+    CHECK(rakit::test::same(rectangles(screen.get()), "12 11 13 13 ff0000ff\n"
+                                                      "16 15 5 5 ffffffff\n"
+                                                      "30 16 129 4 b2b2b2ff\n"
+                                                      "31 17 127 2 efefefff\n"
+                                                      "30 16 8 4 0075ffff\n"
+                                                      "34 10 8 16 0075ffff\n"));
+}

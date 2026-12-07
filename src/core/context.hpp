@@ -461,6 +461,15 @@ class Context {
     // primary button at `press` and its release at `release` click: the
     // nearest element that holds both, or a parent of it.
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
+    // Clicks the element of `target`: toggles a checkbox, then gives click,
+    // and input and change after a toggle. Gives the element after the
+    // events, with no node when it is gone or disabled.
+    PointerTarget activate(const PointerTarget& target) noexcept;
+    // The form control of the nearest label at or above `node`: the element
+    // of its for attribute, or its first form control. no_node when there is
+    // none.
+    [[nodiscard]] NodeIndex labeled_control(const Document& document,
+                                            NodeIndex node) const noexcept;
     // Toggles the checkbox `node` of the document in `slot`, or writes the
     // other check to the host value of its data-value. Gives false when the
     // library cannot write it.

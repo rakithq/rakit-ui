@@ -1661,28 +1661,82 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             second = nodes[second].parent;
         }
     }
-    // A click in a disabled button does nothing, as in a browser.
-    for (NodeIndex node = first; node != no_node; node = nodes[node].parent) {
-        if (document.dom().is_disabled(nodes[node])) {
+    const PointerTarget clicked = activate(PointerTarget{.slot = press.slot, .node = first});
+    if (clicked.node == no_node) {
+        return;
+    }
+    // A click on a label that is not on its control focuses the control and
+    // clicks it, as in a browser.
+    const Document& now = *documents_[clicked.slot].document;
+    const NodeIndex control = labeled_control(now, clicked.node);
+    if (control == no_node) {
+        return;
+    }
+    for (NodeIndex node = clicked.node; node != no_node; node = now.dom().nodes()[node].parent) {
+        if (node == control) {
             return;
+        }
+    }
+    if (can_focus(clicked.slot, control)) {
+        move_focus(PointerTarget{.slot = clicked.slot, .node = control});
+    }
+    (void)activate(PointerTarget{.slot = clicked.slot, .node = control});
+}
+
+NodeIndex Context::labeled_control(const Document& document, NodeIndex node) const noexcept {
+    const Dom& dom = document.dom();
+    const std::span<const Node> nodes = dom.nodes();
+    NodeIndex label = node;
+    while (label != no_node && nodes[label].name_or_text != "label") {
+        label = nodes[label].parent;
+    }
+    if (label == no_node) {
+        return no_node;
+    }
+    // The element of the for attribute, or the first form control in the
+    // label.
+    if (const Attribute* target = dom.find_attribute(nodes[label], "for"); target != nullptr) {
+        const NodeIndex found = dom.find_by_id(target->value);
+        return found != no_node && Dom::is_form_control(nodes[found]) ? found : no_node;
+    }
+    for (NodeIndex inside = label + 1; inside < nodes.size(); ++inside) {
+        NodeIndex up = nodes[inside].parent;
+        while (up != no_node && up != label) {
+            up = nodes[up].parent;
+        }
+        if (up == no_node) {
+            return no_node;
+        }
+        if (Dom::is_form_control(nodes[inside])) {
+            return inside;
+        }
+    }
+    return no_node;
+}
+
+Context::PointerTarget Context::activate(const PointerTarget& target) noexcept {
+    const Document& document = *documents_[target.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    // A click in a disabled form control does nothing, as in a browser.
+    for (NodeIndex node = target.node; node != no_node; node = nodes[node].parent) {
+        if (document.dom().is_disabled(nodes[node])) {
+            return PointerTarget{.slot = target.slot, .node = no_node};
         }
     }
     // A click toggles a checkbox before the listeners run, so that they see
     // the new state, and then gives input and change, as in a browser.
-    const bool toggled = control_type(document.dom(), nodes[first]) == ControlType::checkbox &&
-                         toggle_checkbox(press.slot, first);
-    if (!toggled) {
-        send_event(RKUI_EVENT_CLICK, HandlerEvent::click, press.slot, first);
-        return;
-    }
-    const PointerTarget control = track_event(RKUI_EVENT_CLICK, HandlerEvent::click,
-                                              PointerTarget{.slot = press.slot, .node = first});
-    if (control.node != no_node) {
-        const PointerTarget changed = track_event(RKUI_EVENT_INPUT, HandlerEvent::input, control);
+    const bool toggled =
+        control_type(document.dom(), nodes[target.node]) == ControlType::checkbox &&
+        toggle_checkbox(target.slot, target.node);
+    const PointerTarget clicked = track_event(RKUI_EVENT_CLICK, HandlerEvent::click, target);
+    if (toggled && clicked.node != no_node) {
+        const PointerTarget changed = track_event(RKUI_EVENT_INPUT, HandlerEvent::input, clicked);
         if (changed.node != no_node) {
             send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, changed.slot, changed.node);
         }
+        return changed;
     }
+    return clicked;
 }
 
 void Context::send_event(rkui_event_type type, HandlerEvent event, std::uint32_t slot,
@@ -3068,13 +3122,24 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
                     color);
 }
 
+namespace {
+
+// The fill color of the look of a control: accent-color, or Chrome's blue
+// for auto.
+Color accent_of(const Style& style) noexcept {
+    constexpr Color chrome_accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
+    return style.accent_color_auto ? chrome_accent : style.accent_color;
+}
+
+} // namespace
+
 std::expected<void, Error> Context::paint_checkbox(const Document& document,
                                                    NodeIndex node) noexcept {
     // The simple look: a frame, or a filled square with a white center when
     // checked.
     constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
     constexpr Color frame{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 255};
-    constexpr Color accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
+    const Color accent = accent_of(document.styles()[node]);
     constexpr float line = 1.0F;
     constexpr float center_inset = 4.0F;
     const LayoutBox& box = document.boxes()[node];
@@ -3154,7 +3219,7 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
     // of the center of Chrome's thumb.
     constexpr Color track_frame{.red = 0xb2, .green = 0xb2, .blue = 0xb2, .alpha = 255};
     constexpr Color track{.red = 0xef, .green = 0xef, .blue = 0xef, .alpha = 255};
-    constexpr Color accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
+    const Color accent = accent_of(document.styles()[node]);
     constexpr float track_height = 4.0F;
     constexpr float line = 1.0F;
     constexpr float thumb_width = 8.0F;

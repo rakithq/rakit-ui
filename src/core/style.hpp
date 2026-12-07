@@ -277,6 +277,7 @@ enum class Property : std::uint8_t {
     align_self,
     align_content,
     background_color,
+    accent_color,
     rk_nav_up,
     rk_nav_down,
     rk_nav_left,
@@ -326,6 +327,7 @@ constexpr bool inherits(Property property) noexcept {
     case Property::white_space:
     case Property::text_shadow:
     case Property::pointer_events:
+    case Property::accent_color:
         return true;
     default:
         return false;
@@ -434,6 +436,10 @@ struct Style {
     Alignment align_self = Alignment::auto_value;
     Alignment align_content = Alignment::normal;
     Color background_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    // The fill color of the look of checkboxes and ranges, when
+    // accent_color_auto is false.
+    Color accent_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    bool accent_color_auto = true;
     // The id of the element that gamepad focus moves to in each direction
     // (up, down, left, right), with no '#'. Empty for auto.
     std::array<std::string_view, nav_direction_count> nav{};
@@ -841,6 +847,13 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::background_color:
         detail::write_color(writer, style.background_color);
+        return;
+    case Property::accent_color:
+        if (style.accent_color_auto) {
+            writer.append("auto");
+        } else {
+            detail::write_color(writer, style.accent_color);
+        }
         return;
     case Property::rk_nav_up:
     case Property::rk_nav_down:

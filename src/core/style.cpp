@@ -75,6 +75,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "align-self", .property = Property::align_self},
     PropertyInfo{.name = "align-content", .property = Property::align_content},
     PropertyInfo{.name = "background-color", .property = Property::background_color},
+    PropertyInfo{.name = "accent-color", .property = Property::accent_color},
     PropertyInfo{.name = "-rk-nav-up", .property = Property::rk_nav_up},
     PropertyInfo{.name = "-rk-nav-down", .property = Property::rk_nav_down},
     PropertyInfo{.name = "-rk-nav-left", .property = Property::rk_nav_left},
@@ -1719,6 +1720,18 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_gap(*token, context), style.column_gap);
     case Property::background_color:
         return use_value(parse_resolved_color(*token, context.color), style.background_color);
+    case Property::accent_color: {
+        if (is_ident(*token, "auto")) {
+            style.accent_color_auto = true;
+            return {};
+        }
+        const std::expected<void, ValueResult> used =
+            use_value(parse_resolved_color(*token, context.color), style.accent_color);
+        if (used) {
+            style.accent_color_auto = false;
+        }
+        return used;
+    }
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -1865,6 +1878,9 @@ std::string_view expected_value(Property property) noexcept {
         return "a value such as stretch, flex-start or space-between";
     case Property::background_color:
         return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
+    case Property::accent_color:
+        return "auto, a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or "
+               "currentcolor";
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -2047,6 +2063,10 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         return;
     case Property::background_color:
         target.background_color = from.background_color;
+        return;
+    case Property::accent_color:
+        target.accent_color = from.accent_color;
+        target.accent_color_auto = from.accent_color_auto;
         return;
     case Property::rk_nav_up:
     case Property::rk_nav_down:
