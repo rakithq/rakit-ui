@@ -31,6 +31,7 @@ add_library(rakit_ui_core OBJECT
     src/core/decimal.cpp
     src/core/document.cpp
     src/core/dom_edits.cpp
+    src/core/easing.cpp
     src/core/expression.cpp
     src/core/form_controls.cpp
     src/core/html_parser.cpp

@@ -99,6 +99,13 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "background-position", .property = Property::background_position},
     PropertyInfo{.name = "background-repeat", .property = Property::background_repeat},
     PropertyInfo{.name = "-rk-nine-slice", .property = Property::rk_nine_slice},
+    PropertyInfo{.name = "transition-property", .property = Property::transition_property},
+    PropertyInfo{.name = "transition-duration", .property = Property::transition_duration},
+    PropertyInfo{
+        .name = "transition-timing-function",
+        .property = Property::transition_timing_function,
+    },
+    PropertyInfo{.name = "transition-delay", .property = Property::transition_delay},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -115,6 +122,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "font", .property = Property::font},
     PropertyInfo{.name = "overflow", .property = Property::overflow},
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
+    PropertyInfo{.name = "transition", .property = Property::transition},
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -200,6 +208,12 @@ constexpr std::array<Property, 5> font_longhands = {
     Property::line_height, Property::font_family,
 };
 constexpr std::array<Property, 2> overflow_longhands = {Property::overflow_x, Property::overflow_y};
+constexpr std::array<Property, transition_longhand_count> transition_longhands = {
+    Property::transition_property,
+    Property::transition_duration,
+    Property::transition_timing_function,
+    Property::transition_delay,
+};
 constexpr std::array<Property, corner_count> radius_longhands = {
     Property::border_top_left_radius,
     Property::border_top_right_radius,
@@ -2517,6 +2531,213 @@ apply_nine_slice(std::span<const Token> value, const ValueContext& context, Styl
     return {};
 }
 
+// A <time> in seconds: a dimension in s or ms.
+std::expected<float, ValueResult> parse_time(const Token& token) noexcept {
+    constexpr double milliseconds_per_second = 1000.0;
+    if (token.type != TokenType::dimension) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (equals_ignoring_ascii_case(token.value, "s")) {
+        return limited(token.number);
+    }
+    if (equals_ignoring_ascii_case(token.value, "ms")) {
+        return limited(token.number / milliseconds_per_second);
+    }
+    return std::unexpected(ValueResult::invalid);
+}
+
+// A time of 0 or more, for a duration.
+std::expected<float, ValueResult> parse_duration(const Token& token) noexcept {
+    const std::expected<float, ValueResult> time = parse_time(token);
+    if (time && *time < 0.0F) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return time;
+}
+
+// An item of transition-property: all, none, a property name, or a name that
+// the library does not know.
+std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token& token) noexcept {
+    if (token.type != TokenType::ident) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (is_ident(token, "all")) {
+        return TransitionTarget{};
+    }
+    if (is_ident(token, "none")) {
+        return TransitionTarget{
+            .kind = TransitionTargetKind::none, .property = Property::font_size, .name = {}};
+    }
+    // A <custom-ident> cannot be a CSS-wide keyword or default.
+    constexpr std::array<std::string_view, 6> reserved = {
+        "inherit", "initial", "unset", "default", "revert", "revert-layer",
+    };
+    for (const std::string_view word : reserved) {
+        if (is_ident(token, word)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    const std::expected<Property, ValueResult> property = find_property(token.value);
+    if (!property) {
+        return TransitionTarget{.kind = TransitionTargetKind::unknown,
+                                .property = Property::font_size,
+                                .name = token.value};
+    }
+    return TransitionTarget{
+        .kind = TransitionTargetKind::property, .property = *property, .name = {}};
+}
+
+std::expected<Easing, ValueResult> parse_timing(std::span<const Token> component,
+                                                LinearPoints* points) noexcept {
+    const std::expected<Easing, EasingError> easing = parse_easing(component, points);
+    if (!easing) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return *easing;
+}
+
+// Reads one item of the transition shorthand: a property, a duration, a
+// timing function and a delay, in any order. The first time is the duration.
+std::expected<TransitionItem, ValueResult> read_shorthand_item(std::span<const Token> item,
+                                                               LinearPoints* points) noexcept {
+    Components parts;
+    if (!parts.split(item) || parts.size() == 0) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    TransitionItem result;
+    bool has_target = false;
+    bool has_easing = false;
+    int times = 0;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const Token* single = parts.single(index);
+        if (single != nullptr && single->type == TokenType::dimension) {
+            const std::expected<float, ValueResult> time =
+                times == 0 ? parse_duration(*single) : parse_time(*single);
+            if (!time || times == 2) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            (times == 0 ? result.duration : result.delay) = *time;
+            ++times;
+            continue;
+        }
+        if (!has_easing) {
+            if (const std::expected<Easing, ValueResult> easing =
+                    parse_timing(parts[index], points);
+                easing) {
+                result.easing = *easing;
+                has_easing = true;
+                continue;
+            }
+        }
+        if (has_target || single == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<TransitionTarget, ValueResult> target =
+            parse_transition_target(*single);
+        if (!target) {
+            return std::unexpected(target.error());
+        }
+        result.target = *target;
+        has_target = true;
+    }
+    return result;
+}
+
+// Reads one item of a transition longhand.
+std::expected<TransitionItem, ValueResult>
+read_longhand_item(Property longhand, std::span<const Token> item, LinearPoints* points) noexcept {
+    TransitionItem result;
+    if (longhand == Property::transition_timing_function) {
+        Components parts;
+        if (!parts.split(item) || parts.size() != 1) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<Easing, ValueResult> easing = parse_timing(parts[0], points);
+        if (!easing) {
+            return std::unexpected(easing.error());
+        }
+        result.easing = *easing;
+        return result;
+    }
+    if (item.size() != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    switch (longhand) {
+    case Property::transition_property: {
+        const std::expected<TransitionTarget, ValueResult> target =
+            parse_transition_target(item[0]);
+        if (!target) {
+            return std::unexpected(target.error());
+        }
+        result.target = *target;
+        return result;
+    }
+    case Property::transition_duration:
+        return use_value(parse_duration(item[0]), result.duration).transform([&result] {
+            return result;
+        });
+    default: {
+        const std::expected<void, ValueResult> delay = use_value(parse_time(item[0]), result.delay);
+        if (!delay) {
+            return std::unexpected(delay.error());
+        }
+        return result;
+    }
+    }
+}
+
+// The next item of a list with commas from `position`, with no white space
+// at the start or the end. `position` moves past the comma.
+std::span<const Token> next_item(std::span<const Token> tokens, std::size_t& position) noexcept {
+    return trim_white_space(next_argument(tokens, position));
+}
+
+// Reads one item of the value of the transition shorthand (`property` is
+// Property::transition) or of a longhand.
+std::expected<TransitionItem, ValueResult>
+read_any_item(Property property, std::span<const Token> item, LinearPoints* points) noexcept {
+    if (item.empty()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return property == Property::transition ? read_shorthand_item(item, points)
+                                            : read_longhand_item(property, item, points);
+}
+
+// Checks each item of a transition value, and keeps its tokens in the
+// style: the cascade reads the items when it needs them.
+std::expected<void, ValueResult> apply_transition(Property property, std::span<const Token> value,
+                                                  Style& style) noexcept {
+    std::size_t count = 0;
+    bool has_none = false;
+    for (std::size_t position = 0; position < value.size() || count == 0;) {
+        const std::span<const Token> item = next_item(value, position);
+        const std::expected<TransitionItem, ValueResult> read =
+            read_any_item(property, item, nullptr);
+        if (!read) {
+            return std::unexpected(read.error());
+        }
+        has_none = has_none || read->target.kind == TransitionTargetKind::none;
+        ++count;
+        // A comma at the end leaves an empty item.
+        if (position == value.size() && value.back().type == TokenType::comma) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    // none is a value of its own, not an item of a list.
+    if (has_none && count > 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const TransitionTokens tokens{
+        .data = value.data(),
+        .size = static_cast<std::uint32_t>(value.size()),
+        .shorthand = property == Property::transition,
+    };
+    for (const Property longhand : longhands_of(property)) {
+        std::span(style.transitions)[offset_from(longhand, Property::transition_property)] = tokens;
+    }
+    return {};
+}
+
 std::expected<void, ValueResult> apply_shorthand(Property property, const Components& parts,
                                                  const ValueContext& context,
                                                  Style& style) noexcept {
@@ -2778,6 +2999,8 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return overflow_longhands;
     case Property::border_radius:
         return radius_longhands;
+    case Property::transition:
+        return transition_longhands;
     default:
         return std::span(all_longhands).subspan(static_cast<std::size_t>(property), 1);
     }
@@ -2938,6 +3161,18 @@ std::string_view expected_value(Property property) noexcept {
         return "a flex direction and a flex wrap, each one at most once";
     case Property::gap:
         return "normal, or 1 or 2 lengths or percentages of 0 or more";
+    case Property::transition_property:
+        return "none, all, or property names separated by commas";
+    case Property::transition_duration:
+        return "times of 0 or more in s or ms, separated by commas";
+    case Property::transition_timing_function:
+        return "timing functions such as ease, linear, cubic-bezier(), steps() or linear() "
+               "with up to 128 points, separated by commas";
+    case Property::transition_delay:
+        return "times in s or ms, separated by commas";
+    case Property::transition:
+        return "transitions of a property, a duration, a timing function and a delay, "
+               "separated by commas";
     }
     return {};
 }
@@ -2961,6 +3196,12 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_transform(value, context, style);
     case Property::rk_nine_slice:
         return apply_nine_slice(value, context, style);
+    case Property::transition_property:
+    case Property::transition_duration:
+    case Property::transition_timing_function:
+    case Property::transition_delay:
+    case Property::transition:
+        return apply_transition(property, value, style);
     case Property::border_radius: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -3181,6 +3422,14 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::rk_nine_slice:
         target.nine_slice = from.nine_slice;
         return;
+    case Property::transition_property:
+    case Property::transition_duration:
+    case Property::transition_timing_function:
+    case Property::transition_delay: {
+        const std::size_t index = side_of(Property::transition_property);
+        std::span(target.transitions)[index] = std::span(from.transitions)[index];
+        return;
+    }
     default:
         return;
     }
@@ -3374,6 +3623,60 @@ std::string_view keyword_name(Alignment value) noexcept {
         }
     }
     return "baseline";
+}
+
+std::size_t transition_item_count(const TransitionTokens& value) noexcept {
+    const std::span<const Token> tokens = value.tokens();
+    std::size_t count = 0;
+    for (std::size_t position = 0; position < tokens.size() || count == 0;) {
+        (void)next_argument(tokens, position);
+        ++count;
+    }
+    return count;
+}
+
+TransitionItem read_transition_item(const TransitionTokens& value, Property longhand,
+                                    std::size_t index, LinearPoints* points) noexcept {
+    const std::span<const Token> tokens = value.tokens();
+    if (tokens.empty()) {
+        return TransitionItem{};
+    }
+    std::size_t position = 0;
+    std::span<const Token> item;
+    for (std::size_t number = 0; number <= index; ++number) {
+        item = next_item(tokens, position);
+    }
+    const std::expected<TransitionItem, ValueResult> read =
+        read_any_item(value.shorthand ? Property::transition : longhand, item, points);
+    if (!read) {
+        return TransitionItem{};
+    }
+    // A longhand takes only its own part of a shorthand item.
+    TransitionItem result;
+    switch (longhand) {
+    case Property::transition_property:
+        result.target = read->target;
+        break;
+    case Property::transition_duration:
+        result.duration = read->duration;
+        break;
+    case Property::transition_delay:
+        result.delay = read->delay;
+        break;
+    default:
+        result.easing = read->easing;
+        break;
+    }
+    return result;
+}
+
+std::string_view property_name(Property property) noexcept {
+    for (const PropertyInfo& info : properties) {
+        if (info.property == property) {
+            return info.name;
+        }
+    }
+    return {};
 }
 
 } // namespace rakit::ui

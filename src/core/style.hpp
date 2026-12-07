@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/css_tokenizer.hpp"
+#include "core/easing.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 
@@ -461,6 +462,10 @@ enum class Property : std::uint8_t {
     background_position,
     background_repeat,
     rk_nine_slice,
+    transition_property,
+    transition_duration,
+    transition_timing_function,
+    transition_delay,
     // Shorthands.
     margin,
     padding,
@@ -478,10 +483,11 @@ enum class Property : std::uint8_t {
     font,
     overflow,
     border_radius,
+    transition,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::rk_nine_slice) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::transition) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
 constexpr bool is_shorthand(Property property) noexcept {
@@ -557,6 +563,26 @@ struct ValueContext {
     // The computed font-weight of the parent, for bolder and lighter.
     float parent_font_weight = normal_font_weight;
 };
+
+// The value of a transition longhand: the tokens of its declaration, which
+// live as long as the style sheets of the document. The library reads the
+// list items from the tokens when it needs them.
+struct TransitionTokens {
+    // Null for the initial value.
+    const Token* data = nullptr;
+    std::uint32_t size = 0;
+    // True when the tokens are a value of the transition shorthand: the
+    // longhand is its part of each item.
+    bool shorthand = false;
+
+    [[nodiscard]] std::span<const Token> tokens() const noexcept {
+        return data == nullptr ? std::span<const Token>() : std::span(data, size);
+    }
+};
+
+// The transition longhands, in the order of Property and of
+// Style::transitions.
+constexpr std::size_t transition_longhand_count = 4;
 
 // The computed values of an element. A value that the cascade does not set
 // has its initial value.
@@ -657,6 +683,9 @@ struct Style {
         Length{.value = center_percent, .type = LengthType::percent},
         Length{.value = center_percent, .type = LengthType::percent},
     };
+    // transition-property, transition-duration, transition-timing-function
+    // and transition-delay.
+    std::array<TransitionTokens, transition_longhand_count> transitions{};
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -756,6 +785,47 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;
+
+// What one item of transition-property names.
+enum class TransitionTargetKind : std::uint8_t {
+    all,
+    none,
+    property,
+    // A name that the library does not know. It takes a place in the list,
+    // but it has no effect.
+    unknown,
+};
+
+struct TransitionTarget {
+    TransitionTargetKind kind = TransitionTargetKind::all;
+    // For TransitionTargetKind::property: a longhand or a shorthand.
+    Property property = Property::font_size;
+    // For TransitionTargetKind::unknown: the name as the author wrote it.
+    std::string_view name;
+};
+
+// One item of the transition properties. Each longhand gives its own part.
+struct TransitionItem {
+    TransitionTarget target;
+    // In seconds.
+    float duration = 0.0F;
+    float delay = 0.0F;
+    Easing easing;
+};
+
+// The number of items of the value of a transition longhand: 1 for the
+// initial value.
+std::size_t transition_item_count(const TransitionTokens& value) noexcept;
+
+// Reads the item `index` of the value of the transition longhand
+// `longhand`. Only the part of that longhand is set: the other parts keep
+// their initial values. With `points`, a linear() timing function writes its
+// points there. The value must be valid.
+TransitionItem read_transition_item(const TransitionTokens& value, Property longhand,
+                                    std::size_t index, LinearPoints* points) noexcept;
+
+// The name of a property as a browser writes it, for example "margin-top".
+std::string_view property_name(Property property) noexcept;
 
 // The target id of a -rk-nav-* property.
 inline std::string_view& nav_target(Style& style, Property property) noexcept {
@@ -1154,6 +1224,117 @@ void write_image(Writer& writer, const Image& image, Color current) noexcept {
     writer.append(")");
 }
 
+// Writes a time in seconds, as a browser computes it: "0.25s".
+template <class Writer> void write_seconds(Writer& writer, float seconds) noexcept {
+    write_number(writer, seconds);
+    writer.append("s");
+}
+
+// Writes a timing function as Chrome computes it: a keyword as the author
+// wrote it, step-start and step-end as steps(), and each point of linear()
+// with its input.
+template <class Writer>
+void write_easing(Writer& writer, const Easing& easing, const LinearPoints& points) noexcept {
+    switch (easing.keyword) {
+    case EasingKeyword::none:
+        break;
+    case EasingKeyword::linear:
+        writer.append("linear");
+        return;
+    case EasingKeyword::ease:
+        writer.append("ease");
+        return;
+    case EasingKeyword::ease_in:
+        writer.append("ease-in");
+        return;
+    case EasingKeyword::ease_out:
+        writer.append("ease-out");
+        return;
+    case EasingKeyword::ease_in_out:
+        writer.append("ease-in-out");
+        return;
+    case EasingKeyword::step_start:
+        writer.append("steps(1, start)");
+        return;
+    case EasingKeyword::step_end:
+        writer.append("steps(1)");
+        return;
+    }
+    switch (easing.kind) {
+    case EasingKind::cubic_bezier:
+        writer.append("cubic-bezier(");
+        for (std::size_t index = 0; index < easing.bezier.size(); ++index) {
+            writer.append(index != 0 ? ", " : "");
+            write_number(writer, easing.bezier.at(index));
+        }
+        writer.append(")");
+        return;
+    case EasingKind::steps: {
+        writer.append("steps(");
+        write_decimal(writer, easing.steps, 0, 0);
+        constexpr std::array<std::string_view, 6> names = {
+            ", jump-start", "", ", jump-none", ", jump-both", ", start", "",
+        };
+        writer.append(names.at(static_cast<std::size_t>(easing.position)));
+        writer.append(")");
+        return;
+    }
+    case EasingKind::linear_points:
+        writer.append("linear(");
+        for (std::size_t index = 0; index < points.count; ++index) {
+            const LinearPoint& point = points.points.at(index);
+            writer.append(index != 0 ? ", " : "");
+            write_number(writer, point.output);
+            writer.append(" ");
+            write_number(writer, point.input);
+            writer.append("%");
+        }
+        writer.append(")");
+        return;
+    }
+}
+
+// Writes the computed value of a transition longhand: its part of each item.
+template <class Writer>
+void write_transition_longhand(Writer& writer, const Style& style, Property longhand) noexcept {
+    const TransitionTokens& value =
+        std::span(style.transitions)[static_cast<std::size_t>(longhand) -
+                                     static_cast<std::size_t>(Property::transition_property)];
+    const std::size_t count = transition_item_count(value);
+    for (std::size_t index = 0; index < count; ++index) {
+        writer.append(index != 0 ? ", " : "");
+        LinearPoints points;
+        const TransitionItem item = read_transition_item(value, longhand, index, &points);
+        switch (longhand) {
+        case Property::transition_property:
+            switch (item.target.kind) {
+            case TransitionTargetKind::all:
+                writer.append("all");
+                break;
+            case TransitionTargetKind::none:
+                writer.append("none");
+                break;
+            case TransitionTargetKind::property:
+                writer.append(property_name(item.target.property));
+                break;
+            case TransitionTargetKind::unknown:
+                writer.append(item.target.name);
+                break;
+            }
+            break;
+        case Property::transition_duration:
+            write_seconds(writer, item.duration);
+            break;
+        case Property::transition_delay:
+            write_seconds(writer, item.delay);
+            break;
+        default:
+            write_easing(writer, item.easing, points);
+            break;
+        }
+    }
+}
+
 } // namespace detail
 
 // The longhands that hold a length, other than the border widths: the
@@ -1336,6 +1517,12 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::background_repeat:
         writer.append(repeat_name(style.background_repeat));
+        return;
+    case Property::transition_property:
+    case Property::transition_duration:
+    case Property::transition_timing_function:
+    case Property::transition_delay:
+        detail::write_transition_longhand(writer, style, property);
         return;
     case Property::rk_nine_slice:
         if (style.nine_slice.url.empty()) {
