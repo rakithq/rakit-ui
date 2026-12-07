@@ -1786,6 +1786,17 @@ std::expected<LayoutBox, Error> Context::element_layout(std::uint64_t element) n
     return found->document->boxes()[found->node];
 }
 
+std::expected<void, Error> Context::set_scroll(std::uint64_t element, float x_offset,
+                                               float y_offset) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    documents_[found->slot].document->scroll_to(found->node, x_offset, y_offset);
+    dirty_ = true;
+    return {};
+}
+
 void Context::set_viewport(const Viewport& viewport) noexcept {
     const bool same_media = viewport.width == viewport_.width &&
                             viewport.height == viewport_.height &&
@@ -3544,6 +3555,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 .margin = {},
                 .border = {},
                 .padding = {},
+                .scroll = {},
             };
             if (const std::expected<void, Error> added =
                     add_rectangle(viewport, document.styles()[canvas_node_].background_color);

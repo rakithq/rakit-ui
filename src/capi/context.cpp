@@ -78,7 +78,7 @@ constexpr std::size_t context_desc_first_size = offsetof(rkui_context_desc, file
 constexpr std::size_t draw_list_first_size = offsetof(rkui_draw_list, material_data);
 
 // The sizes of rkui_element_layout and rkui_viewport in their first version.
-constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
+constexpr std::size_t element_layout_first_size = offsetof(rkui_element_layout, scroll_x);
 constexpr std::size_t viewport_first_size = offsetof(rkui_viewport, bitmap_text_limit);
 
 // The size of rkui_binding in its first version.
@@ -484,11 +484,27 @@ extern "C" rkui_result rkui_element_get_layout(rkui_context* context, rkui_eleme
             layout.margin = to_edges(box->margin);
             layout.border = to_edges(box->border);
             layout.padding = to_edges(box->padding);
+            layout.scroll_x = box->scroll.x;
+            layout.scroll_y = box->scroll.y;
+            layout.scroll_width = box->scroll.width;
+            layout.scroll_height = box->scroll.height;
         }
     }
     // Write only the fields that the struct of the host has.
     std::memcpy(out_layout, &layout, out_layout->struct_size);
     return result;
+}
+
+extern "C" rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
+                                               float x, float y) {
+    if (context == nullptr || !is_finite(x) || !is_finite(y)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> scrolled = from_handle(context)->set_scroll(element, x, y);
+    return scrolled ? RKUI_OK : to_result(scrolled.error());
 }
 
 extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewport* viewport) {

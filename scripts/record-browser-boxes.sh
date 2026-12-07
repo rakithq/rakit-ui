@@ -3,7 +3,9 @@
 # tests/browser/NAME.html, it writes tests/browser/NAME.boxes.txt: the size
 # of the viewport, then one line for each element with an id, with its border
 # box from getBoundingClientRect, or "none" when it has no box, then one
-# "#text" line for each rectangle of text in the body. The browser
+# "#scroll ID X Y WIDTH HEIGHT" line for each scroll container with an id
+# (scrollLeft, scrollTop, scrollWidth and scrollHeight), then one "#text"
+# line for each rectangle of text in the body. The browser
 # test of the C API compares the boxes of the library with these files.
 #
 # A fixture can have a file NAME.changes.txt with changes to make before the
@@ -11,7 +13,7 @@
 #
 #   add-class ID NAME             remove-class ID NAME
 #   set-attribute ID NAME VALUE   remove-attribute ID NAME
-#   set-text ID TEXT
+#   set-text ID TEXT              scroll ID X Y
 #
 # VALUE and TEXT are the rest of the line. They cannot have ' or \.
 #
@@ -75,6 +77,14 @@ for (const element of document.querySelectorAll('[id]')) {
   const box = element.getBoundingClientRect();
   lines.push(element.id + ' ' + (element.getClientRects().length === 0 ? 'none'
     : [box.x, box.y, box.width, box.height].join(' ')));
+}
+// The scroll offset and size of each scroll container with an id.
+for (const element of document.querySelectorAll('[id]')) {
+  const style = getComputedStyle(element);
+  const scrolls = value => value !== 'visible' && value !== 'clip';
+  if (!scrolls(style.overflowX) && !scrolls(style.overflowY)) continue;
+  lines.push('#scroll ' + element.id + ' ' + [element.scrollLeft, element.scrollTop,
+    element.scrollWidth, element.scrollHeight].join(' '));
 }
 // The rectangles of the text, for the places of the glyphs.
 const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -213,6 +223,7 @@ for name in "$@"; do
                 else if ($1 == "set-attribute") print e ".setAttribute(\047" $3 "\047, \047" rest "\047);"
                 else if ($1 == "remove-attribute") print e ".removeAttribute(\047" $3 "\047);"
                 else if ($1 == "set-text") print e ".textContent = \047" text "\047;"
+                else if ($1 == "scroll") print e ".scrollLeft = " $3 "; " e ".scrollTop = " $4 ";"
                 else { print "unknown change: " $1 > "/dev/stderr"; exit 1 }
             }
             END { print "</script>" }

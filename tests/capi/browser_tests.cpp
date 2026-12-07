@@ -239,3 +239,8 @@ TEST_CASE("overflow boxes hold the margins of their children and shrink as flex 
           "Chrome") {
     CHECK(matches_browser("overflow_layout"));
 }
+
+TEST_CASE("scroll containers give the scroll sizes and offsets of Chrome, and move their "
+          "content") {
+    CHECK(matches_browser("overflow_scroll"));
+}

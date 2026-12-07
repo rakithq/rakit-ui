@@ -156,6 +156,9 @@ class Context {
     // Error::invalid_handle for a handle that is not an element of a loaded
     // document.
     std::expected<LayoutBox, Error> element_layout(std::uint64_t element) noexcept;
+    // Scrolls the content of an element at the next update.
+    std::expected<void, Error> set_scroll(std::uint64_t element, float x_offset,
+                                          float y_offset) noexcept;
 
     // Sets the viewport of all documents. The next update computes their
     // styles and boxes again, when the viewport is not the same as before.

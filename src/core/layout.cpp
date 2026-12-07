@@ -198,6 +198,7 @@ class LayoutEngine {
         layout_all_absolute_boxes();
         move_relative_line_content();
         to_viewport_coordinates();
+        scroll_content();
     }
 
   private:
@@ -210,7 +211,11 @@ class LayoutEngine {
             const std::uint32_t depth = top_level ? 1 : scratch_[node.parent].depth + 1;
             scratch_[index] = LayoutScratch{};
             scratch_[index].depth = depth;
+            // The scroll offset stays from the last layout.
+            const ScrollArea scroll = boxes_[index].scroll;
             boxes_[index] = LayoutBox{};
+            boxes_[index].scroll.x = scroll.has_target ? scroll.target_x : scroll.x;
+            boxes_[index].scroll.y = scroll.has_target ? scroll.target_y : scroll.y;
             // The content of a template has no box, as in a browser, also
             // when the template itself has one.
             // A text node has a box when it is a flex item with text.
@@ -571,6 +576,150 @@ class LayoutEngine {
         }
     }
 
+    // The box that the place of `index` is relative to.
+    [[nodiscard]] NodeIndex offset_parent(NodeIndex index) const noexcept {
+        if (scratch_[index].viewport_offset) {
+            return no_node;
+        }
+        const NodeIndex offset = scratch_[index].offset_node;
+        return offset != no_node ? offset : nodes_[index].parent;
+    }
+
+    // Finds the scroll size of each scroll container, keeps its offset in
+    // that size, and moves the boxes and glyphs in it by the offset. Boxes
+    // are in viewport coordinates with no scroll here.
+    void scroll_content() noexcept {
+        // A parent comes before its children, and the offset parent of a box
+        // is one of its parents.
+        for (NodeIndex index = 0; index < nodes_.size(); ++index) {
+            LayoutBox& box = boxes_[index];
+            box.scroll.width = std::max(box.width - horizontal(box.border), 0.0F);
+            box.scroll.height = std::max(box.height - vertical(box.border), 0.0F);
+            const NodeIndex parent = offset_parent(index);
+            if (!box.displayed || parent == no_node) {
+                continue;
+            }
+            LayoutScratch& scratch = scratch_[index];
+            if (is_scroll_container(parent)) {
+                scratch.scroll_owner = parent;
+                scratch.in_overflow = true;
+            } else {
+                scratch.scroll_owner = scratch_[parent].scroll_owner;
+                scratch.in_overflow = scratch_[parent].in_overflow &&
+                                      computed_overflow(styles_[parent]).x == Overflow::visible &&
+                                      computed_overflow(styles_[parent]).y == Overflow::visible;
+            }
+        }
+        for (NodeIndex index = 0; index < nodes_.size(); ++index) {
+            if (boxes_[index].displayed && scratch_[index].in_overflow) {
+                add_overflow(scratch_[index].scroll_owner, index);
+            }
+        }
+        add_line_overflow();
+        for (NodeIndex index = 0; index < nodes_.size(); ++index) {
+            LayoutBox& box = boxes_[index];
+            if (!box.displayed || !is_scroll_container(index)) {
+                box.scroll.x = 0.0F;
+                box.scroll.y = 0.0F;
+                continue;
+            }
+            const float client_width = box.width - horizontal(box.border);
+            const float client_height = box.height - vertical(box.border);
+            box.scroll.x = std::clamp(box.scroll.x, 0.0F, box.scroll.width - client_width);
+            box.scroll.y = std::clamp(box.scroll.y, 0.0F, box.scroll.height - client_height);
+        }
+        for (NodeIndex index = 0; index < nodes_.size(); ++index) {
+            const NodeIndex parent = offset_parent(index);
+            if (!boxes_[index].displayed || parent == no_node) {
+                continue;
+            }
+            LayoutScratch& scratch = scratch_[index];
+            scratch.scroll_shift_x = scratch_[parent].scroll_shift_x;
+            scratch.scroll_shift_y = scratch_[parent].scroll_shift_y;
+            if (is_scroll_container(parent)) {
+                scratch.scroll_shift_x -= boxes_[parent].scroll.x;
+                scratch.scroll_shift_y -= boxes_[parent].scroll.y;
+            }
+            boxes_[index].x += scratch.scroll_shift_x;
+            boxes_[index].y += scratch.scroll_shift_y;
+        }
+        scroll_line_content();
+    }
+
+    // Adds the box of `index` to the scrollable overflow of `owner` (CSS
+    // Overflow 3, section 2.2, as Chrome does it): its border box, and for a
+    // child in the flow, its margin box at its place in the flow with the
+    // end padding of the owner after it.
+    void add_overflow(NodeIndex owner, NodeIndex index) noexcept {
+        LayoutBox& area = boxes_[owner];
+        const LayoutBox& box = boxes_[index];
+        const float left = area.x + area.border.left;
+        const float top = area.y + area.border.top;
+        area.scroll.width = std::max(area.scroll.width, box.x + box.width - left);
+        area.scroll.height = std::max(area.scroll.height, box.y + box.height - top);
+        if (nodes_[index].parent != owner || is_absolute(index) ||
+            scratch_[index].offset_node != no_node) {
+            return;
+        }
+        const float flow_right = box.x - scratch_[index].relative_x + box.width + box.margin.right;
+        const float flow_bottom =
+            box.y - scratch_[index].relative_y + box.height + box.margin.bottom;
+        area.scroll.width = std::max(area.scroll.width, flow_right + area.padding.right - left);
+        area.scroll.height = std::max(area.scroll.height, flow_bottom + area.padding.bottom - top);
+    }
+
+    // The lines of a run in a scroll container are in its flow: their glyphs
+    // and their height add to its scroll size, with its end padding.
+    void add_line_overflow() noexcept {
+        if (content_ == nullptr) {
+            return;
+        }
+        for (const InlineRun& run : content_->runs()) {
+            const NodeIndex owner = run.container;
+            if (!boxes_[owner].displayed || !is_scroll_container(owner)) {
+                continue;
+            }
+            LayoutBox& area = boxes_[owner];
+            const float content_height = scratch_[owner].layout_result.content_height;
+            area.scroll.height =
+                std::max(area.scroll.height, area.padding.top + content_height + area.padding.bottom);
+            for (const InlineItem& item : content_->items(run)) {
+                if (item.kind != InlineItemKind::text) {
+                    continue;
+                }
+                const std::span<const InlineGlyph> glyphs = content_->glyphs(item);
+                for (std::size_t glyph = 0; glyph < glyphs.size(); ++glyph) {
+                    const float right = places_[item.first_glyph + glyph].x + glyphs[glyph].advance;
+                    area.scroll.width = std::max(area.scroll.width,
+                                                 right - area.border.left + area.padding.right);
+                }
+            }
+        }
+    }
+
+    // Glyph places are relative to the box of the container of their run:
+    // a scroll container moves the glyphs of its own runs.
+    void scroll_line_content() noexcept {
+        if (content_ == nullptr) {
+            return;
+        }
+        for (const InlineRun& run : content_->runs()) {
+            const ScrollArea& scroll = boxes_[run.container].scroll;
+            if (scroll.x == 0.0F && scroll.y == 0.0F) {
+                continue;
+            }
+            for (const InlineItem& item : content_->items(run)) {
+                if (item.kind != InlineItemKind::text) {
+                    continue;
+                }
+                for (std::uint32_t glyph = 0; glyph < item.glyph_count; ++glyph) {
+                    places_[item.first_glyph + glyph].x -= scroll.x;
+                    places_[item.first_glyph + glyph].y -= scroll.y;
+                }
+            }
+        }
+    }
+
     void move_box(NodeIndex index, Offset offset) noexcept {
         boxes_[index].x += offset.x;
         boxes_[index].y += offset.y;
@@ -583,7 +732,10 @@ class LayoutEngine {
         if (const NodeIndex offset = scratch_[index].offset_node; offset != no_node) {
             holder = offset;
         }
-        move_box(index, relative_offset(index, holder));
+        const Offset offset = relative_offset(index, holder);
+        scratch_[index].relative_x = offset.x;
+        scratch_[index].relative_y = offset.y;
+        move_box(index, offset);
     }
 
     // The offset of a relative box from its insets, in the content box of

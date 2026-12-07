@@ -205,6 +205,15 @@ class Document {
     [[nodiscard]] std::span<ReplacedSize> replaced_sizes() noexcept { return replaced_.span(); }
     // Marks the layout as out of date, for a change of an image.
     void invalidate_layout() noexcept { needs_layout_ = true; }
+    // Scrolls the content of `node` at the next layout, which keeps the
+    // offset in the scroll size.
+    void scroll_to(NodeIndex node, float x_offset, float y_offset) noexcept {
+        ScrollArea& scroll = boxes_[node].scroll;
+        scroll.target_x = x_offset;
+        scroll.target_y = y_offset;
+        scroll.has_target = true;
+        needs_layout_ = true;
+    }
 
     // The path of the HTML file, as the host gave it to the load.
     [[nodiscard]] std::string_view path() const noexcept { return {path_.data(), path_.size()}; }

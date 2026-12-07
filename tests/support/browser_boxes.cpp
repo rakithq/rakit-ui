@@ -92,6 +92,12 @@ bool apply_change(rkui_context* context, rkui_document document, const std::stri
         }
         return line.substr(start);
     };
+    if (kind == "scroll") {
+        float x_offset = 0.0F;
+        float y_offset = 0.0F;
+        words >> x_offset >> y_offset;
+        return rkui_element_set_scroll(context, element, x_offset, y_offset) == RKUI_OK;
+    }
     if (kind == "set-text") {
         const std::string text = rest(2);
         return rkui_element_set_text(context, element, text.data(), text.size()) == RKUI_OK;
@@ -159,6 +165,36 @@ std::string compare_box(rkui_context* context, rkui_document document,
         line << "none";
     }
     return line.str() + "\n";
+}
+
+// Compares the scroll offset and size of one scroll container with Chrome:
+// `lines` gives the id and the four values. Chrome rounds the scroll size
+// to whole px, so the size can differ by less than 1 px more.
+std::string compare_scroll(rkui_context* context, rkui_document document,
+                           std::istringstream& lines, float tolerance) {
+    std::string element_id;
+    std::array<double, 4> expected{};
+    lines >> element_id >> expected[0] >> expected[1] >> expected[2] >> expected[3];
+    rkui_element element = 0;
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(rkui_element_layout);
+    if (rkui_document_find_element_by_id(context, document, element_id.data(), element_id.size(),
+                                         &element) != RKUI_OK ||
+        rkui_element_get_layout(context, element, &layout) != RKUI_OK) {
+        return element_id + ": not found\n";
+    }
+    const float size_tolerance = tolerance + 1.0F;
+    if (near(layout.scroll_x, expected[0], tolerance) &&
+        near(layout.scroll_y, expected[1], tolerance) &&
+        near(layout.scroll_width, expected[2], size_tolerance) &&
+        near(layout.scroll_height, expected[3], size_tolerance)) {
+        return {};
+    }
+    std::ostringstream line;
+    line << element_id << " scroll: " << layout.scroll_x << ' ' << layout.scroll_y << ' '
+         << layout.scroll_width << ' ' << layout.scroll_height << ", Chrome: " << expected[0]
+         << ' ' << expected[1] << ' ' << expected[2] << ' ' << expected[3] << '\n';
+    return line.str();
 }
 
 // Checks that the center of each glyph quad of the draw list is in a
@@ -308,6 +344,10 @@ std::string compare_with_browser(std::string_view name, float tolerance) {
             text.push_back(rect);
             continue;
         }
+        if (element_id == "#scroll") {
+            differences += compare_scroll(fixture.context(), fixture.document(), lines, tolerance);
+            continue;
+        }
         std::string first;
         lines >> first;
         differences +=
@@ -342,7 +382,7 @@ std::vector<std::string> read_ids(std::istringstream& boxes) {
     std::string line;
     while (std::getline(boxes, line)) {
         const std::string element_id = line.substr(0, line.find(' '));
-        if (!element_id.empty() && element_id != "#text") {
+        if (!element_id.empty() && element_id != "#text" && element_id != "#scroll") {
             ids.push_back(element_id);
         }
     }

@@ -752,6 +752,21 @@ typedef struct rkui_element_layout {
     rkui_edges border;
     /** @brief The used widths of the paddings. */
     rkui_edges padding;
+    /**
+     * @brief How far the content of a scroll container moved to the left, in
+     * px, as scrollLeft gives it in a browser. 0 for another element.
+     */
+    float scroll_x;
+    /** @brief How far the content of a scroll container moved up, in px. */
+    float scroll_y;
+    /**
+     * @brief The width of the area that the content of the element fills, at
+     * least the width of its padding box, as scrollWidth gives it in a
+     * browser but not rounded to whole px.
+     */
+    float scroll_width;
+    /** @brief The height of the same area, as scrollHeight gives it. */
+    float scroll_height;
 } rkui_element_layout;
 
 /**
@@ -766,6 +781,25 @@ typedef struct rkui_element_layout {
  */
 RKUI_API rkui_result rkui_element_get_layout(rkui_context* context, rkui_element element,
                                              rkui_element_layout* out_layout);
+
+/**
+ * @brief Scrolls the content of a scroll container, as scrollLeft and
+ * scrollTop do in a browser.
+ *
+ * A scroll container is an element whose overflow-x or overflow-y is hidden,
+ * scroll or auto. The new offset shows at the next rkui_update, which keeps
+ * it between 0 and the scroll size less the size of the padding box. The
+ * content of another element does not move.
+ *
+ * @param context The context of the element.
+ * @param element The element.
+ * @param x How far the content moves to the left, in CSS px.
+ * @param y How far the content moves up, in CSS px.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a value that is
+ * not finite), RKUI_ERROR_INVALID_HANDLE or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
+                                             float x, float y);
 
 /* ------------------------------------------------------------------------
  * Viewport

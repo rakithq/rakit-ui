@@ -19,6 +19,23 @@ struct Edges {
     float left;
 };
 
+// The scroll offset and the scroll size of a box, in px.
+struct ScrollArea {
+    // How far the content moved to the left and up. The layout keeps the
+    // value of the box from the last layout, between 0 and the scroll size
+    // less the size of the padding box.
+    float x = 0.0F;
+    float y = 0.0F;
+    // The size of the scrollable overflow: at least the padding box.
+    float width = 0.0F;
+    float height = 0.0F;
+    // An offset that the next layout takes in place of x and y, when
+    // has_target is true. Reads before that layout still give x and y.
+    float target_x = 0.0F;
+    float target_y = 0.0F;
+    bool has_target = false;
+};
+
 // The box of a node after layout.
 struct LayoutBox {
     // False for a node with no box: text, an element with display: none or
@@ -32,6 +49,7 @@ struct LayoutBox {
     Edges margin;
     Edges border;
     Edges padding;
+    ScrollArea scroll;
 };
 
 // Margins that collapse: the largest positive one and the most negative one
@@ -116,6 +134,16 @@ struct LayoutScratch {
     // would be in the flow, in the border box of its parent.
     float static_x = 0.0F;
     float static_y = 0.0F;
+    // The offset of a relative box.
+    float relative_x = 0.0F;
+    float relative_y = 0.0F;
+    // The nearest scroll container that moves this box when it scrolls, or
+    // no_node. `in_overflow` is false when a box between them clips it.
+    NodeIndex scroll_owner = no_node;
+    bool in_overflow = false;
+    // How far the scroll containers around the box move it.
+    float scroll_shift_x = 0.0F;
+    float scroll_shift_y = 0.0F;
     // The max-content and min-content widths of the content box, or a
     // negative value before this layout needs them.
     float max_content_width = -1.0F;
