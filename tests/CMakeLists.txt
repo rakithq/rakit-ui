@@ -17,6 +17,7 @@ add_library(rakit_ui_test_host STATIC
     support/browser_boxes.cpp
     support/test_host.cpp
     support/draw_list_text.cpp
+    support/draw_list_image.cpp
     support/global_new_counter.cpp)
 target_include_directories(rakit_ui_test_host PUBLIC support)
 target_compile_definitions(rakit_ui_test_host PRIVATE
@@ -83,6 +84,11 @@ rakit_add_test(rakit_ui_unit_tests
         unit/layout_tests.cpp
         unit/spatial_navigation_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_test_host)
+# Only FreeType gives hinted glyphs (docs/adr/0003-text-stack.md).
+if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
+    target_compile_definitions(rakit_ui_unit_tests PRIVATE RAKIT_UI_TEST_HINTING)
+    target_compile_definitions(rakit_ui_capi_tests PRIVATE RAKIT_UI_TEST_HINTING)
+endif()
 
 # The desktop helpers, with real files.
 rakit_add_test(rakit_ui_desktop_tests

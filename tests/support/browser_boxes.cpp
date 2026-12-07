@@ -1,8 +1,10 @@
 #include "browser_boxes.hpp"
 
+#include "draw_list_image.hpp"
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -175,7 +177,7 @@ std::string compare_glyphs(rkui_context* context, const std::vector<Rect>& text)
     std::string differences;
     for (std::uint32_t command = 0; command < list.command_count; ++command) {
         const rkui_draw_command& draw = list.commands[command];
-        if (draw.material != RKUI_MATERIAL_GLYPH) {
+        if (draw.material == RKUI_MATERIAL_SOLID) {
             continue;
         }
         for (std::uint32_t index = draw.index_offset; index < draw.index_offset + draw.index_count;
@@ -253,6 +255,7 @@ class LoadedFixture {
     // The lines of the boxes file after the viewport.
     [[nodiscard]] std::istringstream& boxes() noexcept { return boxes_; }
     [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
+    [[nodiscard]] const FakeTextures& textures() const noexcept { return host_.textures; }
 
   private:
     // Makes the changes of <name>.changes.txt, when the fixture has one, and
@@ -420,6 +423,84 @@ std::string compare_focus_with_browser(std::string_view name) {
                        std::to_string(wanted->size()) + " keys\n";
     }
     return differences;
+}
+
+namespace {
+
+// Reads a binary PGM file with 8-bit pixels, as
+// scripts/record-browser-images.py writes it.
+std::optional<GrayImage> read_gray_image(const std::filesystem::path& path) {
+    const std::optional<std::string> bytes = read_file(path);
+    if (!bytes) {
+        return std::nullopt;
+    }
+    std::istringstream header(*bytes);
+    std::string magic;
+    int max_value = 0;
+    GrayImage image;
+    header >> magic >> image.width >> image.height >> max_value;
+    const auto size = static_cast<std::size_t>(image.width) * image.height;
+    if (magic != "P5" || max_value != 255 || header.get() != '\n') {
+        return std::nullopt;
+    }
+    const auto start = static_cast<std::size_t>(header.tellg());
+    if (bytes->size() != start + size) {
+        return std::nullopt;
+    }
+    image.pixels.assign(bytes->begin() + static_cast<std::ptrdiff_t>(start), bytes->end());
+    return image;
+}
+
+void write_gray_image(const std::string& path, const GrayImage& image) {
+    std::FILE* file = std::fopen(path.c_str(), "wb");
+    if (file == nullptr) {
+        return;
+    }
+    std::fprintf(file, "P5\n%u %u\n255\n", image.width, image.height);
+    std::fwrite(image.pixels.data(), 1, image.pixels.size(), file);
+    std::fclose(file);
+}
+
+} // namespace
+
+ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id) {
+    const LoadedFixture fixture(name);
+    if (!fixture.error().empty()) {
+        return {.error = fixture.error(), .score = 0.0};
+    }
+    const std::optional<GrayImage> chrome =
+        read_gray_image(fixture.folder() / (std::string(name) + ".chrome.pgm"));
+    if (!chrome) {
+        return {.error = "the Chrome image of the fixture is missing\n", .score = 0.0};
+    }
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    if (rkui_render(fixture.context(), &list) != RKUI_OK) {
+        return {.error = "no draw list\n", .score = 0.0};
+    }
+    const GrayImage image = draw_image(list, fixture.textures(), chrome->width, chrome->height);
+    write_gray_image(std::string(name) + ".rakit.pgm", image);
+    rkui_element element = 0;
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(rkui_element_layout);
+    if (rkui_document_find_element_by_id(fixture.context(), fixture.document(), element_id.data(),
+                                         element_id.size(), &element) != RKUI_OK ||
+        rkui_element_get_layout(fixture.context(), element, &layout) != RKUI_OK ||
+        layout.has_box == 0) {
+        return {.error = std::string(element_id) + ": not found\n", .score = 0.0};
+    }
+    // The pixels that the box touches.
+    const rkui_rect& box = layout.border_box;
+    const auto left = static_cast<std::uint32_t>(std::floor(std::max(box.x, 0.0F)));
+    const auto top = static_cast<std::uint32_t>(std::floor(std::max(box.y, 0.0F)));
+    const auto right =
+        std::min(static_cast<std::uint32_t>(std::ceil(box.x + box.width)), chrome->width);
+    const auto bottom =
+        std::min(static_cast<std::uint32_t>(std::ceil(box.y + box.height)), chrome->height);
+    if (left >= right || top >= bottom) {
+        return {.error = std::string(element_id) + ": not in the image\n", .score = 0.0};
+    }
+    return {.error = {}, .score = mean_difference(image, *chrome, left, top, right, bottom)};
 }
 
 } // namespace rakit::test

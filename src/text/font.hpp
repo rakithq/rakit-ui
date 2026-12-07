@@ -84,6 +84,15 @@ class Font {
     std::expected<GlyphImage, Error> render_sdf(std::uint32_t glyph,
                                                 Array<unsigned char>& pixels) const noexcept;
 
+    // Makes the coverage image of `glyph` at `em_size` px per em in
+    // `pixels` (src/text/coverage.hpp), moved right by `x_offset` px, from 0
+    // to 1. With `hinted`, FreeType gives light hinting. A glyph with no
+    // outline gives an empty image. Gives Error::out_of_memory when the host
+    // has no memory.
+    std::expected<GlyphImage, Error> render_coverage(std::uint32_t glyph, float em_size,
+                                                     float x_offset, bool hinted,
+                                                     Array<unsigned char>& pixels) const noexcept;
+
   private:
     std::expected<void, Error> open() noexcept;
 
@@ -118,7 +127,8 @@ class TextEngine {
     [[nodiscard]] hb_buffer_t* buffer() const noexcept { return buffer_; }
     [[nodiscard]] RasterLibrary* raster_library() const noexcept { return raster_library_; }
     // Buffers for the glyph images: the edges of an outline, the crossings
-    // of a row and the distances of the pixels.
+    // of a row, and the distances of the pixels of an SDF image or the
+    // cells of a coverage image.
     [[nodiscard]] Array<OutlineEdge>& edges() noexcept { return edges_; }
     [[nodiscard]] Array<EdgeCrossing>& crossings() noexcept { return crossings_; }
     [[nodiscard]] Array<float>& distances() noexcept { return distances_; }

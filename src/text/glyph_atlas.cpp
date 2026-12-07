@@ -27,14 +27,18 @@ GlyphAtlas::~GlyphAtlas() {
     }
 }
 
-std::size_t GlyphAtlas::slot_of(const Font* font, std::uint32_t glyph) const noexcept {
-    // Mixes the address of the font and the glyph (Fibonacci hashing).
+std::size_t GlyphAtlas::slot_of(const Font* font, std::uint32_t glyph,
+                                GlyphForm form) const noexcept {
+    // Mixes the address of the font, the glyph and the form (Fibonacci
+    // hashing).
     constexpr std::uint64_t multiplier = 0x9E3779B97F4A7C15U;
     constexpr unsigned address_shift = 4;
     constexpr unsigned half_shift = 32;
+    constexpr unsigned size_shift = 2;
     const std::uint64_t key =
         (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(font)) >> address_shift) ^
-        (std::uint64_t{glyph} << half_shift);
+        (std::uint64_t{glyph} << half_shift) ^
+        (((std::uint64_t{form.size} << size_shift) | form.step) * multiplier);
     return static_cast<std::size_t>((key * multiplier) >> half_shift) & (table_.size() - 1);
 }
 
@@ -47,13 +51,14 @@ std::expected<void, Error> GlyphAtlas::grow() noexcept {
         return reserved;
     }
     for (std::size_t index = 0; index < capacity; ++index) {
-        table_.push_back_within_capacity(Entry{.font = nullptr, .glyph = 0, .place = {}});
+        table_.push_back_within_capacity(
+            Entry{.font = nullptr, .glyph = 0, .form = GlyphForm(), .place = AtlasGlyph()});
     }
     for (const Entry& entry : old.span()) {
         if (entry.font == nullptr) {
             continue;
         }
-        std::size_t slot = slot_of(entry.font, entry.glyph);
+        std::size_t slot = slot_of(entry.font, entry.glyph, entry.form);
         while (table_[slot].font != nullptr) {
             slot = (slot + 1) & (table_.size() - 1);
         }
@@ -92,6 +97,10 @@ std::expected<GlyphAtlas::Spot, Error> GlyphAtlas::place(std::uint32_t width,
     if (no_pages_) {
         return none;
     }
+    if (pages_.size() >= max_pages_) {
+        full_ = true;
+        return none;
+    }
     if (const std::expected<void, Error> reserved = pages_.reserve_one_more(); !reserved) {
         return std::unexpected(reserved.error());
     }
@@ -108,21 +117,26 @@ std::expected<GlyphAtlas::Spot, Error> GlyphAtlas::place(std::uint32_t width,
     return Spot{.found = true, .texture = texture, .x = 0, .y = 0};
 }
 
-std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_t glyph) noexcept {
+std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_t glyph,
+                                                  GlyphForm form) noexcept {
     // The table keeps at most half of its entries used.
     if ((count_ + 1) * 2 > table_.size()) {
         if (const std::expected<void, Error> grown = grow(); !grown) {
             return std::unexpected(grown.error());
         }
     }
-    std::size_t slot = slot_of(&font, glyph);
+    std::size_t slot = slot_of(&font, glyph, form);
     while (table_[slot].font != nullptr) {
-        if (table_[slot].font == &font && table_[slot].glyph == glyph) {
-            return table_[slot].place;
+        const Entry& entry = table_[slot];
+        if (entry.font == &font && entry.glyph == glyph && entry.form.size == form.size &&
+            entry.form.step == form.step) {
+            return entry.place;
         }
         slot = (slot + 1) & (table_.size() - 1);
     }
-    const std::expected<GlyphImage, Error> image = font.render_sdf(glyph, pixels_);
+    const std::expected<GlyphImage, Error> image =
+        form.is_sdf() ? font.render_sdf(glyph, pixels_)
+                      : font.render_coverage(glyph, form.em_size(), form.x_offset(), true, pixels_);
     if (!image) {
         return std::unexpected(image.error());
     }
@@ -140,6 +154,10 @@ std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_
         if (!spot) {
             return std::unexpected(spot.error());
         }
+        if (!spot->found && full_) {
+            // The glyph gets an image after the next clear: do not keep this.
+            return result;
+        }
         if (spot->found) {
             result.texture = spot->texture;
             result.x = spot->x;
@@ -148,9 +166,21 @@ std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_
                              image->height, pixels_.data(), image->width);
         }
     }
-    table_[slot] = Entry{.font = &font, .glyph = glyph, .place = result};
+    table_[slot] = Entry{.font = &font, .glyph = glyph, .form = form, .place = result};
     ++count_;
     return result;
+}
+
+void GlyphAtlas::clear() noexcept {
+    for (Entry& entry : table_.span()) {
+        entry.font = nullptr;
+    }
+    count_ = 0;
+    current_ = 0;
+    if (!pages_.empty()) {
+        pages_[0].clear();
+    }
+    full_ = false;
 }
 
 void GlyphAtlas::forget(const Font& font) noexcept {
@@ -165,9 +195,8 @@ void GlyphAtlas::forget(const Font& font) noexcept {
     if (!found) {
         return;
     }
-    if (count_ == 0 && !pages_.empty()) {
-        current_ = 0;
-        pages_[0].clear();
+    if (count_ == 0) {
+        clear();
         return;
     }
     // Put the other entries again, so that no free entry breaks a chain of
@@ -178,7 +207,7 @@ void GlyphAtlas::forget(const Font& font) noexcept {
             continue;
         }
         table_[index].font = nullptr;
-        std::size_t slot = slot_of(entry.font, entry.glyph);
+        std::size_t slot = slot_of(entry.font, entry.glyph, entry.form);
         while (table_[slot].font != nullptr) {
             slot = (slot + 1) & (table_.size() - 1);
         }

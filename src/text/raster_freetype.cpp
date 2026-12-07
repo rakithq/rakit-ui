@@ -1,5 +1,5 @@
-// SDF glyph images with FreeType: the default value of the build option
-// RAKIT_UI_TEXT_RASTERIZER.
+// Glyph outlines with FreeType: the default value of the build option
+// RAKIT_UI_TEXT_RASTERIZER. FreeType also gives light hinting.
 #include "text/raster.hpp"
 
 #include "core/error.hpp"
@@ -17,6 +17,7 @@
 #include <freetype/ftoutln.h>
 // clang-format on
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -38,7 +39,16 @@ struct RasterFace {
     explicit RasterFace(const HostAllocator& host) noexcept : allocator(host) {}
 
     HostAllocator allocator;
-    FT_Face face = nullptr;
+    FT_Library library = nullptr;
+    // The bytes of the font file, which stay valid while the face lives.
+    std::span<const unsigned char> bytes;
+    // raster_outline() of a const face changes these two: it makes the
+    // FreeType face again after an allocation failure, and it keeps the em
+    // size of the face in 26.6 fixed point px, so that the size changes only
+    // when a glyph needs another one. The face is null when FreeType could
+    // not make it again.
+    mutable FT_Face face = nullptr;
+    mutable FT_F26Dot6 em_size = 0;
 };
 
 namespace {
@@ -109,11 +119,10 @@ create_raster_face(const RasterLibrary* library, const HostAllocator& allocator,
         return created;
     }
     RasterFace& face = **created;
-    FT_Error error = FT_New_Memory_Face(library->library, bytes.data(),
-                                        static_cast<FT_Long>(bytes.size()), 0, &face.face);
-    if (error == 0) {
-        error = FT_Set_Pixel_Sizes(face.face, 0, static_cast<FT_UInt>(sdf_em_size));
-    }
+    face.library = library->library;
+    face.bytes = bytes;
+    const FT_Error error = FT_New_Memory_Face(library->library, bytes.data(),
+                                              static_cast<FT_Long>(bytes.size()), 0, &face.face);
     if (error != 0) {
         destroy_raster_face(*created);
         return std::unexpected(error_of(error));
@@ -168,12 +177,62 @@ int outline_cubic(const FT_Vector* control1, const FT_Vector* control2, const FT
                                             to_px(target->x), to_px(target->y)));
 }
 
+// Makes the FreeType face again from the bytes of the font. Leaves no face
+// when FreeType cannot make it.
+std::expected<void, Error> open_again(const RasterFace& face) noexcept {
+    if (face.face != nullptr) {
+        FT_Done_Face(face.face);
+        face.face = nullptr;
+    }
+    face.em_size = 0;
+    FT_Face opened = nullptr;
+    if (const FT_Error error = FT_New_Memory_Face(
+            face.library, face.bytes.data(), static_cast<FT_Long>(face.bytes.size()), 0, &opened);
+        error != 0) {
+        return std::unexpected(error_of(error));
+    }
+    face.face = opened;
+    return {};
+}
+
 } // namespace
 
 std::expected<void, Error> raster_outline(const RasterFace* face, std::uint32_t glyph,
-                                          OutlineSink& sink) noexcept {
-    const FT_Error error = FT_Load_Glyph(
-        face->face, glyph, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP | FT_LOAD_NO_AUTOHINT);
+                                          float em_size, bool hinted, OutlineSink& sink) noexcept {
+    if (face->face == nullptr) {
+        if (const std::expected<void, Error> opened = open_again(*face); !opened) {
+            return opened;
+        }
+    }
+    const std::size_t failures = allocation_failures();
+    const auto size = static_cast<FT_F26Dot6>(std::lround(em_size * fixed_one));
+    FT_Error error = 0;
+    if (size != face->em_size) {
+        // 72 dots per inch: one point is one px.
+        constexpr FT_UInt dots_per_inch = 72;
+        error = FT_Set_Char_Size(face->face, 0, size, dots_per_inch, dots_per_inch);
+        face->em_size = error == 0 ? size : 0;
+    }
+    if (error == 0) {
+        // Light hinting moves the outline to whole px vertically only. The
+        // library builds FreeType with no bytecode interpreter, so the
+        // auto-hinter of FreeType does the hinting of TrueType fonts. CFF
+        // fonts get the light mode of the CFF hinter.
+        error =
+            FT_Load_Glyph(face->face, glyph,
+                          FT_LOAD_NO_BITMAP | (hinted ? FT_LOAD_TARGET_LIGHT
+                                                      : FT_LOAD_NO_HINTING | FT_LOAD_NO_AUTOHINT));
+    }
+    if (allocation_failures() != failures) {
+        // The auto-hinter keeps the data of a style that it made only in
+        // part, and FreeType does not always give an error for it. A new
+        // face starts with no such data.
+        // When the new face also fails, the next glyph tries again.
+        if (const std::expected<void, Error> opened = open_again(*face); !opened) {
+            return opened;
+        }
+        return std::unexpected(Error::out_of_memory);
+    }
     if (error != 0) {
         // A glyph that the font cannot give is drawn as nothing.
         return error == FT_Err_Out_Of_Memory

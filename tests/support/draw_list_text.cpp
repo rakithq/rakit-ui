@@ -19,6 +19,9 @@ std::string material_name(rkui_material material) {
     if (material == RKUI_MATERIAL_GLYPH) {
         return "glyph";
     }
+    if (material == RKUI_MATERIAL_GLYPH_COVERAGE) {
+        return "glyph_coverage";
+    }
     return "material(" + std::to_string(material) + ")";
 }
 

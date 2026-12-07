@@ -4,7 +4,7 @@ find_program(RAKIT_GLSLANG glslangValidator REQUIRED)
 
 # Compile each GLSL shader to SPIR-V, and put the SPIR-V in a C header.
 set(shader_headers "")
-foreach(shader IN ITEMS solid.vert solid.frag glyph.frag)
+foreach(shader IN ITEMS solid.vert solid.frag glyph.frag glyph_coverage.frag)
     string(REPLACE "." "_" name "${shader}")
     set(spirv "${CMAKE_CURRENT_BINARY_DIR}/${name}.spv")
     set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}_spv.h")

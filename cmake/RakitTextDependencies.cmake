@@ -76,13 +76,15 @@ if(MSVC)
 endif()
 
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
-    # Only the modules for TrueType and CFF fonts: the library reads outlines
-    # and makes its SDF images itself, so it needs no renderer.
-    # src/text/freetype/ has the module list, the options and a system file
-    # with no heap and no file access.
+    # Only the modules for TrueType and CFF fonts and the auto-hinter: the
+    # library reads outlines and makes its glyph images itself, so it needs
+    # no renderer.
+    # src/text/freetype/ has the module list, the options, a system file
+    # with no heap and no file access, and the base module with a fix.
     set(_ft "${rakit_ui_freetype_SOURCE_DIR}/src")
     add_library(rakit_ui_freetype OBJECT
-        "${_ft}/base/ftbase.c"
+        "${_ft}/autofit/autofit.c"
+        "${PROJECT_SOURCE_DIR}/src/text/freetype/ftbase.c"
         "${_ft}/base/ftbitmap.c"
         "${_ft}/base/ftdebug.c"
         "${_ft}/base/ftinit.c"
@@ -97,6 +99,8 @@ if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
     target_include_directories(rakit_ui_freetype SYSTEM PUBLIC
         "${PROJECT_SOURCE_DIR}/src/text/freetype"
         "${rakit_ui_freetype_SOURCE_DIR}/include")
+    # src/text/freetype/ftbase.c includes base/ftbase.c of the release.
+    target_include_directories(rakit_ui_freetype PRIVATE "${_ft}")
     target_compile_definitions(rakit_ui_freetype
         PUBLIC
             "FT_CONFIG_OPTIONS_H=<rakit_ftoption.h>"

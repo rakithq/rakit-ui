@@ -42,7 +42,9 @@ sample (right).*
 - Layout: the box model, block flow and flexbox.
 - Text: `@font-face` with TTF and OTF fonts, HarfBuzz shaping, line
   breaks, `text-align: justify`, `text-overflow: ellipsis` and font
-  fallback. Glyphs are SDF images, so text stays sharp at all sizes.
+  fallback. Small text gets coverage glyphs at the size of device pixels
+  (hinted with FreeType), and large text gets SDF glyphs, so text stays
+  sharp at all sizes.
 - Input: the pointer, the keyboard and the gamepad. `:hover`, `:active`,
   `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
   spatial navigation that moves the focus as Chrome does with spatial
@@ -159,8 +161,10 @@ build/samples/samples/text                           # text and a bound menu
 - `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
 - `src/core/`: the core, in C++ (no exceptions, no RTTI, no OS calls).
-- `src/text/`: fonts, shaping and SDF glyph images, over HarfBuzz and
-  FreeType or stb_truetype ([docs/adr/0003-text-stack.md](docs/adr/0003-text-stack.md)).
+- `src/text/`: fonts, shaping, and coverage and SDF glyph images, over
+  HarfBuzz and FreeType or stb_truetype
+  ([docs/adr/0003-text-stack.md](docs/adr/0003-text-stack.md),
+  [docs/adr/0004-coverage-glyphs-for-small-text.md](docs/adr/0004-coverage-glyphs-for-small-text.md)).
 - `third_party/`: stb_truetype.
 - `src/capi/`: the C API over the core.
 - `tests/capi/`: tests through the C API, with the headless test host in

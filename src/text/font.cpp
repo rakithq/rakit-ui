@@ -4,6 +4,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "rakit_ui.h"
+#include "text/coverage.hpp"
 #include "text/memory.hpp"
 #include "text/raster.hpp"
 #include "text/sdf.hpp"
@@ -223,11 +224,27 @@ std::expected<GlyphImage, Error> Font::render_sdf(std::uint32_t glyph,
     Array<OutlineEdge>& edges = engine_->edges();
     edges.clear();
     OutlineSink sink(edges);
-    if (const std::expected<void, Error> outlined = raster_outline(raster_, glyph, sink);
+    if (const std::expected<void, Error> outlined =
+            raster_outline(raster_, glyph, sdf_em_size, false, sink);
         !outlined || allocation_failures() != failures) {
         return std::unexpected(Error::out_of_memory);
     }
     return make_sdf(edges.span(), engine_->crossings(), engine_->distances(), pixels);
+}
+
+std::expected<GlyphImage, Error>
+Font::render_coverage(std::uint32_t glyph, float em_size, float x_offset, bool hinted,
+                      Array<unsigned char>& pixels) const noexcept {
+    const std::size_t failures = allocation_failures();
+    Array<OutlineEdge>& edges = engine_->edges();
+    edges.clear();
+    OutlineSink sink(edges);
+    if (const std::expected<void, Error> outlined =
+            raster_outline(raster_, glyph, em_size, hinted, sink);
+        !outlined || allocation_failures() != failures) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    return make_coverage(edges.span(), x_offset, engine_->distances(), pixels);
 }
 
 } // namespace rakit::ui

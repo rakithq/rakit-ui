@@ -16,6 +16,7 @@
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
 #include "core/models.hpp"
+#include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
@@ -37,6 +38,14 @@
 
 namespace rakit::ui {
 namespace {
+
+// The largest font size in device px with coverage glyphs: the image of a
+// larger glyph can be too large for an atlas page.
+constexpr float max_bitmap_text_size = 256.0F;
+// The pixel ratios that glyphs use. A larger ratio would make device px
+// positions overflow, and a smaller one would put all text on one baseline.
+constexpr float min_glyph_pixel_ratio = 0.25F;
+constexpr float max_glyph_pixel_ratio = 256.0F;
 
 // The border box of a layout box as a rectangle for spatial navigation.
 NavRect border_rect(const LayoutBox& box) noexcept {
@@ -1251,12 +1260,15 @@ std::expected<LayoutBox, Error> Context::element_layout(std::uint64_t element) n
 }
 
 void Context::set_viewport(const Viewport& viewport) noexcept {
-    if (viewport.width == viewport_.width && viewport.height == viewport_.height &&
-        viewport.pixel_ratio == viewport_.pixel_ratio) {
+    const bool same_media = viewport.width == viewport_.width &&
+                            viewport.height == viewport_.height &&
+                            viewport.pixel_ratio == viewport_.pixel_ratio;
+    if (same_media && viewport.bitmap_text_limit == viewport_.bitmap_text_limit) {
         return;
     }
     viewport_ = viewport;
-    viewport_changed_ = true;
+    // The bitmap text limit changes only the glyphs of the draw list.
+    viewport_changed_ = viewport_changed_ || !same_media;
     dirty_ = true;
 }
 
@@ -1521,7 +1533,10 @@ std::expected<void, Error> Context::update_frame() noexcept {
         draw_list_changed_ = draw_list_changed_ || had_draw_list;
         return built;
     }
-    dirty_ = false;
+    // Glyphs that did not fit in a full atlas are missing: the next update
+    // draws again with a clear atlas. When the glyphs of one draw list do not
+    // fit in a clear atlas, they stay missing.
+    dirty_ = atlas_ != nullptr && atlas_->full() && !atlas_cleared_;
     draw_list_changed_ = true;
     return {};
 }
@@ -2298,6 +2313,12 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
         }
         atlas_ = *atlas;
     }
+    // An atlas that was full in the last draw list starts again, before any
+    // quad points into it.
+    atlas_cleared_ = atlas_ != nullptr && atlas_->full();
+    if (atlas_cleared_) {
+        atlas_->clear();
+    }
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
         const std::span<const Node> nodes = document.dom().nodes();
@@ -2562,8 +2583,56 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     if (atlas_ == nullptr || (glyph.flags & glyph_space) != 0) {
         return {};
     }
-    const std::expected<AtlasGlyph, Error> found =
-        atlas_->find(*document.font_faces()[glyph.face].font, glyph.glyph);
+    const Font& font = *document.font_faces()[glyph.face].font;
+    // Glyph images and their places use device px. The baseline is on a
+    // whole device px, so that all lines are as sharp as each other.
+    const float ratio =
+        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float device_size = glyph.size * ratio;
+    const float device_x = (x_position + glyph.x_offset) * ratio;
+    const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
+    const auto page = static_cast<float>(atlas_->page_size());
+    if (device_size <= std::min(viewport_.bitmap_text_limit, max_bitmap_text_size)) {
+        // A coverage image at the real size, with its origin at one of
+        // subpixel_steps places in a px. Its left side is on a whole px.
+        constexpr auto steps = static_cast<float>(subpixel_steps);
+        float whole_x = floor_pixels(device_x);
+        auto step = static_cast<std::uint32_t>(nearest_pixels((device_x - whole_x) * steps));
+        if (step >= subpixel_steps) {
+            whole_x += 1.0F;
+            step = 0;
+        }
+        const GlyphForm form{
+            .size = static_cast<std::uint32_t>(nearest_pixels(device_size * GlyphForm::size_units)),
+            .step = step,
+        };
+        // Text too small for one size unit would get the form of SDF images.
+        if (form.is_sdf()) {
+            return {};
+        }
+        const std::expected<AtlasGlyph, Error> found = atlas_->find(font, glyph.glyph, form);
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        if (found->texture == 0) {
+            return {};
+        }
+        const float left = whole_x + static_cast<float>(found->left);
+        const float top = device_baseline - static_cast<float>(found->top);
+        return add_quad(RKUI_MATERIAL_GLYPH_COVERAGE, found->texture,
+                        Quad{
+                            .left = left / ratio,
+                            .top = top / ratio,
+                            .right = (left + static_cast<float>(found->width)) / ratio,
+                            .bottom = (top + static_cast<float>(found->height)) / ratio,
+                            .u0 = static_cast<float>(found->x) / page,
+                            .v0 = static_cast<float>(found->y) / page,
+                            .u1 = static_cast<float>(found->x + found->width) / page,
+                            .v1 = static_cast<float>(found->y + found->height) / page,
+                        },
+                        color);
+    }
+    const std::expected<AtlasGlyph, Error> found = atlas_->find(font, glyph.glyph);
     if (!found) {
         return std::unexpected(found.error());
     }
@@ -2572,8 +2641,7 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     }
     const float scale = glyph.size / sdf_em_size;
     const float left = x_position + glyph.x_offset + (static_cast<float>(found->left) * scale);
-    const float top = baseline - glyph.y_offset - (static_cast<float>(found->top) * scale);
-    const auto page = static_cast<float>(atlas_->page_size());
+    const float top = (device_baseline / ratio) - (static_cast<float>(found->top) * scale);
     return add_quad(RKUI_MATERIAL_GLYPH, found->texture,
                     Quad{
                         .left = left,

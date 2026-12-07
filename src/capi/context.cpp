@@ -77,7 +77,7 @@ constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
 
 // The sizes of rkui_element_layout and rkui_viewport in their first version.
 constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
-constexpr std::size_t viewport_first_size = sizeof(rkui_viewport);
+constexpr std::size_t viewport_first_size = offsetof(rkui_viewport, bitmap_text_limit);
 
 // The size of rkui_binding in its first version.
 constexpr std::size_t binding_first_size = sizeof(rkui_binding);
@@ -503,13 +503,17 @@ extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewp
         return value >= 0.0F && value <= rakit::ui::max_length;
     };
     if (!is_size(settings->width) || !is_size(settings->height) ||
-        !is_finite(settings->pixel_ratio) || settings->pixel_ratio < 0.0F) {
+        !is_finite(settings->pixel_ratio) || settings->pixel_ratio < 0.0F ||
+        !is_finite(settings->bitmap_text_limit)) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     from_handle(context)->set_viewport(rakit::ui::Viewport{
         .width = settings->width,
         .height = settings->height,
         .pixel_ratio = settings->pixel_ratio == 0.0F ? 1.0F : settings->pixel_ratio,
+        .bitmap_text_limit = settings->bitmap_text_limit == 0.0F
+                                 ? rakit::ui::default_bitmap_text_limit
+                                 : settings->bitmap_text_limit,
     });
     return RKUI_OK;
 }
