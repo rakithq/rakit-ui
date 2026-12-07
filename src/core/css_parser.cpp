@@ -917,11 +917,16 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         return;
     }
     if (result == ValueResult::list_too_long) {
+        const bool shadows = property == Property::text_shadow || property == Property::box_shadow;
+        std::size_t limit = max_font_families;
+        if (property == Property::text_shadow) {
+            limit = max_text_shadows;
+        } else if (property == Property::box_shadow) {
+            limit = max_box_shadows;
+        }
         message.append("the value of '").append(name).append("' has more than ");
-        write_decimal(message,
-                      property == Property::text_shadow ? max_text_shadows : max_font_families, 0,
-                      0);
-        message.append(property == Property::text_shadow ? " shadows" : " font families")
+        write_decimal(message, limit, 0, 0);
+        message.append(shadows ? " shadows" : " font families")
             .append(": the library uses only the first ones");
         return;
     }

@@ -89,6 +89,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
         .name = "border-bottom-left-radius",
         .property = Property::border_bottom_left_radius,
     },
+    PropertyInfo{.name = "box-shadow", .property = Property::box_shadow},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -1241,6 +1242,102 @@ std::expected<void, ValueResult> apply_text_shadow(std::span<const Token> value,
     return {};
 }
 
+// Reads one shadow of a box-shadow list, up to the next comma: inset, and
+// two to four lengths (x, y, a blur of 0 or more and a spread) and a color,
+// each one at most once. inset and the color come before or after the
+// lengths.
+std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
+                                                      const ValueContext& context) noexcept {
+    constexpr std::size_t max_lengths = 4;
+    std::array<float, max_lengths> lengths{};
+    std::size_t length_count = 0;
+    bool lengths_done = false;
+    bool has_color = false;
+    BoxShadow shadow{
+        .x = 0.0F,
+        .y = 0.0F,
+        .blur = 0.0F,
+        .spread = 0.0F,
+        .color = ColorValue{.color = {}, .is_current = true},
+        .inset = false,
+    };
+    while (!cursor.done() && cursor.peek().type != TokenType::comma) {
+        const Token& token = cursor.next();
+        if (is_ident(token, "inset") && !shadow.inset) {
+            shadow.inset = true;
+            lengths_done = length_count > 0;
+            continue;
+        }
+        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(token);
+            parsed && !has_color) {
+            shadow.color = *parsed;
+            has_color = true;
+            lengths_done = length_count > 0;
+            continue;
+        }
+        // The lengths are next to each other.
+        if (lengths_done || length_count == max_lengths) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const LengthResult length =
+            parse_length(token, context,
+                         LengthRules{.allow_negative = length_count != 2, .allow_percent = false});
+        if (!length) {
+            return std::unexpected(length.error());
+        }
+        lengths.at(length_count++) = length->value;
+    }
+    if (length_count < 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    shadow.x = lengths[0];
+    shadow.y = lengths[1];
+    shadow.blur = lengths[2];
+    shadow.spread = lengths[3];
+    return shadow;
+}
+
+// A box-shadow list: none, or shadows separated by commas.
+std::expected<void, ValueResult>
+apply_box_shadow(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    TokenCursor cursor(value);
+    if (!cursor.done() && is_ident(cursor.peek(), "none")) {
+        cursor.next();
+        if (!cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.box_shadow_count = 0;
+        return {};
+    }
+    std::array<BoxShadow, max_box_shadows> shadows{};
+    std::size_t count = 0;
+    bool too_long = false;
+    while (true) {
+        const std::expected<BoxShadow, ValueResult> shadow = read_box_shadow(cursor, context);
+        if (!shadow) {
+            return std::unexpected(shadow.error());
+        }
+        if (count < shadows.size()) {
+            shadows.at(count++) = *shadow;
+        } else {
+            too_long = true;
+        }
+        if (cursor.done()) {
+            break;
+        }
+        cursor.next();
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    style.box_shadows = shadows;
+    style.box_shadow_count = static_cast<std::uint8_t>(count);
+    if (too_long) {
+        return std::unexpected(ValueResult::list_too_long);
+    }
+    return {};
+}
+
 // The font shorthand: optional style and weight, a size, an optional line
 // height after '/', and a family list. The longhands that the value does not
 // give get their initial values.
@@ -1975,6 +2072,8 @@ std::string_view expected_value(Property property) noexcept {
         return "1 or 2 lengths or percentages of 0 or more";
     case Property::border_radius:
         return "1 to 4 lengths or percentages of 0 or more, and '/' and 1 to 4 more";
+    case Property::box_shadow:
+        return "none, or shadows of inset, 2 to 4 lengths and a color, separated by commas";
     case Property::margin:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
@@ -2012,6 +2111,8 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_font_family(value, style);
     case Property::text_shadow:
         return apply_text_shadow(value, context, style);
+    case Property::box_shadow:
+        return apply_box_shadow(value, context, style);
     case Property::border_radius: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -2199,6 +2300,10 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         std::span(target.radii)[corner] = std::span(from.radii)[corner];
         return;
     }
+    case Property::box_shadow:
+        target.box_shadows = from.box_shadows;
+        target.box_shadow_count = from.box_shadow_count;
+        return;
     default:
         return;
     }

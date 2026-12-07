@@ -203,6 +203,18 @@ struct TextShadow {
 // The most shadows of a text-shadow list that the library keeps.
 constexpr std::size_t max_text_shadows = 4;
 
+struct BoxShadow {
+    float x;
+    float y;
+    float blur;
+    float spread;
+    ColorValue color;
+    bool inset;
+};
+
+// The most shadows of a box-shadow list that the library keeps.
+constexpr std::size_t max_box_shadows = 4;
+
 // The radii of one corner of a border: px or a percentage of the width
 // (horizontal) or the height (vertical) of the border box.
 struct CornerRadius {
@@ -300,6 +312,7 @@ enum class Property : std::uint8_t {
     border_top_right_radius,
     border_bottom_right_radius,
     border_bottom_left_radius,
+    box_shadow,
     // Shorthands.
     margin,
     padding,
@@ -319,8 +332,7 @@ enum class Property : std::uint8_t {
     border_radius,
 };
 
-constexpr std::size_t longhand_count =
-    static_cast<std::size_t>(Property::border_bottom_left_radius) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::box_shadow) + 1;
 constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
@@ -466,6 +478,8 @@ struct Style {
         CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
         CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
     };
+    std::array<BoxShadow, max_box_shadows> box_shadows{};
+    std::uint8_t box_shadow_count = 0;
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -489,7 +503,7 @@ enum class ValueResult : std::uint8_t {
     // display: block, with a warning.
     display_as_block,
     // A list with more items than the library keeps: more than
-    // max_font_families or max_text_shadows. The style keeps the first
+    // max_font_families, max_text_shadows or max_box_shadows. The style keeps the first
     // items, with a warning.
     list_too_long,
     // A text-shadow with a blur. The draw list draws it with no blur yet,
@@ -747,6 +761,36 @@ template <class Writer> void write_color(Writer& writer, Color color) noexcept {
     writer.append(")");
 }
 
+// Writes the radii of a corner, as a browser does: one length when the two
+// radii are the same.
+template <class Writer>
+void write_corner_radius(Writer& writer, const CornerRadius& radius) noexcept {
+    write_length(writer, radius.horizontal);
+    if (radius.vertical.type != radius.horizontal.type ||
+        radius.vertical.value != radius.horizontal.value) {
+        writer.append(" ");
+        write_length(writer, radius.vertical);
+    }
+}
+
+// Writes a box-shadow list as a browser computes it: the color, the four
+// lengths and inset for each shadow.
+template <class Writer> void write_box_shadows(Writer& writer, const Style& style) noexcept {
+    if (style.box_shadow_count == 0) {
+        writer.append("none");
+    }
+    for (std::size_t index = 0; index < style.box_shadow_count; ++index) {
+        const BoxShadow& shadow = std::span(style.box_shadows)[index];
+        writer.append(index != 0 ? ", " : "");
+        write_color(writer, shadow.color.is_current ? style.color : shadow.color.color);
+        for (const float length : {shadow.x, shadow.y, shadow.blur, shadow.spread}) {
+            writer.append(" ");
+            write_length(writer, length);
+        }
+        writer.append(shadow.inset ? " inset" : "");
+    }
+}
+
 } // namespace detail
 
 // The longhands that hold a length, other than the border widths: the
@@ -897,18 +941,13 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::border_top_left_radius:
     case Property::border_top_right_radius:
     case Property::border_bottom_right_radius:
-    case Property::border_bottom_left_radius: {
-        // A browser gives one length when the two radii are the same.
-        const CornerRadius& radius =
-            std::span(style.radii)[side_of(Property::border_top_left_radius)];
-        detail::write_length(writer, radius.horizontal);
-        if (radius.vertical.type != radius.horizontal.type ||
-            radius.vertical.value != radius.horizontal.value) {
-            writer.append(" ");
-            detail::write_length(writer, radius.vertical);
-        }
+    case Property::border_bottom_left_radius:
+        detail::write_corner_radius(
+            writer, std::span(style.radii)[side_of(Property::border_top_left_radius)]);
         return;
-    }
+    case Property::box_shadow:
+        detail::write_box_shadows(writer, style);
+        return;
     default:
         // The length properties are above, and a shorthand has no computed
         // value of its own.

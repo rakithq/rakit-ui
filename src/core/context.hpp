@@ -378,7 +378,24 @@ class Context {
                                         const Quad& quad, Color color,
                                         const rkui_material_data* data = nullptr) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
-    // Paints the background and the border of a box.
+    // Paints the outer or the inset box shadows of a box.
+    std::expected<void, Error> paint_box_shadows(const LayoutBox& box, const Style& style,
+                                                 std::span<const float> radii, bool inset) noexcept;
+    // Paints one box-shadow of a box with the used radii `radii`.
+    std::expected<void, Error> paint_box_shadow(const LayoutBox& box, const Style& style,
+                                                std::span<const float> radii,
+                                                const BoxShadow& shadow) noexcept;
+    // Paints an inset box-shadow, with the blur in `data`.
+    std::expected<void, Error> paint_inset_shadow(const LayoutBox& box, const Style& style,
+                                                  std::span<const float> radii,
+                                                  const BoxShadow& shadow, Color color,
+                                                  rkui_material_data& data) noexcept;
+    // Adds a rounded box command for a box, with its border when `border` is
+    // true.
+    std::expected<void, Error> add_rounded_box(const LayoutBox& box, const Style& style,
+                                               std::span<const float> radii, Color color,
+                                               bool border) noexcept;
+    // Paints the shadows, the background and the border of a box.
     std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style) noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.

@@ -47,6 +47,9 @@ constexpr float max_bitmap_text_size = 256.0F;
 constexpr float min_glyph_pixel_ratio = 0.25F;
 constexpr float max_glyph_pixel_ratio = 256.0F;
 
+// A spread or a margin changes a box on both sides of each axis.
+constexpr float both_sides = 2.0F;
+
 // The number of radii in rkui_rounded_rect.radii: two for each corner.
 constexpr std::size_t radius_count = 2 * corner_count;
 
@@ -83,6 +86,22 @@ std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& st
         radius *= factor;
     }
     return radii;
+}
+
+// A corner radius of a shadow whose spread is `spread`: the radius grows by
+// the spread, but a radius smaller than the spread grows less, so that a
+// square corner stays square (CSS Backgrounds 3, section 7.1.1).
+float spread_radius(float radius, float spread) noexcept {
+    if (radius <= 0.0F) {
+        return 0.0F;
+    }
+    float amount = spread;
+    const float size = spread < 0.0F ? -spread : spread;
+    if (radius < size) {
+        const float ratio = (radius / size) - 1.0F;
+        amount *= 1.0F + (ratio * ratio * ratio);
+    }
+    return std::max(radius + amount, 0.0F);
 }
 
 // The border box of a layout box as a rectangle for spatial navigation.
@@ -2702,26 +2721,65 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box,
     }
     const Color color = style.background_color;
     const std::array<float, radius_count> radii = used_radii(box, style);
-    bool has_border =
+    if (const std::expected<void, Error> painted = paint_box_shadows(box, style, radii, false);
+        !painted) {
+        return painted;
+    }
+    const bool has_radius =
         std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
+    bool has_border = false;
     for (std::size_t side = 0; side < side_count; ++side) {
         has_border = has_border || style.border_width(side) > 0.0F;
     }
-    if (!has_border) {
-        return color.alpha != 0 ? add_rectangle(box, color) : std::expected<void, Error>();
+    const auto shadows = std::span(style.box_shadows).first(style.box_shadow_count);
+    const bool has_inset =
+        std::ranges::any_of(shadows, [](const BoxShadow& shadow) noexcept { return shadow.inset; });
+    if (!has_inset) {
+        if (!has_border) {
+            if (color.alpha == 0) {
+                return {};
+            }
+            return has_radius ? add_rounded_box(box, style, radii, color, false)
+                              : add_rectangle(box, color);
+        }
+        return add_rounded_box(box, style, radii, color, true);
     }
+    // Inset shadows go between the background and the border, so these are
+    // two commands.
+    if (color.alpha != 0) {
+        const std::expected<void, Error> painted =
+            has_radius ? add_rounded_box(box, style, radii, color, false)
+                       : add_rectangle(box, color);
+        if (!painted) {
+            return painted;
+        }
+    }
+    if (const std::expected<void, Error> painted = paint_box_shadows(box, style, radii, true);
+        !painted) {
+        return painted;
+    }
+    if (!has_border) {
+        return {};
+    }
+    return add_rounded_box(box, style, radii, Color{.red = 0, .green = 0, .blue = 0, .alpha = 0},
+                           true);
+}
+
+std::expected<void, Error> Context::add_rounded_box(const LayoutBox& box, const Style& style,
+                                                    std::span<const float> radii, Color color,
+                                                    bool border) noexcept {
     rkui_material_data data{};
     data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
     std::ranges::copy(radii, std::begin(data.shape.radii));
     for (std::size_t side = 0; side < side_count; ++side) {
-        std::span(data.border_widths)[side] = style.border_width(side);
+        std::span(data.border_widths)[side] = border ? style.border_width(side) : 0.0F;
         const ColorValue& value = std::span(style.border_color)[side];
-        const Color border = value.is_current ? style.color : value.color;
+        const Color side_color = value.is_current ? style.color : value.color;
         const std::span<std::uint8_t, 4> target(std::span(data.border_colors)[side]);
-        target[0] = border.red;
-        target[1] = border.green;
-        target[2] = border.blue;
-        target[3] = border.alpha;
+        target[0] = side_color.red;
+        target[1] = side_color.green;
+        target[2] = side_color.blue;
+        target[3] = side_color.alpha;
     }
     // The shader works in the local space of the box, which is the same as
     // the space of the vertices with no transform.
@@ -2735,6 +2793,115 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box,
                         .v0 = box.y,
                         .u1 = box.x + box.width,
                         .v1 = box.y + box.height,
+                    },
+                    color, &data);
+}
+
+std::expected<void, Error> Context::paint_box_shadows(const LayoutBox& box, const Style& style,
+                                                      std::span<const float> radii,
+                                                      bool inset) noexcept {
+    // The first shadow is on top, so the last one comes first.
+    for (std::size_t index = style.box_shadow_count; index > 0; --index) {
+        const BoxShadow& shadow = std::span(style.box_shadows)[index - 1];
+        if (shadow.inset != inset) {
+            continue;
+        }
+        if (const std::expected<void, Error> painted = paint_box_shadow(box, style, radii, shadow);
+            !painted) {
+            return painted;
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::paint_box_shadow(const LayoutBox& box, const Style& style,
+                                                     std::span<const float> radii,
+                                                     const BoxShadow& shadow) noexcept {
+    const Color color = shadow.color.is_current ? style.color : shadow.color.color;
+    // The blur of CSS is twice the standard deviation of the Gaussian blur.
+    const float sigma = shadow.blur / 2.0F;
+    rkui_material_data data{};
+    data.blur = sigma;
+    if (shadow.inset) {
+        return paint_inset_shadow(box, style, radii, shadow, color, data);
+    }
+    data.clip.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.clip.radii));
+    const float width = box.width + (both_sides * shadow.spread);
+    const float height = box.height + (both_sides * shadow.spread);
+    if (color.alpha == 0 || width <= 0.0F || height <= 0.0F) {
+        return {};
+    }
+    data.shape.rect = rkui_rect{
+        .x = box.x + shadow.x - shadow.spread,
+        .y = box.y + shadow.y - shadow.spread,
+        .width = width,
+        .height = height,
+    };
+    for (std::size_t index = 0; index < radii.size(); ++index) {
+        std::span(data.shape.radii)[index] = spread_radius(radii[index], shadow.spread);
+    }
+    // The blur goes 3 standard deviations past the shape: past that, it
+    // adds less than 1/256 of the color.
+    const float margin = 3.0F * sigma;
+    const Quad quad{
+        .left = data.shape.rect.x - margin,
+        .top = data.shape.rect.y - margin,
+        .right = data.shape.rect.x + data.shape.rect.width + margin,
+        .bottom = data.shape.rect.y + data.shape.rect.height + margin,
+        .u0 = data.shape.rect.x - margin,
+        .v0 = data.shape.rect.y - margin,
+        .u1 = data.shape.rect.x + data.shape.rect.width + margin,
+        .v1 = data.shape.rect.y + data.shape.rect.height + margin,
+    };
+    return add_quad(RKUI_MATERIAL_SHADOW, 0, quad, color, &data);
+}
+
+std::expected<void, Error> Context::paint_inset_shadow(const LayoutBox& box, const Style& style,
+                                                       std::span<const float> radii,
+                                                       const BoxShadow& shadow, Color color,
+                                                       rkui_material_data& data) noexcept {
+    // An inset shadow is in the padding box, whose radii are the radii of
+    // the border box made smaller by the border widths.
+    const float top = style.border_width(side_top);
+    const float right = style.border_width(side_right);
+    const float bottom = style.border_width(side_bottom);
+    const float left = style.border_width(side_left);
+    const rkui_rect padding{
+        .x = box.x + left,
+        .y = box.y + top,
+        .width = box.width - left - right,
+        .height = box.height - top - bottom,
+    };
+    if (color.alpha == 0 || padding.width <= 0.0F || padding.height <= 0.0F) {
+        return {};
+    }
+    const std::array<float, radius_count> shrink = {
+        left, top, right, top, right, bottom, left, bottom,
+    };
+    data.flags = RKUI_MATERIAL_FLAG_INSET;
+    data.clip.rect = padding;
+    for (std::size_t index = 0; index < radius_count; ++index) {
+        std::span(data.clip.radii)[index] = std::max(radii[index] - std::span(shrink)[index], 0.0F);
+        std::span(data.shape.radii)[index] =
+            spread_radius(std::span(data.clip.radii)[index], -shadow.spread);
+    }
+    data.shape.rect = rkui_rect{
+        .x = padding.x + shadow.x + shadow.spread,
+        .y = padding.y + shadow.y + shadow.spread,
+        .width = std::max(padding.width - (both_sides * shadow.spread), 0.0F),
+        .height = std::max(padding.height - (both_sides * shadow.spread), 0.0F),
+    };
+    return add_quad(RKUI_MATERIAL_SHADOW, 0,
+                    Quad{
+                        .left = padding.x,
+                        .top = padding.y,
+                        .right = padding.x + padding.width,
+                        .bottom = padding.y + padding.height,
+                        .u0 = padding.x,
+                        .v0 = padding.y,
+                        .u1 = padding.x + padding.width,
+                        .v1 = padding.y + padding.height,
                     },
                     color, &data);
 }
