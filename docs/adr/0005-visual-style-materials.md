@@ -43,10 +43,12 @@ starts with `struct_size`, so it can get new members at its end.
    that the glyph atlas blurs, 3 standard deviations larger on each side.
    Spread changes the radii with the rule of CSS Backgrounds 3, section
    7.1.1.
-7. Gradients: linear-gradient and radial-gradient with up to 8 color stops.
-   The library resolves the stop offsets (CSS Images 3, section 3.5.3) and
-   the gradient line or ending shape. Color hints, repeating and conic
-   gradients give a warning.
+7. Gradients: linear-gradient and radial-gradient with up to 8 color stops
+   and color hints, and positions of one to four values. The library
+   resolves the stop offsets (CSS Images 3, section 3.5.3) and the gradient
+   line or ending shape. A color hint becomes a stop with half of each color
+   next to it: exact at the hint, linear between (a browser draws a curve
+   there). Repeating and conic gradients give a warning.
 8. opacity multiplies the alpha of the vertex colors and border colors of
    the element and its children, also of inline elements. A gradient gets
    it through its vertex alpha only. There are no offscreen layers.

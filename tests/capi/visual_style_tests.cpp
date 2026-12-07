@@ -295,14 +295,13 @@ TEST_CASE("background-image keeps a radial gradient with its shape, size and pos
     CHECK(host.diagnostics.text().empty());
 }
 
-TEST_CASE("a gradient warns about more than 8 stops, a color hint and a second image") {
+TEST_CASE("a gradient warns about more than 8 stops and a second image") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(context.ok());
     const std::string html =
         R"html(<div id="box" style="background-image: linear-gradient(red, red, red, red, red, )html"
         R"html(red, red, red, blue)"></div>)html"
-        R"html(<p style="background-image: linear-gradient(red, 30%, blue)"></p>)html"
         R"html(<p style="background-image: linear-gradient(red, blue), none"></p>)html"
         R"html(<p style="background-image: radial-gradient(circle 10%, red, blue)"></p>)html";
 
@@ -313,11 +312,9 @@ TEST_CASE("a gradient warns about more than 8 stops, a color hint and a second i
     CHECK(host.diagnostics.text() ==
           "warning style.html:1:40 the value of 'background-image' has more than 8 color stops: "
           "the library uses only the first ones\n"
-          "warning style.html:1:137 the color hint of 'background-image' is not supported yet: "
-          "the colors change linearly\n"
-          "warning style.html:1:202 the value of 'background-image' has more than 1 image: the "
+          "warning style.html:1:137 the value of 'background-image' has more than 1 image: the "
           "library uses only the first one\n"
-          "warning style.html:1:268 the value 'radial-gradient(circle 10%, red, blue)' of "
+          "warning style.html:1:203 the value 'radial-gradient(circle 10%, red, blue)' of "
           "'background-image' is not supported: use none, url(), linear-gradient() or "
           "radial-gradient()\n");
 }
@@ -1235,4 +1232,40 @@ TEST_CASE("with a transparent root, the background color of the body fills the v
                                              R"html(<html><body style="margin: 0; )html"
                                              R"html(height: 20px; background-color: )html"
                                              R"html(#102030"></body></html>)html")));
+}
+
+TEST_CASE("a color hint keeps its place, and the color at the hint is half of each neighbor") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-image: linear-gradient(red, 30%, )html"
+                   R"html(blue)"></div>)html",
+                   "background-image") == "linear-gradient(rgb(255, 0, 0), 30%, rgb(0, 0, 255))");
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(linear-gradient(to right, red, 30%, blue)"></div>)html");
+
+    CHECK(matches_golden("gradient_hint", frame_text(context.get())));
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a position of 3 or 4 values gives offsets from the sides that it names") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-position: right 10px bottom 20%">)html"
+                   R"html(</div>)html",
+                   "background-position") == "right 10px bottom 20%");
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-position: left 4px center"></div>)html",
+                   "background-position") == "4px 50%");
+    // The center is 10px from the right side and 5px from the top.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(radial-gradient(circle 10px at right 10px top 5px, red, blue)"></div>)html");
+
+    CHECK(matches_golden("gradient_position_4", frame_text(context.get())));
+    CHECK(host.diagnostics.text().empty());
 }

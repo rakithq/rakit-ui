@@ -113,6 +113,38 @@ double resolve_length(Length length, double size) noexcept {
                                               : static_cast<double>(length.value);
 }
 
+// The color of a gradient stop. A color hint gets half of each color stop
+// next to it, with premultiplied alpha: the gradient is exact at the hint
+// and at its two color stops, and linear between them (CSS Images 4 gives a
+// curve there).
+Color stop_color(const Image& image, std::size_t index, Color current) noexcept {
+    const auto color_of = [&](const GradientStop& stop) noexcept {
+        return stop.color.is_current ? current : stop.color.color;
+    };
+    const std::span<const GradientStop> stops = std::span(image.stops).first(image.stop_count);
+    if (!stops[index].hint) {
+        return color_of(stops[index]);
+    }
+    // A hint is never first or last, and has a color stop on each side.
+    const Color before = color_of(stops[index - 1]);
+    const Color after = color_of(stops[index + 1]);
+    const unsigned alpha = before.alpha + after.alpha;
+    if (alpha == 0) {
+        return Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    }
+    // The average of the premultiplied colors, as straight alpha again.
+    const auto channel = [&](std::uint8_t first, std::uint8_t second) noexcept {
+        const unsigned sum = (unsigned{first} * before.alpha) + (unsigned{second} * after.alpha);
+        return static_cast<std::uint8_t>((sum + (alpha / 2)) / alpha);
+    };
+    return Color{
+        .red = channel(before.red, after.red),
+        .green = channel(before.green, after.green),
+        .blue = channel(before.blue, after.blue),
+        .alpha = static_cast<std::uint8_t>((alpha + 1) / 2),
+    };
+}
+
 // The line of a gradient in the box `tile`: the geometry of
 // rkui_material_data, and the length in px of the line (linear) or of the
 // horizontal radius (radial), which the stop positions in px use.
@@ -174,8 +206,12 @@ GradientLine linear_gradient_line(const Image& image, const rkui_rect& tile) noe
 GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile) noexcept {
     const auto width = static_cast<double>(tile.width);
     const auto height = static_cast<double>(tile.height);
-    const double center_x = static_cast<double>(tile.x) + resolve_length(image.position[0], width);
-    const double center_y = static_cast<double>(tile.y) + resolve_length(image.position[1], height);
+    const auto place = [&](std::size_t axis, double size) noexcept {
+        const double offset = resolve_length(image.position.offsets.at(axis), size);
+        return image.position.from_end.at(axis) ? size - offset : offset;
+    };
+    const double center_x = static_cast<double>(tile.x) + place(0, width);
+    const double center_y = static_cast<double>(tile.y) + place(1, height);
     const double left =
         std::max(center_x - static_cast<double>(tile.x), static_cast<double>(tile.x) - center_x);
     const double right = std::max(width - left, left - width);
@@ -227,49 +263,77 @@ GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile) noe
     };
 }
 
+// Gives each stop with no known offset its place between the known stops
+// before and after it, at equal steps.
+void share_space(std::span<double> offsets, std::span<const bool> known) noexcept {
+    std::size_t previous = 0;
+    for (std::size_t number = 1; number < offsets.size(); ++number) {
+        if (!known[number]) {
+            continue;
+        }
+        const double start = offsets[previous];
+        const double step = (offsets[number] - start) / static_cast<double>(number - previous);
+        for (std::size_t between = previous + 1; between < number; ++between) {
+            offsets[between] = start + (step * static_cast<double>(between - previous));
+        }
+        previous = number;
+    }
+}
+
 // The offsets of the color stops of a gradient on its line, with the rules of
 // CSS Images 3, section 3.5.3: the first and last stops with no position go
 // to the ends, a stop does not come before an earlier one, and the other
 // stops with no position share the space between their neighbors.
 std::array<float, max_gradient_stops> stop_offsets(const Image& image, double length) noexcept {
     constexpr double hundred = 100.0;
+    const auto offset_of = [&](const GradientStop& stop) noexcept {
+        if (stop.position.type == LengthType::percent) {
+            return static_cast<double>(stop.position.value) / hundred;
+        }
+        return length > 0.0 ? static_cast<double>(stop.position.value) / length : 0.0;
+    };
+    // The color stops, with no hints: their indices in the stop list.
+    std::array<std::size_t, max_gradient_stops> color_storage{};
+    const std::span<std::size_t> colors(color_storage);
+    std::size_t count = 0;
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        if (!std::span(image.stops)[index].hint) {
+            colors[count++] = index;
+        }
+    }
     std::array<double, max_gradient_stops> offset_storage{};
     std::array<bool, max_gradient_stops> known_storage{};
     const std::span<double> offsets(offset_storage);
     const std::span<bool> known(known_storage);
-    const std::size_t count = image.stop_count;
     double largest = 0.0;
-    for (std::size_t index = 0; index < count; ++index) {
-        const GradientStop& stop = std::span(image.stops)[index];
+    for (std::size_t number = 0; number < count; ++number) {
+        const GradientStop& stop = std::span(image.stops)[colors[number]];
         double offset = 0.0;
-        if (stop.has_position && stop.position.type == LengthType::percent) {
-            offset = static_cast<double>(stop.position.value) / hundred;
-        } else if (stop.has_position) {
-            offset = length > 0.0 ? static_cast<double>(stop.position.value) / length : 0.0;
-        } else if (index == 0 || index + 1 == count) {
-            offset = index == 0 ? 0.0 : 1.0;
+        if (stop.has_position) {
+            offset = offset_of(stop);
+        } else if (number == 0 || number + 1 == count) {
+            offset = number == 0 ? 0.0 : 1.0;
         } else {
             continue;
         }
-        largest = index == 0 ? offset : std::max(largest, offset);
-        offsets[index] = largest;
-        known[index] = true;
+        largest = number == 0 ? offset : std::max(largest, offset);
+        offsets[number] = largest;
+        known[number] = true;
     }
-    std::size_t previous = 0;
-    for (std::size_t index = 1; index < count; ++index) {
-        if (!known[index]) {
+    share_space(offsets.first(count), known.first(count));
+    // A hint stays between the color stops before and after it.
+    std::array<float, max_gradient_stops> result{};
+    std::size_t number = 0;
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        const GradientStop& stop = std::span(image.stops)[index];
+        if (!stop.hint) {
+            result.at(index) = static_cast<float>(offsets[number++]);
             continue;
         }
-        const double start = offsets[previous];
-        const double step = (offsets[index] - start) / static_cast<double>(index - previous);
-        for (std::size_t between = previous + 1; between < index; ++between) {
-            offsets[between] = start + (step * static_cast<double>(between - previous));
-        }
-        previous = index;
-    }
-    std::array<float, max_gradient_stops> result{};
-    for (std::size_t index = 0; index < count; ++index) {
-        result.at(index) = static_cast<float>(offsets[index]);
+        const double low = number > 0 ? offsets[number - 1] : 0.0;
+        const double high = number < count ? offsets[number] : low;
+        result.at(index) =
+            static_cast<float>(std::clamp(offset_of(stop), low, std::max(low, high)));
     }
     return result;
 }
@@ -316,14 +380,18 @@ rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
             }
         }
     }
-    // A percentage of the position is a part of the free space.
-    const auto place = [](Length length, float free) noexcept {
+    // A percentage of the position is a part of the free space. An offset
+    // from the right or bottom side is the free space less the offset.
+    const auto place = [&](std::size_t axis, float free) noexcept {
         constexpr float hundred = 100.0F;
-        return length.type == LengthType::percent ? free * length.value / hundred : length.value;
+        const Length length = style.background_position.offsets.at(axis);
+        const float offset =
+            length.type == LengthType::percent ? free * length.value / hundred : length.value;
+        return style.background_position.from_end.at(axis) ? free - offset : offset;
     };
     return rkui_rect{
-        .x = area.x + place(style.background_position[0], area.width - tile_width),
-        .y = area.y + place(style.background_position[1], area.height - tile_height),
+        .x = area.x + place(0, area.width - tile_width),
+        .y = area.y + place(1, area.height - tile_height),
         .width = tile_width,
         .height = tile_height,
     };
@@ -3691,10 +3759,9 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
     data.stop_count = image.stop_count;
     const std::array<float, max_gradient_stops> offsets = stop_offsets(image, line.length);
     for (std::size_t index = 0; index < image.stop_count; ++index) {
-        const ColorValue& value = std::span(image.stops)[index].color;
         // The opacity goes into the vertex alpha, which the shader multiplies
         // by the color of the stops.
-        const Color color = value.is_current ? style.color : value.color;
+        const Color color = stop_color(image, index, style.color);
         const std::expected<void, Error> added = gradient_stops_.push_back(rkui_gradient_stop{
             .offset = std::span(offsets)[index],
             .color = {color.red, color.green, color.blue, color.alpha},

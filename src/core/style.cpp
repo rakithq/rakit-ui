@@ -1505,11 +1505,65 @@ std::expected<PositionPart, ValueResult> parse_position_part(const Token& token,
     return PositionPart{.length = *length, .axis = 0};
 }
 
-// A position of one or two values from `parts[first]`: x then y, or a
-// keyword of each axis in any order.
-std::expected<std::array<Length, 2>, ValueResult>
-parse_position(const Components& parts, std::size_t first, const ValueContext& context) noexcept {
+// A position of 3 or 4 values from `parts[first]`: a side keyword of each
+// axis, each one with an offset after it, or center with no offset.
+std::expected<Position, ValueResult> parse_side_position(const Components& parts, std::size_t first,
+                                                         const ValueContext& context) noexcept {
+    constexpr float center = 50.0F;
+    Position position{
+        .offsets =
+            {
+                Length{.value = center, .type = LengthType::percent},
+                Length{.value = center, .type = LengthType::percent},
+            },
+    };
+    std::array<bool, 2> given{false, false};
+    std::size_t centers = 0;
+    std::size_t index = first;
+    while (index < parts.size()) {
+        const Token* token = parts.single(index++);
+        if (token == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (is_ident(*token, "center")) {
+            ++centers;
+            continue;
+        }
+        const bool horizontal = is_ident(*token, "left") || is_ident(*token, "right");
+        const bool vertical = is_ident(*token, "top") || is_ident(*token, "bottom");
+        const std::size_t axis = vertical ? 1 : 0;
+        if ((!horizontal && !vertical) || given.at(axis)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        given.at(axis) = true;
+        position.from_end.at(axis) = is_ident(*token, "right") || is_ident(*token, "bottom");
+        position.offsets.at(axis) = Length{.value = 0.0F, .type = LengthType::percent};
+        // An offset is a length or a percentage, not a keyword.
+        const Token* next = index < parts.size() ? parts.single(index) : nullptr;
+        if (next != nullptr && next->type != TokenType::ident) {
+            const LengthResult offset = parse_length(
+                *next, context, LengthRules{.allow_negative = true, .allow_percent = true});
+            if (!offset) {
+                return std::unexpected(offset.error());
+            }
+            position.offsets.at(axis) = *offset;
+            ++index;
+        }
+    }
+    if (centers + static_cast<std::size_t>(given[0]) + static_cast<std::size_t>(given[1]) != 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return position;
+}
+
+// A position of one to four values from `parts[first]`: x then y, or a
+// keyword of each axis in any order, or side keywords with offsets.
+std::expected<Position, ValueResult> parse_position(const Components& parts, std::size_t first,
+                                                    const ValueContext& context) noexcept {
     const std::size_t count = parts.size() - first;
+    if (count == 3 || count == 4) {
+        return parse_side_position(parts, first, context);
+    }
     if (count < 1 || count > 2) {
         return std::unexpected(ValueResult::invalid);
     }
@@ -1528,8 +1582,10 @@ parse_position(const Components& parts, std::size_t first, const ValueContext& c
     constexpr float center = 50.0F;
     if (count == 1) {
         const Length middle{.value = center, .type = LengthType::percent};
-        return values[0].axis == 'y' ? std::array<Length, 2>{middle, values[0].length}
-                                     : std::array<Length, 2>{values[0].length, middle};
+        return Position{
+            .offsets = values[0].axis == 'y' ? std::array<Length, 2>{middle, values[0].length}
+                                             : std::array<Length, 2>{values[0].length, middle},
+        };
     }
     if (values[0].axis == 'y' || values[1].axis == 'x') {
         std::swap(values[0], values[1]);
@@ -1537,7 +1593,7 @@ parse_position(const Components& parts, std::size_t first, const ValueContext& c
     if (values[0].axis == 'y' || values[1].axis == 'x') {
         return std::unexpected(ValueResult::invalid);
     }
-    return std::array<Length, 2>{values[0].length, values[1].length};
+    return Position{.offsets = {values[0].length, values[1].length}};
 }
 
 constexpr std::array<std::pair<std::string_view, RadialSize>, 4> radial_size_words = {
@@ -1615,7 +1671,7 @@ parse_radial_start(const Components& parts, const ValueContext& context, Image& 
         }
         if (is_ident(*token, "at")) {
             image.has_position = true;
-            const std::expected<std::array<Length, 2>, ValueResult> position =
+            const std::expected<Position, ValueResult> position =
                 parse_position(parts, index + 1, context);
             if (!position) {
                 return std::unexpected(position.error());
@@ -1665,7 +1721,6 @@ std::expected<void, ValueResult> add_color_stop(const Components& parts, const C
 struct StopList {
     std::size_t color_count = 0;
     bool too_many = false;
-    bool hint = false;
     bool last_was_hint = true;
 };
 
@@ -1689,8 +1744,19 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
                       LengthRules{.allow_negative = true, .allow_percent = true})) {
         return std::unexpected(ValueResult::invalid);
     }
-    list.hint = true;
     list.last_was_hint = true;
+    const LengthResult position =
+        parse_length(*first, context, LengthRules{.allow_negative = true, .allow_percent = true});
+    if (image.stop_count < max_gradient_stops) {
+        image.stops.at(image.stop_count++) = GradientStop{
+            .color = ColorValue{.color = {}, .is_current = false},
+            .position = *position,
+            .has_position = true,
+            .hint = true,
+        };
+    } else {
+        list.too_many = true;
+    }
     return {};
 }
 
@@ -1718,9 +1784,6 @@ std::expected<void, ValueResult> read_color_stops(std::span<const Token> argumen
     }
     if (list.too_many) {
         return std::unexpected(ValueResult::too_many_stops);
-    }
-    if (list.hint) {
-        return std::unexpected(ValueResult::gradient_hint);
     }
     return {};
 }
@@ -2535,8 +2598,18 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
     case Property::font_style:
         return use_value(parse_font_style(parts), style.font_style);
-    case Property::transform_origin:
-        return use_value(parse_position(parts, 0, context), style.transform_origin);
+    case Property::transform_origin: {
+        // A third value of transform-origin is a z offset, which a 2D
+        // transform does not have.
+        const std::expected<Position, ValueResult> origin =
+            parts.size() <= 2 ? parse_position(parts, 0, context)
+                              : std::unexpected(ValueResult::invalid);
+        if (!origin) {
+            return std::unexpected(origin.error());
+        }
+        style.transform_origin = origin->offsets;
+        return {};
+    }
     case Property::background_position:
         return use_value(parse_position(parts, 0, context), style.background_position);
     case Property::background_size:

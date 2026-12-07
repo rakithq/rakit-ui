@@ -956,12 +956,6 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         message.append(" color stops: the library uses only the first ones");
         return;
     }
-    if (result == ValueResult::gradient_hint) {
-        message.append("the color hint of '")
-            .append(name)
-            .append("' is not supported yet: the colors change linearly");
-        return;
-    }
     if (result == ValueResult::image_layers) {
         message.append("the value of '")
             .append(name)

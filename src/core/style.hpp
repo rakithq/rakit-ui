@@ -249,6 +249,8 @@ struct GradientStop {
     // px or a percentage of the gradient line, when has_position is true.
     Length position;
     bool has_position;
+    // A color hint: a position with no color, between two color stops.
+    bool hint = false;
 };
 
 // The most color stops of a gradient that the library keeps.
@@ -257,6 +259,14 @@ constexpr std::size_t max_gradient_stops = 8;
 // The center of a box, in percent, for the default center of a radial
 // gradient and the default transform origin.
 constexpr float center_percent = 50.0F;
+
+// A position, as of a background image or the center of a radial gradient:
+// the x and y offsets, px or a percentage, each from the left or top side, or
+// from the right or bottom side when from_end is true.
+struct Position {
+    std::array<Length, 2> offsets;
+    std::array<bool, 2> from_end{false, false};
+};
 
 // The default angle of a linear gradient: to the bottom.
 constexpr float default_gradient_angle = 180.0F;
@@ -279,10 +289,13 @@ struct Image {
     // The horizontal and vertical radius for RadialSize::lengths. A circle
     // uses the first one.
     std::array<Length, 2> radii{};
-    // The x and y of the center: px, or a percentage of the box.
-    std::array<Length, 2> position{
-        Length{.value = center_percent, .type = LengthType::percent},
-        Length{.value = center_percent, .type = LengthType::percent},
+    // The center: px, or a percentage of the box.
+    Position position{
+        .offsets =
+            {
+                Length{.value = center_percent, .type = LengthType::percent},
+                Length{.value = center_percent, .type = LengthType::percent},
+            },
     };
     // What the author wrote, so that the computed value can give it back.
     bool has_direction = false;
@@ -618,9 +631,12 @@ struct Style {
     BackgroundSize background_size{};
     // The x and y of the background image in the background positioning
     // area: px, or a percentage of the area less the image.
-    std::array<Length, 2> background_position{
-        Length{.value = 0.0F, .type = LengthType::percent},
-        Length{.value = 0.0F, .type = LengthType::percent},
+    Position background_position{
+        .offsets =
+            {
+                Length{.value = 0.0F, .type = LengthType::percent},
+                Length{.value = 0.0F, .type = LengthType::percent},
+            },
     };
     // Whether the background image repeats horizontally and vertically.
     std::array<bool, 2> background_repeat{true, true};
@@ -669,9 +685,6 @@ enum class ValueResult : std::uint8_t {
     // A gradient with more than max_gradient_stops color stops. The style
     // keeps the first stops, with a warning.
     too_many_stops,
-    // A gradient with a color hint (a position with no color). The style
-    // keeps the gradient with no hint, with a warning.
-    gradient_hint,
     // A background-image with more than one image. The style keeps the first
     // one, with a warning.
     image_layers,
@@ -681,7 +694,7 @@ enum class ValueResult : std::uint8_t {
 constexpr bool keeps_value(ValueResult result) noexcept {
     return result == ValueResult::display_as_block || result == ValueResult::list_too_long ||
            result == ValueResult::border_style_as_solid || result == ValueResult::too_many_stops ||
-           result == ValueResult::gradient_hint || result == ValueResult::image_layers;
+           result == ValueResult::image_layers;
 }
 
 // True for a border style that the library draws as it is.
@@ -978,6 +991,21 @@ template <class Writer> void write_sides(Writer& writer, std::uint8_t sides) noe
     }
 }
 
+// Writes a position: two offsets, or a side and an offset for each axis when
+// one offset is from the right or bottom side.
+template <class Writer> void write_position(Writer& writer, const Position& position) noexcept {
+    if (!position.from_end[0] && !position.from_end[1]) {
+        write_length(writer, position.offsets[0]);
+        writer.append(" ");
+        write_length(writer, position.offsets[1]);
+        return;
+    }
+    writer.append(position.from_end[0] ? "right " : "left ");
+    write_length(writer, position.offsets[0]);
+    writer.append(position.from_end[1] ? " bottom " : " top ");
+    write_length(writer, position.offsets[1]);
+}
+
 // Writes what comes before the color stops of a gradient, with ", " after
 // it, or nothing when the author gave nothing.
 template <class Writer> void write_gradient_start(Writer& writer, const Image& image) noexcept {
@@ -1017,9 +1045,7 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
     if (image.has_position) {
         part("at ");
-        write_length(writer, image.position[0]);
-        writer.append(" ");
-        write_length(writer, image.position[1]);
+        write_position(writer, image.position);
     }
     if (space) {
         writer.append(", ");
@@ -1098,6 +1124,10 @@ void write_image(Writer& writer, const Image& image, Color current) noexcept {
     for (std::size_t index = 0; index < image.stop_count; ++index) {
         const GradientStop& stop = std::span(image.stops)[index];
         writer.append(index != 0 ? ", " : "");
+        if (stop.hint) {
+            write_length(writer, stop.position);
+            continue;
+        }
         write_color(writer, stop.color.is_current ? current : stop.color.color);
         if (stop.has_position) {
             writer.append(" ");
@@ -1282,9 +1312,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         detail::write_background_size(writer, style.background_size);
         return;
     case Property::background_position:
-        detail::write_length(writer, style.background_position[0]);
-        writer.append(" ");
-        detail::write_length(writer, style.background_position[1]);
+        detail::write_position(writer, style.background_position);
         return;
     case Property::background_repeat:
         writer.append(repeat_name(style.background_repeat));
