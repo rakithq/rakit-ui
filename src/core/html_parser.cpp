@@ -105,10 +105,11 @@ bool is_known_element(std::string_view name) noexcept {
 // The attributes that the elements of is_known_element() use. Each data-
 // attribute is known: binding uses them.
 bool is_known_attribute(std::string_view name) noexcept {
-    constexpr std::array<std::string_view, 24> known = {
+    constexpr std::array<std::string_view, 25> known = {
         "id",  "class",       "style", "title",   "lang",    "tabindex", "disabled", "src",
         "alt", "type",        "value", "checked", "min",     "max",      "step",     "name",
         "for", "placeholder", "href",  "rel",     "charset", "content",  "media",    "size",
+        "slot",
     };
     return name.starts_with("data-") || std::ranges::find(known, name) != known.end();
 }

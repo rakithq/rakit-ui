@@ -5,8 +5,10 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/source_cursor.hpp"
 #include "rakit_ui.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -18,8 +20,14 @@ namespace {
 
 constexpr std::uint32_t no_use = 0xFFFFFFFFU;
 
+bool is_ascii_lower(char character) noexcept { return character >= 'a' && character <= 'z'; }
+
 bool is_template(const Node& node) noexcept {
     return node.kind == NodeKind::element && node.name_or_text == "template";
+}
+
+bool is_slot(const Node& node) noexcept {
+    return node.kind == NodeKind::element && node.name_or_text == "slot";
 }
 
 // A template that a custom tag can use.
@@ -34,6 +42,18 @@ struct Use {
     NodeIndex definition;
     // The use whose template holds the host, or no_use.
     std::uint32_t outer;
+    // The first of the slots that got the content of the use, or no_slot.
+    std::uint32_t first_filled;
+};
+
+constexpr std::uint32_t no_slot = 0xFFFFFFFFU;
+
+// A slot that got the content of its use. As in a browser, only the first
+// slot with a name gets it.
+struct FilledSlot {
+    std::string_view name;
+    // The next slot of the same use, or no_slot.
+    std::uint32_t next;
 };
 
 // A list of sibling nodes of the source that the expansion copies.
@@ -44,6 +64,10 @@ struct Frame {
     NodeIndex parent;
     // The use whose template holds the nodes, or no_use.
     std::uint32_t use;
+    // For the children of a use in a slot: true, and the name of the slot.
+    // The frame then copies only the nodes that go to the slot.
+    bool assigned;
+    std::string_view slot;
 };
 
 class Expander {
@@ -52,7 +76,8 @@ class Expander {
              const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept
         : source_(nodes), source_attributes_(attributes), diagnostics_(diagnostics),
           definitions_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          uses_(allocator, RKUI_MEMORY_TAG_DOCUMENT), frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          uses_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           last_children_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
@@ -74,8 +99,36 @@ class Expander {
             if (!is_template(node)) {
                 continue;
             }
+            if (is_in_template(index)) {
+                diagnostics_.report(Severity::warning, node.position,
+                                    "a template in a template is not used");
+                continue;
+            }
             const Attribute* id = find_attribute(node, "id");
             if (id == nullptr) {
+                diagnostics_.report(Severity::warning, node.position,
+                                    "the template has no id, so no custom tag can use it");
+                continue;
+            }
+            if (!is_custom_element_name(id->value)) {
+                diagnostics_.report(Severity::warning, node.position,
+                                    MessageBuilder()
+                                        .append("the template id '")
+                                        .append(id->value)
+                                        .append("' is not a custom tag name: it must start with "
+                                                "a lower case letter, have a hyphen, and have "
+                                                "only lower case letters, digits, '-', '.' and "
+                                                "'_'")
+                                        .view());
+                continue;
+            }
+            if (find_definition(id->value) != nullptr) {
+                diagnostics_.report(Severity::warning, node.position,
+                                    MessageBuilder()
+                                        .append("a template with the id '")
+                                        .append(id->value)
+                                        .append("' is already set; the first one is used")
+                                        .view());
                 continue;
             }
             if (const std::expected<void, Error> added =
@@ -104,6 +157,9 @@ class Expander {
             const NodeIndex parent = frame.parent;
             const std::uint32_t use = frame.use;
             frame.next = source_[index].next_sibling;
+            if (frame.assigned && slot_name(source_[index]) != frame.slot) {
+                continue;
+            }
             if (const std::expected<void, Error> copied = copy(index, parent, use); !copied) {
                 return copied;
             }
@@ -118,6 +174,33 @@ class Expander {
         if (is_template(node)) {
             return {};
         }
+        if (use == no_use && is_slot(node)) {
+            diagnostics_.report(Severity::warning, node.position,
+                                "a slot is used only in a template: its content shows in its "
+                                "place");
+            return push_frame(node.first_child, parent, use);
+        }
+        if (is_slot(node)) {
+            // The slot itself is not in the tree, as in a browser, which draws
+            // it as display: contents.
+            Use& owner = uses_[use];
+            const Attribute* name = find_attribute(node, "name");
+            const std::string_view slot = name != nullptr ? name->value : std::string_view();
+            if (is_filled(owner, slot) || !has_content(owner.host, slot)) {
+                return push_frame(node.first_child, parent, use);
+            }
+            if (const std::expected<void, Error> added =
+                    filled_.push_back(FilledSlot{.name = slot, .next = owner.first_filled});
+                !added) {
+                return added;
+            }
+            owner.first_filled = static_cast<std::uint32_t>(filled_.size() - 1);
+            return frames_.push_back(Frame{.next = source_[owner.host].first_child,
+                                           .parent = parent,
+                                           .use = owner.outer,
+                                           .assigned = true,
+                                           .slot = slot});
+        }
         const std::expected<NodeIndex, Error> added = add_node(node, parent);
         if (!added) {
             return std::unexpected(added.error());
@@ -129,11 +212,22 @@ class Expander {
             definition != nullptr) {
             const auto inner = static_cast<std::uint32_t>(uses_.size());
             if (const std::expected<void, Error> pushed = uses_.push_back(
-                    Use{.host = index, .definition = definition->node, .outer = use});
+                    Use{.host = index,
+                        .definition = definition->node,
+                        .outer = use,
+                        .first_filled = no_slot});
                 !pushed) {
                 return pushed;
             }
             return push_frame(source_[definition->node].first_child, *added, inner);
+        }
+        if (is_custom_element_name(node.name_or_text)) {
+            diagnostics_.report(Severity::warning, node.position,
+                                MessageBuilder()
+                                    .append("no template has the id '")
+                                    .append(node.name_or_text)
+                                    .append("', so the custom tag shows as a plain element")
+                                    .view());
         }
         return push_frame(node.first_child, *added, use);
     }
@@ -143,7 +237,8 @@ class Expander {
         if (first == no_node) {
             return {};
         }
-        return frames_.push_back(Frame{.next = first, .parent = parent, .use = use});
+        return frames_.push_back(
+            Frame{.next = first, .parent = parent, .use = use, .assigned = false, .slot = {}});
     }
 
     std::expected<NodeIndex, Error> add_node(const Node& node, NodeIndex parent) noexcept {
@@ -182,6 +277,54 @@ class Expander {
         return index;
     }
 
+    [[nodiscard]] bool is_filled(const Use& use, std::string_view slot) const noexcept {
+        for (std::uint32_t filled = use.first_filled; filled != no_slot;
+             filled = filled_[filled].next) {
+            if (filled_[filled].name == slot) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // The name of the slot that a child of a use goes to: the value of its
+    // slot attribute. Text and elements with no slot attribute go to the
+    // slot with no name.
+    [[nodiscard]] std::string_view slot_name(const Node& node) const noexcept {
+        const Attribute* slot =
+            node.kind == NodeKind::element ? find_attribute(node, "slot") : nullptr;
+        return slot != nullptr ? slot->value : std::string_view();
+    }
+
+    // True when the use `host` has content for the slot `slot`: an element,
+    // or text that is not only white space. White space alone does not hide
+    // the content of a slot, so that a use on more lines works as one on one
+    // line.
+    [[nodiscard]] bool has_content(NodeIndex host, std::string_view slot) const noexcept {
+        for (NodeIndex child = source_[host].first_child; child != no_node;
+             child = source_[child].next_sibling) {
+            const Node& node = source_[child];
+            if (slot_name(node) != slot) {
+                continue;
+            }
+            if (node.kind == NodeKind::element ||
+                node.name_or_text.find_first_not_of(" \t\n\f\r") != std::string_view::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    [[nodiscard]] bool is_in_template(NodeIndex index) const noexcept {
+        for (NodeIndex parent = source_[index].parent; parent != no_node;
+             parent = source_[parent].parent) {
+            if (is_template(source_[parent])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] NodeIndex first_root() const noexcept { return source_.empty() ? no_node : 0; }
 
     [[nodiscard]] const Attribute* find_attribute(const Node& node,
@@ -209,6 +352,7 @@ class Expander {
     DiagnosticSink diagnostics_;
     Array<TemplateDefinition> definitions_;
     Array<Use> uses_;
+    Array<FilledSlot> filled_;
     Array<Frame> frames_;
     Array<Node> nodes_;
     Array<Attribute> attributes_;
@@ -220,7 +364,15 @@ class Expander {
 } // namespace
 
 bool is_custom_element_name(std::string_view name) noexcept {
-    return !name.empty() && name.front() >= 'a' && name.front() <= 'z' && name.contains('-');
+    if (name.empty() || !is_ascii_lower(name.front()) || !name.contains('-')) {
+        return false;
+    }
+    // Code points above ASCII can be in the name too.
+    return std::ranges::all_of(name, [](char character) noexcept {
+        return is_ascii_lower(character) || is_ascii_digit(character) || character == '-' ||
+               character == '.' || character == '_' ||
+               static_cast<unsigned char>(character) >= 0x80;
+    });
 }
 
 bool needs_template_expansion(std::span<const Node> nodes) noexcept {

@@ -673,3 +673,138 @@ TEST_CASE("html parser expands a custom tag to the content of its template") {
                          "    \"Play\"\n");
     CHECK(result.diagnostics.empty());
 }
+
+TEST_CASE("html parser puts the content of a use in the slot of its template") {
+    const ParseResult result = parse("<template id=\"menu-item\"><b><slot></slot></b></template>"
+                                     "<menu-item>Play <i>now</i></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  b\n"
+                         "    \"Play \"\n"
+                         "    i\n"
+                         "      \"now\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser shows the content of a slot when the use has no content") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\"><slot>Empty</slot></template>"
+              "<menu-item></menu-item><menu-item>\n  </menu-item><menu-item>Full</menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  \"Empty\"\n"
+                         "menu-item\n"
+                         "  \"Empty\"\n"
+                         "menu-item\n"
+                         "  \"Full\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser puts each child with a slot attribute in the slot with that name") {
+    const ParseResult result =
+        parse("<template id=\"setting-row\"><p><slot name=\"label\">No label</slot></p>"
+              "<div><slot></slot></div></template>"
+              "<setting-row><input><span slot=\"label\">Volume</span></setting-row>");
+    CHECK(result.ok);
+    CHECK(result.tree == "setting-row\n"
+                         "  p\n"
+                         "    span slot=\"label\"\n"
+                         "      \"Volume\"\n"
+                         "  div\n"
+                         "    input\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser gives the content to the first slot with a name; the next one shows its "
+          "own content") {
+    const ParseResult result =
+        parse("<template id=\"two-slots\"><slot></slot>|<slot>Again</slot></template>"
+              "<two-slots>Full</two-slots>");
+    CHECK(result.ok);
+    CHECK(result.tree == "two-slots\n"
+                         "  \"Full\"\n"
+                         "  \"|\"\n"
+                         "  \"Again\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser gives a warning for a slot outside a template and keeps its content") {
+    const ParseResult result = parse("<div>\n<slot><b>x</b></slot></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n"
+                         "  \"\\n\"\n"
+                         "  b\n"
+                         "    \"x\"\n");
+    CHECK(result.diagnostics == "warning 2:1 a slot is used only in a template: its content "
+                                "shows in its place\n");
+}
+
+TEST_CASE("html parser gives a warning for a custom tag with no template and keeps it") {
+    const ParseResult result = parse("<div>\n  <menu-item>Play</menu-item></div>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n"
+                         "  \"\\n  \"\n"
+                         "  menu-item\n"
+                         "    \"Play\"\n");
+    CHECK(result.diagnostics == "warning 2:3 no template has the id 'menu-item', so the custom "
+                                "tag shows as a plain element\n");
+}
+
+TEST_CASE("html parser gives a warning for a template with no id") {
+    const ParseResult result = parse("<div></div>\n<template><b>x</b></template>");
+    CHECK(result.ok);
+    CHECK(result.tree == "div\n"
+                         "\"\\n\"\n");
+    CHECK(result.diagnostics == "warning 2:1 the template has no id, so no custom tag can use "
+                                "it\n");
+}
+
+TEST_CASE("html parser gives a warning for a template whose id cannot be the name of a custom "
+          "tag") {
+    // Tag names are in lower case, so a capital letter makes the id useless.
+    // A colon or a space is not in a custom tag name.
+    const ParseResult result = parse("<template id=\"menu\"></template>\n"
+                                     "<template id=\"Menu-Item\"></template>\n"
+                                     "<template id=\"1-item\"></template>\n"
+                                     "<template id=\"menu-Item\"></template>\n"
+                                     "<template id=\"menu:item-a\"></template>\n"
+                                     "<template id=\"menu item-a\"></template>");
+    CHECK(result.ok);
+    std::string expected;
+    for (const std::string_view id : {"1:1 the template id 'menu'", "2:1 the template id 'Menu-Item'",
+                                      "3:1 the template id '1-item'", "4:1 the template id 'menu-Item'",
+                                      "5:1 the template id 'menu:item-a'",
+                                      "6:1 the template id 'menu item-a'"}) {
+        expected += "warning ";
+        expected += id;
+        expected += " is not a custom tag name: it must start with a lower case letter, have a "
+                    "hyphen, and have only lower case letters, digits, '-', '.' and '_'\n";
+    }
+    CHECK(result.diagnostics == expected);
+}
+
+TEST_CASE("html parser uses the first of two templates with the same id and gives a warning") {
+    const ParseResult result = parse("<template id=\"menu-item\">first</template>\n"
+                                     "<template id=\"menu-item\">second</template>"
+                                     "<menu-item></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "\"\\n\"\n"
+                         "menu-item\n"
+                         "  \"first\"\n");
+    CHECK(result.diagnostics == "warning 2:1 a template with the id 'menu-item' is already set; "
+                                "the first one is used\n");
+}
+
+TEST_CASE("html parser gives a warning for a template in a template, and does not use it") {
+    const ParseResult result = parse("<template id=\"outer-item\">\n"
+                                     "  <template id=\"inner-item\">x</template>y</template>"
+                                     "<outer-item></outer-item><inner-item></inner-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "outer-item\n"
+                         "  \"\\n  \"\n"
+                         "  \"y\"\n"
+                         "inner-item\n");
+    CHECK(result.diagnostics == "warning 2:3 a template in a template is not used\n"
+                                "warning 2:78 no template has the id 'inner-item', so the custom "
+                                "tag shows as a plain element\n");
+}
