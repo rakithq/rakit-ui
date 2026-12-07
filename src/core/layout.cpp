@@ -520,7 +520,7 @@ class LayoutEngine {
         }
         // A form control has the height and the baseline of its look,
         // whatever its content.
-        if (const IntrinsicSize intrinsic = content_->intrinsic(index); intrinsic.width >= 0.0F) {
+        if (const IntrinsicSize intrinsic = intrinsic_of(index); intrinsic.width >= 0.0F) {
             result.content_height = intrinsic.height;
             result.first_baseline = box.border.top + box.padding.top + intrinsic.baseline;
             result.last_baseline = result.first_baseline;
@@ -1443,6 +1443,11 @@ class LayoutEngine {
     // one over the other. Percentages of the width of the container count as
     // auto here, because the container width depends on this width.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    // The intrinsic size of a form control, or none with no inline content.
+    [[nodiscard]] IntrinsicSize intrinsic_of(NodeIndex index) const noexcept {
+        return content_ != nullptr ? content_->intrinsic(index) : IntrinsicSize{};
+    }
+
     float intrinsic_width(NodeIndex index, bool max_content) noexcept {
         const float cached =
             max_content ? scratch_[index].max_content_width : scratch_[index].min_content_width;
@@ -1451,7 +1456,7 @@ class LayoutEngine {
         }
         const Style& style = styles_[index];
         float result = 0.0F;
-        if (const IntrinsicSize intrinsic = content_->intrinsic(index); intrinsic.width >= 0.0F) {
+        if (const IntrinsicSize intrinsic = intrinsic_of(index); intrinsic.width >= 0.0F) {
             // A form control has the size of its look, whatever its content.
             result = intrinsic.width;
         } else if (nodes_[index].kind == NodeKind::text) {
