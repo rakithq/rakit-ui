@@ -1,0 +1,742 @@
+#include "core/animation.hpp"
+
+#include "core/math.hpp"
+#include "core/style.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+
+namespace rakit::ui {
+namespace {
+
+// How a property keeps its value in AnimatedValue.
+enum class ValueKind : std::uint8_t {
+    none,
+    color,
+    accent,
+    length,
+    number,
+    border_width,
+    line_height,
+    radius,
+    origin,
+    position,
+    transform,
+    box_shadow,
+    text_shadow,
+};
+
+ValueKind kind_of(Property property) noexcept {
+    switch (property) {
+    case Property::color:
+    case Property::background_color:
+    case Property::border_top_color:
+    case Property::border_right_color:
+    case Property::border_bottom_color:
+    case Property::border_left_color:
+        return ValueKind::color;
+    case Property::accent_color:
+        return ValueKind::accent;
+    case Property::width:
+    case Property::height:
+    case Property::min_width:
+    case Property::min_height:
+    case Property::max_width:
+    case Property::max_height:
+    case Property::margin_top:
+    case Property::margin_right:
+    case Property::margin_bottom:
+    case Property::margin_left:
+    case Property::padding_top:
+    case Property::padding_right:
+    case Property::padding_bottom:
+    case Property::padding_left:
+    case Property::flex_basis:
+    case Property::row_gap:
+    case Property::column_gap:
+    case Property::letter_spacing:
+        return ValueKind::length;
+    case Property::opacity:
+    case Property::flex_grow:
+    case Property::flex_shrink:
+    case Property::font_size:
+        return ValueKind::number;
+    case Property::border_top_width:
+    case Property::border_right_width:
+    case Property::border_bottom_width:
+    case Property::border_left_width:
+        return ValueKind::border_width;
+    case Property::line_height:
+        return ValueKind::line_height;
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius:
+        return ValueKind::radius;
+    case Property::transform_origin:
+        return ValueKind::origin;
+    case Property::background_position:
+        return ValueKind::position;
+    case Property::transform:
+        return ValueKind::transform;
+    case Property::box_shadow:
+        return ValueKind::box_shadow;
+    case Property::text_shadow:
+        return ValueKind::text_shadow;
+    default:
+        return ValueKind::none;
+    }
+}
+
+std::size_t offset_of(Property property, Property first) noexcept {
+    return static_cast<std::size_t>(property) - static_cast<std::size_t>(first);
+}
+
+// True for a length property that cannot be negative.
+bool is_non_negative(Property property) noexcept {
+    return property != Property::letter_spacing &&
+           (property < Property::margin_top || property > Property::margin_left);
+}
+
+constexpr double hundred = 100.0;
+constexpr double max_byte = 255.0;
+
+double mix(double from, double to, double progress) noexcept {
+    return from + ((to - from) * progress);
+}
+
+float mix(float from, float to, double progress) noexcept {
+    return static_cast<float>(mix(static_cast<double>(from), static_cast<double>(to), progress));
+}
+
+// The px part and the percentage part of a length that is not a keyword.
+double pixels_part(Length length) noexcept {
+    return length.type == LengthType::percent ? 0.0 : static_cast<double>(length.value);
+}
+
+double percent_part(Length length) noexcept {
+    if (length.type == LengthType::percent) {
+        return static_cast<double>(length.value);
+    }
+    return length.type == LengthType::mixed ? static_cast<double>(length.percent) : 0.0;
+}
+
+bool is_numeric(Length length) noexcept {
+    return length.type == LengthType::pixels || length.type == LengthType::percent ||
+           length.type == LengthType::mixed;
+}
+
+bool same_length(Length first, Length second) noexcept {
+    return first.type == second.type && first.value == second.value &&
+           (first.type != LengthType::mixed || first.percent == second.percent);
+}
+
+// A length from its parts: px only, a percentage only, or mixed.
+Length length_of(double pixel_part, double percent) noexcept {
+    if (percent == 0.0) {
+        return pixels(static_cast<float>(pixel_part));
+    }
+    if (pixel_part == 0.0) {
+        return Length{.value = static_cast<float>(percent), .type = LengthType::percent};
+    }
+    return Length{
+        .value = static_cast<float>(pixel_part),
+        .type = LengthType::mixed,
+        .percent = static_cast<float>(percent),
+    };
+}
+
+Length mix_length(Length from, Length to, double progress, bool non_negative) noexcept {
+    if (from.type == LengthType::percent && to.type == LengthType::percent) {
+        const double value =
+            mix(static_cast<double>(from.value), static_cast<double>(to.value), progress);
+        return Length{
+            .value = static_cast<float>(non_negative && value < 0.0 ? 0.0 : value),
+            .type = LengthType::percent,
+        };
+    }
+    const double pixel_part = mix(pixels_part(from), pixels_part(to), progress);
+    const double percent = mix(percent_part(from), percent_part(to), progress);
+    if (non_negative && percent == 0.0 && pixel_part < 0.0) {
+        return pixels(0.0F);
+    }
+    return length_of(pixel_part, percent);
+}
+
+// Mixes two colors with premultiplied alpha, as CSS Color 4 interpolates
+// colors of the legacy sRGB syntax.
+Color mix_color(Color from, Color to, double progress) noexcept {
+    const double from_alpha = static_cast<double>(from.alpha) / max_byte;
+    const double to_alpha = static_cast<double>(to.alpha) / max_byte;
+    const double alpha = std::clamp(mix(from_alpha, to_alpha, progress), 0.0, 1.0);
+    if (alpha == 0.0) {
+        return Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    }
+    const auto channel = [&](std::uint8_t first, std::uint8_t second) noexcept {
+        const double value = mix(static_cast<double>(first) * from_alpha,
+                                 static_cast<double>(second) * to_alpha, progress) /
+                             alpha;
+        constexpr double half = 0.5;
+        return static_cast<std::uint8_t>(std::clamp(value, 0.0, max_byte) + half);
+    };
+    constexpr double half = 0.5;
+    return Color{
+        .red = channel(from.red, to.red),
+        .green = channel(from.green, to.green),
+        .blue = channel(from.blue, to.blue),
+        .alpha = static_cast<std::uint8_t>((alpha * max_byte) + half),
+    };
+}
+
+bool same_color(Color first, Color second) noexcept {
+    return first.red == second.red && first.green == second.green && first.blue == second.blue &&
+           first.alpha == second.alpha;
+}
+
+Color resolved(const ColorValue& value, Color current) noexcept {
+    return value.is_current ? current : value.color;
+}
+
+bool same_function(const TransformFunction& first, const TransformFunction& second) noexcept {
+    if (first.kind != second.kind) {
+        return false;
+    }
+    switch (first.kind) {
+    case TransformKind::translate:
+        return same_length(first.offset[0], second.offset[0]) &&
+               same_length(first.offset[1], second.offset[1]);
+    case TransformKind::scale:
+        return first.factor == second.factor;
+    case TransformKind::rotate:
+        return first.angle == second.angle;
+    case TransformKind::matrix:
+        return same_length(first.offset[0], second.offset[0]) &&
+               same_length(first.offset[1], second.offset[1]) && first.factor == second.factor &&
+               first.angle == second.angle && first.shear == second.shear;
+    }
+    return false;
+}
+
+bool same_shadow(const BoxShadow& first, const BoxShadow& second) noexcept {
+    return first.x == second.x && first.y == second.y && first.blur == second.blur &&
+           first.spread == second.spread && first.inset == second.inset &&
+           same_color(first.color.color, second.color.color);
+}
+
+// The identity function of the kind of `function`: translate(0, 0),
+// scale(1, 1), rotate(0) or the identity matrix.
+TransformFunction identity_like(const TransformFunction& function) noexcept {
+    return TransformFunction{
+        .kind = function.kind,
+        .offset = {pixels(0.0F), pixels(0.0F)},
+        .factor = {1.0F, 1.0F},
+        .angle = 0.0F,
+        .shear = 0.0F,
+    };
+}
+
+// The matrix of the functions of `value` from `first` to its end, with
+// percentages of the box size.
+Affine compose(const AnimatedValue& value, std::size_t first, double width,
+               double height) noexcept {
+    const auto resolve = [](Length length, double size) noexcept {
+        return pixels_part(length) + (percent_part(length) * size / hundred);
+    };
+    Affine result;
+    for (std::size_t index = first; index < value.count; ++index) {
+        const TransformFunction& function = value.transforms.at(index);
+        switch (function.kind) {
+        case TransformKind::translate:
+            result = result * translation(resolve(function.offset[0], width),
+                                          resolve(function.offset[1], height));
+            break;
+        case TransformKind::scale:
+            result = result * scaling(static_cast<double>(function.factor[0]),
+                                      static_cast<double>(function.factor[1]));
+            break;
+        case TransformKind::rotate:
+            result = result * rotation(static_cast<double>(function.angle));
+            break;
+        case TransformKind::matrix: {
+            const MatrixParts matrix = matrix_of(function);
+            result = result * Affine{
+                                  .a = static_cast<double>(matrix.a),
+                                  .b = static_cast<double>(matrix.b),
+                                  .c = static_cast<double>(matrix.c),
+                                  .d = static_cast<double>(matrix.d),
+                                  .e = static_cast<double>(matrix.e),
+                                  .f = static_cast<double>(matrix.f),
+                              };
+            break;
+        }
+        }
+    }
+    return result;
+}
+
+// Splits a 2D matrix into a translation, a rotation, a shear and a scale
+// (the 2D case of the decomposition in CSS Transforms 2, section 15.1):
+// matrix_of() gives the matrix back. A matrix that maps the plane to a line
+// has no parts.
+bool decompose(const Affine& matrix, TransformFunction& function) noexcept {
+    double scale_x = square_root((matrix.a * matrix.a) + (matrix.b * matrix.b));
+    if (scale_x == 0.0) {
+        return false;
+    }
+    double unit_x = matrix.a / scale_x;
+    double unit_y = matrix.b / scale_x;
+    double shear = (unit_x * matrix.c) + (unit_y * matrix.d);
+    const double rest_x = matrix.c - (shear * unit_x);
+    const double rest_y = matrix.d - (shear * unit_y);
+    const double scale_y = square_root((rest_x * rest_x) + (rest_y * rest_y));
+    if (scale_y == 0.0) {
+        return false;
+    }
+    // A matrix that flips the plane: the flip goes into the x scale, so that
+    // the rest is a rotation.
+    if ((matrix.a * matrix.d) - (matrix.b * matrix.c) < 0.0) {
+        scale_x = -scale_x;
+        shear = -shear;
+        unit_x = -unit_x;
+        unit_y = -unit_y;
+    }
+    function = TransformFunction{
+        .kind = TransformKind::matrix,
+        .offset = {pixels(static_cast<float>(matrix.e)), pixels(static_cast<float>(matrix.f))},
+        .factor = {static_cast<float>(scale_x), static_cast<float>(scale_y)},
+        .angle = static_cast<float>(angle_of(unit_y, unit_x)),
+        .shear = static_cast<float>(shear / scale_y),
+    };
+    return true;
+}
+
+// Transform lists mix function by function while the functions have the
+// same kind (a missing function is the identity). From the first other
+// kind, the rest of each list becomes one matrix (CSS Transforms 2, section
+// 16).
+bool prepare_transforms(AnimatedValue& from, AnimatedValue& to, float width,
+                        float height) noexcept {
+    const std::size_t shorter = std::min(from.count, to.count);
+    std::size_t common = 0;
+    while (common < shorter && from.transforms.at(common).kind == to.transforms.at(common).kind) {
+        ++common;
+    }
+    if (common == shorter) {
+        AnimatedValue& short_list = from.count < to.count ? from : to;
+        const AnimatedValue& long_list = from.count < to.count ? to : from;
+        for (std::size_t index = short_list.count; index < long_list.count; ++index) {
+            short_list.transforms.at(index) = identity_like(long_list.transforms.at(index));
+        }
+        short_list.count = long_list.count;
+        return true;
+    }
+    TransformFunction from_matrix{};
+    TransformFunction to_matrix{};
+    const auto box_width = static_cast<double>(width);
+    const auto box_height = static_cast<double>(height);
+    if (!decompose(compose(from, common, box_width, box_height), from_matrix) ||
+        !decompose(compose(to, common, box_width, box_height), to_matrix)) {
+        return false;
+    }
+    from.transforms.at(common) = from_matrix;
+    to.transforms.at(common) = to_matrix;
+    from.count = static_cast<std::uint8_t>(common + 1);
+    to.count = from.count;
+    return true;
+}
+
+TransformFunction mix_function(const TransformFunction& from, const TransformFunction& to,
+                               double progress) noexcept {
+    TransformFunction result = from;
+    result.offset = {mix_length(from.offset[0], to.offset[0], progress, false),
+                     mix_length(from.offset[1], to.offset[1], progress, false)};
+    result.factor = {mix(from.factor[0], to.factor[0], progress),
+                     mix(from.factor[1], to.factor[1], progress)};
+    result.shear = mix(from.shear, to.shear, progress);
+    double from_angle = static_cast<double>(from.angle);
+    double to_angle = static_cast<double>(to.angle);
+    if (from.kind == TransformKind::matrix) {
+        // The parts of two matrices turn the short way around.
+        constexpr double half_turn = 180.0;
+        constexpr double full_turn = 360.0;
+        if (from_angle - to_angle > half_turn) {
+            from_angle -= full_turn;
+        } else if (to_angle - from_angle > half_turn) {
+            to_angle -= full_turn;
+        }
+    }
+    result.angle = static_cast<float>(mix(from_angle, to_angle, progress));
+    return result;
+}
+
+// Shadow lists of other lengths get transparent shadows at the end of the
+// shorter list. Shadows that are inset in one list only cannot mix.
+bool prepare_shadows(AnimatedValue& from, AnimatedValue& to) noexcept {
+    AnimatedValue& short_list = from.count < to.count ? from : to;
+    const AnimatedValue& long_list = from.count < to.count ? to : from;
+    for (std::size_t index = short_list.count; index < long_list.count; ++index) {
+        short_list.shadows.at(index) = BoxShadow{
+            .x = 0.0F,
+            .y = 0.0F,
+            .blur = 0.0F,
+            .spread = 0.0F,
+            .color = ColorValue{.color = {}, .is_current = false},
+            .inset = long_list.shadows.at(index).inset,
+        };
+    }
+    short_list.count = long_list.count;
+    for (std::size_t index = 0; index < from.count; ++index) {
+        if (from.shadows.at(index).inset != to.shadows.at(index).inset) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void read_shadows(std::span<const BoxShadow> shadows, Color current,
+                  AnimatedValue& value) noexcept {
+    value.count = static_cast<std::uint8_t>(shadows.size());
+    for (std::size_t index = 0; index < shadows.size(); ++index) {
+        BoxShadow shadow = shadows[index];
+        shadow.color = ColorValue{.color = resolved(shadow.color, current), .is_current = false};
+        value.shadows.at(index) = shadow;
+    }
+}
+
+} // namespace
+
+bool is_animatable(Property property) noexcept {
+    return kind_of(property) != ValueKind::none;
+}
+
+bool changes_layout(Property property) noexcept {
+    switch (kind_of(property)) {
+    case ValueKind::length:
+    case ValueKind::border_width:
+    case ValueKind::line_height:
+        return true;
+    case ValueKind::number:
+        return property != Property::opacity;
+    default:
+        return false;
+    }
+}
+
+bool needs_cascade(Property property) noexcept {
+    return property == Property::font_size || property == Property::letter_spacing ||
+           property == Property::line_height;
+}
+
+bool is_inherited_paint(Property property) noexcept {
+    return inherits(property) && is_animatable(property) && !needs_cascade(property);
+}
+
+AnimatedValue read_animated(Property property, const Style& style) noexcept {
+    AnimatedValue value;
+    switch (kind_of(property)) {
+    case ValueKind::none:
+        break;
+    case ValueKind::color:
+        if (property == Property::color) {
+            value.color = style.color;
+        } else if (property == Property::background_color) {
+            value.color = style.background_color;
+        } else {
+            value.color = resolved(
+                std::span(style.border_color)[offset_of(property, Property::border_top_color)],
+                style.color);
+        }
+        break;
+    case ValueKind::accent:
+        value.color = style.accent_color;
+        value.flag = style.accent_color_auto;
+        break;
+    case ValueKind::length:
+        value.lengths[0] = property == Property::letter_spacing ? style.letter_spacing
+                                                                : *length_value(property, style);
+        break;
+    case ValueKind::number:
+        if (property == Property::opacity) {
+            value.number = style.opacity;
+        } else if (property == Property::flex_grow) {
+            value.number = style.flex_grow;
+        } else if (property == Property::flex_shrink) {
+            value.number = style.flex_shrink;
+        } else {
+            value.number = style.font_size;
+        }
+        break;
+    case ValueKind::border_width:
+        value.number = style.border_width(offset_of(property, Property::border_top_width));
+        break;
+    case ValueKind::line_height:
+        value.line_height = style.line_height;
+        break;
+    case ValueKind::radius: {
+        const CornerRadius& radius =
+            std::span(style.radii)[offset_of(property, Property::border_top_left_radius)];
+        value.lengths = {radius.horizontal, radius.vertical};
+        break;
+    }
+    case ValueKind::origin:
+        value.lengths = style.transform_origin;
+        break;
+    case ValueKind::position:
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            const Length offset = style.background_position.offsets.at(axis);
+            // An offset from the right or bottom side is 100% less the
+            // offset from the left or top side.
+            value.lengths.at(axis) =
+                style.background_position.from_end.at(axis)
+                    ? length_of(-pixels_part(offset), hundred - percent_part(offset))
+                    : offset;
+        }
+        break;
+    case ValueKind::transform:
+        value.transforms = style.transforms;
+        value.count = style.transform_count;
+        break;
+    case ValueKind::box_shadow:
+        read_shadows(std::span(style.box_shadows).first(style.box_shadow_count), style.color,
+                     value);
+        break;
+    case ValueKind::text_shadow:
+        for (std::size_t index = 0; index < style.text_shadow_count; ++index) {
+            const TextShadow& shadow = style.text_shadows.at(index);
+            value.shadows.at(index) = BoxShadow{
+                .x = shadow.x,
+                .y = shadow.y,
+                .blur = shadow.blur,
+                .spread = 0.0F,
+                .color =
+                    ColorValue{.color = resolved(shadow.color, style.color), .is_current = false},
+                .inset = false,
+            };
+        }
+        value.count = style.text_shadow_count;
+        break;
+    }
+    return value;
+}
+
+void write_animated(Property property, const AnimatedValue& value, Style& style) noexcept {
+    switch (kind_of(property)) {
+    case ValueKind::none:
+        break;
+    case ValueKind::color:
+        if (property == Property::color) {
+            style.color = value.color;
+        } else if (property == Property::background_color) {
+            style.background_color = value.color;
+        } else {
+            std::span(style.border_color)[offset_of(property, Property::border_top_color)] =
+                ColorValue{.color = value.color, .is_current = false};
+        }
+        break;
+    case ValueKind::accent:
+        style.accent_color = value.color;
+        style.accent_color_auto = value.flag;
+        break;
+    case ValueKind::length:
+        if (property == Property::letter_spacing) {
+            style.letter_spacing = value.lengths[0];
+        } else {
+            *length_value(property, style) = value.lengths[0];
+        }
+        break;
+    case ValueKind::number:
+        if (property == Property::opacity) {
+            style.opacity = value.number;
+        } else if (property == Property::flex_grow) {
+            style.flex_grow = value.number;
+        } else if (property == Property::flex_shrink) {
+            style.flex_shrink = value.number;
+        } else {
+            style.font_size = value.number;
+        }
+        break;
+    case ValueKind::border_width:
+        std::span(style.border_widths)[offset_of(property, Property::border_top_width)] =
+            value.number;
+        break;
+    case ValueKind::line_height:
+        style.line_height = value.line_height;
+        break;
+    case ValueKind::radius:
+        std::span(style.radii)[offset_of(property, Property::border_top_left_radius)] =
+            CornerRadius{.horizontal = value.lengths[0], .vertical = value.lengths[1]};
+        break;
+    case ValueKind::origin:
+        style.transform_origin = value.lengths;
+        break;
+    case ValueKind::position:
+        style.background_position = Position{.offsets = value.lengths, .from_end = {false, false}};
+        break;
+    case ValueKind::transform:
+        style.transforms = value.transforms;
+        style.transform_count = value.count;
+        break;
+    case ValueKind::box_shadow:
+        style.box_shadows = value.shadows;
+        style.box_shadow_count = value.count;
+        break;
+    case ValueKind::text_shadow:
+        for (std::size_t index = 0; index < value.count; ++index) {
+            const BoxShadow& shadow = value.shadows.at(index);
+            style.text_shadows.at(index) = TextShadow{
+                .x = shadow.x,
+                .y = shadow.y,
+                .blur = shadow.blur,
+                .color = shadow.color,
+            };
+        }
+        style.text_shadow_count = value.count;
+        break;
+    }
+}
+
+bool same_animated(Property property, const AnimatedValue& first,
+                   const AnimatedValue& second) noexcept {
+    switch (kind_of(property)) {
+    case ValueKind::none:
+        return true;
+    case ValueKind::color:
+        return same_color(first.color, second.color);
+    case ValueKind::accent:
+        return first.flag == second.flag && (first.flag || same_color(first.color, second.color));
+    case ValueKind::length:
+        return same_length(first.lengths[0], second.lengths[0]);
+    case ValueKind::number:
+    case ValueKind::border_width:
+        return first.number == second.number;
+    case ValueKind::line_height:
+        return first.line_height.type == second.line_height.type &&
+               first.line_height.value == second.line_height.value;
+    case ValueKind::radius:
+    case ValueKind::origin:
+    case ValueKind::position:
+        return same_length(first.lengths[0], second.lengths[0]) &&
+               same_length(first.lengths[1], second.lengths[1]);
+    case ValueKind::transform:
+        if (first.count != second.count) {
+            return false;
+        }
+        for (std::size_t index = 0; index < first.count; ++index) {
+            if (!same_function(first.transforms.at(index), second.transforms.at(index))) {
+                return false;
+            }
+        }
+        return true;
+    case ValueKind::box_shadow:
+    case ValueKind::text_shadow:
+        if (first.count != second.count) {
+            return false;
+        }
+        for (std::size_t index = 0; index < first.count; ++index) {
+            if (!same_shadow(first.shadows.at(index), second.shadows.at(index))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return true;
+}
+
+bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& to, float width,
+                           float height) noexcept {
+    switch (kind_of(property)) {
+    case ValueKind::none:
+        return false;
+    case ValueKind::color:
+    case ValueKind::number:
+    case ValueKind::border_width:
+        return true;
+    case ValueKind::accent:
+        return !from.flag && !to.flag;
+    case ValueKind::length:
+        return is_numeric(from.lengths[0]) && is_numeric(to.lengths[0]);
+    case ValueKind::line_height:
+        return from.line_height.type == to.line_height.type &&
+               from.line_height.type != LineHeightType::normal;
+    case ValueKind::radius:
+    case ValueKind::origin:
+    case ValueKind::position:
+        return is_numeric(from.lengths[0]) && is_numeric(to.lengths[0]) &&
+               is_numeric(from.lengths[1]) && is_numeric(to.lengths[1]);
+    case ValueKind::transform:
+        return prepare_transforms(from, to, width, height);
+    case ValueKind::box_shadow:
+    case ValueKind::text_shadow:
+        return prepare_shadows(from, to);
+    }
+    return false;
+}
+
+AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& to,
+                          double progress) noexcept {
+    AnimatedValue value = from;
+    switch (kind_of(property)) {
+    case ValueKind::none:
+        break;
+    case ValueKind::color:
+    case ValueKind::accent:
+        value.color = mix_color(from.color, to.color, progress);
+        break;
+    case ValueKind::length:
+        value.lengths[0] =
+            mix_length(from.lengths[0], to.lengths[0], progress, is_non_negative(property));
+        break;
+    case ValueKind::number:
+    case ValueKind::border_width: {
+        float number = mix(from.number, to.number, progress);
+        number = number < 0.0F ? 0.0F : number;
+        value.number = property == Property::opacity && number > 1.0F ? 1.0F : number;
+        break;
+    }
+    case ValueKind::line_height: {
+        const float height = mix(from.line_height.value, to.line_height.value, progress);
+        value.line_height.value = height < 0.0F ? 0.0F : height;
+        break;
+    }
+    case ValueKind::radius:
+    case ValueKind::origin:
+    case ValueKind::position: {
+        const bool non_negative = kind_of(property) == ValueKind::radius;
+        for (std::size_t axis = 0; axis < 2; ++axis) {
+            value.lengths.at(axis) =
+                mix_length(from.lengths.at(axis), to.lengths.at(axis), progress, non_negative);
+        }
+        break;
+    }
+    case ValueKind::transform:
+        for (std::size_t index = 0; index < from.count; ++index) {
+            value.transforms.at(index) =
+                mix_function(from.transforms.at(index), to.transforms.at(index), progress);
+        }
+        break;
+    case ValueKind::box_shadow:
+    case ValueKind::text_shadow:
+        for (std::size_t index = 0; index < from.count; ++index) {
+            const BoxShadow& first = from.shadows.at(index);
+            const BoxShadow& second = to.shadows.at(index);
+            const float blur = mix(first.blur, second.blur, progress);
+            value.shadows.at(index) = BoxShadow{
+                .x = mix(first.x, second.x, progress),
+                .y = mix(first.y, second.y, progress),
+                .blur = blur < 0.0F ? 0.0F : blur,
+                .spread = mix(first.spread, second.spread, progress),
+                .color =
+                    ColorValue{.color = mix_color(first.color.color, second.color.color, progress),
+                               .is_current = false},
+                .inset = first.inset,
+            };
+        }
+        break;
+    }
+    return value;
+}
+
+} // namespace rakit::ui

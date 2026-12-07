@@ -82,6 +82,42 @@ constexpr SineCosine sine_cosine(double degrees) noexcept {
     }
 }
 
+// The angle of the vector (x, y) in degrees, from -180 to 180, as atan2
+// gives it: 0 along x, 90 along y. 0 for the zero vector.
+constexpr double angle_of(double y_value, double x_value) noexcept {
+    constexpr double half_turn = 180.0;
+    constexpr double quarter_turn = 90.0;
+    constexpr double degrees_per_radian = 57.29577951308232;
+    const double x_size = x_value < 0.0 ? -x_value : x_value;
+    const double y_size = y_value < 0.0 ? -y_value : y_value;
+    // Also true for NaN.
+    if (!(x_size > 0.0 || y_size > 0.0)) {
+        return 0.0;
+    }
+    const bool steep = y_size > x_size;
+    const double ratio = steep ? x_size / y_size : y_size / x_size;
+    // atan(z) = 2 atan(z / (1 + sqrt(1 + z^2))): two halvings bring the
+    // ratio below tan(11.25 degrees), where the series is fast.
+    double small = ratio / (1.0 + square_root(1.0 + (ratio * ratio)));
+    small = small / (1.0 + square_root(1.0 + (small * small)));
+    const double square = small * small;
+    double term = small;
+    double sum = small;
+    constexpr int terms = 14;
+    for (int index = 1; index <= terms; ++index) {
+        term *= -square;
+        sum += term / static_cast<double>((2 * index) + 1);
+    }
+    double degrees = 4.0 * sum * degrees_per_radian;
+    if (steep) {
+        degrees = quarter_turn - degrees;
+    }
+    if (x_value < 0.0) {
+        degrees = half_turn - degrees;
+    }
+    return y_value < 0.0 ? -degrees : degrees;
+}
+
 // A 2D affine transform, as CSS matrix(a, b, c, d, e, f): a point (x, y)
 // goes to (a x + c y + e, b x + d y + f).
 struct Affine {

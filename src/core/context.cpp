@@ -63,6 +63,9 @@ constexpr std::size_t radius_count = 2 * corner_count;
 std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
     constexpr float hundred = 100.0F;
     const auto resolve = [](Length length, float size) noexcept {
+        if (length.type == LengthType::mixed) {
+            return length.value + (length.percent * size / hundred);
+        }
         return length.type == LengthType::percent ? length.value * size / hundred : length.value;
     };
     std::array<float, radius_count> radii{};
@@ -112,6 +115,10 @@ float spread_radius(float radius, float spread) noexcept {
 // The resolved value of a length that can be a percentage of `size`.
 double resolve_length(Length length, double size) noexcept {
     constexpr double hundred = 100.0;
+    if (length.type == LengthType::mixed) {
+        return static_cast<double>(length.value) +
+               (static_cast<double>(length.percent) * size / hundred);
+    }
     return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
                                               : static_cast<double>(length.value);
 }
@@ -388,8 +395,11 @@ rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
     const auto place = [&](std::size_t axis, float free) noexcept {
         constexpr float hundred = 100.0F;
         const Length length = style.background_position.offsets.at(axis);
-        const float offset =
+        float offset =
             length.type == LengthType::percent ? free * length.value / hundred : length.value;
+        if (length.type == LengthType::mixed) {
+            offset += free * length.percent / hundred;
+        }
         return style.background_position.from_end.at(axis) ? free - offset : offset;
     };
     return rkui_rect{
@@ -473,6 +483,18 @@ Affine box_transform(const LayoutBox& box, const Style& style) noexcept {
         case TransformKind::rotate:
             result = result * rotation(static_cast<double>(function.angle));
             break;
+        case TransformKind::matrix: {
+            const MatrixParts matrix = matrix_of(function);
+            result = result * Affine{
+                                  .a = static_cast<double>(matrix.a),
+                                  .b = static_cast<double>(matrix.b),
+                                  .c = static_cast<double>(matrix.c),
+                                  .d = static_cast<double>(matrix.d),
+                                  .e = static_cast<double>(matrix.e),
+                                  .f = static_cast<double>(matrix.f),
+                              };
+            break;
+        }
         }
     }
     return result * translation(-origin_x, -origin_y);
@@ -1515,7 +1537,7 @@ std::expected<std::uint64_t, Error> Context::add_listener(std::uint64_t element,
                                                           rkui_event_type type,
                                                           rkui_listener_function function,
                                                           void* user_data) noexcept {
-    if (function == nullptr || type > RKUI_EVENT_CHANGE) {
+    if (function == nullptr || type > RKUI_EVENT_TRANSITION_END) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<ElementRef, Error> found = find_source_element(element);
@@ -1540,7 +1562,7 @@ std::expected<void, Error> Context::remove_listener(std::uint64_t listener) noex
 }
 
 bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
-                       std::uint64_t target) noexcept {
+                       std::uint64_t target, std::string_view property, float elapsed) noexcept {
     // A listener that the event adds gets only the next events.
     const std::uint64_t before = listeners_.next_serial();
     const std::uint32_t generation = documents_[slot].generation;
@@ -1560,6 +1582,9 @@ bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
                 .document = make_handle(slot, context_tag(this), generation),
                 .target = target,
                 .current_element = source_element_handle(slot, current),
+                .property_name = property.empty() ? nullptr : property.data(),
+                .property_name_length = property.size(),
+                .elapsed_time = elapsed,
             };
             called = true;
             listener->function(listener->user_data, &event);
@@ -1585,6 +1610,25 @@ void Context::add_pending(rkui_event_type type, std::uint32_t slot) noexcept {
     }
 }
 
+void Context::add_transition_ends() noexcept {
+    for (const std::uint32_t slot : draw_order_.span()) {
+        Document& document = *documents_[slot].document;
+        for (const EndedTransition& ended : document.ended_transitions()) {
+            // When the host has no memory, the event is lost.
+            (void)pending_events_.push_back(PendingEvent{
+                .type = RKUI_EVENT_TRANSITION_END,
+                .slot = slot,
+                .generation = documents_[slot].generation,
+                .source = document.source_of(ended.node),
+                .target = element_handle(slot, ended.node),
+                .property = ended.property,
+                .elapsed = ended.elapsed,
+            });
+        }
+        document.clear_ended_transitions();
+    }
+}
+
 void Context::dispatch_pending() noexcept {
     // A listener can move the focus again: its call dispatches its own
     // events, after the ones before it.
@@ -1597,7 +1641,10 @@ void Context::dispatch_pending() noexcept {
         if (slot.document == nullptr || slot.generation != event.generation) {
             continue;
         }
-        dispatch(event.type, event.slot, event.source, event.target);
+        dispatch(event.type, event.slot, event.source, event.target,
+                 event.type == RKUI_EVENT_TRANSITION_END ? property_name(event.property)
+                                                         : std::string_view(),
+                 event.elapsed);
         // The change of a text input at a blur runs its data-on-change too.
         // The handle finds the input also in a data-for copy.
         const Document* now = documents_[event.slot].document;
@@ -1746,15 +1793,15 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
-    if (const std::expected<void, Error> written =
-            computed.write_property(found->node, name, measure, box, flex_item);
+    if (const std::expected<void, Error> written = computed.write_property(
+            found->node, name, measure, box, flex_item, found->document->styles());
         !written) {
         return std::unexpected(written.error());
     }
     if (measure.length() <= capacity) {
         TextWriter writer(buffer, capacity);
-        if (const std::expected<void, Error> written =
-                computed.write_property(found->node, name, writer, box, flex_item);
+        if (const std::expected<void, Error> written = computed.write_property(
+                found->node, name, writer, box, flex_item, found->document->styles());
             !written) {
             return std::unexpected(written.error());
         }
@@ -2197,8 +2244,18 @@ std::expected<void, Error> Context::load_images(Document& document) noexcept {
 }
 
 std::expected<void, Error> Context::update(float delta_time) noexcept {
-    // Transitions use the frame time in a later version.
-    (void)delta_time;
+    // Time moves before the changes of this update: a transition that a
+    // change starts now shows its start value in this frame.
+    for (const std::uint32_t index : draw_order_.span()) {
+        const std::expected<bool, Error> advanced =
+            documents_[index].document->advance(static_cast<double>(delta_time), viewport_);
+        if (!advanced) {
+            return std::unexpected(advanced.error());
+        }
+        dirty_ = dirty_ || *advanced;
+    }
+    // The events know their elements before the bindings change the nodes.
+    add_transition_ends();
     const std::expected<void, Error> updated = update_frame();
     // The blur of a focused element that the update took away.
     dispatch_pending();

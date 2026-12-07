@@ -1,6 +1,7 @@
 #include "core/style.hpp"
 
 #include "core/css_tokenizer.hpp"
+#include "core/math.hpp"
 #include "core/source_cursor.hpp"
 
 #include <algorithm>
@@ -1963,6 +1964,9 @@ std::expected<void, ValueResult> read_transform_argument(const Token& token, std
         return use_value(limited(token.number), function.factor.at(axis));
     case TransformKind::rotate:
         return use_value(parse_angle(token), function.angle);
+    case TransformKind::matrix:
+        // No CSS function gives a matrix in its parts.
+        break;
     }
     return std::unexpected(ValueResult::invalid);
 }
@@ -3265,6 +3269,10 @@ const Length* length_value(Property property, const Style& style) noexcept {
     return length_slot(property, style);
 }
 
+Length* length_value(Property property, Style& style) noexcept {
+    return length_slot(property, style);
+}
+
 void copy_value(Property property, const Style& from, Style& target) noexcept {
     if (Length* length = length_slot(property, target); length != nullptr) {
         *length = *length_slot(property, from);
@@ -3668,6 +3676,22 @@ TransitionItem read_transition_item(const TransitionTokens& value, Property long
         break;
     }
     return result;
+}
+
+MatrixParts matrix_of(const TransformFunction& function) noexcept {
+    const SineCosine angle = sine_cosine(static_cast<double>(function.angle));
+    const auto scale_x = static_cast<double>(function.factor[0]);
+    const auto scale_y = static_cast<double>(function.factor[1]);
+    const double shear = static_cast<double>(function.shear) * scale_y;
+    // rotate(angle) times the matrix [scale_x, shear; 0, scale_y].
+    return MatrixParts{
+        .a = static_cast<float>(angle.cosine * scale_x),
+        .b = static_cast<float>(angle.sine * scale_x),
+        .c = static_cast<float>((angle.cosine * shear) - (angle.sine * scale_y)),
+        .d = static_cast<float>((angle.sine * shear) + (angle.cosine * scale_y)),
+        .e = function.offset[0].value,
+        .f = function.offset[1].value,
+    };
 }
 
 std::string_view property_name(Property property) noexcept {

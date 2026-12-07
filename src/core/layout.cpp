@@ -55,6 +55,11 @@ float resolve(Length length, float basis) noexcept {
     if (length.type == LengthType::percent && basis >= 0.0F) {
         return std::clamp(basis * length.value / hundred, -max_length, max_length);
     }
+    if (length.type == LengthType::mixed) {
+        // A percentage of an indefinite basis counts as 0.
+        const float part = basis >= 0.0F ? basis * length.percent / hundred : 0.0F;
+        return std::clamp(length.value + part, -max_length, max_length);
+    }
     return 0.0F;
 }
 
@@ -62,7 +67,8 @@ float resolve(Length length, float basis) noexcept {
 // definite basis.
 bool is_definite(Length length, float basis) noexcept {
     return length.type == LengthType::pixels ||
-           (length.type == LengthType::percent && basis >= 0.0F);
+           ((length.type == LengthType::percent || length.type == LengthType::mixed) &&
+            basis >= 0.0F);
 }
 
 // The size of a number with no sign. <cmath> is not one of the headers of

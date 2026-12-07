@@ -626,12 +626,16 @@ class Context {
     // document in `slot` and of its parents, for an event of the element
     // `target`. Gives true when it called a listener. Stops when a listener
     // unloads the document.
-    bool dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
-                  std::uint64_t target) noexcept;
+    // `property` and `elapsed` are the details of a transition end event.
+    bool dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node, std::uint64_t target,
+                  std::string_view property = {}, float elapsed = 0.0F) noexcept;
     // Keeps a focus or blur event of the focused element for
     // dispatch_pending(). When the host has no memory, the event is lost.
     void add_pending(rkui_event_type type, std::uint32_t slot) noexcept;
-    // Calls the listeners of the waiting focus and blur events, in order.
+    // Keeps an event for each transition that came to its end, for
+    // dispatch_pending(). When the host has no memory, the events are lost.
+    void add_transition_ends() noexcept;
+    // Calls the listeners of the waiting events, in order.
     void dispatch_pending() noexcept;
     // The parts of the public functions before dispatch_pending().
     std::expected<void, Error> update_frame() noexcept;
@@ -811,6 +815,9 @@ class Context {
         std::uint32_t generation;
         NodeIndex source;
         std::uint64_t target;
+        // The details of a transition end event.
+        Property property = Property::font_size;
+        float elapsed = 0.0F;
     };
     Array<PendingEvent> pending_events_;
     // The element that had the focus at the press of the accept key, while

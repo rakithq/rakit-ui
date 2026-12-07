@@ -148,10 +148,10 @@ class Cascader {
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
-             Array<std::uint8_t>* reported) noexcept
-        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets), matcher_(dom, states),
-          inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
-          styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+             Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides) noexcept
+        : dom_(&dom), overrides_(overrides), inline_styles_(&inline_styles), sheets_(sheets),
+          matcher_(dom, states), inline_diagnostics_(inline_diagnostics), viewport_(viewport),
+          allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           transition_copies_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -207,6 +207,7 @@ class Cascader {
         }
         style.first_custom = styles_[parent].first_custom;
         style.custom_count = styles_[parent].custom_count;
+        style.from_parent = 0xFFU;
         style.display =
             styles_[parent].display == Display::flex ? Display::block : Display::inline_level;
     }
@@ -851,19 +852,57 @@ class Cascader {
                 // currentcolor in the properties after color is its value.
                 context.color = style.color;
             }
-            if (winners[number] == nullptr) {
-                continue;
+            if (winners[number] != nullptr) {
+                if (const std::expected<void, Error> computed = compute_property(
+                        static_cast<Property>(number), *winners[number], parent, context, style);
+                    !computed) {
+                    return computed;
+                }
             }
-            if (const std::expected<void, Error> computed = compute_property(
-                    static_cast<Property>(number), *winners[number], parent, context, style);
-                !computed) {
-                return computed;
-            }
+            apply_overrides(index, static_cast<Property>(number), style);
         }
+        mark_from_parent(winners, parent != nullptr, style);
         return {};
     }
 
+    // Gives `property` of the element the value of its running transition,
+    // after its declarations.
+    void apply_overrides(NodeIndex index, Property property, Style& style) noexcept {
+        while (next_override_ < overrides_.size() && overrides_[next_override_].node < index) {
+            ++next_override_;
+        }
+        for (std::size_t number = next_override_;
+             number < overrides_.size() && overrides_[number].node == index; ++number) {
+            if (overrides_[number].property == property) {
+                write_animated(property, overrides_[number].value, style);
+            }
+        }
+    }
+
+    // Sets the from_parent bits of the inherited properties with no
+    // declaration of the element, or with inherit or unset.
+    void mark_from_parent(std::span<const Candidate*> winners, bool has_parent,
+                          Style& style) const noexcept {
+        if (!has_parent) {
+            return;
+        }
+        for (const Property property :
+             {Property::color, Property::text_shadow, Property::accent_color}) {
+            const Candidate* winner = winners[static_cast<std::size_t>(property)];
+            const CssWideKeyword keyword =
+                winner == nullptr ? CssWideKeyword::inherit : css_wide_keyword(value_of(*winner));
+            if (keyword == CssWideKeyword::inherit || keyword == CssWideKeyword::unset) {
+                style.from_parent =
+                    static_cast<std::uint8_t>(style.from_parent | inherited_bit(property));
+            }
+        }
+    }
+
     const Dom* dom_;
+    // The values of running transitions in node order, and the first one
+    // that the cascade did not use yet.
+    std::span<const StyleOverride> overrides_;
+    std::size_t next_override_ = 0;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
     SelectorMatcher matcher_;
@@ -1073,9 +1112,10 @@ std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
-               const ElementStates& states, Array<std::uint8_t>* reported) noexcept {
+               const ElementStates& states, Array<std::uint8_t>* reported,
+               std::span<const StyleOverride> overrides) noexcept {
     return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
-                    reported)
+                    reported, overrides)
         .run();
 }
 

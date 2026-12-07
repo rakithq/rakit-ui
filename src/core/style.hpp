@@ -38,14 +38,19 @@ enum class LengthType : std::uint8_t {
     none,
     normal,
     content,
+    // Pixels plus a percentage, as calc(10% + 4px): only a transition
+    // between pixels and a percentage gives it.
+    mixed,
 };
 
 // A computed length: pixels, a percentage that layout resolves, or a
 // keyword.
 struct Length {
-    // Pixels or a percentage. 0 for a keyword.
+    // Pixels or a percentage. 0 for a keyword. The pixels of a mixed length.
     float value;
     LengthType type;
+    // The percentage of a mixed length.
+    float percent = 0.0F;
 
     [[nodiscard]] bool is_auto() const noexcept { return type == LengthType::auto_value; }
 };
@@ -339,6 +344,10 @@ enum class TransformKind : std::uint8_t {
     translate,
     scale,
     rotate,
+    // A 2D matrix in its parts: translate(offset) rotate(angle), then a
+    // shear of x by y and scale(factor). Only a transition between transform
+    // lists with other functions gives it.
+    matrix,
 };
 
 // One function of a transform list.
@@ -350,6 +359,8 @@ struct TransformFunction {
     std::array<float, 2> factor;
     // rotate: the angle in degrees, clockwise.
     float angle;
+    // matrix: the shear factor.
+    float shear = 0.0F;
 };
 
 // The most functions of a transform list that the library keeps.
@@ -520,6 +531,22 @@ constexpr bool inherits(Property property) noexcept {
     }
 }
 
+// A bit for Style::from_parent of the inherited properties that a transition
+// changes with no new cascade: color, text-shadow and accent-color. 0 for
+// another property.
+constexpr std::uint8_t inherited_bit(Property property) noexcept {
+    switch (property) {
+    case Property::color:
+        return 1U;
+    case Property::text_shadow:
+        return 2U;
+    case Property::accent_color:
+        return 4U;
+    default:
+        return 0U;
+    }
+}
+
 // The font size of the root when no style sets it.
 constexpr float initial_font_size = 16.0F;
 // The initial border width, medium.
@@ -686,6 +713,9 @@ struct Style {
     // transition-property, transition-duration, transition-timing-function
     // and transition-delay.
     std::array<TransitionTokens, transition_longhand_count> transitions{};
+    // The inherited_bit() of each inherited property that has the value of
+    // the parent: the element has no declaration of its own, or inherit.
+    std::uint8_t from_parent = 0;
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -859,6 +889,19 @@ std::string_view keyword_name(RadialSize value) noexcept;
 // The name of a background-repeat value from its two axes.
 std::string_view repeat_name(std::array<bool, 2> repeat) noexcept;
 
+// The six values of CSS matrix(a, b, c, d, e, f).
+struct MatrixParts {
+    float a;
+    float b;
+    float c;
+    float d;
+    float e;
+    float f;
+};
+
+// The matrix of a TransformKind::matrix function. Its translation is in px.
+MatrixParts matrix_of(const TransformFunction& function) noexcept;
+
 namespace detail {
 
 // Writes a number with six significant digits, as a browser gives it, with
@@ -925,6 +968,13 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
         return;
     case LengthType::content:
         writer.append("content");
+        return;
+    case LengthType::mixed:
+        writer.append("calc(");
+        write_number(writer, length.percent);
+        writer.append(length.value < 0.0F ? "% - " : "% + ");
+        write_length(writer, length.value < 0.0F ? -length.value : length.value);
+        writer.append(")");
         return;
     }
 }
@@ -1139,6 +1189,20 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
 }
 
+// Writes "matrix(a, b, c, d, e, f" for a matrix function in its parts, as
+// a browser computes a mixed transform.
+template <class Writer>
+void write_matrix(Writer& writer, const TransformFunction& function) noexcept {
+    const MatrixParts matrix = matrix_of(function);
+    writer.append("matrix(");
+    const std::array<float, 6> values = {matrix.a, matrix.b, matrix.c,
+                                         matrix.d, matrix.e, matrix.f};
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        writer.append(index != 0 ? ", " : "");
+        write_number(writer, values.at(index));
+    }
+}
+
 // Writes a transform list with each function in its long form: translate(x,
 // y), scale(x, y) and rotate(angle in deg).
 template <class Writer> void write_transforms(Writer& writer, const Style& style) noexcept {
@@ -1165,6 +1229,9 @@ template <class Writer> void write_transforms(Writer& writer, const Style& style
             writer.append("rotate(");
             write_number(writer, function.angle);
             writer.append("deg");
+            break;
+        case TransformKind::matrix:
+            write_matrix(writer, function);
             break;
         }
         writer.append(")");
@@ -1340,6 +1407,7 @@ void write_transition_longhand(Writer& writer, const Style& style, Property long
 // The longhands that hold a length, other than the border widths: the
 // computed length of `property` in `style`, or null for another property.
 const Length* length_value(Property property, const Style& style) noexcept;
+Length* length_value(Property property, Style& style) noexcept;
 
 // Writes the computed value of the longhand `property` as a browser gives
 // it, for example "10px" or "rgb(255, 0, 0)".
