@@ -38,6 +38,22 @@ layout(std140) uniform block_Material_0
 layout(binding = 0, set = 2)
 uniform sampler2D image_0;
 
+struct Clip_0
+{
+    vec4 rect_0;
+    vec4  radii_0[2];
+    vec4 matrix_0;
+    vec4 offset_kind_0;
+};
+
+layout(binding = 1, set = 3)
+layout(std140) uniform block_Clip_0
+{
+    vec4 rect_0;
+    vec4  radii_0[2];
+    vec4 matrix_0;
+    vec4 offset_kind_0;
+}clip_0;
 float saturate_0(float x_0)
 {
     return clamp(x_0, 0.0, 1.0);
@@ -74,10 +90,10 @@ vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
     return _S1;
 }
 
-float rounded_rect_distance_0(vec2 p_1, vec4 rect_0, vec4 radii_top_1, vec4 radii_bottom_1)
+float rounded_rect_distance_0(vec2 p_1, vec4 rect_1, vec4 radii_top_1, vec4 radii_bottom_1)
 {
-    vec2 half_size_0 = rect_0.zw * 0.5;
-    vec2 offset_1 = p_1 - (rect_0.xy + half_size_0);
+    vec2 half_size_0 = rect_1.zw * 0.5;
+    vec2 offset_1 = p_1 - (rect_1.xy + half_size_0);
     vec2 _S2 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
     vec2 edge_0 = abs(offset_1) - half_size_0;
     vec2 q_0 = edge_0 + _S2;
@@ -114,9 +130,9 @@ float rounded_rect_distance_0(vec2 p_1, vec4 rect_0, vec4 radii_top_1, vec4 radi
     return length(max(edge_0, vec2(0.0))) + min(max(edge_0.x, edge_0.y), 0.0);
 }
 
-float rounded_rect_coverage_0(vec2 p_2, vec4 rect_1, vec4 radii_top_2, vec4 radii_bottom_2)
+float rounded_rect_coverage_0(vec2 p_2, vec4 rect_2, vec4 radii_top_2, vec4 radii_bottom_2)
 {
-    return saturate_0(0.5 - rounded_rect_distance_0(p_2, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+    return saturate_0(0.5 - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
 }
 
 float shape_coverage_0(vec2 p_3)
@@ -134,19 +150,30 @@ float axis_coverage_0(float place_0, float pixels_per_unit_0)
     return saturate_0(min(place_0, 1.0 - place_0) * pixels_per_unit_0 + 0.5);
 }
 
+float clip_coverage_0(vec2 point_0)
+{
+    if((clip_0.offset_kind_0.z) < 0.5)
+    {
+        return 1.0;
+    }
+    float _S4 = point_0.x;
+    float _S5 = point_0.y;
+    return rounded_rect_coverage_0(vec2(clip_0.matrix_0.x * _S4 + clip_0.matrix_0.z * _S5 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S4 + clip_0.matrix_0.w * _S5 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[0], clip_0.radii_0[1]);
+}
+
 vec4 straight_0(vec4 premultiplied_0)
 {
-    float _S4 = premultiplied_0.w;
-    vec4 _S5;
-    if(_S4 > 0.0)
+    float _S6 = premultiplied_0.w;
+    vec4 _S7;
+    if(_S6 > 0.0)
     {
-        _S5 = vec4(premultiplied_0.xyz / _S4, _S4);
+        _S7 = vec4(premultiplied_0.xyz / _S6, _S6);
     }
     else
     {
-        _S5 = vec4(0.0, 0.0, 0.0, 0.0);
+        _S7 = vec4(0.0, 0.0, 0.0, 0.0);
     }
-    return _S5;
+    return _S7;
 }
 
 layout(location = 0)
@@ -158,24 +185,27 @@ in vec4 input_color_0;
 layout(location = 1)
 in vec2 input_uv_0;
 
+layout(location = 2)
+in vec2 input_point_0;
+
 void main()
 {
-    vec2 _S6 = max(material_0.geometry_0.zw, vec2(9.99999997475242708e-07));
-    vec2 place_1 = (input_uv_0 - material_0.geometry_0.xy) / _S6;
+    vec2 _S8 = max(material_0.geometry_0.zw, vec2(9.99999997475242708e-07));
+    vec2 place_1 = (input_uv_0 - material_0.geometry_0.xy) / _S8;
     uint texture_width_0;
     uint texture_height_0;
     ((texture_width_0) = textureSize((image_0), 0).x), ((texture_height_0) = textureSize((image_0), 0).y);
-    vec2 pixels_0 = _S6 / pixel_size_0(input_uv_0);
+    vec2 pixels_0 = _S8 / pixel_size_0(input_uv_0);
     float coverage_0 = shape_coverage_0(input_uv_0);
     vec2 coordinates_0 = place_1;
     vec2 half_texel_0 = 0.5 / vec2(float(texture_width_0), float(texture_height_0));
     float coverage_1;
     if(!has_flag_0(4U))
     {
-        float _S7 = place_1.x;
-        float coverage_2 = coverage_0 * axis_coverage_0(_S7, pixels_0.x);
-        float _S8 = half_texel_0.x;
-        coordinates_0[0] = clamp(_S7, _S8, 1.0 - _S8);
+        float _S9 = place_1.x;
+        float coverage_2 = coverage_0 * axis_coverage_0(_S9, pixels_0.x);
+        float _S10 = half_texel_0.x;
+        coordinates_0[0] = clamp(_S9, _S10, 1.0 - _S10);
         coverage_1 = coverage_2;
     }
     else
@@ -184,16 +214,16 @@ void main()
     }
     if(!has_flag_0(8U))
     {
-        float _S9 = place_1.y;
-        float coverage_3 = coverage_1 * axis_coverage_0(_S9, pixels_0.y);
-        float _S10 = half_texel_0.y;
-        coordinates_0[1] = clamp(_S9, _S10, 1.0 - _S10);
+        float _S11 = place_1.y;
+        float coverage_3 = coverage_1 * axis_coverage_0(_S11, pixels_0.y);
+        float _S12 = half_texel_0.y;
+        coordinates_0[1] = clamp(_S11, _S12, 1.0 - _S12);
         coverage_1 = coverage_3;
     }
     else
     {
     }
-    entryPointParam_main_0 = straight_0((textureGrad((image_0), (coordinates_0), (dFdx(place_1)), (dFdy(place_1)))) * vec4(input_color_0.xyz * input_color_0.w, input_color_0.w) * coverage_1);
+    entryPointParam_main_0 = straight_0((textureGrad((image_0), (coordinates_0), (dFdx(place_1)), (dFdy(place_1)))) * vec4(input_color_0.xyz * input_color_0.w, input_color_0.w) * coverage_1 * clip_coverage_0(input_point_0));
     return;
 }
 

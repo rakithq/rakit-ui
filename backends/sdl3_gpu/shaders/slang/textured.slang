@@ -40,5 +40,6 @@ float4 main(Varyings input) : SV_Target0 {
     // SampleGrad with the derivatives of the place keeps the derivatives
     // smooth where a repeat starts again.
     float4 texel = image.SampleGrad(coordinates, ddx(place), ddy(place));
-    return straight(texel * float4(input.color.rgb * input.color.a, input.color.a) * coverage);
+    return straight(texel * float4(input.color.rgb * input.color.a, input.color.a) * coverage *
+                    clip_coverage(input.point));
 }

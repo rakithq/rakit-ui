@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <span>
 #include <vector>
 
 namespace rakit::test {
@@ -124,8 +125,56 @@ float quantize(float value) {
     return std::round(std::clamp(value, 0.0F, 1.0F) * color_max) / color_max;
 }
 
-void draw_quad(Target& target, const rkui_draw_command& command, const ScreenQuad& quad,
-               const FakeTextures::Texture* texture) {
+// The part of the pixel at (x, y) that is inside the clip of a command, as
+// clip_coverage() of shapes.slang gives it: the signed distance to the
+// rounded rectangle in the space of the clip, over the size of one pixel.
+float clip_coverage(const rkui_command_clip& clip, float x_position, float y_position) {
+    if (clip.kind != RKUI_CLIP_ROUNDED_RECT) {
+        return 1.0F;
+    }
+    const std::span<const float, 6> m(clip.to_shape);
+    const float px = (m[0] * x_position) + (m[2] * y_position) + m[4];
+    const float py = (m[1] * x_position) + (m[3] * y_position) + m[5];
+    const rkui_rect& rect = clip.shape.rect;
+    const float half_width = rect.width * 0.5F;
+    const float half_height = rect.height * 0.5F;
+    const float offset_x = px - (rect.x + half_width);
+    const float offset_y = py - (rect.y + half_height);
+    // The radii of the corner nearest to the point: top left, top right,
+    // bottom right and bottom left.
+    const std::span<const float, 8> radii(clip.shape.radii);
+    std::size_t corner = 0;
+    if (offset_x >= 0.0F) {
+        corner = offset_y < 0.0F ? 1 : 2;
+    } else {
+        corner = offset_y < 0.0F ? 0 : 3;
+    }
+    const float radius_x = std::min(radii[corner * 2], half_width);
+    const float radius_y = std::min(radii[(corner * 2) + 1], half_height);
+    const float edge_x = std::fabs(offset_x) - half_width;
+    const float edge_y = std::fabs(offset_y) - half_height;
+    const float q_x = edge_x + radius_x;
+    const float q_y = edge_y + radius_y;
+    float distance = 0.0F;
+    if (q_x > 0.0F && q_y > 0.0F && radius_x > 0.0F && radius_y > 0.0F) {
+        const float scaled_x = q_x / radius_x;
+        const float scaled_y = q_y / radius_y;
+        const float size = std::hypot(scaled_x, scaled_y);
+        const float gradient_x = q_x / (radius_x * radius_x) / std::max(size, 1e-6F);
+        const float gradient_y = q_y / (radius_y * radius_y) / std::max(size, 1e-6F);
+        distance = (size - 1.0F) / std::max(std::hypot(gradient_x, gradient_y), 1e-6F);
+    } else {
+        distance = std::hypot(std::max(edge_x, 0.0F), std::max(edge_y, 0.0F)) +
+                   std::min(std::max(edge_x, edge_y), 0.0F);
+    }
+    // ddx and ddy of the point in the space of the clip are the columns of
+    // the matrix.
+    const float pixel = std::max(0.5F * (std::hypot(m[0], m[1]) + std::hypot(m[2], m[3])), 1e-6F);
+    return std::clamp(0.5F - (distance / pixel), 0.0F, 1.0F);
+}
+
+void draw_quad(Target& target, const rkui_draw_command& command, const rkui_command_clip& clip,
+               const ScreenQuad& quad, const FakeTextures::Texture* texture) {
     float clip_left = 0.0F;
     float clip_top = 0.0F;
     auto clip_right = static_cast<float>(target.width);
@@ -152,7 +201,8 @@ void draw_quad(Target& target, const rkui_draw_command& command, const ScreenQua
             if (center_x < clip_left || center_x >= clip_right) {
                 continue;
             }
-            float alpha = static_cast<float>(quad.color[3]) / color_max;
+            float alpha = static_cast<float>(quad.color[3]) / color_max *
+                          clip_coverage(clip, center_x, center_y);
             if (command.material == RKUI_MATERIAL_GLYPH) {
                 alpha *= correct_coverage(glyph_coverage(*texture, quad, column, row), quad.color);
             } else if (command.material == RKUI_MATERIAL_GLYPH_COVERAGE) {
@@ -244,7 +294,10 @@ GrayImage draw_image(const rkui_draw_list& draw_list, const FakeTextures& textur
             const ScreenQuad quad =
                 quad_at(draw_list, command.vertex_offset + index_at(draw_list, index));
             if (quad.right > quad.left && quad.bottom > quad.top) {
-                draw_quad(target, command, quad, texture);
+                draw_quad(target, command,
+                          draw_list.clips != nullptr ? draw_list.clips[command_index]
+                                                     : rkui_command_clip{},
+                          quad, texture);
             }
         }
     }

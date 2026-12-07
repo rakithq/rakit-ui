@@ -1,3 +1,4 @@
+#include "draw_list_image.hpp"
 #include "input_fixture.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -308,4 +309,26 @@ TEST_CASE("an overflow hidden box with square corners and no turn gives only a s
 
     REQUIRE(clip.has_value());
     CHECK(clip->kind == RKUI_CLIP_NONE);
+}
+
+TEST_CASE("pixels of a child in the round corner of its overflow hidden parent stay empty") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="panel"><div id="item"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 40px; height: 40px; border-radius: 20px; "
+                              "overflow: hidden }\n"
+                              "#item { height: 40px; background-color: #000 }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    CHECK(rkui_render(screen.get(), &list) == RKUI_OK);
+
+    const rakit::test::GrayImage image = rakit::test::draw_image(list, host.textures, 40, 40);
+
+    // The background is white: the corner pixel is out of the circle, the
+    // center is black.
+    CHECK(image.pixels[0] == 255);
+    CHECK(image.pixels[(20 * 40) + 20] == 0);
+    CHECK(image.pixels[(20 * 40) + 0] < 128);
 }

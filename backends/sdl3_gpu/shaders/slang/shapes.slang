@@ -7,6 +7,8 @@ public struct Varyings {
     public float4 position : SV_Position;
     [[vk::location(0)]] public float4 color : COLOR0;
     [[vk::location(1)]] public float2 uv : TEXCOORD0;
+    // The position in draw list px, for the clip.
+    [[vk::location(2)]] public float2 point : TEXCOORD1;
 };
 
 // The renderer copies the material data of each command into this block.
@@ -36,6 +38,19 @@ public struct Material {
 // SDL GPU puts the uniform buffers of a fragment shader in set 3.
 [[vk::binding(0, 3)]]
 public ConstantBuffer<Material> material;
+
+// The clip of the command (rkui_command_clip).
+public struct Clip {
+    public float4 rect;
+    public float4 radii[2];
+    // The matrix from draw list px to the space of the clip: a, b, c and d.
+    public float4 matrix;
+    // e and f of the matrix, and the kind: 0 for no clip.
+    public float4 offset_kind;
+};
+
+[[vk::binding(1, 3)]]
+public ConstantBuffer<Clip> clip;
 
 public static const uint flag_inset = 1u;
 public static const uint flag_radial = 2u;
@@ -87,6 +102,17 @@ public float rounded_rect_coverage(float2 p, float4 rect, float4 radii_top, floa
 public float shape_coverage(float2 p) {
     return rounded_rect_coverage(p, material.shape_rect, material.shape_radii[0],
                                  material.shape_radii[1]);
+}
+
+// The part of the pixel at the draw list position `point` that is inside
+// the clip of the command, from 0 to 1.
+public float clip_coverage(float2 point) {
+    if (clip.offset_kind.z < 0.5) {
+        return 1.0;
+    }
+    float2 p = float2(clip.matrix.x * point.x + clip.matrix.z * point.y + clip.offset_kind.x,
+                      clip.matrix.y * point.x + clip.matrix.w * point.y + clip.offset_kind.y);
+    return rounded_rect_coverage(p, clip.rect, clip.radii[0], clip.radii[1]);
 }
 
 // Changes a premultiplied color to the straight alpha that the blending of

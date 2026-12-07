@@ -39,5 +39,6 @@ float4 main(Varyings input) : SV_Target0 {
             color = lerp(premultiplied_stop(index - 1), premultiplied_stop(index), part);
         }
     }
-    return straight(color * input.color.a * shape_coverage(input.uv));
+    return straight(color * input.color.a * shape_coverage(input.uv) *
+                    clip_coverage(input.point));
 }

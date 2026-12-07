@@ -14,5 +14,6 @@ float4 main(Varyings input) : SV_Target0 {
     float d = atlas.Sample(input.uv).r;
     float w = fwidth(d);
     float coverage = w > 0.0 ? clamp((d - 0.5) / w + 0.5, 0.0, 1.0) : step(0.5, d);
-    return float4(input.color.rgb, input.color.a * correct(coverage, input.color.rgb));
+    return float4(input.color.rgb, input.color.a * correct(coverage, input.color.rgb) *
+                                       clip_coverage(input.point));
 }

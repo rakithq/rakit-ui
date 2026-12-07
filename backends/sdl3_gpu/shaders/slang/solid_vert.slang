@@ -23,6 +23,7 @@ Varyings main(Vertex input) {
     Varyings output;
     output.color = input.color;
     output.uv = input.uv;
+    output.point = input.position;
     // Pixels go down from the top. Normalized device coordinates go up from
     // the bottom, from -1 to 1.
     float2 position = input.position / target.size * 2.0 - 1.0;

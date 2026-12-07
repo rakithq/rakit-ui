@@ -50,5 +50,5 @@ float4 main(Varyings input) : SV_Target0 {
     float3 color =
         border.rgb * border_alpha + input.color.rgb * input.color.a * (1.0 - border_alpha);
     float alpha = border_alpha + input.color.a * (1.0 - border_alpha);
-    return straight(float4(color, alpha) * outer);
+    return straight(float4(color, alpha) * outer * clip_coverage(input.point));
 }

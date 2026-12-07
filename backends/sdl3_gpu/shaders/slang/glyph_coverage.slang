@@ -11,5 +11,6 @@ Sampler2D atlas;
 [shader("fragment")]
 float4 main(Varyings input) : SV_Target0 {
     float coverage = atlas.Sample(input.uv).r;
-    return float4(input.color.rgb, input.color.a * correct(coverage, input.color.rgb));
+    return float4(input.color.rgb, input.color.a * correct(coverage, input.color.rgb) *
+                                       clip_coverage(input.point));
 }
