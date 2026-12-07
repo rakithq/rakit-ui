@@ -547,6 +547,21 @@ constexpr std::uint8_t inherited_bit(Property property) noexcept {
     }
 }
 
+// A border width as a browser computes it (CSS Values 4, section 6.3.1,
+// snap as a border width): whole device pixels, and at least one device
+// pixel when it is not 0.
+constexpr float snap_border_width(float width, float pixel_ratio) noexcept {
+    const float device = width * pixel_ratio;
+    if (!(device > 0.0F) || !(pixel_ratio > 0.0F)) {
+        return width > 0.0F ? width : 0.0F;
+    }
+    if (device < 1.0F) {
+        return 1.0F / pixel_ratio;
+    }
+    // The values are at most max_length, so the integer cast is exact.
+    return static_cast<float>(static_cast<std::int64_t>(device)) / pixel_ratio;
+}
+
 // The font size of the root when no style sets it.
 constexpr float initial_font_size = 16.0F;
 // The initial border width, medium.
@@ -1444,6 +1459,11 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         }
         return;
     case Property::letter_spacing:
+        // A browser gives 0 as normal.
+        if (style.letter_spacing.type == LengthType::pixels && style.letter_spacing.value == 0.0F) {
+            writer.append("normal");
+            return;
+        }
         detail::write_length(writer, style.letter_spacing);
         return;
     case Property::text_align:

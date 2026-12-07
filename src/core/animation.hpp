@@ -60,8 +60,10 @@ bool is_inherited_paint(Property property) noexcept;
 // The value of `property` in `style`.
 AnimatedValue read_animated(Property property, const Style& style) noexcept;
 
-// Sets `property` of `style` to `value`.
-void write_animated(Property property, const AnimatedValue& value, Style& style) noexcept;
+// Sets `property` of `style` to `value`. A border width snaps to the device
+// pixels of `pixel_ratio`, as a browser computes it.
+void write_animated(Property property, const AnimatedValue& value, Style& style,
+                    float pixel_ratio = 1.0F) noexcept;
 
 // True when two values of `property` are the same computed value.
 bool same_animated(Property property, const AnimatedValue& first,

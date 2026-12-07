@@ -874,7 +874,7 @@ class Cascader {
         for (std::size_t number = next_override_;
              number < overrides_.size() && overrides_[number].node == index; ++number) {
             if (overrides_[number].property == property) {
-                write_animated(property, overrides_[number].value, style);
+                write_animated(property, overrides_[number].value, style, viewport_.pixel_ratio);
             }
         }
     }

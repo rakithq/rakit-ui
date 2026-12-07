@@ -262,7 +262,8 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
     return changed;
 }
 
-void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes) const noexcept {
+void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
+                        float pixel_ratio) const noexcept {
     constexpr std::array<Property, 3> inherited = {
         Property::color,
         Property::text_shadow,
@@ -285,7 +286,8 @@ void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes) co
             }
         }
         for (; next < running_.size() && running_[next].node == node; ++next) {
-            write_animated(running_[next].property, value_now(running_[next]), styles[node]);
+            write_animated(running_[next].property, value_now(running_[next]), styles[node],
+                           pixel_ratio);
         }
     }
 }

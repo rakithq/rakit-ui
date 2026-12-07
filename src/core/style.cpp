@@ -450,7 +450,7 @@ std::expected<float, ValueResult> parse_line_width(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    return length->value;
+    return snap_border_width(length->value, context.viewport.pixel_ratio);
 }
 
 // The font size of a keyword such as small, in px, or 0 for another word

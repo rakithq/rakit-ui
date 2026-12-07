@@ -522,7 +522,8 @@ AnimatedValue read_animated(Property property, const Style& style) noexcept {
     return value;
 }
 
-void write_animated(Property property, const AnimatedValue& value, Style& style) noexcept {
+void write_animated(Property property, const AnimatedValue& value, Style& style,
+                    float pixel_ratio) noexcept {
     switch (kind_of(property)) {
     case ValueKind::none:
         break;
@@ -560,7 +561,7 @@ void write_animated(Property property, const AnimatedValue& value, Style& style)
         break;
     case ValueKind::border_width:
         std::span(style.border_widths)[offset_of(property, Property::border_top_width)] =
-            value.number;
+            snap_border_width(value.number, pixel_ratio);
         break;
     case ValueKind::line_height:
         style.line_height = value.line_height;
@@ -657,6 +658,13 @@ bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue
     case ValueKind::accent:
         return !from.flag && !to.flag;
     case ValueKind::length:
+        // letter-spacing: normal is 0 (CSS Text 4, section 8.2).
+        for (AnimatedValue* value : {&from, &to}) {
+            if (property == Property::letter_spacing &&
+                value->lengths[0].type == LengthType::normal) {
+                value->lengths[0] = pixels(0.0F);
+            }
+        }
         return is_numeric(from.lengths[0]) && is_numeric(to.lengths[0]);
     case ValueKind::line_height:
         return from.line_height.type == to.line_height.type &&

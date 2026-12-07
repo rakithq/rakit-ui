@@ -66,7 +66,9 @@ class Transitions {
     // styles of their nodes, and gives the changed values of color,
     // text-shadow and accent-color to the children that inherit them.
     // `nodes` are the nodes of the styles, parents before children.
-    void apply(std::span<Style> styles, std::span<const Node> nodes) const noexcept;
+    // Border widths snap to the device pixels of `pixel_ratio`.
+    void apply(std::span<Style> styles, std::span<const Node> nodes,
+               float pixel_ratio) const noexcept;
 
     // The values of the running transitions in node order, for the cascade.
     // Gives Error::out_of_memory when the host has no memory.
