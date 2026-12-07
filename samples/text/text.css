@@ -16,6 +16,7 @@ p { margin: 0; }
 .slot { font-family: inherit; color: inherit; border: 0; font-size: 16px; padding: 6px 12px; background-color: #23272e; text-align: left; }
 .slot:hover { background-color: #2f3640; }
 .slot.selected { background-color: #374151; color: #fdba74; }
+menu-item { display: flex; flex-direction: column; }
 .item { font-family: inherit; color: inherit; border: 0; font-size: 22px; font-weight: bold; padding: 10px 24px; background-color: #2b3038; text-align: center; }
 .item:enabled:hover { background-color: #3b4452; }
 .item:enabled:active { background-color: #f97316; color: #111827; }

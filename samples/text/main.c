@@ -8,7 +8,8 @@
  * the function writes the call to the log. The menu shows the values of the
  * "game" model of this program: the name of the player, the number of
  * games, and a list of save slots. The functions change these values, and
- * the next frame shows them.
+ * the next frame shows them. The menu buttons and the setting rows are
+ * custom tags: text.html defines them once in a template.
  *
  * The program also changes the document from code, with the DOM functions:
  * a click listener on the level buttons writes the chosen level to the
