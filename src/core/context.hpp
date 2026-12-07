@@ -69,6 +69,7 @@ class Context {
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          edit_text_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
     ~Context();
@@ -189,6 +190,13 @@ class Context {
     // Calls the data-on-back function of the focused element or of its
     // nearest parent with one. Gives true when an element had one.
     bool back() noexcept;
+
+    // Edits the text of the focused text input with a key (RKUI_KEY_...).
+    // Gives true when a text input has the focus.
+    bool key(std::uint32_t key) noexcept;
+    // Puts typed text (valid UTF-8) at the caret of the focused text input.
+    // Gives true when a text input has the focus.
+    bool text_input(std::string_view text) noexcept;
 
     // The handle of the focused element, or zero.
     [[nodiscard]] std::uint64_t focused_element() const noexcept;
@@ -424,6 +432,15 @@ class Context {
                                         const Quad& quad, Color color,
                                         const rkui_material_data* data = nullptr) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
+    // Adds a solid rectangle.
+    std::expected<void, Error> add_solid(float left, float top, float right, float bottom,
+                                         Color color) noexcept;
+    // Paints the simple look of a checkbox over its background.
+    std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
+    // Paints the caret of the focused text input `node`.
+    std::expected<void, Error> paint_caret(const Document& document, NodeIndex node) noexcept;
+    // Paints the simple look of a range over its background.
+    std::expected<void, Error> paint_range(const Document& document, NodeIndex node) noexcept;
     // Paints the outer or the inset box shadows of a box.
     std::expected<void, Error> paint_box_shadows(const LayoutBox& box, const Style& style,
                                                  std::span<const float> radii, bool inset) noexcept;
@@ -463,6 +480,10 @@ class Context {
     std::expected<void, Error> add_background_image(const LayoutBox& box, const Style& style,
                                                     std::span<const float> radii,
                                                     const ImageFile& image) noexcept;
+    // Paints the children and the lines of a box, in tree order.
+    std::expected<void, Error> paint_children(const Document& document, NodeIndex node) noexcept;
+    // True when the next quad can go in `command` for its clip.
+    [[nodiscard]] bool same_clip(const rkui_draw_command& command) const noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
@@ -531,6 +552,56 @@ class Context {
     // primary button at `press` and its release at `release` click: the
     // nearest element that holds both, or a parent of it.
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
+    // Clicks the element of `target`: toggles a checkbox, then gives click,
+    // and input and change after a toggle. Gives the element after the
+    // events, with no node when it is gone or disabled.
+    PointerTarget activate(const PointerTarget& target) noexcept;
+    // The form control of the nearest label at or above `node`: the element
+    // of its for attribute, or its first form control. no_node when there is
+    // none.
+    [[nodiscard]] static NodeIndex labeled_control(const Document& document,
+                                                   NodeIndex node) noexcept;
+    // Toggles the checkbox `node` of the document in `slot`, or writes the
+    // other check to the host value of its data-value. Gives false when the
+    // library cannot write it.
+    bool toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept;
+    // Calls the listeners of an event on `node` of the document in `slot`,
+    // then the function of the nearest element with the handler attribute.
+    void send_event(rkui_event_type type, HandlerEvent event, std::uint32_t slot,
+                    NodeIndex node) noexcept;
+    // send_event() for an element that more events follow: gives the
+    // element in the tree after the calls, with no node when it is gone.
+    PointerTarget track_event(rkui_event_type type, HandlerEvent event,
+                              const PointerTarget& target) noexcept;
+    // Starts to move the value of a range with the pointer, when `press` is
+    // on an enabled range.
+    void start_slide(const PointerTarget& press) noexcept;
+    // Sets the value of the range that the pointer moves to the place of
+    // the pointer, as in Chrome.
+    void slide(float x_position) noexcept;
+    // Sets the value of the range `node` of the document in `slot`, or writes
+    // it to the host value of its data-value, and gives input. Gives the
+    // range after the input listeners, with no node when the value did not
+    // change or the range is gone.
+    PointerTarget change_range(std::uint32_t slot, NodeIndex node, double value) noexcept;
+    // Gives the text input `node` of the document in `slot` the text in
+    // edit_text_ with its caret at `caret`.
+    void change_input(std::uint32_t slot, NodeIndex node, std::uint32_t caret) noexcept;
+    // The most bytes of text that the text input `node` of the document in
+    // `slot` can have: the room of the host value of its data-value.
+    [[nodiscard]] std::size_t control_text_room(std::uint32_t slot, NodeIndex node) const noexcept;
+    // Ends the move of a range with the pointer: gives change when the value
+    // is not the value before the press.
+    void end_slide() noexcept;
+    // Moves the value of the focused range one step up or down. Gives false
+    // when the focus is not on a range.
+    bool step_focused_range(bool upward) noexcept;
+    // Writes a new value of the control `node` of the document in `slot` to
+    // the host value of its data-value. Gives false, with one warning for
+    // each control, when the library cannot write it.
+    // `stored` gets the value that the host memory holds after the write.
+    bool write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value,
+                       rkui_value* stored = nullptr) noexcept;
     // Calls the data-on-click or data-on-back function of `node` in the
     // document in `slot`.
     // Reports an error when no function has its name, or when an argument
@@ -762,6 +833,11 @@ class Context {
     bool press_used_ = false;
     // The element of the last press of the primary button.
     PointerTarget click_target_;
+    // The range whose value the pointer moves while the primary button is
+    // held.
+    PointerTarget slide_target_;
+    // The value of the range of slide_target_ before the press.
+    double slide_start_ = 0.0;
     // One bit for each pointer button that is held now.
     std::uint32_t buttons_held_ = 0;
     // The text engine, made with the first font.
@@ -789,6 +865,11 @@ class Context {
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;
     Array<rkui_draw_command> commands_;
+    // The new text of a text input during an edit.
+    Array<char> edit_text_;
+    // The clip rectangle of the quads that the paint adds now.
+    bool clipped_ = false;
+    rkui_rect clip_{};
     // The product of the opacity of the box that build_draw_list() paints
     // and of its parents.
     float opacity_ = 1.0F;

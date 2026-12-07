@@ -917,9 +917,41 @@ bool SelectorMatcher::matches_compound(const StyleSheet& sheet, const Compound& 
                 return false;
             }
             break;
+        case SimpleSelectorKind::attribute:
+            if (!matches_attribute(simple, element)) {
+                return false;
+            }
+            break;
         }
     }
     return true;
+}
+
+bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
+                                        const Node& element) const noexcept {
+    // Attribute names are in lower case, and the selector name does not
+    // depend on ASCII case.
+    for (const Attribute& attribute : dom_->attributes(element)) {
+        if (!equals_ignoring_ascii_case(simple.name, attribute.name)) {
+            continue;
+        }
+        // HTML compares the value of type in any case, as for [type=x i].
+        const AttributeMatch match =
+            simple.attribute_match == AttributeMatch::equals && attribute.name == "type"
+                ? AttributeMatch::equals_ignoring_case
+                : simple.attribute_match;
+        switch (match) {
+        case AttributeMatch::exists:
+            return true;
+        case AttributeMatch::equals:
+            return attribute.value == simple.value;
+        case AttributeMatch::equals_ignoring_case:
+            return std::ranges::equal(attribute.value, simple.value, [](char left, char right) {
+                return to_ascii_lower(left) == to_ascii_lower(right);
+            });
+        }
+    }
+    return false;
 }
 
 bool SelectorMatcher::has_state(NodeIndex index, std::uint8_t state) const noexcept {
@@ -940,6 +972,8 @@ bool SelectorMatcher::matches_pseudo_class(PseudoClass pseudo_class,
         return dom_->is_enabled(node(index));
     case PseudoClass::focus:
         return has_state(index, element_state_focus);
+    case PseudoClass::checked:
+        return has_state(index, element_state_checked);
     }
     std::unreachable();
 }

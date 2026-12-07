@@ -23,6 +23,8 @@ namespace rakit::ui {
 constexpr std::uint8_t element_state_hover = 1U;
 constexpr std::uint8_t element_state_active = 2U;
 constexpr std::uint8_t element_state_focus = 4U;
+// A checkbox that is checked.
+constexpr std::uint8_t element_state_checked = 8U;
 
 // A custom property of an element, such as "--accent: #f80", with each
 // var() in its value already replaced.
@@ -191,6 +193,8 @@ class SelectorMatcher {
     [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept;
     [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
                                             NodeIndex index) const noexcept;
+    [[nodiscard]] bool matches_attribute(const SimpleSelector& simple,
+                                         const Node& element) const noexcept;
 
     const Dom* dom_;
     ElementStates states_;

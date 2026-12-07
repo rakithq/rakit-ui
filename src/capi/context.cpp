@@ -6,6 +6,7 @@
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
 #include "core/models.hpp"
+#include "core/source_cursor.hpp"
 #include "core/style.hpp"
 
 #include <cstddef>
@@ -81,7 +82,7 @@ constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
 constexpr std::size_t viewport_first_size = offsetof(rkui_viewport, bitmap_text_limit);
 
 // The size of rkui_binding in its first version.
-constexpr std::size_t binding_first_size = sizeof(rkui_binding);
+constexpr std::size_t binding_first_size = offsetof(rkui_binding, capacity);
 
 // True when a host function that the library called during an update or a
 // load calls a function that changes the context.
@@ -133,8 +134,10 @@ std::expected<rkui_binding, Error> read_binding(const rkui_binding& from_host,
     }
     const bool is_list = binding->type == RKUI_BINDING_LIST;
     if (binding->type > RKUI_BINDING_LIST || (is_list && !list_allowed) ||
-        (binding->flags & ~std::uint32_t{RKUI_BINDING_MANUAL}) != 0 ||
+        (binding->flags & ~std::uint32_t{RKUI_BINDING_MANUAL | RKUI_BINDING_WRITABLE}) != 0 ||
         (!is_list && binding->data == nullptr) ||
+        (binding->type == RKUI_BINDING_STRING && (binding->flags & RKUI_BINDING_WRITABLE) != 0 &&
+         binding->capacity == 0) ||
         (is_list && (binding->list.count == nullptr || binding->list.bind_item == nullptr))) {
         return std::unexpected(Error::invalid_argument);
     }
@@ -594,6 +597,36 @@ extern "C" rkui_result rkui_back(rkui_context* context, uint32_t* out_used) {
         return RKUI_ERROR_BUSY;
     }
     set_used(out_used, from_handle(context)->back());
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_key(rkui_context* context, rkui_key_id key, uint32_t* out_used) {
+    set_used(out_used, false);
+    if (context == nullptr || key > RKUI_KEY_ENTER) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    set_used(out_used, from_handle(context)->key(key));
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_text_input(rkui_context* context, const char* text, size_t text_length,
+                                       uint32_t* out_used) {
+    set_used(out_used, false);
+    if (context == nullptr || (text == nullptr && text_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    const std::string_view typed =
+        text_length == 0 ? std::string_view() : std::string_view(text, text_length);
+    if (rakit::ui::first_invalid_utf8(typed) != std::string_view::npos) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    set_used(out_used, from_handle(context)->text_input(typed));
     return RKUI_OK;
 }
 

@@ -766,7 +766,59 @@ class StyleSheetParser {
         if (is_ident(name, "focus")) {
             return PseudoClass::focus;
         }
+        if (is_ident(name, "checked")) {
+            return PseudoClass::checked;
+        }
         return std::unexpected(NoPseudoClass::no_match);
+    }
+
+    // Reads an attribute selector from the '[' at `index`: [name],
+    // [name=value] or [name=value i], where value is an ident or a string.
+    // Moves `index` to the ']'. Gives false when the tokens are not such a
+    // selector.
+    [[nodiscard]] bool read_attribute(TokenRange range, std::size_t& index,
+                                      SimpleSelector& simple) const noexcept {
+        std::size_t cursor = index + 1;
+        const auto skip_white_space = [&] noexcept {
+            while (cursor < range.end && tokens_[cursor].type == TokenType::whitespace) {
+                ++cursor;
+            }
+        };
+        skip_white_space();
+        if (cursor >= range.end || tokens_[cursor].type != TokenType::ident) {
+            return false;
+        }
+        simple.kind = SimpleSelectorKind::attribute;
+        simple.name = tokens_[cursor].value;
+        simple.attribute_match = AttributeMatch::exists;
+        ++cursor;
+        skip_white_space();
+        if (cursor < range.end && is_delim(tokens_[cursor], '=')) {
+            ++cursor;
+            skip_white_space();
+            if (cursor >= range.end || (tokens_[cursor].type != TokenType::ident &&
+                                        tokens_[cursor].type != TokenType::string)) {
+                return false;
+            }
+            simple.value = tokens_[cursor].value;
+            simple.attribute_match = AttributeMatch::equals;
+            ++cursor;
+            skip_white_space();
+            if (cursor < range.end && tokens_[cursor].type == TokenType::ident) {
+                if (is_ident(tokens_[cursor], "i")) {
+                    simple.attribute_match = AttributeMatch::equals_ignoring_case;
+                } else if (!is_ident(tokens_[cursor], "s")) {
+                    return false;
+                }
+                ++cursor;
+                skip_white_space();
+            }
+        }
+        if (cursor >= range.end || tokens_[cursor].type != TokenType::close_square) {
+            return false;
+        }
+        index = cursor;
+        return true;
     }
 
     // Reads the simple selectors of one compound from `index`, and moves
@@ -777,7 +829,13 @@ class StyleSheetParser {
         std::uint32_t count = 0;
         while (index < range.end) {
             const Token& token = tokens_[index];
-            SimpleSelector simple{.kind = SimpleSelectorKind::type, .name = token.value};
+            SimpleSelector simple{
+                .kind = SimpleSelectorKind::type,
+                .name = token.value,
+                .pseudo_class = PseudoClass::hover,
+                .value = {},
+                .attribute_match = AttributeMatch::exists,
+            };
             if (count == 0 && token.type == TokenType::ident) {
                 ++counts.types;
             } else if (count == 0 && is_delim(token, '*')) {
@@ -790,6 +848,11 @@ class StyleSheetParser {
                 ++index;
                 simple.kind = SimpleSelectorKind::class_name;
                 simple.name = tokens_[index].value;
+                ++counts.classes;
+            } else if (token.type == TokenType::open_square) {
+                if (!read_attribute(range, index, simple)) {
+                    break;
+                }
                 ++counts.classes;
             } else if (const std::expected<PseudoClass, NoPseudoClass> pseudo =
                            read_pseudo_class(range, index);

@@ -21,6 +21,12 @@
  * back. An event that the UI does not use goes to the "game", which writes
  * it to the log.
  *
+ * The settings in the panel are inputs with data-value: two checkboxes, a
+ * range for the volume and a text input for the name of the player. A
+ * change writes the value of the "game" model at once, so the greeting of
+ * the menu shows the new name. Left and right change the focused range; in
+ * the focused text input, the edit keys and the typed text change the name.
+ *
  *   text           opens a window; close it to stop
  *   text --screenshot FILE [click X Y]... [X Y [press]] [--keys KEYS]
  *                  draws one frame to FILE (BMP) and stops; each "click X Y"
@@ -44,6 +50,7 @@
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -76,6 +83,10 @@ typedef struct save_slot {
 /* The values that the "game" model shows. */
 typedef struct game_state {
     char player[32];
+    /* The settings, which the inputs change. */
+    bool subtitles;
+    bool vibration;
+    int32_t volume;
     int32_t plays;
     int32_t selected;
     int32_t slot_count;
@@ -93,6 +104,8 @@ typedef struct game_state {
 static void reset_game(game_state* game) {
     SDL_memset(game, 0, sizeof(*game));
     SDL_strlcpy(game->player, "Player One", sizeof(game->player));
+    game->subtitles = true;
+    game->volume = 70;
     game->selected = 1;
     game->next_id = 1;
     /* Two saves at the start, so that the list has items. */
@@ -245,10 +258,22 @@ static int bind_game(rkui_context* context, game_state* game) {
     int ok = rkui_model_create(context, "game", 4, &model) == RKUI_OK;
     SDL_memset(&binding, 0, sizeof(binding));
     binding.struct_size = sizeof(binding);
+    /* The settings inputs write these values. */
+    binding.flags = RKUI_BINDING_WRITABLE;
     binding.type = RKUI_BINDING_STRING;
     binding.data = game->player;
+    binding.capacity = sizeof(game->player);
     ok = ok && rkui_model_bind(context, model, "player", 6, &binding) == RKUI_OK;
+    binding.type = RKUI_BINDING_BOOLEAN;
+    binding.data = &game->subtitles;
+    ok = ok && rkui_model_bind(context, model, "subtitles", 9, &binding) == RKUI_OK;
+    binding.data = &game->vibration;
+    ok = ok && rkui_model_bind(context, model, "vibration", 9, &binding) == RKUI_OK;
     binding.type = RKUI_BINDING_INT32;
+    binding.data = &game->volume;
+    ok = ok && rkui_model_bind(context, model, "volume", 6, &binding) == RKUI_OK;
+    binding.flags = 0;
+    binding.capacity = 0;
     binding.data = &game->plays;
     ok = ok && rkui_model_bind(context, model, "plays", 5, &binding) == RKUI_OK;
     binding.data = &game->selected;
@@ -329,9 +354,10 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
         const char* name;
         rkui_function function;
     } functions[] = {
-        {"start_game", start_game},   {"save_game", save_game},     {"clear_saves", clear_saves},
-        {"select_slot", select_slot}, {"format_time", format_time}, {"quit_game", log_call},
-        {"set_level", log_call},      {"go_back", log_call},        {"play_online", log_call},
+        {"start_game", start_game},    {"save_game", save_game},     {"clear_saves", clear_saves},
+        {"select_slot", select_slot},  {"format_time", format_time}, {"quit_game", log_call},
+        {"set_level", log_call},       {"go_back", log_call},        {"play_online", log_call},
+        {"setting_changed", log_call},
     };
     rkui_context* context = NULL;
     rkui_document document = 0;
@@ -720,12 +746,41 @@ static void repeat_stick(rkui_context* context, stick_state* stick, float delta_
     }
 }
 
+/* Gives a key that edits text to a focused text input first. Gives 1 when
+ * the UI used it. */
+static int edit_text(rkui_context* context, SDL_Keycode key) {
+    static const struct {
+        SDL_Keycode key;
+        rkui_key_id id;
+    } keys[] = {
+        {SDLK_BACKSPACE, RKUI_KEY_BACKSPACE}, {SDLK_DELETE, RKUI_KEY_DELETE},
+        {SDLK_LEFT, RKUI_KEY_LEFT},           {SDLK_RIGHT, RKUI_KEY_RIGHT},
+        {SDLK_HOME, RKUI_KEY_HOME},           {SDLK_END, RKUI_KEY_END},
+        {SDLK_RETURN, RKUI_KEY_ENTER},
+    };
+    size_t index;
+    uint32_t used = 0;
+    for (index = 0; index < SDL_arraysize(keys); ++index) {
+        if (keys[index].key == key) {
+            rkui_key(context, keys[index].id, &used);
+        }
+    }
+    return used != 0;
+}
+
 /* Gives the keys and the buttons of a gamepad to the UI. */
 static void handle_buttons(rkui_context* context, const SDL_Event* event) {
     switch (event->type) {
+    case SDL_EVENT_TEXT_INPUT:
+        rkui_text_input(context, event->text.text, SDL_strlen(event->text.text), NULL);
+        break;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         const SDL_Keycode key = event->key.key;
+        /* A focused text input takes the edit keys, also key repeats. */
+        if (event->key.down && edit_text(context, key)) {
+            break;
+        }
         if (key == SDLK_RETURN || key == SDLK_SPACE) {
             if (!event->key.repeat) {
                 rkui_accept(context, event->key.down ? 1 : 0, NULL);
@@ -844,6 +899,8 @@ static int run_window(SDL_GPUDevice* device) {
         return 0;
     }
     reset_game(&game);
+    /* The text inputs of the settings get the typed text. */
+    SDL_StartTextInput(window);
     context = create_ui(renderer, &game);
     if (context == NULL) {
         rkui_sdl3_gpu_renderer_destroy(renderer);

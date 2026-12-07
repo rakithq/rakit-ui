@@ -79,6 +79,19 @@ for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     if (rect.width > 0) lines.push('#text ' + [rect.x, rect.y, rect.width, rect.height].join(' '));
   }
 }
+// The value of a text input is not a text node: its rectangle is the
+// content box of the input.
+for (const input of document.querySelectorAll('input')) {
+  if (input.type !== 'text' || input.value === '') continue;
+  const box = input.getBoundingClientRect();
+  const style = getComputedStyle(input);
+  const left = parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+  const right = parseFloat(style.borderRightWidth) + parseFloat(style.paddingRight);
+  const top = parseFloat(style.borderTopWidth) + parseFloat(style.paddingTop);
+  const bottom = parseFloat(style.borderBottomWidth) + parseFloat(style.paddingBottom);
+  lines.push('#text ' + [box.x + left, box.y + top, box.width - left - right,
+    box.height - top - bottom].join(' '));
+}
 const out = document.createElement('pre');
 out.id = 'rakit-boxes';
 out.textContent = lines.join('\n') + '\n';

@@ -9,6 +9,7 @@
 #include "core/dom_edits.hpp"
 #include "core/error.hpp"
 #include "core/font_face.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
@@ -80,16 +81,16 @@ class Document {
     Document(Dom source, BindingPlan plan, BoundTree tree, StyleSheetList sheet_list,
              Array<StyleSheetInput> sheets, InlineStyles inline_styles, ComputedStyles computed,
              InlineContent inline_content, Array<GlyphPlace> places, Array<LayoutBox> boxes,
-             Array<LayoutScratch> scratch, Array<std::uint8_t> states,
+             Array<LayoutScratch> scratch, Array<std::uint8_t> states, Array<ControlState> controls,
              Array<NodeIndex> bound_of_source, const HostAllocator& allocator) noexcept
         : source_(std::move(source)), plan_(std::move(plan)), tree_(std::move(tree)),
           sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
           inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
-          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
+          remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
           sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -227,6 +228,9 @@ class Document {
                styles()[node].display != Display::none;
     }
 
+    // The state of a form control of the bound tree.
+    [[nodiscard]] ControlState& control(NodeIndex node) noexcept { return controls_[node]; }
+
     // The state bits of each node of the bound tree, for the pseudo-classes.
     [[nodiscard]] std::span<const std::uint8_t> states() const noexcept { return states_.span(); }
 
@@ -256,6 +260,38 @@ class Document {
     // Gives :active to `node` only, for a press of the accept key, as a
     // browser does for Space. It stays with the :active of the pointer.
     bool set_key_active(NodeIndex node) noexcept;
+    // Checks a checkbox that is not checked, and takes the check from one
+    // that is. Its checked attribute does not give its check any more.
+    void toggle_checked(NodeIndex node) noexcept;
+    // Gives or takes :checked of a checkbox with data-value until the next
+    // update, which gives it from the host value.
+    void set_checked(NodeIndex node, bool checked) noexcept;
+    // The value of a range now.
+    [[nodiscard]] double range_value(NodeIndex node) const noexcept;
+    // Sets the value of a range that the player changed. A range with
+    // data-value shows it until the next update.
+    void set_range_value(NodeIndex node, double value, bool bound) noexcept;
+    // Ends the changes of the controls with data-value at an update: they
+    // show the host values again. Gives true when a control changed.
+    bool end_pending() noexcept;
+    // The text of a text input now, and the byte offset of its caret.
+    [[nodiscard]] std::string_view input_text(NodeIndex node) const noexcept;
+    [[nodiscard]] std::uint32_t input_caret(NodeIndex node) const noexcept;
+    // Sets the text and the caret of a text input that the player changed.
+    // A text input with data-value (`bound`) shows it until the next update.
+    // Gives Error::out_of_memory when the host has no memory.
+    std::expected<void, Error> set_input_text(NodeIndex node, std::string_view text,
+                                              std::uint32_t caret, bool bound) noexcept;
+    // Keeps the hash of a text that the player wrote to the host value of a
+    // text input, so that the next bind does not take it as a host change.
+    void set_written_text(NodeIndex node, std::string_view text) noexcept {
+        controls_[node].host_text = text_hash(text);
+    }
+    // Moves the caret of a text input to a byte offset in its text.
+    void set_input_caret(NodeIndex node, std::uint32_t caret) noexcept;
+    // The x of the caret of a text input, from the glyph places of the last
+    // layout.
+    [[nodiscard]] float caret_x(NodeIndex node) const noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old
@@ -285,6 +321,7 @@ class Document {
     struct NodeChange {
         Array<NodeIndex> remap;
         Array<std::uint8_t> states;
+        Array<ControlState> controls;
         Array<LayoutBox> boxes;
         Array<LayoutScratch> scratch;
         NodeIndex hover;
@@ -295,6 +332,16 @@ class Document {
     [[nodiscard]] std::expected<NodeChange, Error>
     change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source,
                  bool same_nodes) const noexcept;
+
+    // Sets change_base of each text input that shows a new text of the host.
+    void follow_host_texts() noexcept;
+    // Moves the text of the focused text input left so that its caret
+    // shows, after a layout. The other text inputs show the start.
+    void scroll_inputs() noexcept;
+    // Points the text node of each text input of `dom` at its text now: the
+    // text of its entry in texts_, else its value attribute. `remap` maps
+    // the nodes of the entries (nodes of tree_) to the nodes of `dom`.
+    template <class Remap> void show_input_texts(Dom& dom, Remap remap) const noexcept;
 
     // Sets or clears the bit `state` of `node` and its parents. no_node does
     // nothing.
@@ -325,6 +372,8 @@ class Document {
     Array<LayoutScratch> scratch_;
     // The state bits of each node, for the pseudo-classes.
     Array<std::uint8_t> states_;
+    // The state of each node that is a form control.
+    Array<ControlState> controls_;
     Array<NodeIndex> bound_of_source_;
     // For each node of the tree before the last bind: its node now.
     Array<NodeIndex> remap_;
@@ -336,6 +385,8 @@ class Document {
     // The edits changed after the last bind.
     bool edits_changed_ = false;
     Array<FontFace> font_faces_;
+    // The texts that the player gave the text inputs.
+    ControlTexts texts_;
     Array<char> sheet_paths_;
     Array<std::string_view> sheet_path_views_;
     Array<NodeImages> node_images_;

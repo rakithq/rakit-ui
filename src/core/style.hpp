@@ -443,6 +443,7 @@ enum class Property : std::uint8_t {
     align_self,
     align_content,
     background_color,
+    accent_color,
     rk_nav_up,
     rk_nav_down,
     rk_nav_left,
@@ -506,6 +507,7 @@ constexpr bool inherits(Property property) noexcept {
     case Property::white_space:
     case Property::text_shadow:
     case Property::pointer_events:
+    case Property::accent_color:
         return true;
     default:
         return false;
@@ -614,6 +616,10 @@ struct Style {
     Alignment align_self = Alignment::auto_value;
     Alignment align_content = Alignment::normal;
     Color background_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    // The fill color of the look of checkboxes and ranges, when
+    // accent_color_auto is false.
+    Color accent_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    bool accent_color_auto = true;
     // The id of the element that gamepad focus moves to in each direction
     // (up, down, left, right), with no '#'. Empty for auto.
     std::array<std::string_view, nav_direction_count> nav{};
@@ -908,6 +914,17 @@ template <class Writer> void write_font_families(Writer& writer, const Style& st
 
 template <class Writer> void write_byte(Writer& writer, std::uint8_t value) noexcept {
     write_decimal(writer, value, 0, 0);
+}
+
+template <class Writer> void write_color(Writer& writer, Color color) noexcept;
+
+// Writes the computed accent-color: auto or a color.
+template <class Writer> void write_accent_color(Writer& writer, const Style& style) noexcept {
+    if (style.accent_color_auto) {
+        writer.append("auto");
+        return;
+    }
+    write_color(writer, style.accent_color);
 }
 
 // Writes a color as a browser computes it: rgb(r, g, b), or rgba(r, g, b, a)
@@ -1270,6 +1287,9 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::background_color:
         detail::write_color(writer, style.background_color);
+        return;
+    case Property::accent_color:
+        detail::write_accent_color(writer, style);
         return;
     case Property::rk_nav_up:
     case Property::rk_nav_down:

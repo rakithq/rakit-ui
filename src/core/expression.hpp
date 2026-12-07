@@ -141,6 +141,12 @@ class Expressions {
         return nodes_[expression].kind == Kind::call ? nodes_[expression].text : std::string_view();
     }
 
+    // The name when the expression is only the name of a value, else an
+    // empty view.
+    [[nodiscard]] std::string_view value_name(ExpressionIndex expression) const noexcept {
+        return nodes_[expression].kind == Kind::name ? nodes_[expression].text : std::string_view();
+    }
+
     // Gives the values of the arguments of a call expression into `out`,
     // which has room for 32 values, and gives their number.
     [[nodiscard]] std::expected<std::size_t, EvaluationError>

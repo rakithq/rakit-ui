@@ -5,6 +5,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/font_face.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
@@ -180,6 +181,10 @@ class InlineBuilder {
             !reserved) {
             return reserved;
         }
+        if (const std::expected<void, Error> reserved = out_->intrinsic_.reserve(nodes.size());
+            !reserved) {
+            return reserved;
+        }
         Array<std::uint32_t> depths(allocator_, RKUI_MEMORY_TAG_TEXT);
         if (const std::expected<void, Error> reserved = depths.reserve(nodes.size()); !reserved) {
             return reserved;
@@ -200,11 +205,15 @@ class InlineBuilder {
                 lists_.push_back_within_capacity(top_level ? FaceList{} : lists_[node.parent]);
                 out_->metrics_.push_back_within_capacity(top_level ? FontBoxMetrics{}
                                                                    : out_->metrics_[node.parent]);
+                out_->intrinsic_.push_back_within_capacity(IntrinsicSize{});
                 continue;
             }
             const FaceList list = match_faces(styles_[index]);
             lists_.push_back_within_capacity(list);
-            out_->metrics_.push_back_within_capacity(metrics_of(list, styles_[index].font_size));
+            const FontBoxMetrics metrics = metrics_of(list, styles_[index].font_size);
+            out_->metrics_.push_back_within_capacity(metrics);
+            out_->intrinsic_.push_back_within_capacity(
+                control_intrinsic_size(*dom_, node, styles_[index], metrics));
         }
         return {};
     }
@@ -263,13 +272,19 @@ class InlineBuilder {
 
     [[nodiscard]] FontBoxMetrics metrics_of(const FaceList& list, float size) const noexcept {
         if (list.count == 0) {
-            return FontBoxMetrics{.ascent = 0.0F, .descent = 0.0F, .line_gap = 0.0F};
+            return FontBoxMetrics{};
         }
         const FontMetrics& metrics = faces_[list.faces[0]].font->metrics();
+        // With no valid average, Chrome takes the width of a zero, and no
+        // widest character.
+        const bool has_average = metrics.average_width > 0.0F;
         return FontBoxMetrics{
             .ascent = round_pixels(metrics.ascent * size),
             .descent = round_pixels(metrics.descent * size),
             .line_gap = round_pixels(metrics.line_gap * size),
+            .character_width = has_average ? round_pixels(metrics.average_width * size)
+                                           : metrics.zero_width * size,
+            .max_character_width = has_average ? round_pixels(metrics.bounding_width * size) : 0.0F,
         };
     }
 
@@ -658,6 +673,7 @@ class InlineBuilder {
                 .x_offset = glyph.x_offset * size,
                 .y_offset = glyph.y_offset * size,
                 .size = size,
+                .cluster = glyph.cluster,
             });
         }
         // Fonts from fallback can make a line taller with line-height:
@@ -723,6 +739,7 @@ class InlineBuilder {
                     .x_offset = glyph.x_offset * style.font_size,
                     .y_offset = glyph.y_offset * style.font_size,
                     .size = style.font_size,
+                    .cluster = glyph.cluster,
                 });
                 !added) {
                 return added;

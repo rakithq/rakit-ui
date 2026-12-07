@@ -8,11 +8,13 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/font_face.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
+#include "core/utf8.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
@@ -74,10 +76,35 @@ std::uint8_t used_states(std::span<const StyleSheetInput> sheets) noexcept {
                 states |= element_state_active;
             } else if (simple.pseudo_class == PseudoClass::focus) {
                 states |= element_state_focus;
+            } else if (simple.pseudo_class == PseudoClass::checked) {
+                states |= element_state_checked;
             }
         }
     }
     return static_cast<std::uint8_t>(states);
+}
+
+// The state bits of a node at the load: :checked for a checkbox with the
+// checked attribute.
+std::uint8_t initial_states(const Dom& dom, const Node& node) noexcept {
+    if (control_type(dom, node) == ControlType::checkbox &&
+        dom.find_attribute(node, "checked") != nullptr) {
+        return element_state_checked;
+    }
+    return 0;
+}
+
+// Gives :checked to each checkbox with the checked attribute, and takes it
+// from the others, but not from a checkbox that the player changed.
+void set_checked_states(const Dom& dom, std::span<std::uint8_t> states,
+                        std::span<const ControlState> controls) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (control_type(dom, nodes[index]) == ControlType::checkbox && !controls[index].dirty) {
+            const unsigned bits = states[index] & ~unsigned{element_state_checked};
+            states[index] = static_cast<std::uint8_t>(bits | initial_states(dom, nodes[index]));
+        }
+    }
 }
 
 // An array of `count` items with the value `value`.
@@ -231,22 +258,32 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!inline_styles) {
         return std::unexpected(inline_styles.error());
     }
+    const std::size_t count = dom.nodes().size();
+    Array<std::uint8_t> states(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = states.reserve(count); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (const Node& node : dom.nodes()) {
+        states.push_back_within_capacity(initial_states(dom, node));
+    }
     // The warning flags are shared by more cascades: the later ones give
     // states to each element, so that the rules with :hover, :active and
     // :focus give their warnings at the load too.
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    std::expected<ComputedStyles, Error> computed = compute_styles(
-        dom, *inline_styles, sheets, diagnostics, viewport, allocator, ElementStates(), &reported);
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
+                       ElementStates{.bits = states.span(), .all = 0}, &reported);
     if (!computed) {
         return std::unexpected(computed.error());
     }
     // A rule for one state can override a rule for another state, so each
     // combination of the states that the sheets use gets a cascade.
     const unsigned used = used_states(sheets);
-    for (unsigned states = used; states != 0; states = (states - 1) & used) {
+    for (unsigned combination = used; combination != 0; combination = (combination - 1) & used) {
         if (const std::expected<ComputedStyles, Error> checked = compute_styles(
                 dom, *inline_styles, sheets, diagnostics, viewport, allocator,
-                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(states)}, &reported);
+                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(combination)},
+                &reported);
             !checked) {
             return std::unexpected(checked.error());
         }
@@ -263,7 +300,6 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
             .user_agent = input.user_agent,
         });
     }
-    const std::size_t count = dom.nodes().size();
     Array<LayoutBox> boxes(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     if (const std::expected<void, Error> reserved = boxes.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
@@ -272,14 +308,13 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (const std::expected<void, Error> reserved = scratch.reserve(count); !reserved) {
         return std::unexpected(reserved.error());
     }
-    Array<std::uint8_t> states(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    if (const std::expected<void, Error> reserved = states.reserve(count); !reserved) {
-        return std::unexpected(reserved.error());
+    std::expected<Array<ControlState>, Error> controls = filled(count, ControlState(), allocator);
+    if (!controls) {
+        return std::unexpected(controls.error());
     }
     for (std::size_t index = 0; index < count; ++index) {
         boxes.push_back_within_capacity(LayoutBox{});
         scratch.push_back_within_capacity(LayoutScratch{});
-        states.push_back_within_capacity(0);
     }
     report_deep_element(dom, diagnostics, scratch.span());
     std::expected<InlineContent, Error> content =
@@ -296,11 +331,12 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!bound_of_source) {
         return std::unexpected(bound_of_source.error());
     }
-    return allocator.create<Document>(
-        RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan), std::move(*tree),
-        std::move(sheet_list), std::move(quiet_sheets), std::move(*inline_styles),
-        std::move(*computed), std::move(*content), std::move(*places), std::move(boxes),
-        std::move(scratch), std::move(states), std::move(*bound_of_source), allocator);
+    return allocator.create<Document>(RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan),
+                                      std::move(*tree), std::move(sheet_list),
+                                      std::move(quiet_sheets), std::move(*inline_styles),
+                                      std::move(*computed), std::move(*content), std::move(*places),
+                                      std::move(boxes), std::move(scratch), std::move(states),
+                                      std::move(*controls), std::move(*bound_of_source), allocator);
 }
 
 std::expected<Document::Presentation, Error>
@@ -369,6 +405,7 @@ Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_o
         return NodeChange{
             .remap = Array<NodeIndex>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
             .states = Array<std::uint8_t>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+            .controls = Array<ControlState>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
             .boxes = Array<LayoutBox>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
             .scratch = Array<LayoutScratch>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
             .hover = hover_node_,
@@ -381,9 +418,10 @@ Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_o
     std::expected<Array<NodeIndex>, Error> remap =
         filled(tree_.dom.nodes().size(), no_node, allocator_);
     std::expected<Array<std::uint8_t>, Error> states = filled(count, std::uint8_t{0}, allocator_);
+    std::expected<Array<ControlState>, Error> controls = filled(count, ControlState(), allocator_);
     std::expected<Array<LayoutBox>, Error> boxes = filled(count, LayoutBox(), allocator_);
     std::expected<Array<LayoutScratch>, Error> scratch = filled(count, LayoutScratch(), allocator_);
-    if (!remap || !states || !boxes || !scratch) {
+    if (!remap || !states || !controls || !boxes || !scratch) {
         return std::unexpected(Error::out_of_memory);
     }
     for (NodeIndex node = 0; node < remap->size(); ++node) {
@@ -397,8 +435,11 @@ Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_o
     // A read before the next layout gets the last box of each node that
     // stays.
     for (NodeIndex node = 0; node < remap->size(); ++node) {
-        if ((*remap)[node] != no_node) {
-            (*boxes)[(*remap)[node]] = boxes_[node];
+        if (const NodeIndex now = (*remap)[node]; now != no_node) {
+            (*boxes)[now] = boxes_[node];
+            // A control keeps its state and the check that the player gave.
+            (*controls)[now] = controls_[node];
+            (*states)[now] = static_cast<std::uint8_t>(states_[node] & element_state_checked);
         }
     }
     const auto moved = [&remap](NodeIndex node) noexcept {
@@ -412,6 +453,7 @@ Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_o
     NodeChange change{
         .remap = std::move(*remap),
         .states = std::move(*states),
+        .controls = std::move(*controls),
         .boxes = std::move(*boxes),
         .scratch = std::move(*scratch),
         .hover = hover,
@@ -463,16 +505,25 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     if (!nodes) {
         return std::unexpected(nodes.error());
     }
+    const std::span<std::uint8_t> states = structure ? states_.span() : nodes->states.span();
+    set_checked_states(tree->dom, states, structure ? controls_.span() : nodes->controls.span());
+    const std::span<const NodeIndex> remap = nodes->remap.span();
+    const auto moved = [structure, remap](NodeIndex node) noexcept {
+        return structure ? node : remap[node];
+    };
+    show_input_texts(tree->dom, moved);
     // The styles of the new tree come with it, so that a read of the
     // document never sees the new nodes with the old styles.
-    std::expected<Presentation, Error> presentation = present(
-        tree->dom, *inline_styles, structure ? states_.span() : nodes->states.span(), viewport);
+    std::expected<Presentation, Error> presentation =
+        present(tree->dom, *inline_styles, states, viewport);
     if (!presentation) {
         return std::unexpected(presentation.error());
     }
     if (!structure) {
+        texts_.remap(moved);
         remap_ = std::move(nodes->remap);
         states_ = std::move(nodes->states);
+        controls_ = std::move(nodes->controls);
         boxes_ = std::move(nodes->boxes);
         scratch_ = std::move(nodes->scratch);
         hover_node_ = nodes->hover;
@@ -485,6 +536,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     inline_styles_ = std::move(*inline_styles);
     bound_of_source_ = std::move(*bound_of_source);
     take(std::move(*presentation));
+    follow_host_texts();
     bound_version_ = version;
     bound_once_ = true;
     edits_changed_ = false;
@@ -545,6 +597,114 @@ bool Document::set_focus(NodeIndex node) noexcept {
     return true;
 }
 
+void Document::toggle_checked(NodeIndex node) noexcept {
+    states_[node] = static_cast<std::uint8_t>(states_[node] ^ element_state_checked);
+    controls_[node].dirty = true;
+    needs_restyle_ = true;
+}
+
+void Document::set_checked(NodeIndex node, bool checked) noexcept {
+    set_own_state(node, element_state_checked, checked);
+    controls_[node].pending = true;
+    needs_restyle_ = true;
+}
+
+std::string_view Document::input_text(NodeIndex node) const noexcept {
+    if (const ControlTexts::Entry* entry = texts_.find(node); entry != nullptr) {
+        return {entry->data, entry->size};
+    }
+    const Attribute* value = tree_.dom.find_attribute(tree_.dom.nodes()[node], "value");
+    return value != nullptr ? value->value : std::string_view();
+}
+
+std::uint32_t Document::input_caret(NodeIndex node) const noexcept {
+    const std::string_view text = input_text(node);
+    const auto size = static_cast<std::uint32_t>(text.size());
+    const ControlState& control = controls_[node];
+    // A new text from the host can be shorter, or have a character where
+    // the caret was: the caret goes to the start of that character.
+    std::uint32_t caret = control.has_caret ? std::min(control.caret, size) : size;
+    while (caret > 0 && caret < size && is_utf8_continuation_byte(text[caret])) {
+        --caret;
+    }
+    return caret;
+}
+
+void Document::set_input_caret(NodeIndex node, std::uint32_t caret) noexcept {
+    controls_[node].caret = caret;
+    controls_[node].has_caret = true;
+    // The text can scroll to show the caret.
+    needs_layout_ = true;
+}
+
+std::expected<void, Error> Document::set_input_text(NodeIndex node, std::string_view text,
+                                                    std::uint32_t caret, bool bound) noexcept {
+    if (const std::expected<void, Error> set = texts_.set(node, text, bound); !set) {
+        return set;
+    }
+    set_input_caret(node, caret);
+    show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+    needs_restyle_ = true;
+    return {};
+}
+
+template <class Remap> void Document::show_input_texts(Dom& dom, Remap remap) const noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    for (const Node& node : nodes) {
+        if (node.first_child == no_node || control_type(dom, node) != ControlType::text) {
+            continue;
+        }
+        const Attribute* value = dom.find_attribute(node, "value");
+        dom.set_text(node.first_child, value != nullptr ? value->value : std::string_view());
+    }
+    texts_.visit([&](const ControlTexts::Entry& entry) noexcept {
+        const NodeIndex now = remap(entry.node);
+        if (now != no_node && nodes[now].first_child != no_node) {
+            dom.set_text(nodes[now].first_child, std::string_view(entry.data, entry.size));
+        }
+    });
+}
+
+double Document::range_value(NodeIndex node) const noexcept {
+    const ControlState& control = controls_[node];
+    if (control.dirty || control.pending) {
+        return control.number;
+    }
+    const Node& element = tree_.dom.nodes()[node];
+    return RangeRules::of(tree_.dom, element).default_value(tree_.dom, element);
+}
+
+void Document::set_range_value(NodeIndex node, double value, bool bound) noexcept {
+    ControlState& control = controls_[node];
+    control.number = value;
+    control.pending = bound;
+    control.dirty = control.dirty || !bound;
+}
+
+bool Document::end_pending() noexcept {
+    bool changed = texts_.end_pending();
+    if (changed) {
+        show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+        follow_host_texts();
+        needs_restyle_ = true;
+    }
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    for (NodeIndex index = 0; index < controls_.size(); ++index) {
+        if (!controls_[index].pending) {
+            continue;
+        }
+        controls_[index].pending = false;
+        changed = true;
+        if (control_type(tree_.dom, nodes[index]) == ControlType::checkbox) {
+            const unsigned bits = states_[index] & ~unsigned{element_state_checked};
+            states_[index] =
+                static_cast<std::uint8_t>(bits | initial_states(tree_.dom, nodes[index]));
+            needs_restyle_ = true;
+        }
+    }
+    return changed;
+}
+
 bool Document::set_key_active(NodeIndex node) noexcept {
     if (node == key_active_node_) {
         return false;
@@ -596,7 +756,96 @@ void Document::layout(const Viewport& viewport) noexcept {
                                                        : std::span<const ReplacedSize>();
     compute_layout(tree_.dom.nodes(), computed_.styles(), &inline_content_, viewport, boxes_.span(),
                    scratch_.span(), places_.span(), replaced);
+    scroll_inputs();
     needs_layout_ = false;
+}
+
+float Document::caret_x(NodeIndex node) const noexcept {
+    const LayoutBox& box = boxes_[node];
+    float x_position = box.x + box.border.left + box.padding.left;
+    const std::uint32_t caret = input_caret(node);
+    const NodeIndex text = tree_.dom.nodes()[node].first_child;
+    const std::uint32_t run = text == no_node ? no_run : inline_content_.run_at(text);
+    if (run == no_run) {
+        return x_position;
+    }
+    // The caret is at the start of the first glyph at or after it, or at
+    // the end of the last glyph. Glyph places are from the box of their
+    // container.
+    const float container_x = boxes_[inline_content_.runs()[run].container].x;
+    for (const InlineItem& item : inline_content_.items(inline_content_.runs()[run])) {
+        if (item.kind != InlineItemKind::text || item.node != text) {
+            continue;
+        }
+        const std::span<const InlineGlyph> glyphs = inline_content_.glyphs(item);
+        const std::span<const GlyphPlace> places =
+            places_.span().subspan(item.first_glyph, glyphs.size());
+        for (std::size_t index = 0; index < glyphs.size(); ++index) {
+            if (glyphs[index].cluster >= caret) {
+                return container_x + places[index].x;
+            }
+            x_position = container_x + places[index].x + glyphs[index].advance;
+        }
+    }
+    return x_position;
+}
+
+void Document::follow_host_texts() noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (control_type(tree_.dom, nodes[node]) != ControlType::text ||
+            texts_.find(node) != nullptr) {
+            continue;
+        }
+        ControlState& control = controls_[node];
+        if (const std::uint64_t hash = text_hash(input_text(node)); hash != control.host_text) {
+            control.host_text = hash;
+            control.change_base = hash;
+        }
+    }
+}
+
+void Document::scroll_inputs() noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (control_type(tree_.dom, nodes[node]) != ControlType::text ||
+            nodes[node].first_child == no_node) {
+            continue;
+        }
+        ControlState& control = controls_[node];
+        const LayoutBox& box = boxes_[node];
+        const float left = box.x + box.border.left + box.padding.left;
+        const float right = box.x + box.width - box.border.right - box.padding.right;
+        float scroll = 0.0F;
+        if (node == focus_node_) {
+            // The least move from the last one that shows the caret, and
+            // no space after the end of the text.
+            const float caret = caret_x(node);
+            const std::uint32_t saved = controls_[node].caret;
+            const bool had_caret = controls_[node].has_caret;
+            controls_[node].caret = static_cast<std::uint32_t>(input_text(node).size());
+            controls_[node].has_caret = true;
+            const float end = caret_x(node);
+            controls_[node].caret = saved;
+            controls_[node].has_caret = had_caret;
+            scroll = std::min(control.scroll, std::max(end - right, 0.0F));
+            scroll = std::max(scroll, caret - right);
+            scroll = std::min(scroll, caret - left);
+            scroll = std::max(scroll, 0.0F);
+        }
+        control.scroll = scroll;
+        if (scroll == 0.0F) {
+            continue;
+        }
+        const std::uint32_t run = inline_content_.run_at(nodes[node].first_child);
+        for (const InlineItem& item : inline_content_.items(inline_content_.runs()[run])) {
+            if (item.kind == InlineItemKind::text) {
+                for (std::size_t index = 0; index < item.glyph_count; ++index) {
+                    places_[item.first_glyph + index].x -= scroll;
+                }
+            }
+        }
+    }
 }
 
 std::expected<void, Error> Document::clear_images() noexcept {

@@ -118,6 +118,18 @@ class Model {
     Array<Binding> bindings_;
 };
 
+// How a write of a form control to a host value ended.
+enum class WriteResult : std::uint8_t {
+    written,
+    // The model or the value is not bound.
+    not_found,
+    // The binding does not have RKUI_BINDING_WRITABLE.
+    not_writable,
+    // A text for a binding that is not a string, or a number or a boolean
+    // for a string binding.
+    wrong_type,
+};
+
 // The data models of a context.
 class ModelStore {
   public:
@@ -151,6 +163,18 @@ class ModelStore {
     // message for a text that is not valid UTF-8.
     std::expected<void, Error> read(const WarningSink& warn) noexcept;
 
+    // Writes `value` to the host value with the name `name` in the model
+    // `model`, so that the next update reads it. `stored` gets the value
+    // that the host memory holds then, for example the int32 nearest to a
+    // number.
+    WriteResult write(std::string_view model, std::string_view name, const rkui_value& value,
+                      rkui_value* stored = nullptr) noexcept;
+    // The most bytes of text that write() can give the host value: the
+    // capacity minus the zero for a text with RKUI_BINDING_WRITABLE, else no
+    // limit.
+    [[nodiscard]] std::size_t text_room(std::string_view model,
+                                        std::string_view name) const noexcept;
+
     // Changes each time a model, a binding or a value changes.
     [[nodiscard]] std::uint64_t version() const noexcept { return version_; }
 
@@ -164,6 +188,8 @@ class ModelStore {
     };
 
     [[nodiscard]] Model* model_of(std::uint64_t handle, std::uint16_t tag) noexcept;
+    // The model with the name `name`, or null.
+    [[nodiscard]] Model* model_named(std::string_view name) const noexcept;
     std::expected<void, Error> read(const Model& model, Binding& binding,
                                     const WarningSink& warn) noexcept;
 

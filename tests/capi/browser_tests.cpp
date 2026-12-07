@@ -204,3 +204,7 @@ TEST_CASE("next and previous follow the focus order of Chrome") {
 TEST_CASE("changes from the DOM functions give the boxes of the same changes in Chrome") {
     CHECK(matches_browser_text("dom_changes"));
 }
+
+TEST_CASE("checkboxes, ranges and text inputs give the boxes of Chrome") {
+    CHECK(matches_browser("inputs"));
+}

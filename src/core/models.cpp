@@ -387,6 +387,10 @@ Model* ModelStore::model_of(std::uint64_t handle, std::uint16_t tag) noexcept {
 }
 
 const Model* ModelStore::find(std::string_view name) const noexcept {
+    return model_named(name);
+}
+
+Model* ModelStore::model_named(std::string_view name) const noexcept {
     for (const Slot& slot : slots_.span()) {
         if (slot.model != nullptr && slot.model->name() == name) {
             return slot.model;
@@ -537,6 +541,98 @@ std::expected<void, Error> ModelStore::mark_dirty(std::uint64_t handle, std::uin
     }
     binding->dirty = true;
     return {};
+}
+
+std::size_t ModelStore::text_room(std::string_view model, std::string_view name) const noexcept {
+    const Model* found = find(model);
+    const Binding* binding = found == nullptr ? nullptr : found->find(name);
+    if (binding == nullptr || binding->host.type != RKUI_BINDING_STRING ||
+        (binding->host.flags & RKUI_BINDING_WRITABLE) == 0) {
+        return std::numeric_limits<std::size_t>::max();
+    }
+    return binding->host.capacity - 1;
+}
+
+namespace {
+
+// A warning sink for a text that the library wrote: it is valid UTF-8.
+void ignore_warning(void* /*user_data*/, std::string_view /*message*/) noexcept {}
+
+} // namespace
+
+WriteResult ModelStore::write(std::string_view model, std::string_view name,
+                              const rkui_value& value, rkui_value* stored) noexcept {
+    Model* found = model_named(model);
+    Binding* binding = found == nullptr ? nullptr : found->find(name);
+    if (binding == nullptr || binding->list != nullptr) {
+        return WriteResult::not_found;
+    }
+    if ((binding->host.flags & RKUI_BINDING_WRITABLE) == 0) {
+        return WriteResult::not_writable;
+    }
+    if ((binding->host.type == RKUI_BINDING_STRING) != (value.type == RKUI_VALUE_STRING)) {
+        return WriteResult::wrong_type;
+    }
+    // The C API takes a pointer to const, but the host gave
+    // RKUI_BINDING_WRITABLE.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): see above.
+    void* data = const_cast<void*>(binding->host.data);
+    double number = value.number;
+    if (value.type == RKUI_VALUE_BOOLEAN) {
+        number = value.boolean != 0 ? 1.0 : 0.0;
+    }
+    // NaN is not a value of a control.
+    if (number != number) {
+        return WriteResult::wrong_type;
+    }
+    switch (binding->host.type) {
+    case RKUI_BINDING_BOOLEAN:
+        *static_cast<unsigned char*>(data) = is_truthy(value) ? 1 : 0;
+        break;
+    case RKUI_BINDING_INT32: {
+        // The nearest integer, with halves away from 0, in the int32 range.
+        constexpr double low = -2147483648.0;
+        constexpr double high = 2147483647.0;
+        const double clamped = std::clamp(number, low, high);
+        const std::int32_t whole = static_cast<std::int32_t>(
+            clamped < 0.0 ? std::max(clamped - 0.5, low) : std::min(clamped + 0.5, high));
+        std::memcpy(data, &whole, sizeof(whole));
+        break;
+    }
+    case RKUI_BINDING_FLOAT: {
+        constexpr auto largest = static_cast<double>(std::numeric_limits<float>::max());
+        const auto single = static_cast<float>(std::clamp(number, -largest, largest));
+        std::memcpy(data, &single, sizeof(single));
+        break;
+    }
+    case RKUI_BINDING_DOUBLE:
+        std::memcpy(data, &number, sizeof(number));
+        break;
+    case RKUI_BINDING_STRING: {
+        // The caller keeps the text in text_room().
+        const std::string_view text = string_of(value);
+        text.copy(static_cast<char*>(data), text.size());
+        static_cast<char*>(data)[text.size()] = '\0';
+        break;
+    }
+    default:
+        return WriteResult::not_found;
+    }
+    // Bindings and events read the new value before the next update. The
+    // dirty flag makes the next read count a change, so that the documents
+    // bind again.
+    rkui_value written = read_host_value(binding->host);
+    if (written.type != RKUI_VALUE_STRING ||
+        copy_host_text(*found, *binding, written,
+                       WarningSink{.user_data = nullptr, .warn = &ignore_warning})
+            .value_or(false)) {
+        binding->value = written;
+    }
+    if (stored != nullptr) {
+        *stored = binding->value;
+    }
+    binding->dirty = true;
+    return WriteResult::written;
 }
 
 std::expected<void, Error> ModelStore::read(const WarningSink& warn) noexcept {

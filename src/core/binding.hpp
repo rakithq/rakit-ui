@@ -24,6 +24,10 @@ enum class HandlerEvent : std::uint8_t {
     click,
     // data-on-back: the back key.
     back,
+    // data-on-input: a change of the value of a form control.
+    input,
+    // data-on-change: the end of a change of the value of a form control.
+    change,
 };
 
 // A scope of the bound tree: the model of a data-model element, or one item
@@ -63,6 +67,17 @@ std::expected<rkui_value, NotFound> find_bound_value(const ModelStore& models,
                                                      std::uint32_t scope, std::string_view name,
                                                      LookupInfo& info) noexcept;
 
+// Where a form control writes the value `name` of its data-value.
+struct WriteTarget {
+    // The name of the model, or an empty view when no model is around.
+    std::string_view model;
+    // True when `name` is a value of a data-for item, which the library
+    // cannot write.
+    bool item;
+};
+WriteTarget find_write_target(std::span<const BindingScope> scopes, std::uint32_t scope,
+                              std::string_view name) noexcept;
+
 // The message of an error of an expression of a binding.
 void write_evaluation_error(MessageBuilder& message, const EvaluationError& error,
                             const LookupInfo& info) noexcept;
@@ -100,7 +115,7 @@ struct BoundTree {
 };
 
 // True for an attribute that a binding plan reads at the load (data-model,
-// data-if, data-for, data-class-NAME and data-on-EVENT), so that a change of
+// data-if, data-for, data-value, data-class-NAME and data-on-EVENT), so that a change of
 // it from code would not work. `name` can have ASCII capitals.
 bool is_binding_attribute(std::string_view name) noexcept;
 
@@ -144,6 +159,16 @@ class BindingPlan {
     [[nodiscard]] const HandlerCall* find_call(NodeIndex source_node,
                                                HandlerEvent event) const noexcept;
     [[nodiscard]] const Expressions& expressions() const noexcept { return expressions_; }
+    // The place of the data-value of a source element that has one.
+    [[nodiscard]] SourcePosition control_value_position(NodeIndex source_node) const noexcept {
+        return sites_[nodes_[source_node].control_value_site].position;
+    }
+    // The name in the data-value of a source element, or an empty view.
+    [[nodiscard]] std::string_view control_value_name(NodeIndex source_node) const noexcept {
+        const NodePlan& plan = nodes_[source_node];
+        return plan.has_control_value ? expressions_.value_name(plan.control_value)
+                                      : std::string_view();
+    }
 
     BindingPlan(Expressions expressions, const HostAllocator& allocator) noexcept;
 
@@ -197,9 +222,13 @@ class BindingPlan {
         std::string_view list_name;
         std::uint32_t list_site;
         SourcePosition list_position;
+        // data-value="name" of a form control.
+        ExpressionIndex control_value;
+        std::uint32_t control_value_site;
         bool has_model;
         bool has_condition;
         bool has_list;
+        bool has_control_value;
     };
 
     // The state of a binding for its errors.

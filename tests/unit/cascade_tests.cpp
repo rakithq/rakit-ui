@@ -199,6 +199,46 @@ TEST_CASE("cascade matches a class only when the class list has the full name") 
     CHECK(cascade.value("a", "height") == "3px");
 }
 
+TEST_CASE("cascade matches attribute selectors with and without a value, as in a browser") {
+    const Cascade cascade(R"(<input id="a" type="checkbox"><input id="b" type="Range">)"
+                          R"(<div id="c" title=""></div><div id="d"></div>)"
+                          R"(<div id="e" lang="Range"></div>)",
+                          {
+                              "[TITLE] { width: 1px } input[type=checkbox] { height: 2px }\n"
+                              "[ lang = \"range\" i ] { height: 3px } [lang=range] { width: 4px }\n"
+                              "[type=range] { width: 5px }",
+                          });
+
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.value("a", "width") == "auto");
+    // HTML compares the value of type in any case.
+    CHECK(cascade.value("b", "width") == "5px");
+    CHECK(cascade.value("e", "height") == "3px");
+    CHECK(cascade.value("e", "width") == "auto");
+    CHECK(cascade.value("c", "width") == "1px");
+    CHECK(cascade.value("d", "width") == "auto");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade compares an attribute value with the i flag in any ASCII case on both sides") {
+    const Cascade cascade(R"(<input id="a" type="rAnge"><input id="b" type="text">)",
+                          {"[type=\"RANGE\" i] { width: 1px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "auto");
+}
+
+TEST_CASE("cascade gives an attribute selector the specificity of a class") {
+    const Cascade cascade(R"(<div id="a" title="x" class="c"></div>)",
+                          {
+                              "[title] { width: 1px } div { width: 2px }\n"
+                              "[title] { height: 3px } .c { height: 4px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "4px");
+}
+
 TEST_CASE("cascade compares type selectors in any ASCII case and classes and ids exactly") {
     const Cascade cascade(R"(<div id="a" class="Menu"></div>)",
                           {"DIV { width: 1px } .menu { height: 2px } #A { height: 3px }"});
@@ -316,7 +356,7 @@ TEST_CASE("cascade drops a rule with a selector that it does not support, with a
                           {
                               "div { width: 1px }\n"
                               "div, a:first-child { width: 2px }\n"
-                              "  [title] { width: 3px }\n"
+                              "  [title~=x] { width: 3px }\n"
                               "p + div, div ~ p { width: 4px }\n"
                               "> div { width: 5px } div > { width: 6px } div, { width: 7px }",
                           });
@@ -325,7 +365,7 @@ TEST_CASE("cascade drops a rule with a selector that it does not support, with a
     CHECK(
         cascade.diagnostics() ==
         "warning a.css 2:6 the selector 'a:first-child' is not supported: the rule has no effect\n"
-        "warning a.css 3:3 the selector '[title]' is not supported: the rule has no effect\n"
+        "warning a.css 3:3 the selector '[title~=x]' is not supported: the rule has no effect\n"
         "warning a.css 4:1 the selector 'p + div' is not supported: the rule has no effect\n"
         "warning a.css 5:1 the selector '> div' is not supported: the rule has no effect\n"
         "warning a.css 5:22 the selector 'div >' is not supported: the rule has no effect\n"

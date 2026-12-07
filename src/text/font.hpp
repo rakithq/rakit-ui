@@ -27,6 +27,13 @@ struct FontMetrics {
     float ascent;
     float descent;
     float line_gap;
+    // The average width of a character (xAvgCharWidth of the OS/2 table),
+    // or 0 when the font has no valid one.
+    float average_width;
+    // The width of the bounding box of all glyphs (the head table).
+    float bounding_width;
+    // The advance of the digit zero, or 0 when the font has none.
+    float zero_width;
 };
 
 // One glyph of shaped text.
@@ -103,7 +110,14 @@ class Font {
     hb_font_t* font_ = nullptr;
     RasterFace* raster_ = nullptr;
     float units_per_em_ = 1.0F;
-    FontMetrics metrics_{.ascent = 0.0F, .descent = 0.0F, .line_gap = 0.0F};
+    FontMetrics metrics_{
+        .ascent = 0.0F,
+        .descent = 0.0F,
+        .line_gap = 0.0F,
+        .average_width = 0.0F,
+        .bounding_width = 0.0F,
+        .zero_width = 0.0F,
+    };
 };
 
 // The shared parts of the text code for one context: the memory, the glyph

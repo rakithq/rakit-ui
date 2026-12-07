@@ -44,6 +44,7 @@ enum class SimpleSelectorKind : std::uint8_t {
     id,
     class_name,
     pseudo_class,
+    attribute,
 };
 
 // The pseudo-classes that the library supports.
@@ -53,13 +54,28 @@ enum class PseudoClass : std::uint8_t {
     disabled,
     enabled,
     focus,
+    checked,
+};
+
+// How an attribute selector compares the value of its attribute.
+enum class AttributeMatch : std::uint8_t {
+    // [name]: the element has the attribute.
+    exists,
+    // [name=value]: the value is the same text.
+    equals,
+    // [name=value i]: the value is the same text in any ASCII case.
+    equals_ignoring_case,
 };
 
 struct SimpleSelector {
     SimpleSelectorKind kind;
+    // For the kind attribute: the attribute name, in any ASCII case.
     std::string_view name;
     // The pseudo-class, for the kind pseudo_class.
     PseudoClass pseudo_class = PseudoClass::hover;
+    // For the kind attribute: the value to compare and how.
+    std::string_view value;
+    AttributeMatch attribute_match = AttributeMatch::exists;
 };
 
 // How a compound selector relates to the compound on its left.

@@ -63,6 +63,12 @@ class Dom {
         return attributes_.span().subspan(node.first_attribute, node.attribute_count);
     }
 
+    // Points the text node `node` at other text, which must live as long as
+    // the tree or until the next change of the node.
+    void set_text(NodeIndex node, std::string_view text) noexcept {
+        nodes_[node].name_or_text = text;
+    }
+
     // The attribute of `node` with the name `name` (in lower case), or null.
     [[nodiscard]] const Attribute* find_attribute(const Node& node,
                                                   std::string_view name) const noexcept {
@@ -74,8 +80,8 @@ class Dom {
         return nullptr;
     }
 
-    // True for a form control that is disabled: a button with the disabled
-    // attribute.
+    // True for a form control that is disabled: a button or an input with
+    // the disabled attribute.
     [[nodiscard]] bool is_disabled(const Node& node) const noexcept {
         return is_form_control(node) && find_attribute(node, "disabled") != nullptr;
     }
@@ -142,9 +148,9 @@ class Dom {
         return negative ? -value : value;
     }
 
-    // True for an element that can get the focus: a button that is not
-    // disabled, or an element with a valid tabindex attribute that is not a
-    // disabled button.
+    // True for an element that can get the focus: a form control that is
+    // not disabled, or an element with a valid tabindex attribute that is
+    // not a disabled form control.
     [[nodiscard]] bool is_focusable(const Node& node) const noexcept {
         if (node.kind != NodeKind::element || is_disabled(node)) {
             return false;
@@ -167,9 +173,10 @@ class Dom {
         return text != nullptr && address >= start && address < start + text_.size();
     }
 
-    // True for an element that can be disabled: a button.
+    // True for an element that can be disabled: a button or an input.
     [[nodiscard]] static bool is_form_control(const Node& node) noexcept {
-        return node.kind == NodeKind::element && node.name_or_text == "button";
+        return node.kind == NodeKind::element &&
+               (node.name_or_text == "button" || node.name_or_text == "input");
     }
 
   private:

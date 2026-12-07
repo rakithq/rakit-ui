@@ -947,6 +947,7 @@ class BlurFixture {
             .flags = 0,
             .data = &show_,
             .list = {},
+            .capacity = 0,
         };
         REQUIRE(rkui_model_bind(screen_.get(), menu, "show", 4, &binding) == RKUI_OK);
         REQUIRE(rkui_update(screen_.get(), 0.0F) == RKUI_OK);
@@ -1023,7 +1024,7 @@ TEST_CASE("add listener checks its arguments") {
     EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
     rkui_listener listener = 7;
 
-    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_BLUR + 1,
+    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_CHANGE + 1,
                                     &EventRecorder::record, &events,
                                     &listener) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(listener == 0);
@@ -1420,6 +1421,7 @@ TEST_CASE("when a click listener removes the clicked copy and updates, the data-
         .flags = 0,
         .data = &shown,
         .list = {},
+        .capacity = 0,
     };
     REQUIRE(rkui_model_bind(screen.get(), menu, "names_shown", 11, &binding) == RKUI_OK);
     rakit::test::CallRecorder calls;

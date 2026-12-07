@@ -7,6 +7,7 @@
 #include "core/dom_edits.hpp"
 #include "core/error.hpp"
 #include "core/expression.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/models.hpp"
 #include "core/source_cursor.hpp"
@@ -294,6 +295,7 @@ class PlanReader {
                                             BindingPlan::NodePlan& plan) noexcept {
         plan.first_attribute = static_cast<std::uint32_t>(plan_->attributes_.size());
         plan.first_class = static_cast<std::uint32_t>(plan_->classes_.size());
+        warn_unsupported_type(node);
         const std::span<const Attribute> attributes = source_->attributes(node);
         for (std::uint32_t number = 0; number < attributes.size(); ++number) {
             const Attribute& attribute = attributes[number];
@@ -310,6 +312,12 @@ class PlanReader {
                 done = read_handler(index, node, attribute, HandlerEvent::click);
             } else if (attribute.name == "data-on-back") {
                 done = read_handler(index, node, attribute, HandlerEvent::back);
+            } else if (attribute.name == "data-on-input") {
+                done = read_handler(index, node, attribute, HandlerEvent::input);
+            } else if (attribute.name == "data-on-change") {
+                done = read_handler(index, node, attribute, HandlerEvent::change);
+            } else if (attribute.name == "data-value") {
+                done = read_control_value(node, attribute, plan);
             } else if (attribute.value.contains("{{")) {
                 done = read_attribute(node, number, attribute);
             }
@@ -320,6 +328,59 @@ class PlanReader {
         plan.attribute_count =
             static_cast<std::uint32_t>(plan_->attributes_.size()) - plan.first_attribute;
         plan.class_count = static_cast<std::uint32_t>(plan_->classes_.size()) - plan.first_class;
+        return {};
+    }
+
+    // Warns for an input type other than text, checkbox, range and hidden:
+    // such an input acts as a text input, so a password would show.
+    void warn_unsupported_type(const Node& node) const noexcept {
+        if (node.name_or_text != "input") {
+            return;
+        }
+        const Attribute* type = source_->find_attribute(node, "type");
+        if (type == nullptr) {
+            return;
+        }
+        for (const std::string_view supported : {"text", "checkbox", "range", "hidden"}) {
+            if (equals_ignoring_ascii_case(type->value, supported)) {
+                return;
+            }
+        }
+        warn(type->value_position, MessageBuilder()
+                                       .append("the input type '")
+                                       .append(type->value)
+                                       .append("' is not supported: it acts as a text input")
+                                       .view());
+    }
+
+    // Reads data-value, which must be the name of a value, because a change
+    // of the control writes it.
+    std::expected<void, Error> read_control_value(const Node& node, const Attribute& attribute,
+                                                  BindingPlan::NodePlan& plan) noexcept {
+        if (control_type(*source_, node) == ControlType::none) {
+            warn(attribute.value_position, "data-value has an effect only on an input element");
+            return {};
+        }
+        const auto parsed = parse_value(attribute, "data-value");
+        if (!parsed) {
+            return std::unexpected(parsed.error());
+        }
+        if (!*parsed) {
+            return {};
+        }
+        if (plan_->expressions_.value_name(**parsed).empty()) {
+            warn(attribute.value_position, "the data-value value is not valid: expected the name "
+                                           "of a value, such as audio.volume");
+            return {};
+        }
+        const std::expected<std::uint32_t, Error> site = add_site(attribute.value_position);
+        if (!site) {
+            return std::unexpected(site.error());
+        }
+        plan.control_value = **parsed;
+        plan.control_value_site = *site;
+        plan.has_control_value = true;
+        plan_->has_bindings_ = true;
         return {};
     }
 
@@ -996,11 +1057,78 @@ class Expander {
             !added) {
             return added;
         }
+        // A text input shows its value as its only child.
+        if (control_type(*source_, source) == ControlType::text) {
+            return add_value_text(live, *scope, source.position);
+        }
         // A text edit replaces the children, with their bindings.
         if (const DomEdit* text = DomEdits::find_text(edits_of(task)); text != nullptr) {
             return add_edit_text(task, live, *scope, *text);
         }
         return push_siblings(source.first_child, *scope, live, task.copy);
+    }
+
+    // Adds the value attribute of the text input `parent` as its only
+    // child, a new node whose source node is the input.
+    std::expected<void, Error> add_value_text(NodeIndex parent, std::uint32_t scope,
+                                              SourcePosition position) noexcept {
+        std::string_view value;
+        std::size_t value_index = attributes_.size();
+        const Node& input = nodes_[parent];
+        for (std::size_t index = input.first_attribute;
+             index < input.first_attribute + input.attribute_count; ++index) {
+            if (attributes_[index].name == "value") {
+                value = attributes_[index].value;
+                value_index = index;
+            }
+        }
+        // A value from a binding is in text_ and gets its place after the
+        // expansion: the text takes the same place.
+        const TextFix* bound = nullptr;
+        for (const TextFix& fix : fixes_.span()) {
+            if (fix.target == FixTarget::attribute_value && fix.index == value_index) {
+                bound = &fix;
+            }
+        }
+        const TextFix value_fix = bound != nullptr ? *bound : TextFix{};
+        // The node is there also with no value, so that the document can
+        // show the text that the player types.
+        if (!has_room(position)) {
+            return {};
+        }
+        const auto text_node = static_cast<NodeIndex>(nodes_.size());
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        // A copy: the push below can move the array.
+        const NodeIndex source = source_of_[parent];
+        if (!nodes_.push_back(Node{
+                .kind = NodeKind::text,
+                .name_or_text = {},
+                .parent = parent,
+                .first_child = no_node,
+                .next_sibling = no_node,
+                .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
+                .attribute_count = 0,
+                .position = position,
+            }) ||
+            !last_child_.push_back(no_node) || !source_of_.push_back(source) ||
+            !scope_of_.push_back(scope) || !copy_.push_back(edit_text_copy)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const bool fixed = bound != nullptr
+                               ? fixes_
+                                     .push_back(TextFix{
+                                         .target = FixTarget::text,
+                                         .index = text_node,
+                                         .offset = value_fix.offset,
+                                         .size = value_fix.size,
+                                     })
+                                     .has_value()
+                               : append(value) && add_fix(FixTarget::text, text_node, offset);
+        if (!fixed) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        link(text_node, parent);
+        return {};
     }
 
     // Adds the text of a text edit as the only child of the element `parent`.
@@ -1167,11 +1295,16 @@ class Expander {
         const Node& source = source_->nodes()[task.source];
         const std::span<const Attribute> attributes = source_->attributes(source);
         const std::span<const DomEdit> edits = edits_of(task);
+        // The value of data-value replaces the checked attribute of a
+        // checkbox, and the value attribute of the other controls.
+        const ControlType type =
+            plan.has_control_value ? control_type(*source_, source) : ControlType::none;
+        const std::string_view bound_name = bound_attribute(type);
         bool has_class = false;
         for (std::uint32_t number = 0; number < attributes.size(); ++number) {
             const DomEdit* edit =
                 edits.empty() ? nullptr : edits_->find_attribute(edits, attributes[number].name);
-            if (edit != nullptr && edit->kind == DomEditKind::attribute_removed) {
+            if (is_dropped(edit, attributes[number].name, bound_name)) {
                 continue;
             }
             has_class = has_class || attributes[number].name == "class";
@@ -1202,8 +1335,65 @@ class Expander {
                 return added;
             }
         }
+        if (const std::expected<void, Error> added =
+                add_control_value(plan, type, bound_name, scope, element, source.position);
+            !added) {
+            return added;
+        }
         nodes_[live].attribute_count =
             static_cast<std::uint32_t>(attributes_.size()) - nodes_[live].first_attribute;
+        return {};
+    }
+
+    // True for an attribute that the bound tree does not get: an edit
+    // removed it, or data-value replaces it (`bound_name`).
+    [[nodiscard]] static bool is_dropped(const DomEdit* edit, std::string_view name,
+                                         std::string_view bound_name) noexcept {
+        return (edit != nullptr && edit->kind == DomEditKind::attribute_removed) ||
+               (!bound_name.empty() && name == bound_name);
+    }
+
+    // The attribute that the value of data-value replaces, or an empty view
+    // for an element that is not a form control.
+    [[nodiscard]] static std::string_view bound_attribute(ControlType type) noexcept {
+        if (type == ControlType::none) {
+            return {};
+        }
+        return type == ControlType::checkbox ? "checked" : "value";
+    }
+
+    // Adds the attribute `name` that gives the value of the data-value of a
+    // control: checked when the value is true for a checkbox, else value
+    // with the text of the value. A value that the binding cannot find
+    // gives no attribute, and an empty name (no data-value) none at all.
+    std::expected<void, Error> add_control_value(const BindingPlan::NodePlan& plan,
+                                                 ControlType type, std::string_view name,
+                                                 std::uint32_t scope, NodeIndex element,
+                                                 SourcePosition position) noexcept {
+        if (name.empty()) {
+            return {};
+        }
+        const std::expected<rkui_value, NotFound> value =
+            evaluate(plan.control_value, plan.control_value_site, scope, element);
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        const bool shown = value && (type != ControlType::checkbox || is_truthy(*value));
+        const bool written = !shown || type == ControlType::checkbox || append_value(*value);
+        host_->end_values(host_->user_data);
+        if (!written) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (!shown) {
+            return {};
+        }
+        if (!attributes_.push_back(Attribute{
+                .name = name,
+                .value = {},
+                .value_position = position,
+                .value_is_source_text = false,
+            }) ||
+            !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset)) {
+            return std::unexpected(Error::out_of_memory);
+        }
         return {};
     }
 
@@ -1415,6 +1605,22 @@ std::expected<rkui_value, NotFound> find_bound_value(const ModelStore& models,
     return *value;
 }
 
+WriteTarget find_write_target(std::span<const BindingScope> scopes, std::uint32_t scope,
+                              std::string_view name) noexcept {
+    for (std::uint32_t level = scope; scopes[level].kind != BindingScope::Kind::root;
+         level = scopes[level].parent) {
+        if (scopes[level].kind == BindingScope::Kind::item &&
+            names_item(name, scopes[level].item_name)) {
+            return WriteTarget{.model = {}, .item = true};
+        }
+    }
+    const BindingScope& entry = scopes[model_scope_of(scopes, scope)];
+    return WriteTarget{
+        .model = entry.kind == BindingScope::Kind::model ? entry.name : std::string_view(),
+        .item = false,
+    };
+}
+
 void write_evaluation_error(MessageBuilder& message, const EvaluationError& error,
                             const LookupInfo& info) noexcept {
     switch (error.kind) {
@@ -1457,7 +1663,8 @@ bool is_binding_attribute(std::string_view name) noexcept {
     };
     return equals_ignoring_ascii_case(name, "data-model") ||
            equals_ignoring_ascii_case(name, "data-if") ||
-           equals_ignoring_ascii_case(name, "data-for") || starts_with(class_prefix) ||
+           equals_ignoring_ascii_case(name, "data-for") ||
+           equals_ignoring_ascii_case(name, "data-value") || starts_with(class_prefix) ||
            starts_with("data-on-");
 }
 
