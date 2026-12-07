@@ -1,0 +1,31 @@
+changed 1
+vertices 12
+  0: xy 0 0 uv 0 0 rgba 255 255 255 255
+  1: xy 40 0 uv 40 0 rgba 255 255 255 255
+  2: xy 40 20 uv 40 20 rgba 255 255 255 255
+  3: xy 0 20 uv 0 20 rgba 255 255 255 255
+  4: xy 0 20 uv 0 20 rgba 255 255 255 255
+  5: xy 40 20 uv 40 20 rgba 255 255 255 255
+  6: xy 40 40 uv 40 40 rgba 255 255 255 255
+  7: xy 0 40 uv 0 40 rgba 255 255 255 255
+  8: xy 0 40 uv 0 40 rgba 255 255 255 255
+  9: xy 40 40 uv 40 40 rgba 255 255 255 255
+  10: xy 40 60 uv 40 60 rgba 255 255 255 255
+  11: xy 0 60 uv 0 60 rgba 255 255 255 255
+indices 18 (16-bit)
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+commands 3
+  0: textured texture 1 indices 0+6 vertex_offset 0 no scissor
+     shape 0 0 40 20 radii 0 0 0 0 0 0 0 0
+     flags 0 geometry 0 -10 40 40
+  1: textured texture 1 indices 6+6 vertex_offset 4 no scissor
+     shape 0 20 40 20 radii 0 0 0 0 0 0 0 0
+     flags 4 geometry 20 20 20 20
+  2: textured texture 1 indices 12+6 vertex_offset 8 no scissor
+     shape 0 40 40 20 radii 0 0 0 0 0 0 0 0
+     flags 12 geometry 5 42 10 10

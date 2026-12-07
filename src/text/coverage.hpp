@@ -24,4 +24,12 @@ std::expected<GlyphImage, Error> make_coverage(std::span<const OutlineEdge> edge
                                                Array<float>& cells,
                                                Array<unsigned char>& pixels) noexcept;
 
+// Blurs the coverage image in `pixels` with a Gaussian blur of standard
+// deviation `sigma` px, as a CSS shadow blur of 2 * sigma. The image grows by
+// ceil(3 * sigma) px on each side, where the blur adds less than 1/256, and
+// `pixels` gets the new image. `work` is a buffer for the work.
+std::expected<GlyphImage, Error> blur_coverage(const GlyphImage& image, float sigma,
+                                               Array<float>& work,
+                                               Array<unsigned char>& pixels) noexcept;
+
 } // namespace rakit::ui

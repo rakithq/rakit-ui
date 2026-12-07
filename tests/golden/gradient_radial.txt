@@ -1,0 +1,31 @@
+changed 1
+vertices 12
+  0: xy 0 0 uv 0 0 rgba 255 255 255 255
+  1: xy 100 0 uv 100 0 rgba 255 255 255 255
+  2: xy 100 50 uv 100 50 rgba 255 255 255 255
+  3: xy 0 50 uv 0 50 rgba 255 255 255 255
+  4: xy 0 50 uv 0 50 rgba 255 255 255 255
+  5: xy 100 50 uv 100 50 rgba 255 255 255 255
+  6: xy 100 100 uv 100 100 rgba 255 255 255 255
+  7: xy 0 100 uv 0 100 rgba 255 255 255 255
+  8: xy 0 50 uv 0 50 rgba 255 255 255 255
+  9: xy 100 50 uv 100 50 rgba 255 255 255 255
+  10: xy 100 100 uv 100 100 rgba 255 255 255 255
+  11: xy 0 100 uv 0 100 rgba 255 255 255 255
+indices 18 (16-bit)
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+commands 3
+  0: gradient texture 0 indices 0+6 vertex_offset 0 no scissor
+     shape 0 0 100 50 radii 0 0 0 0 0 0 0 0
+     flags 2 geometry 20 30 20 20 stops 0 255 0 0 255, 0.5 0 0 255 255
+  1: rounded_box texture 0 indices 6+6 vertex_offset 4 no scissor
+     shape 0 50 100 50 radii 8 8 8 8 8 8 8 8
+     border 0 0 0 0 colors 0 0 0 255, 0 0 0 255, 0 0 0 255, 0 0 0 255
+  2: gradient texture 0 indices 12+6 vertex_offset 8 no scissor
+     shape 0 50 100 50 radii 8 8 8 8 8 8 8 8
+     flags 2 geometry 50 75 70.7107 35.3553 stops 0 255 0 0 255, 1 0 0 255 255

@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/error.hpp"
 #include "rakit_ui.h"
+#include "text/coverage.hpp"
 #include "text/font.hpp"
 #include "text/sdf.hpp"
 
@@ -38,7 +39,8 @@ std::size_t GlyphAtlas::slot_of(const Font* font, std::uint32_t glyph,
     const std::uint64_t key =
         (static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(font)) >> address_shift) ^
         (std::uint64_t{glyph} << half_shift) ^
-        (((std::uint64_t{form.size} << size_shift) | form.step) * multiplier);
+        (((std::uint64_t{form.size} << size_shift) | form.step) * multiplier) ^
+        (std::uint64_t{form.blur} << half_shift >> size_shift);
     return static_cast<std::size_t>((key * multiplier) >> half_shift) & (table_.size() - 1);
 }
 
@@ -129,14 +131,18 @@ std::expected<AtlasGlyph, Error> GlyphAtlas::find(const Font& font, std::uint32_
     while (table_[slot].font != nullptr) {
         const Entry& entry = table_[slot];
         if (entry.font == &font && entry.glyph == glyph && entry.form.size == form.size &&
-            entry.form.step == form.step) {
+            entry.form.step == form.step && entry.form.blur == form.blur) {
             return entry.place;
         }
         slot = (slot + 1) & (table_.size() - 1);
     }
-    const std::expected<GlyphImage, Error> image =
+    std::expected<GlyphImage, Error> image =
         form.is_sdf() ? font.render_sdf(glyph, pixels_)
                       : font.render_coverage(glyph, form.em_size(), form.x_offset(), true, pixels_);
+    if (image && form.blur != 0 && !form.is_sdf()) {
+        image = blur_coverage(*image, static_cast<float>(form.blur) / GlyphForm::blur_units,
+                              blur_work_, pixels_);
+    }
     if (!image) {
         return std::unexpected(image.error());
     }

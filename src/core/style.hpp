@@ -11,6 +11,7 @@
 #include <expected>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace rakit::ui {
 
@@ -203,6 +204,171 @@ struct TextShadow {
 // The most shadows of a text-shadow list that the library keeps.
 constexpr std::size_t max_text_shadows = 4;
 
+struct BoxShadow {
+    float x;
+    float y;
+    float blur;
+    float spread;
+    ColorValue color;
+    bool inset;
+};
+
+// The most shadows of a box-shadow list that the library keeps.
+constexpr std::size_t max_box_shadows = 4;
+
+enum class ImageType : std::uint8_t {
+    none,
+    url,
+    linear_gradient,
+    radial_gradient,
+};
+
+// The sides that a linear gradient goes to, such as "to top right".
+constexpr std::uint8_t to_top = 1;
+constexpr std::uint8_t to_right = 2;
+constexpr std::uint8_t to_bottom = 4;
+constexpr std::uint8_t to_left = 8;
+
+enum class RadialShape : std::uint8_t {
+    ellipse,
+    circle,
+};
+
+// The size of the ending shape of a radial gradient: a keyword, or the
+// lengths in Image::radii.
+enum class RadialSize : std::uint8_t {
+    farthest_corner,
+    farthest_side,
+    closest_corner,
+    closest_side,
+    lengths,
+};
+
+struct GradientStop {
+    ColorValue color;
+    // px or a percentage of the gradient line, when has_position is true.
+    Length position;
+    bool has_position;
+    // A color hint: a position with no color, between two color stops.
+    bool hint = false;
+};
+
+// The most color stops of a gradient that the library keeps.
+constexpr std::size_t max_gradient_stops = 8;
+
+// The center of a box, in percent, for the default center of a radial
+// gradient and the default transform origin.
+constexpr float center_percent = 50.0F;
+
+// A position, as of a background image or the center of a radial gradient:
+// the x and y offsets, px or a percentage, each from the left or top side, or
+// from the right or bottom side when from_end is true.
+struct Position {
+    std::array<Length, 2> offsets;
+    std::array<bool, 2> from_end{false, false};
+};
+
+// The default angle of a linear gradient: to the bottom.
+constexpr float default_gradient_angle = 180.0F;
+
+// A value of background-image: none, a url or a gradient.
+struct Image {
+    ImageType type = ImageType::none;
+    // The path of a url, as the author wrote it.
+    std::string_view url;
+    // The style sheet of the url (the style sheet input of the cascade), so
+    // that the path is relative to the folder of that file.
+    std::uint32_t source = 0;
+    // A linear gradient: the angle in degrees (0 goes to the top, 90 to the
+    // right) when to_sides is 0, else the sides (to_top and the others).
+    float angle = default_gradient_angle;
+    std::uint8_t to_sides = 0;
+    // A radial gradient: its ending shape, size and center.
+    RadialShape shape = RadialShape::ellipse;
+    RadialSize size = RadialSize::farthest_corner;
+    // The horizontal and vertical radius for RadialSize::lengths. A circle
+    // uses the first one.
+    std::array<Length, 2> radii{};
+    // The center: px, or a percentage of the box.
+    Position position{
+        .offsets =
+            {
+                Length{.value = center_percent, .type = LengthType::percent},
+                Length{.value = center_percent, .type = LengthType::percent},
+            },
+    };
+    // What the author wrote, so that the computed value can give it back.
+    bool has_direction = false;
+    bool has_shape = false;
+    bool has_position = false;
+    std::array<GradientStop, max_gradient_stops> stops{};
+    std::uint8_t stop_count = 0;
+};
+
+enum class BackgroundSizeKind : std::uint8_t {
+    // The lengths of BackgroundSize, each one auto or a length.
+    lengths,
+    cover,
+    contain,
+};
+
+struct BackgroundSize {
+    BackgroundSizeKind kind = BackgroundSizeKind::lengths;
+    // The width and the height: auto, px, or a percentage of the background
+    // positioning area.
+    std::array<Length, 2> lengths{
+        Length{.value = 0.0F, .type = LengthType::auto_value},
+        Length{.value = 0.0F, .type = LengthType::auto_value},
+    };
+};
+
+// A -rk-nine-slice value: an image and the insets of its four sides in
+// image px, which are also their sizes on the screen in CSS px.
+struct NineSlice {
+    // Empty for none.
+    std::string_view url;
+    // The style sheet of the url, as Image::source.
+    std::uint32_t source = 0;
+    // Top, right, bottom and left: the order of side_top and the other
+    // indices below.
+    std::array<float, 4> insets{};
+};
+
+enum class TransformKind : std::uint8_t {
+    translate,
+    scale,
+    rotate,
+};
+
+// One function of a transform list.
+struct TransformFunction {
+    TransformKind kind;
+    // translate: x and y, px or a percentage of the border box.
+    std::array<Length, 2> offset;
+    // scale: the x and y factors.
+    std::array<float, 2> factor;
+    // rotate: the angle in degrees, clockwise.
+    float angle;
+};
+
+// The most functions of a transform list that the library keeps.
+constexpr std::size_t max_transform_functions = 8;
+
+// The radii of one corner of a border: px or a percentage of the width
+// (horizontal) or the height (vertical) of the border box.
+struct CornerRadius {
+    Length horizontal;
+    Length vertical;
+};
+
+// The indices of the four corners in the arrays of a style, as in
+// rkui_rounded_rect.
+constexpr std::size_t corner_top_left = 0;
+constexpr std::size_t corner_top_right = 1;
+constexpr std::size_t corner_bottom_right = 2;
+constexpr std::size_t corner_bottom_left = 3;
+constexpr std::size_t corner_count = 4;
+
 // True when two font family names are the same name: equal in any ASCII
 // case, with one space between the identifiers of a name with no quotes.
 bool same_family_name(const FontFamily& family, std::string_view name) noexcept;
@@ -282,6 +448,19 @@ enum class Property : std::uint8_t {
     rk_nav_down,
     rk_nav_left,
     rk_nav_right,
+    border_top_left_radius,
+    border_top_right_radius,
+    border_bottom_right_radius,
+    border_bottom_left_radius,
+    box_shadow,
+    background_image,
+    opacity,
+    transform,
+    transform_origin,
+    background_size,
+    background_position,
+    background_repeat,
+    rk_nine_slice,
     // Shorthands.
     margin,
     padding,
@@ -298,10 +477,11 @@ enum class Property : std::uint8_t {
     gap,
     font,
     overflow,
+    border_radius,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::rk_nav_right) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::overflow) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::rk_nine_slice) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
 constexpr bool is_shorthand(Property property) noexcept {
@@ -443,6 +623,40 @@ struct Style {
     // The id of the element that gamepad focus moves to in each direction
     // (up, down, left, right), with no '#'. Empty for auto.
     std::array<std::string_view, nav_direction_count> nav{};
+    // Top left, top right, bottom right and bottom left (corner_top_left and
+    // the other indices).
+    std::array<CornerRadius, corner_count> radii{
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+    };
+    std::array<BoxShadow, max_box_shadows> box_shadows{};
+    std::uint8_t box_shadow_count = 0;
+    Image background_image{};
+    BackgroundSize background_size{};
+    // The x and y of the background image in the background positioning
+    // area: px, or a percentage of the area less the image.
+    Position background_position{
+        .offsets =
+            {
+                Length{.value = 0.0F, .type = LengthType::percent},
+                Length{.value = 0.0F, .type = LengthType::percent},
+            },
+    };
+    // Whether the background image repeats horizontally and vertically.
+    std::array<bool, 2> background_repeat{true, true};
+    NineSlice nine_slice{};
+    // From 0 to 1.
+    float opacity = 1.0F;
+    std::array<TransformFunction, max_transform_functions> transforms{};
+    std::uint8_t transform_count = 0;
+    // The x and y of the transform origin: px, or a percentage of the border
+    // box.
+    std::array<Length, 2> transform_origin{
+        Length{.value = center_percent, .type = LengthType::percent},
+        Length{.value = center_percent, .type = LengthType::percent},
+    };
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -466,18 +680,33 @@ enum class ValueResult : std::uint8_t {
     // display: block, with a warning.
     display_as_block,
     // A list with more items than the library keeps: more than
-    // max_font_families or max_text_shadows. The style keeps the first
+    // max_font_families, max_text_shadows, max_box_shadows or
+    // max_transform_functions. The style keeps the first
     // items, with a warning.
     list_too_long,
-    // A text-shadow with a blur. The draw list draws it with no blur yet,
-    // with a warning.
-    shadow_blur,
+    // A border style that the library draws as solid: dotted, dashed,
+    // double, groove, ridge, inset or outset. The computed value stays, with
+    // a warning.
+    border_style_as_solid,
+    // A gradient with more than max_gradient_stops color stops. The style
+    // keeps the first stops, with a warning.
+    too_many_stops,
+    // A background-image with more than one image. The style keeps the first
+    // one, with a warning.
+    image_layers,
 };
 
 // True for a result that still applies the value, with a warning.
 constexpr bool keeps_value(ValueResult result) noexcept {
     return result == ValueResult::display_as_block || result == ValueResult::list_too_long ||
-           result == ValueResult::shadow_blur;
+           result == ValueResult::border_style_as_solid || result == ValueResult::too_many_stops ||
+           result == ValueResult::image_layers;
+}
+
+// True for a border style that the library draws as it is.
+constexpr bool is_drawn_border_style(BorderStyle style) noexcept {
+    return style == BorderStyle::none || style == BorderStyle::hidden ||
+           style == BorderStyle::solid;
 }
 
 // The used overflow of each axis: when one axis is neither visible nor clip,
@@ -556,6 +785,9 @@ std::string_view keyword_name(BorderStyle value) noexcept;
 std::string_view keyword_name(FlexDirection value) noexcept;
 std::string_view keyword_name(FlexWrap value) noexcept;
 std::string_view keyword_name(Alignment value) noexcept;
+std::string_view keyword_name(RadialSize value) noexcept;
+// The name of a background-repeat value from its two axes.
+std::string_view repeat_name(std::array<bool, 2> repeat) noexcept;
 
 namespace detail {
 
@@ -709,6 +941,203 @@ template <class Writer> void write_color(Writer& writer, Color color) noexcept {
             write_decimal(writer, 0, two_digits, 2);
         } else {
             write_decimal(writer, 0, rounded(thousand), 3);
+        }
+    }
+    writer.append(")");
+}
+
+// Writes the radii of a corner, as a browser does: one length when the two
+// radii are the same.
+template <class Writer>
+void write_corner_radius(Writer& writer, const CornerRadius& radius) noexcept {
+    write_length(writer, radius.horizontal);
+    if (radius.vertical.type != radius.horizontal.type ||
+        radius.vertical.value != radius.horizontal.value) {
+        writer.append(" ");
+        write_length(writer, radius.vertical);
+    }
+}
+
+// Writes a box-shadow list as a browser computes it: the color, the four
+// lengths and inset for each shadow.
+template <class Writer> void write_box_shadows(Writer& writer, const Style& style) noexcept {
+    if (style.box_shadow_count == 0) {
+        writer.append("none");
+    }
+    for (std::size_t index = 0; index < style.box_shadow_count; ++index) {
+        const BoxShadow& shadow = std::span(style.box_shadows)[index];
+        writer.append(index != 0 ? ", " : "");
+        write_color(writer, shadow.color.is_current ? style.color : shadow.color.color);
+        for (const float length : {shadow.x, shadow.y, shadow.blur, shadow.spread}) {
+            writer.append(" ");
+            write_length(writer, length);
+        }
+        writer.append(shadow.inset ? " inset" : "");
+    }
+}
+
+// Writes the sides of "to top right" with no "to".
+template <class Writer> void write_sides(Writer& writer, std::uint8_t sides) noexcept {
+    // The horizontal side comes first, as a browser writes it.
+    constexpr std::array<std::pair<std::uint8_t, std::string_view>, 4> names = {
+        {
+            {to_left, "left"},
+            {to_right, "right"},
+            {to_top, "top"},
+            {to_bottom, "bottom"},
+        },
+    };
+    bool space = false;
+    for (const auto& [side, name] : names) {
+        if ((sides & side) != 0) {
+            writer.append(space ? " " : "");
+            writer.append(name);
+            space = true;
+        }
+    }
+}
+
+// Writes a position: two offsets, or a side and an offset for each axis when
+// one offset is from the right or bottom side.
+template <class Writer> void write_position(Writer& writer, const Position& position) noexcept {
+    if (!position.from_end[0] && !position.from_end[1]) {
+        write_length(writer, position.offsets[0]);
+        writer.append(" ");
+        write_length(writer, position.offsets[1]);
+        return;
+    }
+    writer.append(position.from_end[0] ? "right " : "left ");
+    write_length(writer, position.offsets[0]);
+    writer.append(position.from_end[1] ? " bottom " : " top ");
+    write_length(writer, position.offsets[1]);
+}
+
+// Writes what comes before the color stops of a gradient, with ", " after
+// it, or nothing when the author gave nothing.
+template <class Writer> void write_gradient_start(Writer& writer, const Image& image) noexcept {
+    if (image.type == ImageType::linear_gradient) {
+        if (!image.has_direction) {
+            return;
+        }
+        if (image.to_sides != 0) {
+            writer.append("to ");
+            write_sides(writer, image.to_sides);
+        } else {
+            write_number(writer, image.angle);
+            writer.append("deg");
+        }
+        writer.append(", ");
+        return;
+    }
+    bool space = false;
+    const auto part = [&](std::string_view text) noexcept {
+        writer.append(space ? " " : "");
+        writer.append(text);
+        space = true;
+    };
+    if (image.has_shape) {
+        part(image.shape == RadialShape::circle ? "circle" : "ellipse");
+    }
+    if (image.size == RadialSize::lengths) {
+        writer.append(space ? " " : "");
+        write_length(writer, image.radii[0]);
+        if (image.shape == RadialShape::ellipse) {
+            writer.append(" ");
+            write_length(writer, image.radii[1]);
+        }
+        space = true;
+    } else if (image.size != RadialSize::farthest_corner) {
+        part(keyword_name(image.size));
+    }
+    if (image.has_position) {
+        part("at ");
+        write_position(writer, image.position);
+    }
+    if (space) {
+        writer.append(", ");
+    }
+}
+
+// Writes a transform list with each function in its long form: translate(x,
+// y), scale(x, y) and rotate(angle in deg).
+template <class Writer> void write_transforms(Writer& writer, const Style& style) noexcept {
+    if (style.transform_count == 0) {
+        writer.append("none");
+    }
+    for (std::size_t index = 0; index < style.transform_count; ++index) {
+        const TransformFunction& function = std::span(style.transforms)[index];
+        writer.append(index != 0 ? " " : "");
+        switch (function.kind) {
+        case TransformKind::translate:
+            writer.append("translate(");
+            write_length(writer, function.offset[0]);
+            writer.append(", ");
+            write_length(writer, function.offset[1]);
+            break;
+        case TransformKind::scale:
+            writer.append("scale(");
+            write_number(writer, function.factor[0]);
+            writer.append(", ");
+            write_number(writer, function.factor[1]);
+            break;
+        case TransformKind::rotate:
+            writer.append("rotate(");
+            write_number(writer, function.angle);
+            writer.append("deg");
+            break;
+        }
+        writer.append(")");
+    }
+}
+
+// Writes a background-size value: auto, cover, contain or two sizes.
+template <class Writer>
+void write_background_size(Writer& writer, const BackgroundSize& size) noexcept {
+    if (size.kind == BackgroundSizeKind::cover) {
+        writer.append("cover");
+        return;
+    }
+    if (size.kind == BackgroundSizeKind::contain) {
+        writer.append("contain");
+        return;
+    }
+    write_length(writer, size.lengths[0]);
+    if (!size.lengths[1].is_auto() || !size.lengths[0].is_auto()) {
+        writer.append(" ");
+        write_length(writer, size.lengths[1]);
+    }
+}
+
+// Writes a background-image value, as a browser computes it.
+template <class Writer>
+void write_image(Writer& writer, const Image& image, Color current) noexcept {
+    switch (image.type) {
+    case ImageType::none:
+        writer.append("none");
+        return;
+    case ImageType::url:
+        writer.append("url(\"");
+        writer.append(image.url);
+        writer.append("\")");
+        return;
+    case ImageType::linear_gradient:
+    case ImageType::radial_gradient:
+        break;
+    }
+    writer.append(image.type == ImageType::linear_gradient ? "linear-gradient("
+                                                           : "radial-gradient(");
+    write_gradient_start(writer, image);
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        const GradientStop& stop = std::span(image.stops)[index];
+        writer.append(index != 0 ? ", " : "");
+        if (stop.hint) {
+            write_length(writer, stop.position);
+            continue;
+        }
+        write_color(writer, stop.color.is_current ? current : stop.color.color);
+        if (stop.has_position) {
+            writer.append(" ");
+            write_length(writer, stop.position);
         }
     }
     writer.append(")");
@@ -868,6 +1297,52 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         }
         return;
     }
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius:
+        detail::write_corner_radius(
+            writer, std::span(style.radii)[side_of(Property::border_top_left_radius)]);
+        return;
+    case Property::box_shadow:
+        detail::write_box_shadows(writer, style);
+        return;
+    case Property::background_image:
+        detail::write_image(writer, style.background_image, style.color);
+        return;
+    case Property::opacity:
+        detail::write_number(writer, style.opacity);
+        return;
+    case Property::transform:
+        detail::write_transforms(writer, style);
+        return;
+    case Property::transform_origin:
+        detail::write_length(writer, style.transform_origin[0]);
+        writer.append(" ");
+        detail::write_length(writer, style.transform_origin[1]);
+        return;
+    case Property::background_size:
+        detail::write_background_size(writer, style.background_size);
+        return;
+    case Property::background_position:
+        detail::write_position(writer, style.background_position);
+        return;
+    case Property::background_repeat:
+        writer.append(repeat_name(style.background_repeat));
+        return;
+    case Property::rk_nine_slice:
+        if (style.nine_slice.url.empty()) {
+            writer.append("none");
+            return;
+        }
+        writer.append("url(\"");
+        writer.append(style.nine_slice.url);
+        writer.append("\")");
+        for (const float inset : style.nine_slice.insets) {
+            writer.append(" ");
+            detail::write_number(writer, inset);
+        }
+        return;
     default:
         // The length properties are above, and a shorthand has no computed
         // value of its own.

@@ -141,13 +141,18 @@ Other presets: `debug`, `release`, `sanitize`, `abi`, `samples`. Use
 ## Samples
 
 The `samples` preset also builds the SDL3 GPU backend and the sample
-programs. It needs SDL3 3.2 or later and `glslangValidator`, and the GPU
-device must accept SPIR-V (Vulkan on Linux and Windows).
+programs. It needs SDL3 3.2 or later, and the GPU device must accept SPIR-V
+(Vulkan on Linux and Windows). The build downloads the pinned Slang compiler,
+which compiles the shaders in `backends/sdl3_gpu/shaders/slang`. The GLSL and
+HLSL reference shaders next to them come from the same sources: after a change
+to a Slang file, run `scripts/generate-reference-shaders.sh` with that
+`slangc`.
 
 ```sh
 cmake --preset samples
 cmake --build build/samples
 build/samples/samples/first_box                      # opens a window
+build/samples/samples/styles                         # each visual style
 build/samples/samples/first_box --screenshot box.bmp # saves one frame
 build/samples/samples/text                           # text and a bound menu
 ```

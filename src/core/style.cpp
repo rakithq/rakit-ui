@@ -80,6 +80,25 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "-rk-nav-down", .property = Property::rk_nav_down},
     PropertyInfo{.name = "-rk-nav-left", .property = Property::rk_nav_left},
     PropertyInfo{.name = "-rk-nav-right", .property = Property::rk_nav_right},
+    PropertyInfo{.name = "border-top-left-radius", .property = Property::border_top_left_radius},
+    PropertyInfo{.name = "border-top-right-radius", .property = Property::border_top_right_radius},
+    PropertyInfo{
+        .name = "border-bottom-right-radius",
+        .property = Property::border_bottom_right_radius,
+    },
+    PropertyInfo{
+        .name = "border-bottom-left-radius",
+        .property = Property::border_bottom_left_radius,
+    },
+    PropertyInfo{.name = "box-shadow", .property = Property::box_shadow},
+    PropertyInfo{.name = "background-image", .property = Property::background_image},
+    PropertyInfo{.name = "opacity", .property = Property::opacity},
+    PropertyInfo{.name = "transform", .property = Property::transform},
+    PropertyInfo{.name = "transform-origin", .property = Property::transform_origin},
+    PropertyInfo{.name = "background-size", .property = Property::background_size},
+    PropertyInfo{.name = "background-position", .property = Property::background_position},
+    PropertyInfo{.name = "background-repeat", .property = Property::background_repeat},
+    PropertyInfo{.name = "-rk-nine-slice", .property = Property::rk_nine_slice},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -95,6 +114,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "gap", .property = Property::gap},
     PropertyInfo{.name = "font", .property = Property::font},
     PropertyInfo{.name = "overflow", .property = Property::overflow},
+    PropertyInfo{.name = "border-radius", .property = Property::border_radius},
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -180,6 +200,12 @@ constexpr std::array<Property, 5> font_longhands = {
     Property::line_height, Property::font_family,
 };
 constexpr std::array<Property, 2> overflow_longhands = {Property::overflow_x, Property::overflow_y};
+constexpr std::array<Property, corner_count> radius_longhands = {
+    Property::border_top_left_radius,
+    Property::border_top_right_radius,
+    Property::border_bottom_right_radius,
+    Property::border_bottom_left_radius,
+};
 
 std::size_t offset_from(Property property, Property first) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(first);
@@ -383,6 +409,12 @@ LengthResult parse_flex_basis(const Token& token, const ValueContext& context) n
     return parse_size(token, context);
 }
 
+// A radius of a corner: a length or percentage of 0 or more.
+LengthResult parse_radius(const Token& token, const ValueContext& context) noexcept {
+    return parse_length(token, context,
+                        LengthRules{.allow_negative = false, .allow_percent = true});
+}
+
 // A border width: thin, medium, thick, or a length of 0 or more.
 std::expected<float, ValueResult> parse_line_width(const Token& token,
                                                    const ValueContext& context) noexcept {
@@ -453,6 +485,20 @@ std::expected<float, ValueResult> parse_font_size(const Token& token,
                        hundred);
     }
     return length->value;
+}
+
+// An alpha value: a number or a percentage, clamped to the range from 0 to 1.
+std::expected<float, ValueResult> parse_alpha(const Token& token) noexcept {
+    constexpr double hundred = 100.0;
+    double value = 0.0;
+    if (token.type == TokenType::number) {
+        value = token.number;
+    } else if (token.type == TokenType::percentage) {
+        value = token.number / hundred;
+    } else {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return static_cast<float>(std::clamp(value, 0.0, 1.0));
 }
 
 std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
@@ -1188,13 +1234,11 @@ std::expected<void, ValueResult> apply_text_shadow(std::span<const Token> value,
     std::array<TextShadow, max_text_shadows> shadows{};
     std::size_t count = 0;
     bool too_long = false;
-    bool blur = false;
     while (true) {
         const std::expected<TextShadow, ValueResult> shadow = read_shadow(cursor, context);
         if (!shadow) {
             return std::unexpected(shadow.error());
         }
-        blur = blur || shadow->blur > 0.0F;
         if (count < shadows.size()) {
             shadows.at(count++) = *shadow;
         } else {
@@ -1213,10 +1257,786 @@ std::expected<void, ValueResult> apply_text_shadow(std::span<const Token> value,
     if (too_long) {
         return std::unexpected(ValueResult::list_too_long);
     }
-    if (blur) {
-        return std::unexpected(ValueResult::shadow_blur);
+    return {};
+}
+
+// Reads one shadow of a box-shadow list, up to the next comma: inset, and
+// two to four lengths (x, y, a blur of 0 or more and a spread) and a color,
+// each one at most once. inset and the color come before or after the
+// lengths.
+std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
+                                                      const ValueContext& context) noexcept {
+    constexpr std::size_t max_lengths = 4;
+    std::array<float, max_lengths> lengths{};
+    std::size_t length_count = 0;
+    bool lengths_done = false;
+    bool has_color = false;
+    BoxShadow shadow{
+        .x = 0.0F,
+        .y = 0.0F,
+        .blur = 0.0F,
+        .spread = 0.0F,
+        .color = ColorValue{.color = {}, .is_current = true},
+        .inset = false,
+    };
+    while (!cursor.done() && cursor.peek().type != TokenType::comma) {
+        const Token& token = cursor.next();
+        if (is_ident(token, "inset") && !shadow.inset) {
+            shadow.inset = true;
+            lengths_done = length_count > 0;
+            continue;
+        }
+        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(token);
+            parsed && !has_color) {
+            shadow.color = *parsed;
+            has_color = true;
+            lengths_done = length_count > 0;
+            continue;
+        }
+        // The lengths are next to each other.
+        if (lengths_done || length_count == max_lengths) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const LengthResult length =
+            parse_length(token, context,
+                         LengthRules{.allow_negative = length_count != 2, .allow_percent = false});
+        if (!length) {
+            return std::unexpected(length.error());
+        }
+        lengths.at(length_count++) = length->value;
+    }
+    if (length_count < 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    shadow.x = lengths[0];
+    shadow.y = lengths[1];
+    shadow.blur = lengths[2];
+    shadow.spread = lengths[3];
+    return shadow;
+}
+
+// A box-shadow list: none, or shadows separated by commas.
+std::expected<void, ValueResult>
+apply_box_shadow(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    TokenCursor cursor(value);
+    if (!cursor.done() && is_ident(cursor.peek(), "none")) {
+        cursor.next();
+        if (!cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.box_shadow_count = 0;
+        return {};
+    }
+    std::array<BoxShadow, max_box_shadows> shadows{};
+    std::size_t count = 0;
+    bool too_long = false;
+    while (true) {
+        const std::expected<BoxShadow, ValueResult> shadow = read_box_shadow(cursor, context);
+        if (!shadow) {
+            return std::unexpected(shadow.error());
+        }
+        if (count < shadows.size()) {
+            shadows.at(count++) = *shadow;
+        } else {
+            too_long = true;
+        }
+        if (cursor.done()) {
+            break;
+        }
+        cursor.next();
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    style.box_shadows = shadows;
+    style.box_shadow_count = static_cast<std::uint8_t>(count);
+    if (too_long) {
+        return std::unexpected(ValueResult::list_too_long);
     }
     return {};
+}
+
+template <class T>
+std::expected<void, ValueResult> use_value(const std::expected<T, ValueResult>& parsed,
+                                           T& target) noexcept {
+    if (!parsed) {
+        return std::unexpected(parsed.error());
+    }
+    target = *parsed;
+    return {};
+}
+
+// The next argument of a function from `position`: the tokens up to a comma
+// that is not in a block. `position` moves past the comma.
+std::span<const Token> next_argument(std::span<const Token> tokens,
+                                     std::size_t& position) noexcept {
+    const std::size_t start = position;
+    while (position < tokens.size() && tokens[position].type != TokenType::comma) {
+        position = opens_block(tokens[position].type) ? block_end(tokens, position) : position + 1;
+    }
+    const std::span<const Token> argument = tokens.subspan(start, position - start);
+    if (position < tokens.size()) {
+        ++position;
+    }
+    return argument;
+}
+
+// The arguments of the function whose token is at `open`, with no closing
+// ')'.
+std::span<const Token> function_arguments(std::span<const Token> tokens,
+                                          std::size_t open) noexcept {
+    const std::size_t end = block_end(tokens, open);
+    std::span<const Token> inside = tokens.subspan(open + 1, end - open - 1);
+    if (!inside.empty() && inside.back().type == TokenType::close_paren) {
+        inside = inside.first(inside.size() - 1);
+    }
+    return inside;
+}
+
+// An angle in degrees: deg, grad, rad or turn, or 0 with no unit.
+std::expected<float, ValueResult> parse_angle(const Token& token) noexcept {
+    constexpr double degrees_per_grad = 0.9;
+    constexpr double degrees_per_radian = 57.29577951308232;
+    constexpr double degrees_per_turn = 360.0;
+    if (token.type == TokenType::number && token.number == 0.0) {
+        return 0.0F;
+    }
+    if (token.type != TokenType::dimension) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    double factor = 0.0;
+    if (equals_ignoring_ascii_case(token.value, "deg")) {
+        factor = 1.0;
+    } else if (equals_ignoring_ascii_case(token.value, "grad")) {
+        factor = degrees_per_grad;
+    } else if (equals_ignoring_ascii_case(token.value, "rad")) {
+        factor = degrees_per_radian;
+    } else if (equals_ignoring_ascii_case(token.value, "turn")) {
+        factor = degrees_per_turn;
+    } else {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return limited(token.number * factor);
+}
+
+// The direction of a linear gradient: an angle, or "to" and one or two sides.
+std::expected<void, ValueResult> parse_linear_direction(const Components& parts,
+                                                        Image& image) noexcept {
+    const Token* first = parts.single(0);
+    if (first == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    image.has_direction = true;
+    if (!is_ident(*first, "to")) {
+        if (parts.size() != 1) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return use_value(parse_angle(*first), image.angle);
+    }
+    constexpr std::array<std::pair<std::string_view, std::uint8_t>, 4> sides = {
+        {
+            {"top", to_top},
+            {"right", to_right},
+            {"bottom", to_bottom},
+            {"left", to_left},
+        },
+    };
+    constexpr unsigned vertical_sides = unsigned{to_top} | unsigned{to_bottom};
+    constexpr unsigned horizontal_sides = unsigned{to_left} | unsigned{to_right};
+    if (parts.size() < 2 || parts.size() > 3) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    for (std::size_t index = 1; index < parts.size(); ++index) {
+        const Token* token = parts.single(index);
+        const std::expected<std::uint8_t, ValueResult> side =
+            token != nullptr ? parse_keyword(*token, sides) : std::unexpected(ValueResult::invalid);
+        if (!side) {
+            return std::unexpected(side.error());
+        }
+        // Two sides must be on different axes.
+        const unsigned bits = *side;
+        const unsigned axis = (bits & vertical_sides) != 0 ? vertical_sides : horizontal_sides;
+        if ((unsigned{image.to_sides} & axis) != 0) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        image.to_sides = static_cast<std::uint8_t>(unsigned{image.to_sides} | bits);
+    }
+    return {};
+}
+
+// One value of a position: a keyword or a length or percentage, and the axis
+// that it can be on.
+struct PositionPart {
+    Length length;
+    // 'x', 'y', or 0 for either axis.
+    char axis;
+};
+
+std::expected<PositionPart, ValueResult> parse_position_part(const Token& token,
+                                                             const ValueContext& context) noexcept {
+    constexpr float start = 0.0F;
+    constexpr float center = 50.0F;
+    constexpr float end = 100.0F;
+    const auto percent = [](float value, char axis) noexcept {
+        return PositionPart{
+            .length = Length{.value = value, .type = LengthType::percent},
+            .axis = axis,
+        };
+    };
+    if (is_ident(token, "left")) {
+        return percent(start, 'x');
+    }
+    if (is_ident(token, "right")) {
+        return percent(end, 'x');
+    }
+    if (is_ident(token, "top")) {
+        return percent(start, 'y');
+    }
+    if (is_ident(token, "bottom")) {
+        return percent(end, 'y');
+    }
+    if (is_ident(token, "center")) {
+        return percent(center, 0);
+    }
+    const LengthResult length =
+        parse_length(token, context, LengthRules{.allow_negative = true, .allow_percent = true});
+    if (!length) {
+        return std::unexpected(length.error());
+    }
+    return PositionPart{.length = *length, .axis = 0};
+}
+
+// A position of 3 or 4 values from `parts[first]`: a side keyword of each
+// axis, each one with an offset after it, or center with no offset.
+std::expected<Position, ValueResult> parse_side_position(const Components& parts, std::size_t first,
+                                                         const ValueContext& context) noexcept {
+    constexpr float center = 50.0F;
+    Position position{
+        .offsets =
+            {
+                Length{.value = center, .type = LengthType::percent},
+                Length{.value = center, .type = LengthType::percent},
+            },
+    };
+    std::array<bool, 2> given{false, false};
+    std::size_t centers = 0;
+    std::size_t index = first;
+    while (index < parts.size()) {
+        const Token* token = parts.single(index++);
+        if (token == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (is_ident(*token, "center")) {
+            ++centers;
+            continue;
+        }
+        const bool horizontal = is_ident(*token, "left") || is_ident(*token, "right");
+        const bool vertical = is_ident(*token, "top") || is_ident(*token, "bottom");
+        const std::size_t axis = vertical ? 1 : 0;
+        if ((!horizontal && !vertical) || given.at(axis)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        given.at(axis) = true;
+        position.from_end.at(axis) = is_ident(*token, "right") || is_ident(*token, "bottom");
+        position.offsets.at(axis) = Length{.value = 0.0F, .type = LengthType::percent};
+        // An offset is a length or a percentage, not a keyword.
+        const Token* next = index < parts.size() ? parts.single(index) : nullptr;
+        if (next != nullptr && next->type != TokenType::ident) {
+            const LengthResult offset = parse_length(
+                *next, context, LengthRules{.allow_negative = true, .allow_percent = true});
+            if (!offset) {
+                return std::unexpected(offset.error());
+            }
+            position.offsets.at(axis) = *offset;
+            ++index;
+        }
+    }
+    if (centers + static_cast<std::size_t>(given[0]) + static_cast<std::size_t>(given[1]) != 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return position;
+}
+
+// A position of one to four values from `parts[first]`: x then y, or a
+// keyword of each axis in any order, or side keywords with offsets.
+std::expected<Position, ValueResult> parse_position(const Components& parts, std::size_t first,
+                                                    const ValueContext& context) noexcept {
+    const std::size_t count = parts.size() - first;
+    if (count == 3 || count == 4) {
+        return parse_side_position(parts, first, context);
+    }
+    if (count < 1 || count > 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    std::array<PositionPart, 2> values{};
+    for (std::size_t index = 0; index < count; ++index) {
+        const Token* token = parts.single(first + index);
+        if (token == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<PositionPart, ValueResult> part = parse_position_part(*token, context);
+        if (!part) {
+            return std::unexpected(part.error());
+        }
+        values.at(index) = *part;
+    }
+    constexpr float center = 50.0F;
+    if (count == 1) {
+        const Length middle{.value = center, .type = LengthType::percent};
+        return Position{
+            .offsets = values[0].axis == 'y' ? std::array<Length, 2>{middle, values[0].length}
+                                             : std::array<Length, 2>{values[0].length, middle},
+        };
+    }
+    if (values[0].axis == 'y' || values[1].axis == 'x') {
+        std::swap(values[0], values[1]);
+    }
+    if (values[0].axis == 'y' || values[1].axis == 'x') {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return Position{.offsets = {values[0].length, values[1].length}};
+}
+
+constexpr std::array<std::pair<std::string_view, RadialSize>, 4> radial_size_words = {
+    {
+        {"closest-side", RadialSize::closest_side},
+        {"closest-corner", RadialSize::closest_corner},
+        {"farthest-side", RadialSize::farthest_side},
+        {"farthest-corner", RadialSize::farthest_corner},
+    },
+};
+
+// The parts of a radial gradient before "at" that the parser has read.
+struct RadialParts {
+    std::size_t length_count = 0;
+    bool has_size = false;
+};
+
+// Reads one part of a radial gradient before "at": a shape, a size keyword or
+// a length.
+std::expected<void, ValueResult> read_radial_part(const Token& token, const ValueContext& context,
+                                                  RadialParts& parts, Image& image) noexcept {
+    const bool circle = is_ident(token, "circle");
+    if (circle || is_ident(token, "ellipse")) {
+        if (image.has_shape) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        image.has_shape = true;
+        image.shape = circle ? RadialShape::circle : RadialShape::ellipse;
+        return {};
+    }
+    if (const std::expected<RadialSize, ValueResult> size = parse_keyword(token, radial_size_words);
+        size) {
+        if (parts.has_size || parts.length_count != 0) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        parts.has_size = true;
+        image.size = *size;
+        return {};
+    }
+    const LengthResult length =
+        parse_length(token, context, LengthRules{.allow_negative = false, .allow_percent = true});
+    if (!length || parts.has_size || parts.length_count == 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    image.radii.at(parts.length_count++) = *length;
+    return {};
+}
+
+// Checks the size lengths of a radial gradient: one length is a circle, which
+// cannot use a percentage; two lengths are an ellipse.
+std::expected<void, ValueResult> check_radial_lengths(const RadialParts& parts,
+                                                      Image& image) noexcept {
+    if (parts.length_count == 0) {
+        return {};
+    }
+    image.size = RadialSize::lengths;
+    const RadialShape shape = parts.length_count == 1 ? RadialShape::circle : RadialShape::ellipse;
+    if ((image.has_shape && image.shape != shape) ||
+        (shape == RadialShape::circle && image.radii[0].type == LengthType::percent)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    image.shape = shape;
+    return {};
+}
+
+// What comes before the color stops of a radial gradient: a shape, a size and
+// "at" and a position, each one optional.
+std::expected<void, ValueResult>
+parse_radial_start(const Components& parts, const ValueContext& context, Image& image) noexcept {
+    RadialParts read;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const Token* token = parts.single(index);
+        if (token == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (is_ident(*token, "at")) {
+            image.has_position = true;
+            const std::expected<Position, ValueResult> position =
+                parse_position(parts, index + 1, context);
+            if (!position) {
+                return std::unexpected(position.error());
+            }
+            image.position = *position;
+            break;
+        }
+        if (const std::expected<void, ValueResult> part =
+                read_radial_part(*token, context, read, image);
+            !part) {
+            return part;
+        }
+    }
+    return check_radial_lengths(read, image);
+}
+
+// Adds the stops of one color stop argument: a color with zero, one or two
+// positions. Sets `too_many` for stops past max_gradient_stops.
+std::expected<void, ValueResult> add_color_stop(const Components& parts, const ColorValue& color,
+                                                const ValueContext& context, Image& image,
+                                                bool& too_many) noexcept {
+    for (std::size_t index = 1; index < std::max<std::size_t>(parts.size(), 2); ++index) {
+        GradientStop stop{.color = color, .position = pixels(0.0F), .has_position = false};
+        if (index < parts.size()) {
+            const Token* token = parts.single(index);
+            if (token == nullptr) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            const LengthResult length = parse_length(
+                *token, context, LengthRules{.allow_negative = true, .allow_percent = true});
+            if (!length) {
+                return std::unexpected(length.error());
+            }
+            stop.position = *length;
+            stop.has_position = true;
+        }
+        if (image.stop_count < max_gradient_stops) {
+            image.stops.at(image.stop_count++) = stop;
+        } else {
+            too_many = true;
+        }
+    }
+    return {};
+}
+
+// The state of the color stop list while the parser reads it.
+struct StopList {
+    std::size_t color_count = 0;
+    bool too_many = false;
+    bool last_was_hint = true;
+};
+
+// Reads one argument of a color stop list: a color stop, or a color hint (one
+// position between two color stops).
+std::expected<void, ValueResult> read_stop_argument(const Components& parts,
+                                                    const ValueContext& context, StopList& list,
+                                                    Image& image) noexcept {
+    const Token* first = parts.single(0);
+    if (first == nullptr || parts.size() > 3) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::expected<ColorValue, ValueResult> color = parse_color(*first);
+    if (color) {
+        list.last_was_hint = false;
+        ++list.color_count;
+        return add_color_stop(parts, *color, context, image, list.too_many);
+    }
+    if (parts.size() != 1 || list.last_was_hint ||
+        !parse_length(*first, context,
+                      LengthRules{.allow_negative = true, .allow_percent = true})) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    list.last_was_hint = true;
+    const LengthResult position =
+        parse_length(*first, context, LengthRules{.allow_negative = true, .allow_percent = true});
+    if (image.stop_count < max_gradient_stops) {
+        image.stops.at(image.stop_count++) = GradientStop{
+            .color = ColorValue{.color = {}, .is_current = false},
+            .position = *position,
+            .has_position = true,
+            .hint = true,
+        };
+    } else {
+        list.too_many = true;
+    }
+    return {};
+}
+
+// The color stops of a gradient: the arguments from `position`.
+std::expected<void, ValueResult> read_color_stops(std::span<const Token> arguments,
+                                                  std::size_t position, const ValueContext& context,
+                                                  Image& image) noexcept {
+    StopList list;
+    const bool trailing_comma =
+        !arguments.empty() && arguments[arguments.size() - 1].type == TokenType::comma;
+    while (position < arguments.size()) {
+        Components parts;
+        if (!parts.split(next_argument(arguments, position)) || parts.size() == 0 ||
+            (position == arguments.size() && trailing_comma)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (const std::expected<void, ValueResult> read =
+                read_stop_argument(parts, context, list, image);
+            !read) {
+            return read;
+        }
+    }
+    if (list.color_count < 2 || list.last_was_hint) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (list.too_many) {
+        return std::unexpected(ValueResult::too_many_stops);
+    }
+    return {};
+}
+
+// A linear-gradient() or radial-gradient(), from the arguments of the
+// function.
+std::expected<void, ValueResult> parse_gradient(std::span<const Token> arguments, bool radial,
+                                                const ValueContext& context,
+                                                Image& image) noexcept {
+    image.type = radial ? ImageType::radial_gradient : ImageType::linear_gradient;
+    std::size_t position = 0;
+    Components first;
+    if (!first.split(next_argument(arguments, position)) || first.size() == 0) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    // The first argument is a color stop when it starts with a color.
+    const Token* token = first.single(0);
+    if (token != nullptr && parse_color(*token)) {
+        return read_color_stops(arguments, 0, context, image);
+    }
+    const std::expected<void, ValueResult> start =
+        radial ? parse_radial_start(first, context, image) : parse_linear_direction(first, image);
+    if (!start) {
+        return start;
+    }
+    return read_color_stops(arguments, position, context, image);
+}
+
+// One image from the token at `index` of `tokens`: none, a url or a
+// gradient. The result can be a warning that keeps the image.
+std::expected<void, ValueResult> parse_image(std::span<const Token> tokens, std::size_t index,
+                                             const ValueContext& context, Image& image) noexcept {
+    const Token& token = tokens[index];
+    if (is_ident(token, "none")) {
+        image.type = ImageType::none;
+        return {};
+    }
+    if (token.type == TokenType::url) {
+        image.type = ImageType::url;
+        image.url = token.value;
+        return {};
+    }
+    if (token.type != TokenType::function) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (equals_ignoring_ascii_case(token.value, "url")) {
+        TokenCursor cursor(function_arguments(tokens, index));
+        if (cursor.done() || cursor.peek().type != TokenType::string) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        image.type = ImageType::url;
+        image.url = cursor.next().value;
+        return cursor.done() ? std::expected<void, ValueResult>()
+                             : std::unexpected(ValueResult::invalid);
+    }
+    const bool radial = equals_ignoring_ascii_case(token.value, "radial-gradient");
+    if (!radial && !equals_ignoring_ascii_case(token.value, "linear-gradient")) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return parse_gradient(function_arguments(tokens, index), radial, context, image);
+}
+
+// A background-image value: none, a url or a gradient. Only the first image
+// of a list is kept.
+std::expected<void, ValueResult> apply_background_image(std::span<const Token> value,
+                                                        const ValueContext& context,
+                                                        Style& style) noexcept {
+    std::size_t position = 0;
+    const std::span<const Token> layer = next_argument(value, position);
+    std::size_t index = 0;
+    while (index < layer.size() && layer[index].type == TokenType::whitespace) {
+        ++index;
+    }
+    if (index == layer.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::size_t end = opens_block(layer[index].type) ? block_end(layer, index) : index + 1;
+    const bool rest_is_space =
+        std::ranges::all_of(layer.subspan(end), [](const Token& token) noexcept {
+            return token.type == TokenType::whitespace;
+        });
+    if (!rest_is_space) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    Image image{};
+    const std::expected<void, ValueResult> parsed = parse_image(layer, index, context, image);
+    if (!parsed && !keeps_value(parsed.error())) {
+        return parsed;
+    }
+    style.background_image = image;
+    if (!parsed) {
+        return parsed;
+    }
+    if (layer.size() != value.size()) {
+        return std::unexpected(ValueResult::image_layers);
+    }
+    return {};
+}
+
+// The arguments of a transform function, separated by commas: one or two
+// tokens with no other parts.
+struct FunctionArguments {
+    std::array<const Token*, 2> tokens{};
+    std::size_t count = 0;
+};
+
+std::expected<FunctionArguments, ValueResult>
+read_function_arguments(std::span<const Token> arguments) noexcept {
+    FunctionArguments result;
+    std::size_t position = 0;
+    while (position < arguments.size()) {
+        TokenCursor cursor(next_argument(arguments, position));
+        if (cursor.done() || result.count == result.tokens.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        result.tokens.at(result.count++) = &cursor.next();
+        if (!cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    if (result.count == 0 || arguments[arguments.size() - 1].type == TokenType::comma) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return result;
+}
+
+// The transform functions: the kind of each one, and the axis of its one
+// argument for the X and Y forms (-1 for one or two arguments).
+struct TransformName {
+    std::string_view name;
+    TransformKind kind;
+    int axis;
+};
+
+constexpr std::array<TransformName, 7> transform_names = {
+    {
+        {.name = "translate", .kind = TransformKind::translate, .axis = -1},
+        {.name = "translatex", .kind = TransformKind::translate, .axis = 0},
+        {.name = "translatey", .kind = TransformKind::translate, .axis = 1},
+        {.name = "scale", .kind = TransformKind::scale, .axis = -1},
+        {.name = "scalex", .kind = TransformKind::scale, .axis = 0},
+        {.name = "scaley", .kind = TransformKind::scale, .axis = 1},
+        {.name = "rotate", .kind = TransformKind::rotate, .axis = -1},
+    },
+};
+
+// Reads one argument of a transform function into the axis `axis` of
+// `function`: a length or percentage for translate, a number for scale, an
+// angle for rotate.
+std::expected<void, ValueResult> read_transform_argument(const Token& token, std::size_t axis,
+                                                         const ValueContext& context,
+                                                         TransformFunction& function) noexcept {
+    switch (function.kind) {
+    case TransformKind::translate:
+        return use_value(parse_length(token, context,
+                                      LengthRules{.allow_negative = true, .allow_percent = true}),
+                         function.offset.at(axis));
+    case TransformKind::scale:
+        if (token.type != TokenType::number) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return use_value(limited(token.number), function.factor.at(axis));
+    case TransformKind::rotate:
+        return use_value(parse_angle(token), function.angle);
+    }
+    return std::unexpected(ValueResult::invalid);
+}
+
+// One function of a transform list: translate, translateX, translateY,
+// scale, scaleX, scaleY or rotate.
+std::expected<TransformFunction, ValueResult>
+parse_transform_function(std::span<const Token> tokens, std::size_t index,
+                         const ValueContext& context) noexcept {
+    const Token& token = tokens[index];
+    const TransformName* found = nullptr;
+    for (const TransformName& name : transform_names) {
+        if (token.type == TokenType::function &&
+            equals_ignoring_ascii_case(token.value, name.name)) {
+            found = &name;
+        }
+    }
+    if (found == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::expected<FunctionArguments, ValueResult> arguments =
+        read_function_arguments(function_arguments(tokens, index));
+    if (!arguments) {
+        return std::unexpected(arguments.error());
+    }
+    // The X and Y forms and rotate take one argument.
+    const bool one_argument = found->axis >= 0 || found->kind == TransformKind::rotate;
+    if (one_argument && arguments->count != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    TransformFunction function{
+        .kind = found->kind,
+        .offset = {pixels(0.0F), pixels(0.0F)},
+        .factor = {1.0F, 1.0F},
+        .angle = 0.0F,
+    };
+    for (std::size_t number = 0; number < arguments->count; ++number) {
+        const std::size_t axis = found->axis >= 0 ? static_cast<std::size_t>(found->axis) : number;
+        if (const std::expected<void, ValueResult> read =
+                read_transform_argument(*arguments->tokens.at(number), axis, context, function);
+            !read) {
+            return std::unexpected(read.error());
+        }
+    }
+    // scale(x) scales both axes by x.
+    if (found->kind == TransformKind::scale && found->axis < 0 && arguments->count == 1) {
+        function.factor[1] = function.factor[0];
+    }
+    return function;
+}
+
+// A transform value: none, or a list of transform functions.
+std::expected<void, ValueResult>
+apply_transform(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    TokenCursor first(value);
+    if (!first.done() && is_ident(first.peek(), "none")) {
+        first.next();
+        if (!first.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.transform_count = 0;
+        return {};
+    }
+    std::array<TransformFunction, max_transform_functions> functions{};
+    std::size_t count = 0;
+    bool too_long = false;
+    std::size_t index = 0;
+    while (index < value.size()) {
+        if (value[index].type == TokenType::whitespace) {
+            ++index;
+            continue;
+        }
+        const std::expected<TransformFunction, ValueResult> function =
+            parse_transform_function(value, index, context);
+        if (!function) {
+            return std::unexpected(function.error());
+        }
+        if (count < functions.size()) {
+            functions.at(count++) = *function;
+        } else {
+            too_long = true;
+        }
+        index = block_end(value, index);
+    }
+    style.transforms = functions;
+    style.transform_count = static_cast<std::uint8_t>(count);
+    return too_long ? std::unexpected(ValueResult::list_too_long)
+                    : std::expected<void, ValueResult>();
 }
 
 // The font shorthand: optional style and weight, a size, an optional line
@@ -1531,6 +2351,172 @@ std::expected<void, ValueResult> apply_gap(const Components& parts, const ValueC
     return {};
 }
 
+// A border-*-radius longhand: a horizontal radius and an optional vertical
+// radius. With one radius, both are the same.
+std::expected<CornerRadius, ValueResult> parse_corner_radius(const Components& parts,
+                                                             const ValueContext& context) noexcept {
+    const Token* first = parts.single(0);
+    const Token* second = parts.size() == 2 ? parts.single(1) : first;
+    if (first == nullptr || second == nullptr || parts.size() > 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const LengthResult horizontal = parse_radius(*first, context);
+    if (!horizontal) {
+        return std::unexpected(horizontal.error());
+    }
+    const LengthResult vertical = parse_radius(*second, context);
+    if (!vertical) {
+        return std::unexpected(vertical.error());
+    }
+    return CornerRadius{.horizontal = *horizontal, .vertical = *vertical};
+}
+
+// The border-radius shorthand: 1 to 4 horizontal radii, then optionally '/'
+// and 1 to 4 vertical radii, each list in the order of the corners from the
+// top left. With no '/', the vertical radii are the same as the horizontal
+// ones.
+std::expected<void, ValueResult> apply_border_radius(std::span<const Token> value,
+                                                     const ValueContext& context,
+                                                     Style& style) noexcept {
+    std::size_t slash = value.size();
+    for (std::size_t index = 0; index < value.size(); ++index) {
+        if (value[index].type == TokenType::delim && value[index].value == "/") {
+            slash = index;
+            break;
+        }
+    }
+    const auto radius = [&](const Token& token) noexcept { return parse_radius(token, context); };
+    Components horizontal_parts;
+    std::array<Length, side_count> horizontal{};
+    if (!horizontal_parts.split(value.first(slash))) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (const std::expected<void, ValueResult> applied =
+            apply_sides(horizontal_parts, radius, horizontal);
+        !applied) {
+        return applied;
+    }
+    std::array<Length, side_count> vertical = horizontal;
+    if (slash != value.size()) {
+        Components vertical_parts;
+        if (!vertical_parts.split(value.subspan(slash + 1))) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (const std::expected<void, ValueResult> applied =
+                apply_sides(vertical_parts, radius, vertical);
+            !applied) {
+            return applied;
+        }
+    }
+    for (std::size_t corner = 0; corner < corner_count; ++corner) {
+        std::span(style.radii)[corner] = CornerRadius{
+            .horizontal = std::span(horizontal)[corner],
+            .vertical = std::span(vertical)[corner],
+        };
+    }
+    return {};
+}
+
+// A background-size value: cover, contain, or one or two sizes, each auto
+// or a length or percentage of 0 or more. With one size, the height is auto.
+std::expected<BackgroundSize, ValueResult>
+parse_background_size(const Components& parts, const ValueContext& context) noexcept {
+    const Token* first = parts.single(0);
+    if (first == nullptr || parts.size() > 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    BackgroundSize size;
+    if (parts.size() == 1 && (is_ident(*first, "cover") || is_ident(*first, "contain"))) {
+        size.kind =
+            is_ident(*first, "cover") ? BackgroundSizeKind::cover : BackgroundSizeKind::contain;
+        return size;
+    }
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const Token* token = parts.single(index);
+        if (token == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const LengthResult length = parse_size(*token, context);
+        if (!length) {
+            return std::unexpected(length.error());
+        }
+        size.lengths.at(index) = *length;
+    }
+    return size;
+}
+
+// A background-repeat value: repeat, no-repeat, repeat-x, repeat-y, or one
+// of repeat and no-repeat for each axis.
+std::expected<std::array<bool, 2>, ValueResult>
+parse_background_repeat(const Components& parts) noexcept {
+    const Token* first = parts.single(0);
+    const Token* second = parts.size() == 2 ? parts.single(1) : nullptr;
+    if (first == nullptr || parts.size() > 2 || (parts.size() == 2 && second == nullptr)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (second == nullptr) {
+        if (is_ident(*first, "repeat-x")) {
+            return std::array<bool, 2>{true, false};
+        }
+        if (is_ident(*first, "repeat-y")) {
+            return std::array<bool, 2>{false, true};
+        }
+    }
+    const auto axis = [](const Token& token) noexcept -> std::expected<bool, ValueResult> {
+        if (is_ident(token, "repeat")) {
+            return true;
+        }
+        if (is_ident(token, "no-repeat")) {
+            return false;
+        }
+        return std::unexpected(ValueResult::invalid);
+    };
+    const std::expected<bool, ValueResult> horizontal = axis(*first);
+    const std::expected<bool, ValueResult> vertical = axis(second != nullptr ? *second : *first);
+    if (!horizontal || !vertical) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return std::array<bool, 2>{*horizontal, *vertical};
+}
+
+// A -rk-nine-slice value: none, or url() and 1 to 4 numbers of 0 or more, in
+// the order of CSS sides.
+std::expected<void, ValueResult>
+apply_nine_slice(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    std::size_t index = 0;
+    while (index < value.size() && value[index].type == TokenType::whitespace) {
+        ++index;
+    }
+    if (index == value.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    NineSlice slice;
+    if (is_ident(value[index], "none")) {
+        if (index + 1 != value.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.nine_slice = slice;
+        return {};
+    }
+    Image image{};
+    const std::expected<void, ValueResult> parsed = parse_image(value, index, context, image);
+    if (!parsed || image.type != ImageType::url) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    slice.url = image.url;
+    Components parts;
+    const std::size_t end = opens_block(value[index].type) ? block_end(value, index) : index + 1;
+    if (!parts.split(value.subspan(end)) || parts.size() == 0) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::expected<void, ValueResult> sides = apply_sides(parts, parse_factor, slice.insets);
+    if (!sides) {
+        return sides;
+    }
+    style.nine_slice = slice;
+    return {};
+}
+
 std::expected<void, ValueResult> apply_shorthand(Property property, const Components& parts,
                                                  const ValueContext& context,
                                                  Style& style) noexcept {
@@ -1598,16 +2584,6 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     }
 }
 
-template <class T>
-std::expected<void, ValueResult> use_value(const std::expected<T, ValueResult>& parsed,
-                                           T& target) noexcept {
-    if (!parsed) {
-        return std::unexpected(parsed.error());
-    }
-    target = *parsed;
-    return {};
-}
-
 std::expected<void, ValueResult> apply_longhand(Property property, const Components& parts,
                                                 const ValueContext& context,
                                                 Style& style) noexcept {
@@ -1623,6 +2599,31 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
     case Property::font_style:
         return use_value(parse_font_style(parts), style.font_style);
+    case Property::transform_origin: {
+        // A third value of transform-origin is a z offset, which a 2D
+        // transform does not have.
+        const std::expected<Position, ValueResult> origin =
+            parts.size() <= 2 ? parse_position(parts, 0, context)
+                              : std::unexpected(ValueResult::invalid);
+        if (!origin) {
+            return std::unexpected(origin.error());
+        }
+        style.transform_origin = origin->offsets;
+        return {};
+    }
+    case Property::background_position:
+        return use_value(parse_position(parts, 0, context), style.background_position);
+    case Property::background_size:
+        return use_value(parse_background_size(parts, context), style.background_size);
+    case Property::background_repeat:
+        return use_value(parse_background_repeat(parts), style.background_repeat);
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius:
+        return use_value(
+            parse_corner_radius(parts, context),
+            std::span(style.radii)[offset_from(property, Property::border_top_left_radius)]);
     default:
         break;
     }
@@ -1732,6 +2733,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         }
         return used;
     }
+    case Property::opacity:
+        return use_value(parse_alpha(*token), style.opacity);
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -1773,6 +2776,8 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return font_longhands;
     case Property::overflow:
         return overflow_longhands;
+    case Property::border_radius:
+        return radius_longhands;
     default:
         return std::span(all_longhands).subspan(static_cast<std::size_t>(property), 1);
     }
@@ -1886,6 +2891,31 @@ std::string_view expected_value(Property property) noexcept {
     case Property::rk_nav_left:
     case Property::rk_nav_right:
         return "auto or an id such as #start";
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius:
+        return "1 or 2 lengths or percentages of 0 or more";
+    case Property::border_radius:
+        return "1 to 4 lengths or percentages of 0 or more, and '/' and 1 to 4 more";
+    case Property::box_shadow:
+        return "none, or shadows of inset, 2 to 4 lengths and a color, separated by commas";
+    case Property::background_image:
+        return "none, url(), linear-gradient() or radial-gradient()";
+    case Property::opacity:
+        return "a number or a percentage";
+    case Property::transform:
+        return "none, or translate(), scale() and rotate() functions and their X and Y forms";
+    case Property::transform_origin:
+        return "1 or 2 lengths, percentages or keywords such as left and top";
+    case Property::background_size:
+        return "cover, contain, or 1 or 2 sizes of auto or a length or percentage";
+    case Property::background_position:
+        return "1 or 2 lengths, percentages or keywords such as left and top";
+    case Property::background_repeat:
+        return "repeat, no-repeat, repeat-x or repeat-y";
+    case Property::rk_nine_slice:
+        return "none, or url() and 1 to 4 numbers of 0 or more";
     case Property::margin:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
@@ -1912,14 +2942,35 @@ std::string_view expected_value(Property property) noexcept {
     return {};
 }
 
-std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
-                                             const ValueContext& context, Style& style) noexcept {
+namespace {
+
+std::expected<void, ValueResult> apply_any_value(Property property, std::span<const Token> value,
+                                                 const ValueContext& context,
+                                                 Style& style) noexcept {
     // Lists with commas can have more parts than Components holds.
     switch (property) {
     case Property::font_family:
         return apply_font_family(value, style);
     case Property::text_shadow:
         return apply_text_shadow(value, context, style);
+    case Property::box_shadow:
+        return apply_box_shadow(value, context, style);
+    case Property::background_image:
+        return apply_background_image(value, context, style);
+    case Property::transform:
+        return apply_transform(value, context, style);
+    case Property::rk_nine_slice:
+        return apply_nine_slice(value, context, style);
+    case Property::border_radius: {
+        // A shorthand sets all of its longhands or none of them.
+        Style result = style;
+        const std::expected<void, ValueResult> applied =
+            apply_border_radius(value, context, result);
+        if (applied) {
+            style = result;
+        }
+        return applied;
+    }
     case Property::font: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -1947,6 +2998,25 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
         return applied;
     }
     style = result;
+    return {};
+}
+
+} // namespace
+
+std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
+                                             const ValueContext& context, Style& style) noexcept {
+    const std::expected<void, ValueResult> applied =
+        apply_any_value(property, value, context, style);
+    if (!applied) {
+        return applied;
+    }
+    for (const Property longhand : longhands_of(property)) {
+        if (longhand >= Property::border_top_style && longhand <= Property::border_left_style &&
+            !is_drawn_border_style(
+                std::span(style.border_style)[offset_from(longhand, Property::border_top_style)])) {
+            return std::unexpected(ValueResult::border_style_as_solid);
+        }
+    }
     return {};
 }
 
@@ -2074,6 +3144,43 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::rk_nav_right:
         nav_target(target, property) = nav_target(from, property);
         return;
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius: {
+        const std::size_t corner = side_of(Property::border_top_left_radius);
+        std::span(target.radii)[corner] = std::span(from.radii)[corner];
+        return;
+    }
+    case Property::box_shadow:
+        target.box_shadows = from.box_shadows;
+        target.box_shadow_count = from.box_shadow_count;
+        return;
+    case Property::background_image:
+        target.background_image = from.background_image;
+        return;
+    case Property::opacity:
+        target.opacity = from.opacity;
+        return;
+    case Property::transform:
+        target.transforms = from.transforms;
+        target.transform_count = from.transform_count;
+        return;
+    case Property::transform_origin:
+        target.transform_origin = from.transform_origin;
+        return;
+    case Property::background_size:
+        target.background_size = from.background_size;
+        return;
+    case Property::background_position:
+        target.background_position = from.background_position;
+        return;
+    case Property::background_repeat:
+        target.background_repeat = from.background_repeat;
+        return;
+    case Property::rk_nine_slice:
+        target.nine_slice = from.nine_slice;
+        return;
     default:
         return;
     }
@@ -2196,6 +3303,25 @@ bool same_family_name(const FontFamily& first, const FontFamily& second) noexcep
 bool is_generic_family(const FontFamily& family) noexcept {
     return !family.quoted && family.word_count == 1 &&
            detail::is_generic_family_word(family.words[0]);
+}
+
+std::string_view keyword_name(RadialSize value) noexcept {
+    for (const auto& [name, size] : radial_size_words) {
+        if (size == value) {
+            return name;
+        }
+    }
+    return {};
+}
+
+std::string_view repeat_name(std::array<bool, 2> repeat) noexcept {
+    if (repeat[0] && repeat[1]) {
+        return "repeat";
+    }
+    if (repeat[0]) {
+        return "repeat-x";
+    }
+    return repeat[1] ? "repeat-y" : "no-repeat";
 }
 
 std::string_view keyword_name(BoxSizing value) noexcept {

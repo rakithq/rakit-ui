@@ -33,8 +33,11 @@ bool is_power_of_two(std::size_t value) noexcept {
     return value != 0 && (value & (value - 1)) == 0;
 }
 
-BlockHeader* header_of(void* memory) noexcept {
-    return static_cast<BlockHeader*>(memory) - 1;
+// The header in front of a block. A block with exact alignment can start up
+// to alignof(BlockHeader) - 1 bytes after the end of its header.
+BlockHeader* header_of(const void* memory) noexcept {
+    const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(memory) - sizeof(BlockHeader);
+    return reinterpret_cast<BlockHeader*>(start & ~(std::uintptr_t{alignof(BlockHeader)} - 1));
 }
 
 } // namespace
@@ -76,16 +79,20 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
         }
         --self->allocations_before_failure_;
     }
+    // With exact alignment, a block for a small alignment is at an address
+    // that has only that alignment, as a host allocator can give it.
+    const std::size_t offset =
+        self->exact_alignment_ && alignment < alignof(BlockHeader) ? alignment : 0;
     alignment = std::max(alignment, alignof(BlockHeader));
     // Room for the header in front of the block, plus room to align.
-    const std::size_t total = size + sizeof(BlockHeader) + alignment;
+    const std::size_t total = size + sizeof(BlockHeader) + alignment + offset;
     void* base = std::malloc(total);
     if (base == nullptr) {
         return nullptr;
     }
     const auto first = reinterpret_cast<std::uintptr_t>(base) + sizeof(BlockHeader);
     const std::uintptr_t aligned = (first + (alignment - 1)) & ~(std::uintptr_t{alignment} - 1);
-    void* memory = reinterpret_cast<void*>(aligned);
+    void* memory = reinterpret_cast<void*>(aligned + offset);
     *header_of(memory) = BlockHeader{
         .magic = live_magic,
         .base = base,
@@ -198,13 +205,19 @@ rkui_texture_interface FakeTextures::interface() noexcept {
     };
 }
 
+std::size_t FakeTextures::bytes_per_pixel(rkui_texture_format format) noexcept {
+    constexpr std::size_t rgba = 4;
+    return format == RKUI_TEXTURE_FORMAT_RGBA8 ? rgba : 1;
+}
+
 rkui_result FakeTextures::create(void* user_data, std::uint32_t width, std::uint32_t height,
                                  rkui_texture_format format, std::uint64_t* out_texture) noexcept {
     auto* self = static_cast<FakeTextures*>(user_data);
     if (self->fail_create_) {
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
-    if (format != RKUI_TEXTURE_FORMAT_R8 || width == 0 || height == 0) {
+    if ((format != RKUI_TEXTURE_FORMAT_R8 && format != RKUI_TEXTURE_FORMAT_RGBA8) || width == 0 ||
+        height == 0) {
         ++self->errors_;
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -213,7 +226,8 @@ rkui_result FakeTextures::create(void* user_data, std::uint32_t width, std::uint
         .width = width,
         .height = height,
         .format = format,
-        .pixels = std::vector<unsigned char>(std::size_t{width} * height, 0),
+        .pixels =
+            std::vector<unsigned char>(std::size_t{width} * height * bytes_per_pixel(format), 0),
     };
     ++self->created_;
     *out_texture = handle;
@@ -226,17 +240,21 @@ void FakeTextures::update(void* user_data, std::uint64_t texture, std::uint32_t 
     auto* self = static_cast<FakeTextures*>(user_data);
     ++self->updates_;
     const auto found = self->textures_.find(texture);
-    if (found == self->textures_.end() || data == nullptr || row_pitch < width ||
-        std::uint64_t{left} + width > found->second.width ||
-        std::uint64_t{top} + height > found->second.height) {
+    if (found == self->textures_.end() || data == nullptr) {
         ++self->errors_;
         return;
     }
     Texture& target = found->second;
+    const std::size_t pixel = bytes_per_pixel(target.format);
+    if (row_pitch < width * pixel || std::uint64_t{left} + width > target.width ||
+        std::uint64_t{top} + height > target.height) {
+        ++self->errors_;
+        return;
+    }
     const auto* bytes = static_cast<const unsigned char*>(data);
     for (std::uint32_t row = 0; row < height; ++row) {
-        std::memcpy(&target.pixels[(std::size_t{top + row} * target.width) + left],
-                    bytes + (row * row_pitch), width);
+        std::memcpy(&target.pixels[((std::size_t{top + row} * target.width) + left) * pixel],
+                    bytes + (row * row_pitch), width * pixel);
     }
 }
 

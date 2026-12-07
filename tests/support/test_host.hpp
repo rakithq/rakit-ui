@@ -46,6 +46,10 @@ class CountingAllocator {
 
     // After `count` more successful allocations, each allocation returns null.
     void fail_after(std::size_t count) noexcept;
+    // When true, a block for an alignment below 8 has only that alignment:
+    // for alignment 1, an odd address. By default, each block has an
+    // alignment of 8 or more.
+    void exact_alignment(bool exact) noexcept { exact_alignment_ = exact; }
 
   private:
     static void* allocate(void* user_data, std::size_t size, std::size_t alignment,
@@ -54,6 +58,7 @@ class CountingAllocator {
                            rkui_memory_tag tag) noexcept;
 
     std::size_t live_allocations_ = 0;
+    bool exact_alignment_ = false;
     // Made with its full size here, so that the allocator itself never calls
     // the global operator new. A tag outside it counts as an error.
     std::vector<std::size_t> live_allocations_by_tag_ = std::vector<std::size_t>(16);
@@ -99,7 +104,8 @@ class FakeTextures {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         rkui_texture_format format = RKUI_TEXTURE_FORMAT_R8;
-        // One byte for each pixel, rows from the top.
+        // Rows from the top: one byte for each pixel of R8, and four bytes
+        // (red, green, blue, alpha) for each pixel of RGBA8.
         std::vector<unsigned char> pixels;
     };
 
@@ -113,11 +119,14 @@ class FakeTextures {
     [[nodiscard]] std::size_t created() const noexcept { return created_; }
     [[nodiscard]] std::size_t updates() const noexcept { return updates_; }
     [[nodiscard]] std::size_t destroyed() const noexcept { return destroyed_; }
-    // Calls with an unknown handle, a format that is not R8, or a rectangle
-    // outside the texture.
+    // Calls with an unknown handle, a format that is not R8 or RGBA8, or a
+    // rectangle outside the texture.
     [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
     // When true, create() fails.
     void fail_create(bool fail) noexcept { fail_create_ = fail; }
+
+    // The bytes of each pixel of a format.
+    static std::size_t bytes_per_pixel(rkui_texture_format format) noexcept;
 
   private:
     static rkui_result create(void* user_data, std::uint32_t width, std::uint32_t height,

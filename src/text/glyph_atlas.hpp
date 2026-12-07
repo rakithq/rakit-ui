@@ -28,6 +28,12 @@ struct GlyphForm {
     // The subpixel x place of a coverage image, from 0 to
     // subpixel_steps - 1: the image moves right by step / subpixel_steps px.
     std::uint32_t step = 0;
+    // The standard deviation of the Gaussian blur of a coverage image, in
+    // 1/blur_units px, or 0 for no blur. Text shadows use it.
+    std::uint32_t blur = 0;
+
+    // The units of `blur` in one px.
+    static constexpr float blur_units = 16.0F;
 
     [[nodiscard]] bool is_sdf() const noexcept { return size == 0; }
     // The em size of a coverage image in px.
@@ -77,7 +83,7 @@ class GlyphAtlas {
                std::size_t max_pages = max_atlas_pages) noexcept
         : allocator_(allocator), textures_(textures), page_size_(page_size), max_pages_(max_pages),
           pages_(allocator, RKUI_MEMORY_TAG_TEXT), table_(allocator, RKUI_MEMORY_TAG_TEXT),
-          pixels_(allocator, RKUI_MEMORY_TAG_TEXT) {}
+          pixels_(allocator, RKUI_MEMORY_TAG_TEXT), blur_work_(allocator, RKUI_MEMORY_TAG_TEXT) {}
     ~GlyphAtlas();
     GlyphAtlas(const GlyphAtlas&) = delete;
     GlyphAtlas& operator=(const GlyphAtlas&) = delete;
@@ -161,6 +167,8 @@ class GlyphAtlas {
     Array<Entry> table_;
     std::size_t count_ = 0;
     Array<unsigned char> pixels_;
+    // The work buffer of blurred images.
+    Array<float> blur_work_;
     // True when the host could not make a page: the atlas tries no more.
     bool no_pages_ = false;
     bool full_ = false;

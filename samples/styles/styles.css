@@ -1,0 +1,27 @@
+@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) }
+@font-face { font-family: Noto Sans; font-weight: bold; src: url(fonts/NotoSans-Bold.ttf) }
+
+html { background-color: #0f172a; }
+body { margin: 0; padding: 16px; font: 14px Noto Sans; color: #e2e8f0; }
+.grid { display: flex; flex-wrap: wrap; gap: 16px; width: 768px; }
+.tile { width: 170px; height: 112px; box-sizing: border-box; padding: 10px; }
+.label { font-size: 13px; }
+
+.border { background-color: #1e293b; border: 4px solid #3b82f6; border-radius: 16px; }
+.sides { background-color: #1e293b; border-width: 6px; border-style: solid;
+         border-color: #ef4444 #22c55e #3b82f6 #eab308; border-radius: 40px / 20px; }
+.shadow { background-color: #334155; border-radius: 12px; box-shadow: 0 8px 16px 2px #000000c0; }
+.inset { background-color: #1e293b; border-radius: 12px; box-shadow: inset 0 0 14px 2px #38bdf8; }
+.linear { border-radius: 8px; background-image: linear-gradient(135deg, #f97316, #ec4899); }
+.radial { border-radius: 50%; background-image:
+          radial-gradient(circle at 30% 30%, #fde047, #f97316 40%, #7c2d12); }
+.picture { border-radius: 10px; background-image: url(images/picture.png);
+           background-size: cover; background-position: center; background-repeat: no-repeat; }
+.element { padding: 6px; background-color: #1e293b; }
+.element img { width: 64px; border-radius: 8px; }
+.frame { border: 6px solid #a16207; -rk-nine-slice: url(images/frame.png) 7; background-color: #422006; }
+.faded { opacity: 0.5; background-color: #22c55e; border-radius: 12px; }
+.faded .inner { width: 60px; height: 40px; margin-top: 6px; background-color: #1e3a8a; }
+.turned { background-color: #8b5cf6; border-radius: 12px; transform: rotate(-8deg) scale(0.9); }
+.glow { background-color: #020617; font-weight: bold; font-size: 22px; color: #ffffff;
+        text-shadow: 0 0 6px #38bdf8, 2px 2px 0 #1d4ed8; }

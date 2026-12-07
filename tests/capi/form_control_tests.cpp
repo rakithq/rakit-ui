@@ -74,7 +74,7 @@ std::string glyph_lefts(rkui_context* context) {
     std::string text;
     for (std::uint32_t command = 0; command < list.command_count; ++command) {
         const rkui_draw_command& draw = list.commands[command];
-        if (draw.material == RKUI_MATERIAL_SOLID) {
+        if (draw.material != RKUI_MATERIAL_GLYPH && draw.material != RKUI_MATERIAL_GLYPH_COVERAGE) {
             continue;
         }
         for (std::uint32_t index = 0; index < draw.index_count; index += 6) {
@@ -872,22 +872,19 @@ TEST_CASE("the accept key does not click a focused text input, so Space can type
     CHECK(calls.lines.empty());
 }
 
-TEST_CASE("a text input draws its border as a frame, and a caret while it has the focus") {
+TEST_CASE("a text input draws a caret while it has the focus") {
     TestHost host;
     add_font(host);
     const InputFixture screen(host, R"(<body><input id="name"></body>)",
                               std::string(noto_sans) + "body { margin: 0 }");
     REQUIRE(screen.ok());
-    const std::string frame = "0 0 206 24 ffffffff\n"
-                              "0 0 206 2 767676ff\n"
-                              "0 22 206 2 767676ff\n"
-                              "0 2 2 20 767676ff\n"
-                              "204 2 2 20 767676ff\n";
-    CHECK(rakit::test::same(rectangles(screen.get()), frame));
+    // The background and the border are a rounded box, so only the caret
+    // is a solid rectangle.
+    CHECK(rakit::test::same(rectangles(screen.get()), ""));
 
     REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
 
-    CHECK(rakit::test::same(rectangles(screen.get()), frame + "4 3 1 18 000000ff\n"));
+    CHECK(rakit::test::same(rectangles(screen.get()), "4 3 1 18 000000ff\n"));
 }
 
 TEST_CASE("the caret of a text input is after the character before it, on whole px") {
@@ -917,7 +914,7 @@ std::string glyph_scissors(rkui_context* context) {
     std::string text;
     for (std::uint32_t command = 0; command < list.command_count; ++command) {
         const rkui_draw_command& draw = list.commands[command];
-        if (draw.material == RKUI_MATERIAL_SOLID) {
+        if (draw.material != RKUI_MATERIAL_GLYPH && draw.material != RKUI_MATERIAL_GLYPH_COVERAGE) {
             continue;
         }
         std::array<char, 64> line{};

@@ -980,16 +980,49 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         return;
     }
     if (result == ValueResult::list_too_long) {
+        const bool shadows = property == Property::text_shadow || property == Property::box_shadow;
+        std::size_t limit = max_font_families;
+        std::string_view items = " font families";
+        if (property == Property::text_shadow) {
+            limit = max_text_shadows;
+        } else if (property == Property::box_shadow) {
+            limit = max_box_shadows;
+        } else if (property == Property::transform) {
+            limit = max_transform_functions;
+            items = " functions";
+        }
         message.append("the value of '").append(name).append("' has more than ");
-        write_decimal(message,
-                      property == Property::text_shadow ? max_text_shadows : max_font_families, 0,
-                      0);
-        message.append(property == Property::text_shadow ? " shadows" : " font families")
+        write_decimal(message, limit, 0, 0);
+        message.append(shadows ? " shadows" : items)
             .append(": the library uses only the first ones");
         return;
     }
-    if (result == ValueResult::shadow_blur) {
-        message.append("the blur of 'text-shadow' is not drawn yet: the shadow is sharp");
+    if (result == ValueResult::border_style_as_solid) {
+        constexpr std::array<std::string_view, 7> styles = {
+            "dotted", "dashed", "double", "groove", "ridge", "inset", "outset",
+        };
+        message.append("the border style '");
+        for (const Token& token : value) {
+            if (std::ranges::any_of(styles, [&token](std::string_view style) noexcept {
+                    return is_ident(token, style);
+                })) {
+                message.append(token.value);
+                break;
+            }
+        }
+        message.append("' is not supported yet: the border is solid");
+        return;
+    }
+    if (result == ValueResult::too_many_stops) {
+        message.append("the value of '").append(name).append("' has more than ");
+        write_decimal(message, max_gradient_stops, 0, 0);
+        message.append(" color stops: the library uses only the first ones");
+        return;
+    }
+    if (result == ValueResult::image_layers) {
+        message.append("the value of '")
+            .append(name)
+            .append("' has more than 1 image: the library uses only the first one");
         return;
     }
     message.append("the value '");

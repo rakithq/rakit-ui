@@ -1,0 +1,13 @@
+changed 1
+vertices 4
+  0: xy 0 0 uv 0 0 rgba 255 255 255 255
+  1: xy 40 0 uv 40 0 rgba 255 255 255 255
+  2: xy 40 20 uv 40 20 rgba 255 255 255 255
+  3: xy 0 20 uv 0 20 rgba 255 255 255 255
+indices 6 (16-bit)
+  0 1 2
+  0 2 3
+commands 1
+  0: textured texture 1 indices 0+6 vertex_offset 0 no scissor
+     shape 0 0 40 20 radii 0 0 0 0 0 0 0 0
+     flags 0 geometry 0 0 40 20

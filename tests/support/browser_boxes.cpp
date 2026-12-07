@@ -177,7 +177,8 @@ std::string compare_glyphs(rkui_context* context, const std::vector<Rect>& text)
     std::string differences;
     for (std::uint32_t command = 0; command < list.command_count; ++command) {
         const rkui_draw_command& draw = list.commands[command];
-        if (draw.material == RKUI_MATERIAL_SOLID) {
+        // Only glyphs: boxes, borders and images are not text.
+        if (draw.material != RKUI_MATERIAL_GLYPH && draw.material != RKUI_MATERIAL_GLYPH_COVERAGE) {
             continue;
         }
         for (std::uint32_t index = draw.index_offset; index < draw.index_offset + draw.index_count;
