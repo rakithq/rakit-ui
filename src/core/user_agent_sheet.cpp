@@ -22,6 +22,8 @@ std::string_view user_agent_sheet() noexcept {
            // Chrome draws a checkbox with its own look at this size.
            "input[type=checkbox i] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; "
            "box-sizing: border-box }\n"
+           "input[type=range i] { width: 129px; height: 16px; margin: 2px; "
+           "box-sizing: border-box }\n"
            "b, strong { font-weight: bolder }\n"
            "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"

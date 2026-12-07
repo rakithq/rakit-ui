@@ -224,9 +224,17 @@ class Document {
     // Checks a checkbox that is not checked, and takes the check from one
     // that is. Its checked attribute does not give its check any more.
     void toggle_checked(NodeIndex node) noexcept;
-    // Gives or takes :checked of a checkbox until the next bind, which
-    // gives it from the checked attribute.
+    // Gives or takes :checked of a checkbox with data-value until the next
+    // update, which gives it from the host value.
     void set_checked(NodeIndex node, bool checked) noexcept;
+    // The value of a range now.
+    [[nodiscard]] double range_value(NodeIndex node) const noexcept;
+    // Sets the value of a range that the player changed. A range with
+    // data-value shows it until the next update.
+    void set_range_value(NodeIndex node, double value, bool bound) noexcept;
+    // Ends the changes of the controls with data-value at an update: they
+    // show the host values again. Gives true when a control changed.
+    bool end_pending() noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old

@@ -9,6 +9,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -55,6 +56,17 @@ rkui_model model(rkui_context* context, std::string_view name) {
     rkui_model made = 0;
     CHECK(rkui_model_create(context, name.data(), name.size(), &made) == RKUI_OK);
     return made;
+}
+
+// A settings screen with one range at x 10 to 139 whose value is `volume`.
+InputFixture range_screen(TestHost& host, double& volume, std::string_view attributes = "") {
+    return InputFixture(host,
+                        R"(<body data-model="settings"><input id="volume" type="range" )" +
+                            std::string(attributes) + R"( data-value="volume"></body>)",
+                        "body { display: flex }", [&](rkui_context* context) {
+                            bind(context, model(context, "settings"), "volume", RKUI_BINDING_DOUBLE,
+                                 &volume, RKUI_BINDING_WRITABLE);
+                        });
 }
 
 } // namespace
@@ -277,4 +289,209 @@ TEST_CASE("a checkbox draws a frame, and a filled square with a white center whe
 
     CHECK(rakit::test::same(rectangles(screen.get()), "12 11 13 13 0075ffff\n"
                                                       "16 15 5 5 ffffffff\n"));
+}
+
+TEST_CASE("a range has the size and the margins of a Chrome range") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="volume" type="range"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    const rkui_element_layout box = screen.layout("volume");
+    CHECK(box.border_box.x == 10.0F);
+    CHECK(box.border_box.y == 10.0F);
+    CHECK(box.border_box.width == 129.0F);
+    CHECK(box.border_box.height == 16.0F);
+}
+
+TEST_CASE("a press on a range sets its value at the pointer, as in Chrome, and writes it") {
+    TestHost host;
+    double volume = 50.0;
+    const InputFixture screen(host,
+                              R"(<body data-model="settings">)"
+                              R"(<input id="volume" type="range" data-value="volume"></body>)",
+                              "body { display: flex }", [&](rkui_context* context) {
+                                  bind(context, model(context, "settings"), "volume",
+                                       RKUI_BINDING_DOUBLE, &volume, RKUI_BINDING_WRITABLE);
+                              });
+    REQUIRE(screen.ok());
+
+    (void)screen.move(60.0F, 18.0F);
+    (void)screen.press();
+
+    CHECK(volume == 37.0);
+}
+
+TEST_CASE("a range follows the pointer while the primary button is held, and stops at release") {
+    TestHost host;
+    double volume = 50.0;
+    const InputFixture screen = range_screen(host, volume);
+    REQUIRE(screen.ok());
+    (void)screen.move(60.0F, 18.0F);
+    (void)screen.press();
+
+    (void)screen.move(70.0F, 300.0F);
+    CHECK(volume == 46.0);
+    (void)screen.move(500.0F, 18.0F);
+    CHECK(volume == 100.0);
+    (void)screen.move(-50.0F, 18.0F);
+    CHECK(volume == 0.0);
+    (void)screen.release();
+    (void)screen.move(70.0F, 18.0F);
+
+    CHECK(volume == 0.0);
+}
+
+TEST_CASE("left and right change a focused range by one step, and up and down move the focus") {
+    TestHost host;
+    double volume = 4.0;
+    const InputFixture screen = range_screen(host, volume, R"(min="0" max="10" step="2")");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("volume")) == RKUI_OK);
+    std::uint32_t used = 7;
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(volume == 6.0);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_LEFT, &used) == RKUI_OK);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_LEFT, &used) == RKUI_OK);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_LEFT, &used) == RKUI_OK);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_LEFT, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(volume == 0.0);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_DOWN, &used) == RKUI_OK);
+    CHECK(used == 0);
+    CHECK(volume == 0.0);
+}
+
+TEST_CASE("a range keeps its value in min and max and on a step from min, as in HTML") {
+    TestHost host;
+    double volume = -5.0;
+    const InputFixture screen = range_screen(host, volume, R"(min="-5" max="7" step="3")");
+    REQUIRE(screen.ok());
+
+    // Steps from min: -5, -2, 1, 4, 7. The middle of the track is 1.
+    (void)screen.move(74.5F, 18.0F);
+    (void)screen.press();
+    CHECK(volume == 1.0);
+    (void)screen.move(84.0F, 18.0F);
+    CHECK(volume == 1.0);
+    (void)screen.move(90.0F, 18.0F);
+    CHECK(volume == 4.0);
+    (void)screen.move(500.0F, 18.0F);
+    CHECK(volume == 7.0);
+    (void)screen.release();
+}
+
+TEST_CASE("a range with no valid min, max or step uses 0, 100 and 1") {
+    TestHost host;
+    double volume = 0.0;
+    const InputFixture screen =
+        range_screen(host, volume, R"(min="x" max="1e999" step="-1" value="2.5")");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("volume")) == RKUI_OK);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+    CHECK(volume == 1.0);
+}
+
+TEST_CASE("step any lets a range take each value, and a key moves it by one hundredth") {
+    TestHost host;
+    double volume = 0.5;
+    const InputFixture screen = range_screen(host, volume, R"(max="1" step="ANY")");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("volume")) == RKUI_OK);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+    CHECK(volume == 0.51);
+    (void)screen.move(18.0F + 11.3F, 18.0F);
+    (void)screen.press();
+    CHECK(volume > 0.0999);
+    CHECK(volume < 0.1001);
+}
+
+TEST_CASE("a control writes int32, float and boolean bindings with the nearest value") {
+    TestHost host;
+    std::int32_t level = 0;
+    float gamma = 0.0F;
+    std::int32_t shadows = 0;
+    const InputFixture screen(
+        host,
+        R"(<body data-model="settings">)"
+        R"(<input id="level" type="range" step="0.5" data-value="level">)"
+        R"(<input id="gamma" type="range" data-value="gamma">)"
+        R"(<input id="shadows" type="checkbox" data-value="shadows"></body>)",
+        "body { display: flex; flex-direction: column }", [&](rkui_context* context) {
+            const rkui_model settings = model(context, "settings");
+            bind(context, settings, "level", RKUI_BINDING_INT32, &level, RKUI_BINDING_WRITABLE);
+            bind(context, settings, "gamma", RKUI_BINDING_FLOAT, &gamma, RKUI_BINDING_WRITABLE);
+            bind(context, settings, "shadows", RKUI_BINDING_INT32, &shadows, RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+    const rkui_element_layout box = screen.layout("shadows");
+
+    // 2.5 of 100 is at 18 + 2.825 px.
+    screen.click(20.825F, 18.0F);
+    screen.click(60.0F, 38.0F);
+    screen.click(box.border_box.x + 2.0F, box.border_box.y + 2.0F);
+
+    CHECK(level == 3);
+    CHECK(gamma == 37.0F);
+    CHECK(shadows == 1);
+}
+
+TEST_CASE("a value outside the float range writes the largest float") {
+    TestHost host;
+    float gamma = 0.0F;
+    const InputFixture screen(host,
+                              R"(<body data-model="settings">)"
+                              R"(<input type="range" max="1e300" data-value="gamma"></body>)",
+                              "body { display: flex }", [&](rkui_context* context) {
+                                  bind(context, model(context, "settings"), "gamma",
+                                       RKUI_BINDING_FLOAT, &gamma, RKUI_BINDING_WRITABLE);
+                              });
+    REQUIRE(screen.ok());
+
+    screen.click(138.0F, 18.0F);
+
+    CHECK(gamma == std::numeric_limits<float>::max());
+}
+
+TEST_CASE("a range draws a track, a filled part up to its value and a thumb") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body><input id="a" type="range">)"
+                              R"(<input id="b" type="range" min="50" max="10"></body>)",
+                              "body { display: flex; flex-direction: column }");
+    REQUIRE(screen.ok());
+
+    CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
+                                                      "11 17 127 2 efefefff\n"
+                                                      "10 16 64.5 4 0075ffff\n"
+                                                      "70.5 10 8 16 0075ffff\n"
+                                                      "10 36 129 4 b2b2b2ff\n"
+                                                      "11 37 127 2 efefefff\n"
+                                                      "10 36 8 4 0075ffff\n"
+                                                      "14 30 8 16 0075ffff\n"));
+}
+
+TEST_CASE("a range with no data-value keeps the value that the player gives it") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="a" type="range" value="10"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    screen.click(74.5F, 18.0F);
+
+    CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
+                                                      "11 17 127 2 efefefff\n"
+                                                      "10 16 64.5 4 0075ffff\n"
+                                                      "70.5 10 8 16 0075ffff\n"));
+    CHECK(rkui_element_set_attribute(screen.get(), screen.element("a"), "value", 5, "90", 2) ==
+          RKUI_OK);
+    CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
+                                                      "11 17 127 2 efefefff\n"
+                                                      "10 16 64.5 4 0075ffff\n"
+                                                      "70.5 10 8 16 0075ffff\n"));
 }

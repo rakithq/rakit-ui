@@ -793,6 +793,9 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (accept_target_.slot == index) {
         accept_target_ = PointerTarget{};
     }
+    if (slide_target_.slot == index) {
+        slide_target_ = PointerTarget{};
+    }
     dirty_ = true;
     return {};
 }
@@ -1415,6 +1418,9 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
             dirty_ = true;
         }
     }
+    for (const std::uint32_t index : draw_order_.span()) {
+        dirty_ = documents_[index].document->end_pending() || dirty_;
+    }
     return changed_any;
 }
 
@@ -1431,8 +1437,8 @@ void Context::remap_targets(std::uint32_t slot, const Document& document) noexce
         }
     }
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
-    for (PointerTarget* target :
-         {&hover_target_, &press_target_, &click_target_, &focus_target_, &accept_target_}) {
+    for (PointerTarget* target : {&hover_target_, &press_target_, &click_target_, &focus_target_,
+                                  &accept_target_, &slide_target_}) {
         if (target->slot == slot && target->node != no_node) {
             target->node = document.remap(target->node);
             if (target->node == no_node) {
@@ -1569,6 +1575,7 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
                         ? PointerTarget{.slot = draw_order_[target_order], .node = target}
                         : PointerTarget{};
     pointer_used_ = used;
+    slide(x_position);
     return pointer_or_press_used();
 }
 
@@ -1590,6 +1597,7 @@ bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
             click_target_ = hover_target_;
             focus_on_press(hover_target_);
+            start_slide(hover_target_);
         } else {
             click_target_ = PointerTarget{};
         }
@@ -1604,6 +1612,7 @@ bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = PointerTarget{};
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            slide_target_ = PointerTarget{};
             // The click comes last, so that the host function sees the
             // state after the release.
             const PointerTarget press = click_target_;
@@ -1659,6 +1668,69 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
+}
+
+void Context::start_slide(const PointerTarget& press) noexcept {
+    if (press.slot == no_slot || press.node == no_node) {
+        return;
+    }
+    const Document& document = *documents_[press.slot].document;
+    const Node& element = document.dom().nodes()[press.node];
+    if (control_type(document.dom(), element) != ControlType::range ||
+        document.dom().is_disabled(element)) {
+        return;
+    }
+    slide_target_ = press;
+    slide(pointer_x_);
+}
+
+void Context::slide(float x_position) noexcept {
+    if (slide_target_.slot == no_slot || slide_target_.node == no_node) {
+        return;
+    }
+    const Document& document = *documents_[slide_target_.slot].document;
+    const NodeIndex node = slide_target_.node;
+    const LayoutBox& box = document.boxes()[node];
+    const float track = box.width - range_thumb_width;
+    const float offset = x_position - box.x - (range_thumb_width / 2.0F);
+    const double fraction =
+        track > 0.0F ? std::clamp(static_cast<double>(offset / track), 0.0, 1.0) : 0.0;
+    const Node& element = document.dom().nodes()[node];
+    const RangeRules rules = RangeRules::of(document.dom(), element);
+    change_range(slide_target_.slot, node,
+                 rules.sanitize(rules.min + (fraction * (rules.max - rules.min))));
+}
+
+bool Context::step_focused_range(bool up) noexcept {
+    if (!has_focus()) {
+        return false;
+    }
+    const Document& document = *documents_[focus_target_.slot].document;
+    const NodeIndex node = focus_target_.node;
+    const Node& element = document.dom().nodes()[node];
+    if (control_type(document.dom(), element) != ControlType::range) {
+        return false;
+    }
+    const RangeRules rules = RangeRules::of(document.dom(), element);
+    // With step="any", a key moves one hundredth of the range, as in Chrome.
+    constexpr double any_steps = 100.0;
+    const double step = rules.step > 0.0 ? rules.step : (rules.max - rules.min) / any_steps;
+    const double now = document.range_value(node);
+    change_range(focus_target_.slot, node, rules.sanitize(up ? now + step : now - step));
+    return true;
+}
+
+void Context::change_range(std::uint32_t slot, NodeIndex node, double value) noexcept {
+    Document& document = *documents_[slot].document;
+    if (value == document.range_value(node)) {
+        return;
+    }
+    const bool bound = !document.plan().control_value_name(document.source_of(node)).empty();
+    if (bound && !write_control(slot, node, number_value(value))) {
+        return;
+    }
+    document.set_range_value(node, value, bound);
+    dirty_ = true;
 }
 
 void Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
@@ -2047,6 +2119,12 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
 }
 
 bool Context::navigate(std::uint32_t direction) noexcept {
+    // Left and right step a focused range, so that a gamepad can change it.
+    if ((direction == RKUI_NAV_LEFT || direction == RKUI_NAV_RIGHT) &&
+        step_focused_range(direction == RKUI_NAV_RIGHT)) {
+        dispatch_pending();
+        return true;
+    }
     const bool moved = move_focus_in(direction);
     dispatch_pending();
     return moved;
@@ -2405,8 +2483,13 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (nodes[node].kind == NodeKind::text) {
         return paint_run(document, content.run_at(node));
     }
-    if (control_type(document.dom(), nodes[node]) == ControlType::checkbox) {
+    switch (control_type(document.dom(), nodes[node])) {
+    case ControlType::checkbox:
         return paint_checkbox(document, node);
+    case ControlType::range:
+        return paint_range(document, node);
+    default:
+        break;
     }
     for (NodeIndex child = nodes[node].first_child; child != no_node;
          child = nodes[child].next_sibling) {
@@ -2745,6 +2828,38 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
                 return add_solid(right - line, box.y + line, right, bottom - line, frame);
             });
     return added;
+}
+
+std::expected<void, Error> Context::paint_range(const Document& document, NodeIndex node) noexcept {
+    // The simple look: a track with a frame, the part up to the value in
+    // the accent color, and a rectangle thumb whose center is at the place
+    // of the center of Chrome's thumb.
+    constexpr Color track_frame{.red = 0xb2, .green = 0xb2, .blue = 0xb2, .alpha = 255};
+    constexpr Color track{.red = 0xef, .green = 0xef, .blue = 0xef, .alpha = 255};
+    constexpr Color accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
+    constexpr float track_height = 4.0F;
+    constexpr float line = 1.0F;
+    constexpr float thumb_width = 8.0F;
+    const LayoutBox& box = document.boxes()[node];
+    const Node& element = document.dom().nodes()[node];
+    const RangeRules rules = RangeRules::of(document.dom(), element);
+    const double span = rules.max - rules.min;
+    const double fraction = span > 0.0 ? (document.range_value(node) - rules.min) / span : 0.0;
+    const float center =
+        box.x + (range_thumb_width / 2.0F) +
+        static_cast<float>(fraction * static_cast<double>(box.width - range_thumb_width));
+    const float right = box.x + box.width;
+    const float top = box.y + ((box.height - track_height) / 2.0F);
+    const float bottom = top + track_height;
+    return add_solid(box.x, top, right, bottom, track_frame)
+        .and_then([&] noexcept {
+            return add_solid(box.x + line, top + line, right - line, bottom - line, track);
+        })
+        .and_then([&] noexcept { return add_solid(box.x, top, center, bottom, accent); })
+        .and_then([&] noexcept {
+            return add_solid(center - (thumb_width / 2.0F), box.y, center + (thumb_width / 2.0F),
+                             box.y + box.height, accent);
+        });
 }
 
 std::expected<void, Error> Context::add_solid(float left, float top, float right, float bottom,

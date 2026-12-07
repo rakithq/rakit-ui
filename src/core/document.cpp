@@ -597,7 +597,43 @@ void Document::toggle_checked(NodeIndex node) noexcept {
 
 void Document::set_checked(NodeIndex node, bool checked) noexcept {
     set_own_state(node, element_state_checked, checked);
+    controls_[node].pending = true;
     needs_restyle_ = true;
+}
+
+double Document::range_value(NodeIndex node) const noexcept {
+    const ControlState& control = controls_[node];
+    if (control.dirty || control.pending) {
+        return control.number;
+    }
+    const Node& element = tree_.dom.nodes()[node];
+    return RangeRules::of(tree_.dom, element).default_value(tree_.dom, element);
+}
+
+void Document::set_range_value(NodeIndex node, double value, bool bound) noexcept {
+    ControlState& control = controls_[node];
+    control.number = value;
+    control.pending = bound;
+    control.dirty = control.dirty || !bound;
+}
+
+bool Document::end_pending() noexcept {
+    bool changed = false;
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    for (NodeIndex index = 0; index < controls_.size(); ++index) {
+        if (!controls_[index].pending) {
+            continue;
+        }
+        controls_[index].pending = false;
+        changed = true;
+        if (control_type(tree_.dom, nodes[index]) == ControlType::checkbox) {
+            const unsigned bits = states_[index] & ~unsigned{element_state_checked};
+            states_[index] =
+                static_cast<std::uint8_t>(bits | initial_states(tree_.dom, nodes[index]));
+            needs_restyle_ = true;
+        }
+    }
+    return changed;
 }
 
 bool Document::set_key_active(NodeIndex node) noexcept {

@@ -379,6 +379,8 @@ class Context {
                                          Color color) noexcept;
     // Paints the simple look of a checkbox over its background.
     std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
+    // Paints the simple look of a range over its background.
+    std::expected<void, Error> paint_range(const Document& document, NodeIndex node) noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
@@ -448,6 +450,18 @@ class Context {
     // Toggles the checkbox `node` of the document in `slot`, or writes the
     // other check to the host value of its data-value.
     void toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept;
+    // Starts to move the value of a range with the pointer, when `press` is
+    // on an enabled range.
+    void start_slide(const PointerTarget& press) noexcept;
+    // Sets the value of the range that the pointer moves to the place of
+    // the pointer, as in Chrome.
+    void slide(float x_position) noexcept;
+    // Sets the value of the range `node` of the document in `slot`, or writes
+    // it to the host value of its data-value.
+    void change_range(std::uint32_t slot, NodeIndex node, double value) noexcept;
+    // Moves the value of the focused range one step up or down. Gives false
+    // when the focus is not on a range.
+    bool step_focused_range(bool up) noexcept;
     // Writes a new value of the control `node` of the document in `slot` to
     // the host value of its data-value. Gives false, with one warning for
     // each control, when the library cannot write it.
@@ -683,6 +697,9 @@ class Context {
     bool press_used_ = false;
     // The element of the last press of the primary button.
     PointerTarget click_target_;
+    // The range whose value the pointer moves while the primary button is
+    // held.
+    PointerTarget slide_target_;
     // One bit for each pointer button that is held now.
     std::uint32_t buttons_held_ = 0;
     // The text engine, made with the first font.

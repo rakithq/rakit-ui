@@ -1202,15 +1202,18 @@ class Expander {
         const std::span<const Attribute> attributes = source_->attributes(source);
         const std::span<const DomEdit> edits = edits_of(task);
         // The value of data-value replaces the checked attribute of a
-        // checkbox.
-        const bool bound_check =
-            plan.has_control_value && control_type(*source_, source) == ControlType::checkbox;
+        // checkbox, and the value attribute of the other controls.
+        const ControlType type =
+            plan.has_control_value ? control_type(*source_, source) : ControlType::none;
+        const std::string_view bound_name =
+            type == ControlType::none ? std::string_view()
+                                      : (type == ControlType::checkbox ? "checked" : "value");
         bool has_class = false;
         for (std::uint32_t number = 0; number < attributes.size(); ++number) {
             const DomEdit* edit =
                 edits.empty() ? nullptr : edits_->find_attribute(edits, attributes[number].name);
             if ((edit != nullptr && edit->kind == DomEditKind::attribute_removed) ||
-                (bound_check && attributes[number].name == "checked")) {
+                (!bound_name.empty() && attributes[number].name == bound_name)) {
                 continue;
             }
             has_class = has_class || attributes[number].name == "class";
@@ -1241,22 +1244,47 @@ class Expander {
                 return added;
             }
         }
-        if (bound_check) {
-            const std::expected<rkui_value, NotFound> value =
-                evaluate(plan.control_value, plan.control_value_site, scope, element);
-            host_->end_values(host_->user_data);
-            if (value && is_truthy(*value) &&
-                !attributes_.push_back(Attribute{
-                    .name = "checked",
-                    .value = {},
-                    .value_position = source.position,
-                    .value_is_source_text = false,
-                })) {
-                return std::unexpected(Error::out_of_memory);
+        if (!bound_name.empty()) {
+            if (const std::expected<void, Error> added =
+                    add_control_value(plan, type, bound_name, scope, element, source.position);
+                !added) {
+                return added;
             }
         }
         nodes_[live].attribute_count =
             static_cast<std::uint32_t>(attributes_.size()) - nodes_[live].first_attribute;
+        return {};
+    }
+
+    // Adds the attribute `name` that gives the value of the data-value of a
+    // control: checked when the value is true for a checkbox, else value
+    // with the text of the value. A value that the binding cannot find
+    // gives no attribute.
+    std::expected<void, Error> add_control_value(const BindingPlan::NodePlan& plan,
+                                                 ControlType type, std::string_view name,
+                                                 std::uint32_t scope, NodeIndex element,
+                                                 SourcePosition position) noexcept {
+        const std::expected<rkui_value, NotFound> value =
+            evaluate(plan.control_value, plan.control_value_site, scope, element);
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        const bool shown = value && (type != ControlType::checkbox || is_truthy(*value));
+        const bool written = !shown || type == ControlType::checkbox || append_value(*value);
+        host_->end_values(host_->user_data);
+        if (!written) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (!shown) {
+            return {};
+        }
+        if (!attributes_.push_back(Attribute{
+                .name = name,
+                .value = {},
+                .value_position = position,
+                .value_is_source_text = false,
+            }) ||
+            !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset)) {
+            return std::unexpected(Error::out_of_memory);
+        }
         return {};
     }
 
