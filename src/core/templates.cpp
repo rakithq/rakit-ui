@@ -463,8 +463,24 @@ class Expander {
                 group.has_plain_content = true;
             }
         }
-        // The checks for content look only at the slots of a group, so that
-        // many other children do not make each check long.
+        if (const std::expected<void, Error> listed = list_slots(first_group); !listed) {
+            return listed;
+        }
+        if (const std::expected<void, Error> added = hosts_.push_back(HostGroups{
+                .first_group = first_group,
+                .group_count = static_cast<std::uint32_t>(groups_.size()) - first_group,
+            });
+            !added) {
+            return added;
+        }
+        host_groups_[host] = static_cast<std::uint32_t>(hosts_.size() - 1);
+        return {};
+    }
+
+    // Lists the children that are slots of each group from `first_group`.
+    // The checks for content look only at them, so that many other children
+    // do not make each check long.
+    std::expected<void, Error> list_slots(std::uint32_t first_group) noexcept {
         for (std::uint32_t group = first_group; group < groups_.size(); ++group) {
             groups_[group].first_slot = static_cast<std::uint32_t>(slot_entries_.size());
             for (std::uint32_t entry = groups_[group].first_entry;
@@ -480,14 +496,6 @@ class Expander {
                 ++groups_[group].slot_count;
             }
         }
-        if (const std::expected<void, Error> added = hosts_.push_back(HostGroups{
-                .first_group = first_group,
-                .group_count = static_cast<std::uint32_t>(groups_.size()) - first_group,
-            });
-            !added) {
-            return added;
-        }
-        host_groups_[host] = static_cast<std::uint32_t>(hosts_.size() - 1);
         return {};
     }
 

@@ -1207,7 +1207,7 @@ TEST_CASE("html parser counts slots that a template passes on in the limit of 65
     // Each use of b-x copies 1000 slots that show nothing and one element:
     // 100 uses copy more than 65535 nodes and slots, with few nodes.
     std::string source =
-        "<template id=\"a-x\"><slot></slot></template><template id=\"b-x\"><a-x><i></i>";
+        R"(<template id="a-x"><slot></slot></template><template id="b-x"><a-x><i></i>)";
     for (int slot = 0; slot < 1000; ++slot) {
         source.append("<slot name=\"n").append(std::to_string(slot)).append("\"></slot>");
     }
