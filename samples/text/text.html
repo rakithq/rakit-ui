@@ -4,6 +4,10 @@
   <meta charset="utf-8">
   <title>Text</title>
   <link rel="stylesheet" href="text.css">
+  <template id="menu-item"><button class="item"><slot></slot></button></template>
+  <template id="setting-row">
+    <label class="setting"><slot name="control"></slot> <slot>Setting</slot></label>
+  </template>
 </head>
 <body data-on-back="go_back()">
   <div class="sizes">
@@ -13,9 +17,9 @@
   </div>
   <div class="menu" data-model="game">
     <p class="hello">Hello, {{player}}</p>
-    <button class="item" data-on-click="start_game('new', plays)">Play ({{plays}})</button>
-    <button class="item" data-on-click="save_game()">Save game</button>
-    <button class="item" data-on-click="clear_saves()">Clear saves</button>
+    <menu-item data-on-click="start_game('new', plays)">Play ({{plays}})</menu-item>
+    <menu-item data-on-click="save_game()">Save game</menu-item>
+    <menu-item data-on-click="clear_saves()">Clear saves</menu-item>
     <button class="item" disabled data-on-click="play_online()">Play online</button>
     <div class="levels">
       <button class="level" data-on-click="set_level(1)">Easy</button>
@@ -35,8 +39,8 @@
     <p class="cut">An ellipsis cuts this long line at the edge of the panel</p>
     <p class="fallback">Room 101: the digits come from the fallback font</p>
     <div class="settings" data-model="game" data-on-change="setting_changed()">
-      <label class="setting"><input type="checkbox" data-value="subtitles"> Subtitles</label>
-      <label class="setting"><input type="checkbox" data-value="vibration"> Vibration</label>
+      <setting-row><input slot="control" type="checkbox" data-value="subtitles">Subtitles</setting-row>
+      <setting-row><input slot="control" type="checkbox" data-value="vibration">Vibration</setting-row>
       <div class="setting"><label for="volume">Volume</label>
         <input id="volume" type="range" data-value="volume"> {{volume}}</div>
       <div class="setting"><label for="name">Name</label>

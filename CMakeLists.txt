@@ -44,6 +44,7 @@ add_library(rakit_ui_core OBJECT
     src/core/models.cpp
     src/core/spatial_navigation.cpp
     src/core/style.cpp
+    src/core/templates.cpp
     src/core/transitions.cpp
     src/core/user_agent_sheet.cpp)
 target_include_directories(rakit_ui_core PUBLIC include src)

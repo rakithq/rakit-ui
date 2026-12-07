@@ -217,3 +217,7 @@ TEST_CASE("transitions give the values of Chrome at each time of the updates") {
     }
     CHECK(differences.empty());
 }
+
+TEST_CASE("custom tags with templates and slots give the boxes of the same tree in Chrome") {
+    CHECK(matches_browser_text("templates"));
+}

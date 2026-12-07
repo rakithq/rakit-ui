@@ -15,6 +15,11 @@
 #
 # VALUE and TEXT are the rest of the line. They cannot have ' or \.
 #
+# Chrome does not use a template for a custom tag, so the script first
+# expands each custom tag as the library does: the tag stays, the content of
+# the template with its name goes in it, and each slot gets the children of
+# the tag that go to it.
+#
 #   scripts/record-browser-boxes.sh [NAME...]
 #
 # With no NAME, it records all fixtures. Run it again after a change to a
@@ -65,6 +70,8 @@ cat >"$work/measure.html" <<'EOF'
 document.fonts.ready.then(() => {
 const lines = ['viewport ' + innerWidth + ' ' + innerHeight];
 for (const element of document.querySelectorAll('[id]')) {
+  // The library has no template elements after the expansion.
+  if (element.localName === 'template') continue;
   const box = element.getBoundingClientRect();
   lines.push(element.id + ' ' + (element.getClientRects().length === 0 ? 'none'
     : [box.x, box.y, box.width, box.height].join(' ')));
@@ -97,6 +104,84 @@ out.id = 'rakit-boxes';
 out.textContent = lines.join('\n') + '\n';
 document.documentElement.appendChild(out);
 });
+</script>
+EOF
+
+# Expands the custom tags in the body before the changes and the measure,
+# with the rules of src/core/templates.cpp.
+cat >"$work/expand.html" <<'EOF'
+<script>
+(() => {
+const templates = new Map();
+for (const template of document.querySelectorAll('template[id]')) {
+  const id = template.id;
+  const reserved = ['annotation-xml', 'color-profile', 'font-face', 'font-face-src',
+    'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'];
+  const isName = /^[a-z]/.test(id) && id.includes('-') && !reserved.includes(id) &&
+    [...id].every(c => /[-.a-z0-9_]/.test(c));
+  if (isName && !templates.has(id)) {
+    templates.set(id, template);
+  }
+}
+if (templates.size === 0) return;
+const slotName = node =>
+  node.nodeType === Node.ELEMENT_NODE ? node.getAttribute('slot') ?? '' : '';
+const isSlot = node => node.nodeType === Node.ELEMENT_NODE && node.localName === 'slot';
+// True when the nodes show something: an element, text that is not only
+// white space, or a slot that shows something.
+const shows = (nodes, name, use) => {
+  for (const node of nodes) {
+    if (name !== null && slotName(node) !== name) continue;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (/[^ \t\n\f\r]/.test(node.textContent)) return true;
+    } else if (node.nodeType === Node.ELEMENT_NODE) {
+      if (!isSlot(node) || use === null) return true;
+      const inner = node.getAttribute('name') ?? '';
+      if ((!use.filled.has(inner) && shows(use.host.childNodes, inner, use.outer)) ||
+          shows(node.childNodes, null, use)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+const active = (use, template) => {
+  for (let outer = use; outer !== null; outer = outer.outer) {
+    if (outer.template === template) return true;
+  }
+  return false;
+};
+// The nodes that `node` gives in the expanded tree.
+const build = (node, use) => {
+  if (node.nodeType === Node.TEXT_NODE) return [node.cloneNode()];
+  if (node.nodeType !== Node.ELEMENT_NODE) return [];
+  const tag = node.localName;
+  if (tag === 'template' || (use !== null && tag === 'link')) return [];
+  if (tag === 'slot') {
+    if (use === null) return [...node.childNodes].flatMap(child => build(child, use));
+    const name = node.getAttribute('name') ?? '';
+    if (use.filled.has(name) || !shows(use.host.childNodes, name, use.outer)) {
+      return [...node.childNodes].flatMap(child => build(child, use));
+    }
+    use.filled.add(name);
+    return [...use.host.childNodes].filter(child => slotName(child) === name)
+      .flatMap(child => build(child, use.outer));
+  }
+  const copy = node.cloneNode(false);
+  const template = templates.get(tag);
+  const depth = use === null ? 0 : use.depth;
+  if (template !== undefined && !active(use, template) && depth < 32) {
+    const inner = { host: node, template, outer: use, filled: new Set(), depth: depth + 1 };
+    copy.append(...[...template.content.childNodes].flatMap(child => build(child, inner)));
+  } else {
+    copy.append(...[...node.childNodes].flatMap(child => build(child, use)));
+  }
+  return [copy];
+};
+// The scripts after this one are not in the body yet.
+const children = [...document.body.childNodes].filter(child => child.localName !== 'script');
+document.body.replaceChildren(...children.flatMap(child => build(child, null)));
+})();
 </script>
 EOF
 
@@ -133,7 +218,8 @@ for name in "$@"; do
             END { print "</script>" }
         ' "$name.changes.txt" >"$work/changes.html"
     fi
-    cat "$name.html" "$work/changes.html" "$work/measure.html" >"$work/page/$name.html"
+    cat "$name.html" "$work/expand.html" "$work/changes.html" "$work/measure.html" \
+        >"$work/page/$name.html"
     # The fonts load from file URLs, and the virtual time budget lets Chrome
     # finish their load before it gives the DOM.
     if ! "$chrome" --headless --disable-gpu --hide-scrollbars --no-first-run \

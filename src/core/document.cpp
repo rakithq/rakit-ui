@@ -15,6 +15,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/math.hpp"
+#include "core/repeat_filter.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/transitions.hpp"
@@ -258,8 +259,11 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
         return std::unexpected(tree.error());
     }
     const Dom& dom = tree->dom;
+    // The copies of a template and of a data-for item have the places of
+    // their source, so each style warning comes once, not once for each copy.
+    RepeatFilter style_filter(diagnostics, allocator);
     std::expected<InlineStyles, Error> inline_styles =
-        InlineStyles::create(dom, allocator, diagnostics);
+        InlineStyles::create(dom, allocator, style_filter.sink());
     if (!inline_styles) {
         return std::unexpected(inline_styles.error());
     }

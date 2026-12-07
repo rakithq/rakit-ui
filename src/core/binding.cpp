@@ -10,6 +10,7 @@
 #include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/models.hpp"
+#include "core/repeat_filter.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
@@ -580,7 +581,9 @@ std::expected<BindingPlan, Error> BindingPlan::create(const Dom& source,
                                                       const HostAllocator& allocator,
                                                       const DiagnosticSink& diagnostics) noexcept {
     BindingPlan plan(Expressions(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator);
-    PlanReader reader(plan, source, diagnostics, allocator);
+    RepeatFilter filter(diagnostics, allocator);
+    const DiagnosticSink filtered = filter.sink();
+    PlanReader reader(plan, source, filtered, allocator);
     if (const std::expected<void, Error> done = reader.read(); !done) {
         return std::unexpected(done.error());
     }
@@ -1671,7 +1674,13 @@ bool is_binding_attribute(std::string_view name) noexcept {
 std::expected<BoundTree, Error> BindingPlan::expand(const Dom& source, const BindingHost& host,
                                                     const DiagnosticSink* diagnostics,
                                                     const DomEdits* edits) noexcept {
-    Expander expander(*this, source, host, diagnostics, edits, allocator_);
+    if (diagnostics == nullptr) {
+        Expander expander(*this, source, host, nullptr, edits, allocator_);
+        return expander.run();
+    }
+    RepeatFilter filter(*diagnostics, allocator_);
+    const DiagnosticSink filtered = filter.sink();
+    Expander expander(*this, source, host, &filtered, edits, allocator_);
     return expander.run();
 }
 
