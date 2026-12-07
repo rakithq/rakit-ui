@@ -35,4 +35,4 @@ p { margin: 0; }
 .fallback { font-family: Letters, "Noto Sans"; color: #93c5fd; }
 .settings { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; accent-color: #f97316; }
 .setting input { font-family: inherit; }
-.setting input:focus { background-color: #fdba74; }
+.setting #name:focus { background-color: #fdba74; }
