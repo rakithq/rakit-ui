@@ -13,11 +13,13 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/listeners.hpp"
 #include "core/models.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -55,8 +57,9 @@ class Context {
     Context(const HostAllocator& allocator, const HostInterfaces& host) noexcept
         : allocator_(allocator), host_(host), documents_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           draw_order_(allocator, RKUI_MEMORY_TAG_CONTEXT),
-          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator),
+          functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator), listeners_(allocator),
           call_texts_(allocator, RKUI_MEMORY_TAG_BINDING),
+          pending_events_(allocator, RKUI_MEMORY_TAG_CONTEXT),
           font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
           line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -86,6 +89,53 @@ class Context {
     // Error::invalid_handle for a handle that is not a loaded document.
     std::expected<std::uint64_t, Error> find_element_by_id(std::uint64_t document,
                                                            std::string_view element_id) noexcept;
+
+    // Gives the handle of the first element (in document order) of a
+    // document that the selector list `selector` matches, or zero when no
+    // element matches. Gives Error::invalid_handle for a handle that is not
+    // a loaded document, and Error::invalid_argument for a selector list
+    // that is not valid or not supported.
+    std::expected<std::uint64_t, Error> query_selector(std::uint64_t document,
+                                                       std::string_view selector) noexcept;
+    // Writes the handles of all elements of a document that the selector
+    // list `selector` matches into `out`, in document order, and gives
+    // their number. When the number is larger than the size of `out`,
+    // writes nothing. Gives the errors of query_selector().
+    std::expected<std::size_t, Error> query_selector_all(std::uint64_t document,
+                                                         std::string_view selector,
+                                                         std::span<std::uint64_t> out) noexcept;
+
+    // Adds the class `name` to an element at the next update. Gives
+    // Error::invalid_handle for a handle that is not an element of a loaded
+    // document, and Error::invalid_argument for an element in a data-for
+    // copy or a name that is empty or has white space.
+    std::expected<void, Error> add_class(std::uint64_t element, std::string_view name) noexcept;
+    // Removes the class `name` from an element at the next update, with the
+    // errors of add_class().
+    std::expected<void, Error> remove_class(std::uint64_t element, std::string_view name) noexcept;
+    // Sets an attribute of an element at the next update, with the errors of
+    // add_class(). Gives Error::invalid_argument for a name that is not
+    // valid or that a binding uses, and a value that is not UTF-8.
+    std::expected<void, Error> set_attribute(std::uint64_t element, std::string_view name,
+                                             std::string_view value) noexcept;
+    // Removes an attribute of an element at the next update, with the errors
+    // of set_attribute().
+    std::expected<void, Error> remove_attribute(std::uint64_t element,
+                                                std::string_view name) noexcept;
+    // Replaces the children of an element with one text at the next update,
+    // with the errors of add_class(). Gives Error::invalid_argument for a
+    // text that is not UTF-8.
+    std::expected<void, Error> set_text(std::uint64_t element, std::string_view text) noexcept;
+
+    // Adds a listener of `type` to an element and gives its handle, with the
+    // errors of add_class() for the handle. Gives Error::invalid_argument
+    // for an unknown type or a null function.
+    std::expected<std::uint64_t, Error> add_listener(std::uint64_t element, rkui_event_type type,
+                                                     rkui_listener_function function,
+                                                     void* user_data) noexcept;
+    // Removes a listener. Gives Error::invalid_handle for a handle that is
+    // not a listener of this context.
+    std::expected<void, Error> remove_listener(std::uint64_t listener) noexcept;
 
     // Writes the computed value of the property `name` of an element into
     // `buffer`, and gives its length. When the length is larger than
@@ -301,6 +351,11 @@ class Context {
     };
     [[nodiscard]] std::expected<ElementRef, Error>
     find_element(std::uint64_t handle) const noexcept;
+    // find_element() for a change or a listener: gives Error::invalid_argument
+    // for an element in a data-for copy, and Error::invalid_handle for an
+    // element that a text edit removed.
+    [[nodiscard]] std::expected<ElementRef, Error>
+    find_source_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
     // A rectangle of the draw list in px, and its texture coordinates.
@@ -392,6 +447,81 @@ class Context {
     void call_function(std::uint32_t slot, NodeIndex node,
                        const BindingPlan::HandlerCall& call) noexcept;
 
+    // Calls `change` with the document, the source node and the document
+    // slot of an element, and makes the next update bind its document
+    // again. Gives the errors of find_source_element() for the handle.
+    template <class Change>
+    std::expected<void, Error> edit_element(std::uint64_t element, Change change) noexcept;
+
+    // Calls `visit` with the handle of each element of a document that the
+    // selector list `selector` matches, in document order, until `visit`
+    // gives false.
+    template <class Visit>
+    std::expected<void, Error> visit_matches(std::uint64_t document, std::string_view selector,
+                                             Visit visit) noexcept;
+
+    // Calls the listeners of `type` of the source node `node` of the
+    // document in `slot` and of its parents, for an event of the element
+    // `target`. Gives true when it called a listener. Stops when a listener
+    // unloads the document.
+    bool dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                  std::uint64_t target) noexcept;
+    // Keeps a focus or blur event of the focused element for
+    // dispatch_pending(). When the host has no memory, the event is lost.
+    void add_pending(rkui_event_type type, std::uint32_t slot) noexcept;
+    // Calls the listeners of the waiting focus and blur events, in order.
+    void dispatch_pending() noexcept;
+    // The parts of the public functions before dispatch_pending().
+    std::expected<void, Error> update_frame() noexcept;
+    bool press_or_release(std::uint32_t button, bool pressed) noexcept;
+    bool move_focus_in(std::uint32_t direction) noexcept;
+    // The item counts of the data-for lists around a node, from the nearest
+    // one out, and their number. A list deeper than the array counts as
+    // changed.
+    static constexpr std::size_t max_list_depth = 8;
+    struct ListSizes {
+        std::array<std::uint32_t, max_list_depth> sizes{};
+        std::uint32_t count = 0;
+        bool overflow = false;
+        bool operator==(const ListSizes&) const noexcept = default;
+    };
+    [[nodiscard]] static ListSizes list_sizes(const BoundTree& tree, NodeIndex node) noexcept;
+    // A click or back event whose listeners run now. Each bind that
+    // changes the nodes moves its target to the new node of the same
+    // element, as for the pointer targets, so that the handler search after
+    // the listeners starts at the right node. A copy keeps its place only
+    // while the lists around it keep their item counts: a copy has no key,
+    // so after a list change its place can show another item.
+    struct EventFrame {
+        PointerTarget target;
+        // The generation of the document slot at the event.
+        std::uint32_t generation = 0;
+        // The source node of the target, or of its nearest parent that is
+        // not in a data-for copy, or no_node.
+        NodeIndex outside_source = no_node;
+        // For a target in a data-for copy: the item counts of the lists
+        // around it, from the nearest one out (see list_sizes()), and true
+        // when a copy on the way from the target to the nearest parent
+        // outside the copies has a handler of the event.
+        ListSizes list_sizes{};
+        bool copy_handler = false;
+        EventFrame* outer = nullptr;
+    };
+    EventFrame* events_ = nullptr;
+    // Calls the listeners of `type` for an event on the node `node` of the
+    // document in `slot`, and gives the node where the handler search
+    // starts after them: the same element in the tree of now, or, when it
+    // is gone, its nearest parent that is still there. Gives no_node when
+    // the document is gone, or when the target was in a data-for copy that
+    // is gone and a copy on its way had the handler: then the one handler
+    // of the event cannot run.
+    NodeIndex dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                             HandlerEvent event, bool* out_heard = nullptr) noexcept;
+    // The handle of the element of a source node, which is not in a data-for
+    // copy, of the document in `slot`.
+    [[nodiscard]] std::uint64_t source_element_handle(std::uint32_t slot,
+                                                      NodeIndex node) const noexcept;
+
     // The handle of a node of the bound tree of the document in `slot`.
     [[nodiscard]] std::uint64_t element_handle(std::uint32_t slot, NodeIndex node) const noexcept;
 
@@ -434,6 +564,7 @@ class Context {
     // The registered function with the name, or null.
     [[nodiscard]] const HostFunction* find_function(std::string_view name) const noexcept;
     ModelStore models_;
+    ListenerStore listeners_;
     bool busy_ = false;
     // Copies of the text results of host functions in binding expressions,
     // each in its own block so that the views of earlier results stay valid.
@@ -505,6 +636,21 @@ class Context {
 
     // The element with the focus.
     PointerTarget focus_target_;
+    // The handle and the source node of the focused element, for its blur
+    // event after the bindings removed it.
+    std::uint64_t focus_handle_ = 0;
+    NodeIndex focus_source_ = no_node;
+    // A focus or blur event that waits for the end of the call that caused
+    // it, so that the listeners see the state after the call.
+    struct PendingEvent {
+        rkui_event_type type;
+        std::uint32_t slot;
+        // The generation of the document slot at the event.
+        std::uint32_t generation;
+        NodeIndex source;
+        std::uint64_t target;
+    };
+    Array<PendingEvent> pending_events_;
     // The element that had the focus at the press of the accept key, while
     // the key is held and nothing stopped it.
     PointerTarget accept_target_;

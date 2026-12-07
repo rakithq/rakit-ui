@@ -10,6 +10,11 @@
  * games, and a list of save slots. The functions change these values, and
  * the next frame shows them.
  *
+ * The program also changes the document from code, with the DOM functions:
+ * a click listener on the level buttons writes the chosen level to the
+ * status text and gives the button the class "chosen", and a focus listener
+ * on the body writes each focus move to the log.
+ *
  * The keyboard and a gamepad move the focus: the arrow keys, the d-pad and
  * the left stick move it in a direction, Tab and Shift+Tab in focus order.
  * Enter, Space and A click the focused button; Escape, Backspace and B go
@@ -57,6 +62,11 @@ typedef struct game_state {
     save_slot slots[MAX_SLOTS];
     /* The text of the last format_time result. */
     char time_text[16];
+    /* The context, the status text and the chosen level button, for the
+     * listeners. */
+    rkui_context* context;
+    rkui_element status;
+    rkui_element chosen;
 } game_state;
 
 static void reset_game(game_state* game) {
@@ -233,6 +243,62 @@ static int bind_game(rkui_context* context, game_state* game) {
     return ok;
 }
 
+/* Gives the text of an element in `text`, or an empty text when it does
+ * not fit. */
+static void read_text(rkui_context* context, rkui_element element, char* text, size_t size) {
+    size_t length = 0;
+    text[0] = '\0';
+    if (rkui_element_get_text(context, element, text, size - 1, &length) == RKUI_OK &&
+        length < size) {
+        text[length] = '\0';
+    }
+}
+
+/* A click on a level button: the status text shows the level, and the
+ * button gets the class "chosen" in place of the button before it. */
+static void choose_level(void* user_data, const rkui_event* event) {
+    game_state* game = user_data;
+    char level[32];
+    char status[64];
+    if (event->target == event->current_element) {
+        return;
+    }
+    read_text(game->context, event->target, level, sizeof(level));
+    SDL_snprintf(status, sizeof(status), "Level: %s", level);
+    if (game->chosen != 0) {
+        rkui_element_remove_class(game->context, game->chosen, "chosen", 6);
+    }
+    game->chosen = event->target;
+    if (rkui_element_set_text(game->context, game->status, status, SDL_strlen(status)) != RKUI_OK ||
+        rkui_element_add_class(game->context, game->chosen, "chosen", 6) != RKUI_OK) {
+        SDL_Log("cannot show the level");
+    }
+}
+
+/* A focus move: the log gets the text of the focused element. */
+static void log_focus(void* user_data, const rkui_event* event) {
+    const game_state* game = user_data;
+    char text[64];
+    read_text(game->context, event->target, text, sizeof(text));
+    SDL_Log("focus: %s", text);
+}
+
+/* Finds the status text and the level buttons, and adds the listeners. */
+static int listen_to_document(rkui_context* context, rkui_document document, game_state* game) {
+    rkui_element levels = 0;
+    rkui_element body = 0;
+    rkui_listener listener = 0;
+    game->context = context;
+    return rkui_document_find_element_by_id(context, document, "status", 6, &game->status) ==
+               RKUI_OK &&
+           rkui_document_query_selector(context, document, ".levels", 7, &levels) == RKUI_OK &&
+           rkui_document_query_selector(context, document, "body", 4, &body) == RKUI_OK &&
+           rkui_element_add_listener(context, levels, RKUI_EVENT_CLICK, choose_level, game,
+                                     &listener) == RKUI_OK &&
+           rkui_element_add_listener(context, body, RKUI_EVENT_FOCUS, log_focus, game, &listener) ==
+               RKUI_OK;
+}
+
 /* Makes a context that uses the textures of `renderer`, registers the
  * functions of the menu, binds the values of `game`, and loads text.html
  * from the folder of the program. */
@@ -280,6 +346,12 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
     if (SDL_asprintf(&path, "%stext.html", SDL_GetBasePath()) < 0 ||
         rkui_document_load(context, path, SDL_strlen(path), &document) != RKUI_OK) {
         SDL_Log("cannot load %s", path != NULL ? path : "text.html");
+        SDL_free(path);
+        rkui_context_destroy(context);
+        return NULL;
+    }
+    if (!listen_to_document(context, document, game)) {
+        SDL_Log("cannot add the listeners");
         SDL_free(path);
         rkui_context_destroy(context);
         return NULL;

@@ -64,6 +64,52 @@ void add_shared_files(const std::filesystem::path& folder, TestHost& host) {
     }
 }
 
+// Makes one change of a changes file (see scripts/record-browser-boxes.sh)
+// with the DOM functions of the C API. Gives false when the line is not
+// valid or the change fails.
+bool apply_change(rkui_context* context, rkui_document document, const std::string& line) {
+    std::istringstream words(line);
+    std::string kind;
+    std::string element_id;
+    std::string name;
+    words >> kind >> element_id;
+    rkui_element element = 0;
+    if (rkui_document_find_element_by_id(context, document, element_id.data(), element_id.size(),
+                                         &element) != RKUI_OK ||
+        element == 0) {
+        return false;
+    }
+    // The text of set-text, or the value of set-attribute: the rest of the
+    // line after the words before it.
+    const auto rest = [&line](std::size_t words_before) {
+        std::size_t start = 0;
+        for (std::size_t word = 0; word < words_before; ++word) {
+            start = line.find(' ', start) + 1;
+        }
+        return line.substr(start);
+    };
+    if (kind == "set-text") {
+        const std::string text = rest(2);
+        return rkui_element_set_text(context, element, text.data(), text.size()) == RKUI_OK;
+    }
+    words >> name;
+    if (kind == "add-class") {
+        return rkui_element_add_class(context, element, name.data(), name.size()) == RKUI_OK;
+    }
+    if (kind == "remove-class") {
+        return rkui_element_remove_class(context, element, name.data(), name.size()) == RKUI_OK;
+    }
+    if (kind == "set-attribute") {
+        const std::string value = rest(3);
+        return rkui_element_set_attribute(context, element, name.data(), name.size(), value.data(),
+                                          value.size()) == RKUI_OK;
+    }
+    if (kind == "remove-attribute") {
+        return rkui_element_remove_attribute(context, element, name.data(), name.size()) == RKUI_OK;
+    }
+    return false;
+}
+
 // A rectangle of Chrome, in CSS px.
 struct Rect {
     double x;
@@ -194,7 +240,9 @@ class LoadedFixture {
             rkui_document_load(context_.get(), path.data(), path.size(), &document_) != RKUI_OK ||
             rkui_update(context_.get(), 0.0F) != RKUI_OK) {
             error_ = "the fixture does not load:\n" + host_.diagnostics.text();
+            return;
         }
+        apply_changes(name);
     }
 
     // An empty text when the fixture loaded, else the problem.
@@ -207,6 +255,25 @@ class LoadedFixture {
     [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
 
   private:
+    // Makes the changes of <name>.changes.txt, when the fixture has one, and
+    // updates again.
+    void apply_changes(std::string_view name) {
+        const std::optional<std::string> changes =
+            read_file(folder_ / (std::string(name) + ".changes.txt"));
+        if (!changes) {
+            return;
+        }
+        std::istringstream lines(*changes);
+        for (std::string line; std::getline(lines, line);) {
+            if (!line.empty() && !apply_change(context_.get(), document_, line)) {
+                error_ += "the change '" + line + "' failed\n";
+            }
+        }
+        if (rkui_update(context_.get(), 0.0F) != RKUI_OK) {
+            error_ += "the update after the changes failed\n";
+        }
+    }
+
     std::filesystem::path folder_;
     TestHost host_;
     TestContext context_;

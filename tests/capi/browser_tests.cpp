@@ -155,3 +155,7 @@ TEST_CASE("elements with tabindex values give the boxes of Chrome") {
 TEST_CASE("next and previous follow the focus order of Chrome") {
     CHECK(focus_matches_browser("nav_order"));
 }
+
+TEST_CASE("changes from the DOM functions give the boxes of the same changes in Chrome") {
+    CHECK(matches_browser_text("dom_changes"));
+}

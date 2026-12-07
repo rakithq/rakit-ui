@@ -12,6 +12,7 @@
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -148,7 +149,7 @@ class Cascader {
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
              Array<std::uint8_t>* reported) noexcept
-        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets), states_(states),
+        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets), matcher_(dom, states),
           inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
           styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -283,121 +284,6 @@ class Cascader {
 
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
 
-    [[nodiscard]] bool matches_compound(const StyleSheet& sheet, const Compound& compound,
-                                        NodeIndex index) const noexcept {
-        const Node& element = node(index);
-        for (const SimpleSelector& simple :
-             sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count)) {
-            switch (simple.kind) {
-            case SimpleSelectorKind::universal:
-                break;
-            case SimpleSelectorKind::type:
-                // Element names are in lower case, and type selectors do not
-                // depend on ASCII case.
-                if (!equals_ignoring_ascii_case(simple.name, element.name_or_text)) {
-                    return false;
-                }
-                break;
-            case SimpleSelectorKind::id: {
-                const Attribute* id_attribute = dom_->find_attribute(element, "id");
-                if (id_attribute == nullptr || id_attribute->value != simple.name) {
-                    return false;
-                }
-                break;
-            }
-            case SimpleSelectorKind::class_name: {
-                const Attribute* classes = dom_->find_attribute(element, "class");
-                // Class names depend on case, as in a browser.
-                if (classes == nullptr ||
-                    !any_word(classes->value, [&](std::string_view word) noexcept {
-                        return word == simple.name;
-                    })) {
-                    return false;
-                }
-                break;
-            }
-            case SimpleSelectorKind::pseudo_class:
-                if (!matches_pseudo_class(simple.pseudo_class, index)) {
-                    return false;
-                }
-                break;
-            }
-        }
-        return true;
-    }
-
-    [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept {
-        return (states_.all & state) != 0 ||
-               (!states_.bits.empty() && (states_.bits[index] & state) != 0);
-    }
-
-    [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
-                                            NodeIndex index) const noexcept {
-        switch (pseudo_class) {
-        case PseudoClass::hover:
-            return has_state(index, element_state_hover);
-        case PseudoClass::active:
-            return has_state(index, element_state_active);
-        case PseudoClass::disabled:
-            return dom_->is_disabled(node(index));
-        case PseudoClass::enabled:
-            return dom_->is_enabled(node(index));
-        case PseudoClass::focus:
-            return has_state(index, element_state_focus);
-        }
-        std::unreachable();
-    }
-
-    // Matches the compounds from right to left. After a failed child
-    // combinator, the search goes back only to the last descendant
-    // combinator: a chain of child combinators is fixed, so a match higher
-    // up can only start at a higher ancestor there. This needs no recursion,
-    // and its time grows only with depth times compounds.
-    [[nodiscard]] bool matches(const StyleSheet& sheet, const Selector& selector,
-                               NodeIndex index) const noexcept {
-        const std::span<const Compound> compounds =
-            sheet.compounds().subspan(selector.first_compound, selector.compound_count);
-        if (!matches_compound(sheet, compounds[0], index)) {
-            return false;
-        }
-        std::size_t current = 0;
-        NodeIndex matched = index;
-        // The compound after the last descendant combinator, and the
-        // ancestor that it matched.
-        std::size_t retry_compound = 0;
-        NodeIndex retry_node = no_node;
-        while (current + 1 < compounds.size()) {
-            if (compounds[current].combinator == Combinator::child) {
-                const NodeIndex parent = node(matched).parent;
-                if (parent != no_node && matches_compound(sheet, compounds[current + 1], parent)) {
-                    matched = parent;
-                    ++current;
-                    continue;
-                }
-                if (retry_node == no_node) {
-                    return false;
-                }
-                // Look for the compound after the descendant combinator
-                // higher up than the last match.
-                current = retry_compound - 1;
-                matched = retry_node;
-            }
-            NodeIndex ancestor = node(matched).parent;
-            while (ancestor != no_node &&
-                   !matches_compound(sheet, compounds[current + 1], ancestor)) {
-                ancestor = node(ancestor).parent;
-            }
-            if (ancestor == no_node) {
-                return false;
-            }
-            matched = ancestor;
-            ++current;
-            retry_compound = current;
-            retry_node = ancestor;
-        }
-        return true;
-    }
-
     // The specificity of the selector list of a rule for an element: the
     // largest one of the selectors that match. Gives false when no selector
     // matches.
@@ -408,7 +294,7 @@ class Cascader {
         for (const Selector& selector :
              sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
             if ((!matched || selector.specificity > specificity) &&
-                matches(sheet, selector, index)) {
+                matcher_.matches(sheet, selector, index)) {
                 matched = true;
                 specificity = selector.specificity;
             }
@@ -951,7 +837,7 @@ class Cascader {
     const Dom* dom_;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
-    ElementStates states_;
+    SelectorMatcher matcher_;
     DiagnosticSink inline_diagnostics_;
     Viewport viewport_;
     HostAllocator allocator_;
@@ -990,6 +876,126 @@ class Cascader {
 };
 
 } // namespace
+
+bool SelectorMatcher::matches_compound(const StyleSheet& sheet, const Compound& compound,
+                                       NodeIndex index) const noexcept {
+    const Node& element = node(index);
+    for (const SimpleSelector& simple :
+         sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count)) {
+        switch (simple.kind) {
+        case SimpleSelectorKind::universal:
+            break;
+        case SimpleSelectorKind::type:
+            // Element names are in lower case, and type selectors do not
+            // depend on ASCII case.
+            if (!equals_ignoring_ascii_case(simple.name, element.name_or_text)) {
+                return false;
+            }
+            break;
+        case SimpleSelectorKind::id: {
+            const Attribute* id_attribute = dom_->find_attribute(element, "id");
+            if (id_attribute == nullptr || id_attribute->value != simple.name) {
+                return false;
+            }
+            break;
+        }
+        case SimpleSelectorKind::class_name: {
+            const Attribute* classes = dom_->find_attribute(element, "class");
+            // Class names depend on case, as in a browser.
+            if (classes == nullptr ||
+                !any_word(classes->value,
+                          [&](std::string_view word) noexcept { return word == simple.name; })) {
+                return false;
+            }
+            break;
+        }
+        case SimpleSelectorKind::pseudo_class:
+            if (!matches_pseudo_class(simple.pseudo_class, index)) {
+                return false;
+            }
+            break;
+        }
+    }
+    return true;
+}
+
+bool SelectorMatcher::has_state(NodeIndex index, std::uint8_t state) const noexcept {
+    return (states_.all & state) != 0 ||
+           (!states_.bits.empty() && (states_.bits[index] & state) != 0);
+}
+
+bool SelectorMatcher::matches_pseudo_class(PseudoClass pseudo_class,
+                                           NodeIndex index) const noexcept {
+    switch (pseudo_class) {
+    case PseudoClass::hover:
+        return has_state(index, element_state_hover);
+    case PseudoClass::active:
+        return has_state(index, element_state_active);
+    case PseudoClass::disabled:
+        return dom_->is_disabled(node(index));
+    case PseudoClass::enabled:
+        return dom_->is_enabled(node(index));
+    case PseudoClass::focus:
+        return has_state(index, element_state_focus);
+    }
+    std::unreachable();
+}
+
+// Matches the compounds from right to left. After a failed child
+// combinator, the search goes back only to the last descendant
+// combinator: a chain of child combinators is fixed, so a match higher
+// up can only start at a higher ancestor there. This needs no recursion,
+// and its time grows only with depth times compounds.
+bool SelectorMatcher::matches(const StyleSheet& sheet, const Selector& selector,
+                              NodeIndex index) const noexcept {
+    const std::span<const Compound> compounds =
+        sheet.compounds().subspan(selector.first_compound, selector.compound_count);
+    if (!matches_compound(sheet, compounds[0], index)) {
+        return false;
+    }
+    std::size_t current = 0;
+    NodeIndex matched = index;
+    // The compound after the last descendant combinator, and the
+    // ancestor that it matched.
+    std::size_t retry_compound = 0;
+    NodeIndex retry_node = no_node;
+    while (current + 1 < compounds.size()) {
+        if (compounds[current].combinator == Combinator::child) {
+            const NodeIndex parent = node(matched).parent;
+            if (parent != no_node && matches_compound(sheet, compounds[current + 1], parent)) {
+                matched = parent;
+                ++current;
+                continue;
+            }
+            if (retry_node == no_node) {
+                return false;
+            }
+            // Look for the compound after the descendant combinator
+            // higher up than the last match.
+            current = retry_compound - 1;
+            matched = retry_node;
+        }
+        NodeIndex ancestor = node(matched).parent;
+        while (ancestor != no_node && !matches_compound(sheet, compounds[current + 1], ancestor)) {
+            ancestor = node(ancestor).parent;
+        }
+        if (ancestor == no_node) {
+            return false;
+        }
+        matched = ancestor;
+        ++current;
+        retry_compound = current;
+        retry_node = ancestor;
+    }
+    return true;
+}
+
+bool SelectorMatcher::matches_rule(const StyleSheet& sheet, const Rule& rule,
+                                   NodeIndex index) const noexcept {
+    return std::ranges::any_of(
+        sheet.selectors().subspan(rule.first_selector, rule.selector_count),
+        [&](const Selector& selector) noexcept { return matches(sheet, selector, index); });
+}
 
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,

@@ -4,6 +4,7 @@
 #include "core/decimal.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
+#include "core/dom_edits.hpp"
 #include "core/error.hpp"
 #include "core/expression.hpp"
 #include "core/host_allocator.hpp"
@@ -28,6 +29,9 @@ constexpr std::string_view class_prefix = "data-class-";
 // The most nodes of a bound tree, so that lists in lists cannot take all
 // memory.
 constexpr std::size_t max_bound_nodes = (std::size_t{1} << 20U) - 1;
+
+// The copy value of the text of a text edit (see BoundTree::copy).
+constexpr std::uint8_t edit_text_copy = 2;
 
 std::string_view trim(std::string_view text) noexcept {
     while (!text.empty() && is_white_space(text.front())) {
@@ -539,8 +543,10 @@ const BindingPlan::HandlerCall* BindingPlan::find_call(NodeIndex source_node,
 class Expander {
   public:
     Expander(BindingPlan& plan, const Dom& source, const BindingHost& host,
-             const DiagnosticSink* diagnostics, const HostAllocator& allocator) noexcept
-        : plan_(&plan), source_(&source), host_(&host), diagnostics_(diagnostics),
+             const DiagnosticSink* diagnostics, const DomEdits* edits,
+             const HostAllocator& allocator) noexcept
+        : plan_(&plan), source_(&source), host_(&host), diagnostics_(diagnostics), edits_(edits),
+          class_words_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           text_(allocator, RKUI_MEMORY_TAG_DOCUMENT), fixes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -619,8 +625,14 @@ class Expander {
 
     // A view of the bound tree into text_, which can still move: it gets its
     // place after the expansion.
+    enum class FixTarget : std::uint8_t {
+        // The text of a node.
+        text,
+        attribute_value,
+        attribute_name,
+    };
     struct TextFix {
-        bool attribute;
+        FixTarget target;
         std::uint32_t index;
         std::uint32_t offset;
         std::uint32_t size;
@@ -846,10 +858,10 @@ class Expander {
         return offset;
     }
 
-    std::expected<void, Error> add_fix(bool attribute, std::size_t index,
+    std::expected<void, Error> add_fix(FixTarget target, std::size_t index,
                                        std::uint32_t offset) noexcept {
         return fixes_.push_back(TextFix{
-            .attribute = attribute,
+            .target = target,
             .index = static_cast<std::uint32_t>(index),
             .offset = offset,
             .size = static_cast<std::uint32_t>(text_.size()) - offset,
@@ -859,10 +871,16 @@ class Expander {
     void fix_text() noexcept {
         for (const TextFix& fix : fixes_.span()) {
             const std::string_view text(text_.data() + fix.offset, fix.size);
-            if (fix.attribute) {
-                attributes_[fix.index].value = text;
-            } else {
+            switch (fix.target) {
+            case FixTarget::text:
                 nodes_[fix.index].name_or_text = text;
+                break;
+            case FixTarget::attribute_value:
+                attributes_[fix.index].value = text;
+                break;
+            case FixTarget::attribute_name:
+                attributes_[fix.index].name = text;
+                break;
             }
         }
     }
@@ -968,7 +986,7 @@ class Expander {
             }
             const std::expected<std::uint32_t, Error> offset = write_parts(
                 plan.first_part, plan.part_count, *scope, task.copy ? no_node : source.parent);
-            if (!offset || !add_fix(false, live, *offset)) {
+            if (!offset || !add_fix(FixTarget::text, live, *offset)) {
                 return std::unexpected(Error::out_of_memory);
             }
             return {};
@@ -978,7 +996,47 @@ class Expander {
             !added) {
             return added;
         }
+        // A text edit replaces the children, with their bindings.
+        if (const DomEdit* text = DomEdits::find_text(edits_of(task)); text != nullptr) {
+            return add_edit_text(task, live, *scope, *text);
+        }
         return push_siblings(source.first_child, *scope, live, task.copy);
+    }
+
+    // Adds the text of a text edit as the only child of the element `parent`.
+    // When the first child of the source element is a text, the text takes
+    // its place, so that an element with only one text keeps its nodes, as
+    // for a change of a {{ }} text; else it is a new node.
+    std::expected<void, Error> add_edit_text(const Task& task, NodeIndex parent,
+                                             std::uint32_t scope, const DomEdit& edit) noexcept {
+        const std::string_view text = edits_->value(edit);
+        const Node& element = source_->nodes()[task.source];
+        const bool replaces_text = element.first_child != no_node &&
+                                   source_->nodes()[element.first_child].kind == NodeKind::text;
+        if ((text.empty() && !replaces_text) || !has_room(element.position)) {
+            return {};
+        }
+        const auto text_node = static_cast<NodeIndex>(nodes_.size());
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        const NodeIndex source = replaces_text ? element.first_child : task.source;
+        if (!nodes_.push_back(Node{
+                .kind = NodeKind::text,
+                .name_or_text = {},
+                .parent = parent,
+                .first_child = no_node,
+                .next_sibling = no_node,
+                .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
+                .attribute_count = 0,
+                .position = source_->nodes()[source].position,
+            }) ||
+            !last_child_.push_back(no_node) || !source_of_.push_back(source) ||
+            !scope_of_.push_back(scope) ||
+            !copy_.push_back(replaces_text ? std::uint8_t{0} : edit_text_copy) || !append(text) ||
+            !add_fix(FixTarget::text, text_node, offset)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        link(text_node, parent);
+        return {};
     }
 
     void link(NodeIndex live, NodeIndex parent) noexcept {
@@ -1010,39 +1068,82 @@ class Expander {
     }
 
     // Adds an attribute, with the text of its {{ }} binding and, for the
-    // class attribute, the classes of data-class-NAME.
+    // class attribute, the classes of data-class-NAME and of the edits. The
+    // value of an attribute edit `edit` replaces the value and its binding.
     std::expected<void, Error> add_attribute(Attribute attribute, std::uint32_t number,
                                              const BindingPlan::NodePlan& plan, std::uint32_t scope,
-                                             NodeIndex element) noexcept {
-        const BindingPlan::AttributeBinding* binding = find_attribute_binding(plan, number);
+                                             NodeIndex element, std::span<const DomEdit> edits,
+                                             const DomEdit* edit) noexcept {
+        const BindingPlan::AttributeBinding* binding =
+            edit == nullptr ? find_attribute_binding(plan, number) : nullptr;
         const bool is_class = attribute.name == "class";
-        const bool rewrite = binding != nullptr || (is_class && plan.class_count != 0);
+        const bool rewrite = edit != nullptr || binding != nullptr ||
+                             (is_class && (plan.class_count != 0 || has_class_edits(edits)));
         const auto offset = static_cast<std::uint32_t>(text_.size());
         if (rewrite) {
             const bool written =
                 binding != nullptr
                     ? write_parts(binding->first_part, binding->part_count, scope, element)
                           .has_value()
-                    : append(attribute.value).has_value();
-            if (!written || (is_class && !append_classes(plan, scope, element, offset))) {
+                    : append(edit != nullptr ? edits_->value(*edit) : attribute.value).has_value();
+            if (!written || (is_class && (!append_classes(plan, scope, element, offset) ||
+                                          !apply_class_edits(edits, offset)))) {
                 return std::unexpected(Error::out_of_memory);
             }
             attribute.value_is_source_text = false;
         }
         if (!attributes_.push_back(attribute) ||
-            (rewrite && !add_fix(true, attributes_.size() - 1, offset))) {
+            (rewrite && !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset))) {
             return std::unexpected(Error::out_of_memory);
         }
         return {};
     }
 
-    // Adds a class attribute for the classes of data-class-NAME, for an
-    // element with no class attribute.
+    // Adds an attribute that the source element does not have, from an
+    // attribute edit.
+    std::expected<void, Error> add_new_attribute(const DomEdit& edit,
+                                                 const BindingPlan::NodePlan& plan,
+                                                 std::uint32_t scope, NodeIndex element,
+                                                 std::span<const DomEdit> edits,
+                                                 SourcePosition position) noexcept {
+        const auto name_offset = static_cast<std::uint32_t>(text_.size());
+        if (!append(edits_->name(edit))) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const auto name_fix_size = static_cast<std::uint32_t>(text_.size());
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        const bool is_class = edits_->name(edit) == "class";
+        if (!append(edits_->value(edit)) ||
+            (is_class && (!append_classes(plan, scope, element, offset) ||
+                          !apply_class_edits(edits, offset)))) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (!attributes_.push_back(Attribute{
+                .name = {},
+                .value = {},
+                .value_position = position,
+                .value_is_source_text = false,
+            }) ||
+            !fixes_.push_back(TextFix{
+                .target = FixTarget::attribute_name,
+                .index = static_cast<std::uint32_t>(attributes_.size() - 1),
+                .offset = name_offset,
+                .size = name_fix_size - name_offset,
+            }) ||
+            !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        return {};
+    }
+
+    // Adds a class attribute for the classes of data-class-NAME and of the
+    // edits, for an element with no class attribute.
     std::expected<void, Error> add_class_attribute(const BindingPlan::NodePlan& plan,
                                                    std::uint32_t scope, NodeIndex element,
-                                                   SourcePosition position) noexcept {
+                                                   SourcePosition position,
+                                                   std::span<const DomEdit> edits) noexcept {
         const auto offset = static_cast<std::uint32_t>(text_.size());
-        if (!append_classes(plan, scope, element, offset)) {
+        if (!append_classes(plan, scope, element, offset) || !apply_class_edits(edits, offset)) {
             return std::unexpected(Error::out_of_memory);
         }
         if (text_.size() == offset) {
@@ -1054,7 +1155,7 @@ class Expander {
                 .value_position = position,
                 .value_is_source_text = false,
             }) ||
-            !add_fix(true, attributes_.size() - 1, offset)) {
+            !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset)) {
             return std::unexpected(Error::out_of_memory);
         }
         return {};
@@ -1065,24 +1166,133 @@ class Expander {
                                               NodeIndex element) noexcept {
         const Node& source = source_->nodes()[task.source];
         const std::span<const Attribute> attributes = source_->attributes(source);
+        const std::span<const DomEdit> edits = edits_of(task);
         bool has_class = false;
         for (std::uint32_t number = 0; number < attributes.size(); ++number) {
+            const DomEdit* edit =
+                edits.empty() ? nullptr : edits_->find_attribute(edits, attributes[number].name);
+            if (edit != nullptr && edit->kind == DomEditKind::attribute_removed) {
+                continue;
+            }
             has_class = has_class || attributes[number].name == "class";
             if (const std::expected<void, Error> added =
-                    add_attribute(attributes[number], number, plan, scope, element);
+                    add_attribute(attributes[number], number, plan, scope, element, edits, edit);
                 !added) {
                 return added;
             }
         }
-        if (!has_class && plan.class_count != 0) {
+        // The attributes that only the edits have come after the others, as
+        // in a browser.
+        for (const DomEdit& edit : edits) {
+            if (edit.kind != DomEditKind::attribute ||
+                source_->find_attribute(source, edits_->name(edit)) != nullptr) {
+                continue;
+            }
+            has_class = has_class || edits_->name(edit) == "class";
             if (const std::expected<void, Error> added =
-                    add_class_attribute(plan, scope, element, source.position);
+                    add_new_attribute(edit, plan, scope, element, edits, source.position);
+                !added) {
+                return added;
+            }
+        }
+        if (!has_class && (plan.class_count != 0 || has_class_edits(edits))) {
+            if (const std::expected<void, Error> added =
+                    add_class_attribute(plan, scope, element, source.position, edits);
                 !added) {
                 return added;
             }
         }
         nodes_[live].attribute_count =
             static_cast<std::uint32_t>(attributes_.size()) - nodes_[live].first_attribute;
+        return {};
+    }
+
+    // The edits of native code for the element of a task. A data-for copy
+    // has none, because its source node has no handle for a change.
+    [[nodiscard]] std::span<const DomEdit> edits_of(const Task& task) const noexcept {
+        return edits_ == nullptr ? std::span<const DomEdit>() : edits_->of(task.source);
+    }
+
+    [[nodiscard]] static bool has_class_edits(std::span<const DomEdit> edits) noexcept {
+        return std::ranges::any_of(
+            edits, [](const DomEdit& edit) noexcept { return is_class_edit(edit.kind); });
+    }
+
+    // Applies the class edits to the class attribute in text_ from `start`,
+    // as classList does in a browser: after the first class edit, the value
+    // has each class once, with one space between classes.
+    std::expected<void, Error> apply_class_edits(std::span<const DomEdit> edits,
+                                                 std::size_t start) noexcept {
+        if (!has_class_edits(edits)) {
+            return {};
+        }
+        class_words_.clear();
+        const auto word_of = [this](const TextRange& range) noexcept {
+            return std::string_view(text_.data() + range.offset, range.size);
+        };
+        const auto find_word = [&](std::string_view word) noexcept {
+            return std::ranges::find_if(class_words_.span(), [&](const TextRange& range) noexcept {
+                return word_of(range) == word;
+            });
+        };
+        const std::string_view value(text_.data() + start, text_.size() - start);
+        bool full = false;
+        any_word(value, [&](std::string_view word) noexcept {
+            if (find_word(word) == class_words_.span().end() &&
+                !class_words_.push_back(TextRange{
+                    .offset = static_cast<std::uint32_t>(word.data() - text_.data()),
+                    .size = static_cast<std::uint32_t>(word.size()),
+                })) {
+                full = true;
+            }
+            return false;
+        });
+        if (full) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        for (const DomEdit& edit : edits) {
+            if (!is_class_edit(edit.kind)) {
+                continue;
+            }
+            const std::string_view name = edits_->name(edit);
+            auto found = find_word(name);
+            if (edit.kind == DomEditKind::class_added_last && found != class_words_.span().end()) {
+                class_words_.erase_first(*found);
+                found = class_words_.span().end();
+            }
+            if (edit.kind != DomEditKind::class_removed && found == class_words_.span().end()) {
+                const auto offset = static_cast<std::uint32_t>(text_.size());
+                if (!append(name) || !class_words_.push_back(TextRange{
+                                         .offset = offset,
+                                         .size = static_cast<std::uint32_t>(name.size()),
+                                     })) {
+                    return std::unexpected(Error::out_of_memory);
+                }
+            } else if (edit.kind == DomEditKind::class_removed &&
+                       found != class_words_.span().end()) {
+                class_words_.erase_first(*found);
+            }
+        }
+        // Writes the words after the text, then moves them to `start`. The
+        // words are in text_, so it gets its room first.
+        const std::size_t joined = text_.size();
+        std::size_t needed = 0;
+        for (const TextRange& range : class_words_.span()) {
+            needed += range.size + 1;
+        }
+        if (!text_.reserve(joined + needed)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        for (const TextRange& range : class_words_.span()) {
+            if (text_.size() != joined) {
+                text_.push_back_within_capacity(' ');
+            }
+            text_.append_within_capacity(
+                std::span<const char>(text_.data() + range.offset, range.size));
+        }
+        const std::size_t size = text_.size() - joined;
+        std::ranges::copy(text_.span().subspan(joined, size), text_.span().subspan(start).begin());
+        text_.truncate(start + size);
         return {};
     }
 
@@ -1115,6 +1325,15 @@ class Expander {
     const Dom* source_;
     const BindingHost* host_;
     const DiagnosticSink* diagnostics_;
+    const DomEdits* edits_;
+    // A place in text_.
+    struct TextRange {
+        std::uint32_t offset;
+        std::uint32_t size;
+        bool operator==(const TextRange&) const noexcept = default;
+    };
+    // The class words of one class attribute, for apply_class_edits().
+    Array<TextRange> class_words_;
     Array<Node> nodes_;
     Array<Attribute> attributes_;
     Array<char> text_;
@@ -1231,9 +1450,21 @@ void write_evaluation_error(MessageBuilder& message, const EvaluationError& erro
     }
 }
 
+bool is_binding_attribute(std::string_view name) noexcept {
+    const auto starts_with = [name](std::string_view prefix) noexcept {
+        return name.size() >= prefix.size() &&
+               equals_ignoring_ascii_case(name.substr(0, prefix.size()), prefix);
+    };
+    return equals_ignoring_ascii_case(name, "data-model") ||
+           equals_ignoring_ascii_case(name, "data-if") ||
+           equals_ignoring_ascii_case(name, "data-for") || starts_with(class_prefix) ||
+           starts_with("data-on-");
+}
+
 std::expected<BoundTree, Error> BindingPlan::expand(const Dom& source, const BindingHost& host,
-                                                    const DiagnosticSink* diagnostics) noexcept {
-    Expander expander(*this, source, host, diagnostics, allocator_);
+                                                    const DiagnosticSink* diagnostics,
+                                                    const DomEdits* edits) noexcept {
+    Expander expander(*this, source, host, diagnostics, edits, allocator_);
     return expander.run();
 }
 

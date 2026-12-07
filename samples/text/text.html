@@ -22,6 +22,7 @@
       <button class="level" data-on-click="set_level(2)">Normal</button>
       <button class="level" data-on-click="set_level(3)">Hard</button>
     </div>
+    <p class="status" id="status">Choose a level</p>
     <p class="count">Saves: {{slot_count}}</p>
     <p class="empty" data-if="slot_count == 0">No saves yet</p>
     <button class="slot" data-for="slot in slots" data-class-selected="slot.id == selected"

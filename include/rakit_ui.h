@@ -424,8 +424,10 @@ RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document d
  * gives RKUI_ERROR_INVALID_HANDLE. Zero is never a valid handle. While
  * data-if removes the element, its handle gives RKUI_ERROR_INVALID_HANDLE,
  * and it works again when the element comes back. The handle of an element
- * in a data-for copy works until an update adds or removes elements of the
- * document (a change of text or attributes only keeps it).
+ * in a data-for copy works until an update adds or removes nodes of the
+ * document (a change of text or attributes only keeps it). Also
+ * rkui_element_set_text adds or removes nodes, except on an element with only
+ * one text in it.
  */
 typedef uint64_t rkui_element;
 
@@ -446,6 +448,55 @@ RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rku
                                                       const char* element_id,
                                                       size_t element_id_length,
                                                       rkui_element* out_element);
+
+/**
+ * @brief Finds the first element of a document, in document order, that a
+ * CSS selector list matches, as querySelector does in a browser.
+ *
+ * The selectors are the same as in the style sheets: `*`, type, class, id,
+ * compound selectors, the child and descendant combinators, selector lists
+ * and the pseudo-classes :hover, :active, :focus, :enabled and :disabled. The
+ * query uses the elements and attributes of the last rkui_update, and the
+ * :hover, :active and :focus states of now: an input call changes them at
+ * once.
+ *
+ * @param context The context of the document.
+ * @param document The document.
+ * @param selector The selector list (UTF-8), for example "#menu > .item".
+ * @param selector_length The length of `selector` in bytes.
+ * @param out_element Gets the element, or zero when no element matches.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a selector that
+ * is not valid or that the library does not support), RKUI_ERROR_INVALID_HANDLE
+ * or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_document_query_selector(rkui_context* context, rkui_document document,
+                                                  const char* selector, size_t selector_length,
+                                                  rkui_element* out_element);
+
+/**
+ * @brief Finds all elements of a document that a CSS selector list matches,
+ * in document order, as querySelectorAll does in a browser.
+ *
+ * The selectors are the same as for rkui_document_query_selector. When
+ * `out_count` is larger than `capacity`, the library writes nothing to
+ * `out_elements`: call again with an array of `out_count` handles. To get
+ * only the count, give a null array and a capacity of 0.
+ *
+ * @param context The context of the document.
+ * @param document The document.
+ * @param selector The selector list (UTF-8).
+ * @param selector_length The length of `selector` in bytes.
+ * @param out_elements Gets the elements. It can be null when `capacity` is 0.
+ * @param capacity The number of handles that `out_elements` can hold.
+ * @param out_count Gets the number of elements that match.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a selector that
+ * is not valid or that the library does not support), RKUI_ERROR_INVALID_HANDLE
+ * or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_document_query_selector_all(rkui_context* context, rkui_document document,
+                                                      const char* selector, size_t selector_length,
+                                                      rkui_element* out_elements, size_t capacity,
+                                                      size_t* out_count);
 
 /**
  * @brief Gives the computed value of a CSS property of an element, as text
@@ -523,6 +574,112 @@ RKUI_API rkui_result rkui_element_get_attribute(rkui_context* context, rkui_elem
  */
 RKUI_API rkui_result rkui_element_get_text(rkui_context* context, rkui_element element,
                                            char* buffer, size_t buffer_size, size_t* out_length);
+
+/**
+ * @brief Adds a class to the class attribute of an element, as classList.add
+ * does in a browser.
+ *
+ * The change shows at the next rkui_update, with all other changes: the
+ * reads give the state of the last update until then. A change from code
+ * wins over the bindings of the element: the class stays, also when a
+ * data-class-NAME binding is false.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The class name (UTF-8). It is not empty and has no white space.
+ * @param name_length The length of `name` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_add_class(rkui_context* context, rkui_element element,
+                                            const char* name, size_t name_length);
+
+/**
+ * @brief Removes a class from the class attribute of an element, as
+ * classList.remove does in a browser.
+ *
+ * The rules are the same as for rkui_element_add_class: the change shows at
+ * the next rkui_update, and it wins over a data-class-NAME binding that is
+ * true.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The class name (UTF-8). It is not empty and has no white space.
+ * @param name_length The length of `name` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_remove_class(rkui_context* context, rkui_element element,
+                                               const char* name, size_t name_length);
+
+/**
+ * @brief Sets the value of an attribute of an element, as setAttribute does
+ * in a browser.
+ *
+ * The change shows at the next rkui_update, with all other changes. The
+ * value replaces a `{{ }}` binding of the attribute for good. A change of
+ * the class attribute replaces the class changes before it. Changes of
+ * `style`, `id`, `tabindex` and `disabled` work as in HTML. The binding
+ * attributes `data-model`, `data-if`, `data-for`, `data-class-NAME` and
+ * `data-on-EVENT` cannot change.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The attribute name (UTF-8). It is not empty, and has no white
+ * space, `"`, `'`, `>`, `/`, `=` or control character. The library changes
+ * ASCII capitals to lower case, as in HTML.
+ * @param name_length The length of `name` in bytes.
+ * @param value The value (UTF-8). It can be null when `value_length` is 0.
+ * @param value_length The length of `value` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy and for a binding attribute), RKUI_ERROR_INVALID_HANDLE,
+ * RKUI_ERROR_OUT_OF_MEMORY or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_set_attribute(rkui_context* context, rkui_element element,
+                                                const char* name, size_t name_length,
+                                                const char* value, size_t value_length);
+
+/**
+ * @brief Removes an attribute of an element, as removeAttribute does in a
+ * browser.
+ *
+ * The rules are the same as for rkui_element_set_attribute. An attribute
+ * that the element does not have changes nothing.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param name The attribute name (UTF-8), with the rules of
+ * rkui_element_set_attribute.
+ * @param name_length The length of `name` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy and for a binding attribute), RKUI_ERROR_INVALID_HANDLE,
+ * RKUI_ERROR_OUT_OF_MEMORY or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_remove_attribute(rkui_context* context, rkui_element element,
+                                                   const char* name, size_t name_length);
+
+/**
+ * @brief Replaces all children of an element with one text, as setting
+ * textContent does in a browser.
+ *
+ * The change shows at the next rkui_update, with all other changes. The old
+ * children are gone for good: their bindings stop, and their handles give
+ * RKUI_ERROR_INVALID_HANDLE (at once for the change and listener functions,
+ * and after the next update for the reads). An empty text leaves the element
+ * with no children.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy.
+ * @param text The text (UTF-8). It can be null when `text_length` is 0.
+ * @param text_length The length of `text` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY or
+ * RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_set_text(rkui_context* context, rkui_element element,
+                                           const char* text, size_t text_length);
 
 /**
  * @brief A rectangle in pixels.
@@ -921,9 +1078,10 @@ RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32
  * attribute has the same form as `data-on-click`.
  *
  * @param context The context.
- * @param out_used Gets 1 when an element with `data-on-back` got the event,
- * else 0. Then the game can do its own back action, for example open the
- * pause menu. It can be null.
+ * @param out_used Gets 1 when an element with `data-on-back` or a back
+ * listener (see rkui_element_add_listener) got the event, else 0. With 0,
+ * the game can do its own back action, for example open the pause menu. It
+ * can be null.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_back(rkui_context* context, uint32_t* out_used);
@@ -1072,6 +1230,118 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
 RKUI_API rkui_result rkui_register_function(rkui_context* context, const char* name,
                                             size_t name_length, rkui_function function,
                                             void* user_data);
+
+/* ------------------------------------------------------------------------
+ * Event listeners
+ * ------------------------------------------------------------------------ */
+
+/** @brief The kind of an event for a listener. */
+typedef uint32_t rkui_event_type;
+enum {
+    /**
+     * @brief A click with the pointer or the accept button, on the element
+     * that `data-on-click` gets.
+     */
+    RKUI_EVENT_CLICK = 0,
+    /** @brief The back button, on the element that `data-on-back` gets. */
+    RKUI_EVENT_BACK = 1,
+    /** @brief The element got the focus. */
+    RKUI_EVENT_FOCUS = 2,
+    /** @brief The element lost the focus. */
+    RKUI_EVENT_BLUR = 3
+};
+
+/**
+ * @brief A listener of an element: a function that the library calls for
+ * events of the element and of the elements in it.
+ *
+ * A handle with a generation count, as rkui_document. Zero is never a valid
+ * handle. A listener goes with its element: when its document unloads, or
+ * when rkui_element_set_text removes the element.
+ */
+typedef uint64_t rkui_listener;
+
+/**
+ * @brief An event that the library gives to a listener.
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The struct is valid only during the call
+ * to the listener.
+ */
+typedef struct rkui_event {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief The kind of the event, for example RKUI_EVENT_CLICK. */
+    rkui_event_type type;
+    /** @brief The document of the elements. */
+    rkui_document document;
+    /**
+     * @brief The element of the event, for example the clicked element. It
+     * can be an element in the listener's element, also in a data-for copy.
+     */
+    rkui_element target;
+    /** @brief The element of the listener. */
+    rkui_element current_element;
+} rkui_event;
+
+/**
+ * @brief A host function for events of an element.
+ *
+ * @param user_data The value from rkui_element_add_listener.
+ * @param event The event.
+ */
+typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event);
+
+/**
+ * @brief Adds a listener to an element, as addEventListener does in a
+ * browser.
+ *
+ * All events go up from their target to the root: the library calls the
+ * listeners of the target, then of its parent, and so on, each in the order
+ * of their adds. Click and back listeners run before the function of
+ * `data-on-click` or `data-on-back`. The library calls a listener during the
+ * call that causes the event, after it has applied all other effects of the
+ * call: rkui_pointer_button and rkui_accept (click), rkui_back (back),
+ * rkui_navigate, rkui_pointer_button and rkui_set_focus (focus and blur), and
+ * rkui_update, when the focused element cannot keep the focus (blur). Then
+ * the listener can call each function of the library with the same context,
+ * but not rkui_context_destroy. A listener that another listener adds
+ * during an event gets only the next events. When the host allocator has no
+ * memory for a focus or blur event, the listeners do not get that event.
+ *
+ * When click or back listeners change the elements and call rkui_update, the
+ * function of `data-on-click` or `data-on-back` of the same element still
+ * runs. When the element is gone, the function of its nearest parent that is
+ * still there runs. An element in a data-for copy is gone when a list
+ * around it changes its number of items, because its place can show another
+ * item then; when a copy had the function, no function runs.
+ *
+ * @param context The context of the element.
+ * @param element The element. It is not in a data-for copy: add the
+ * listener to a parent of the list.
+ * @param type The kind of event, for example RKUI_EVENT_FOCUS.
+ * @param function The function. It is not null.
+ * @param user_data A value that the library gives back to the function.
+ * @param out_listener Gets the new listener on success, and zero on failure.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for an element in a
+ * data-for copy), RKUI_ERROR_INVALID_HANDLE, RKUI_ERROR_OUT_OF_MEMORY (also
+ * when the context has 65535 listeners) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_add_listener(rkui_context* context, rkui_element element,
+                                               rkui_event_type type,
+                                               rkui_listener_function function, void* user_data,
+                                               rkui_listener* out_listener);
+
+/**
+ * @brief Removes a listener. It gets no more events, also when another
+ * listener of the same event removes it.
+ *
+ * @param context The context of the listener.
+ * @param listener The listener, or zero. Zero does nothing.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_INVALID_HANDLE
+ * (also after its element went) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_listener_remove(rkui_context* context, rkui_listener listener);
 
 /* ------------------------------------------------------------------------
  * Data models

@@ -39,6 +39,13 @@ static void host_deallocate(void* user_data, void* memory, size_t size, size_t a
     --*live_allocations;
 }
 
+/* A listener that counts its events. */
+static void count_event(void* user_data, const rkui_event* event) {
+    uint32_t* events = user_data;
+    (void)event;
+    ++*events;
+}
+
 int main(void) {
     size_t live_allocations = 0;
     rkui_context_desc desc;
@@ -77,6 +84,21 @@ int main(void) {
         if (rkui_navigate(context, RKUI_NAV_DOWN, &used) != RKUI_OK || used != 0 ||
             rkui_get_focus(context, &focus) != RKUI_OK || focus != 0) {
             fprintf(stderr, "rkui_navigate or rkui_get_focus failed\n");
+            return 1;
+        }
+    }
+    /* The DOM functions check their handles in C too. */
+    {
+        uint32_t events = 0;
+        rkui_element found = 1;
+        rkui_listener listener = 1;
+        if (rkui_document_query_selector(context, 1, "p", 1, &found) != RKUI_ERROR_INVALID_HANDLE ||
+            found != 0 ||
+            rkui_element_add_listener(context, 1, RKUI_EVENT_FOCUS, count_event, &events,
+                                      &listener) != RKUI_ERROR_INVALID_HANDLE ||
+            listener != 0 || rkui_listener_remove(context, 0) != RKUI_OK ||
+            rkui_element_set_text(context, 1, "x", 1) != RKUI_ERROR_INVALID_HANDLE || events != 0) {
+            fprintf(stderr, "the DOM functions failed\n");
             return 1;
         }
     }

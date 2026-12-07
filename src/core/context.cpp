@@ -14,6 +14,7 @@
 #include "core/html_parser.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/listeners.hpp"
 #include "core/models.hpp"
 #include "core/source_cursor.hpp"
 #include "core/spatial_navigation.hpp"
@@ -760,6 +761,9 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     slot->retired = (slot->generation & element_generation_mask) == 0;
     const auto index = static_cast<std::uint32_t>(slot - documents_.data());
     draw_order_.erase_first(index);
+    listeners_.remove_if([index](const ListenerStore::Listener& listener) noexcept {
+        return listener.slot == index;
+    });
     // A new document can get this slot: the pointer must not find its
     // elements with the old node indices. The UI still uses the release of
     // a press that started in this document.
@@ -794,6 +798,380 @@ Context::find_element_by_id(std::uint64_t document, std::string_view element_id)
         return 0;
     }
     return element_handle(static_cast<std::uint32_t>(slot - documents_.data()), node);
+}
+
+std::expected<std::uint64_t, Error> Context::query_selector(std::uint64_t document,
+                                                            std::string_view selector) noexcept {
+    std::uint64_t found = 0;
+    const std::expected<void, Error> done =
+        visit_matches(document, selector, [&found](std::uint64_t element) noexcept {
+            found = element;
+            return false;
+        });
+    if (!done) {
+        return std::unexpected(done.error());
+    }
+    return found;
+}
+
+std::expected<std::size_t, Error>
+Context::query_selector_all(std::uint64_t document, std::string_view selector,
+                            std::span<std::uint64_t> out) noexcept {
+    std::size_t count = 0;
+    const std::expected<void, Error> counted =
+        visit_matches(document, selector, [&count](std::uint64_t /*element*/) noexcept {
+            ++count;
+            return true;
+        });
+    if (!counted) {
+        return std::unexpected(counted.error());
+    }
+    // Write nothing when the array is too small, as the reads of text do.
+    if (count == 0 || count > out.size()) {
+        return count;
+    }
+    std::size_t written = 0;
+    const std::expected<void, Error> done =
+        visit_matches(document, selector, [&written, out](std::uint64_t element) noexcept {
+            out[written] = element;
+            ++written;
+            return true;
+        });
+    if (!done) {
+        return std::unexpected(done.error());
+    }
+    return count;
+}
+
+template <class Visit>
+std::expected<void, Error> Context::visit_matches(std::uint64_t document, std::string_view selector,
+                                                  Visit visit) noexcept {
+    const DocumentSlot* slot = find_slot(document);
+    if (slot == nullptr) {
+        return std::unexpected(Error::invalid_handle);
+    }
+    const std::expected<StyleSheet*, Error> query =
+        StyleSheet::create_selector_query(selector, allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!query) {
+        return std::unexpected(query.error());
+    }
+    const Document& tree = *slot->document;
+    const SelectorMatcher matcher(tree.dom(), ElementStates{.bits = tree.states(), .all = 0});
+    const Rule& rule = (*query)->rules().front();
+    const std::span<const Node> nodes = tree.dom().nodes();
+    const auto slot_index = static_cast<std::uint32_t>(slot - documents_.data());
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (nodes[node].kind == NodeKind::element && matcher.matches_rule(**query, rule, node) &&
+            !visit(element_handle(slot_index, node))) {
+            break;
+        }
+    }
+    allocator_.destroy(*query, RKUI_MEMORY_TAG_DOCUMENT);
+    return {};
+}
+
+namespace {
+
+// True for a class name that a class list can hold: not empty, valid UTF-8
+// and with no ASCII white space, as in a browser.
+bool is_class_name(std::string_view name) noexcept {
+    return !name.empty() && first_invalid_utf8(name) == std::string_view::npos &&
+           name.find_first_of(" \t\n\f\r") == std::string_view::npos;
+}
+
+// True for an attribute name that HTML allows: not empty, valid UTF-8, and
+// with no white space, '"', '\'', '>', '/', '=' or control character.
+bool is_attribute_name(std::string_view name) noexcept {
+    if (name.empty() || first_invalid_utf8(name) != std::string_view::npos) {
+        return false;
+    }
+    constexpr unsigned char first_printable = 0x20;
+    constexpr unsigned char delete_character = 0x7F;
+    return std::ranges::none_of(name, [](char character) noexcept {
+        const auto byte = static_cast<unsigned char>(character);
+        return byte < first_printable || byte == delete_character ||
+               std::string_view(" \"'>/=").contains(character);
+    });
+}
+
+} // namespace
+
+std::expected<Context::ElementRef, Error>
+Context::find_source_element(std::uint64_t handle) const noexcept {
+    const std::expected<ElementRef, Error> found = find_element(handle);
+    if (!found) {
+        return found;
+    }
+    // A copy has no place in the source tree for a change or a listener.
+    if (found->document->is_copy(found->node)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    if (found->document->removed_by_text(found->document->source_of(found->node))) {
+        return std::unexpected(Error::invalid_handle);
+    }
+    return found;
+}
+
+template <class Change>
+std::expected<void, Error> Context::edit_element(std::uint64_t element, Change change) noexcept {
+    const std::expected<ElementRef, Error> found = find_source_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    Document& document = *documents_[found->slot].document;
+    const std::expected<bool, Error> changed =
+        change(document, document.source_of(found->node), found->slot);
+    if (!changed) {
+        return std::unexpected(changed.error());
+    }
+    if (*changed) {
+        document.edits_changed();
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::add_class(std::uint64_t element,
+                                              std::string_view name) noexcept {
+    if (!is_class_name(name)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(
+        element, [name](Document& document, NodeIndex node, std::uint32_t /*slot*/) noexcept {
+            return document.edits().add_class(node, name);
+        });
+}
+
+std::expected<void, Error> Context::remove_class(std::uint64_t element,
+                                                 std::string_view name) noexcept {
+    if (!is_class_name(name)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(
+        element, [name](Document& document, NodeIndex node, std::uint32_t /*slot*/) noexcept {
+            return document.edits().remove_class(node, name);
+        });
+}
+
+std::expected<void, Error> Context::set_attribute(std::uint64_t element, std::string_view name,
+                                                  std::string_view value) noexcept {
+    if (!is_attribute_name(name) || is_binding_attribute(name) ||
+        first_invalid_utf8(value) != std::string_view::npos) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [name, value](Document& document, NodeIndex node,
+                                               std::uint32_t /*slot*/) noexcept {
+        return document.edits().set_attribute(node, name, value);
+    });
+}
+
+std::expected<void, Error> Context::remove_attribute(std::uint64_t element,
+                                                     std::string_view name) noexcept {
+    if (!is_attribute_name(name) || is_binding_attribute(name)) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(
+        element, [name](Document& document, NodeIndex node, std::uint32_t /*slot*/) noexcept {
+            return document.edits().remove_attribute(node, name);
+        });
+}
+
+std::expected<void, Error> Context::set_text(std::uint64_t element,
+                                             std::string_view text) noexcept {
+    if (first_invalid_utf8(text) != std::string_view::npos) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    return edit_element(element, [this, text](Document& document, NodeIndex node,
+                                              std::uint32_t slot) noexcept {
+        const std::expected<bool, Error> set = document.edits().set_text(node, text);
+        if (!set) {
+            return set;
+        }
+        // The listeners of the old children go with them.
+        const std::span<const Node> nodes = document.source().nodes();
+        listeners_.remove_if([&](const ListenerStore::Listener& listener) noexcept {
+            if (listener.slot != slot) {
+                return false;
+            }
+            for (NodeIndex up = nodes[listener.node].parent; up != no_node; up = nodes[up].parent) {
+                if (up == node) {
+                    return true;
+                }
+            }
+            return false;
+        });
+        return set;
+    });
+}
+
+namespace {
+
+// The tag of the listener handles of a context: a document or model handle
+// never finds a listener.
+constexpr std::uint16_t listener_tag_bit = 0x4000U;
+
+} // namespace
+
+std::expected<std::uint64_t, Error> Context::add_listener(std::uint64_t element,
+                                                          rkui_event_type type,
+                                                          rkui_listener_function function,
+                                                          void* user_data) noexcept {
+    if (function == nullptr || type > RKUI_EVENT_BLUR) {
+        return std::unexpected(Error::invalid_argument);
+    }
+    const std::expected<ElementRef, Error> found = find_source_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    return listeners_.add(
+        ListenerStore::Listener{
+            .function = function,
+            .user_data = user_data,
+            .slot = found->slot,
+            .node = found->document->source_of(found->node),
+            .type = type,
+            .serial = 0,
+            .generation = 0,
+        },
+        context_tag(this) ^ listener_tag_bit);
+}
+
+std::expected<void, Error> Context::remove_listener(std::uint64_t listener) noexcept {
+    return listeners_.remove(listener, context_tag(this) ^ listener_tag_bit);
+}
+
+bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                       std::uint64_t target) noexcept {
+    // A listener that the event adds gets only the next events.
+    const std::uint64_t before = listeners_.next_serial();
+    const std::uint32_t generation = documents_[slot].generation;
+    const auto document_alive = [&] noexcept {
+        return documents_[slot].document != nullptr && documents_[slot].generation == generation;
+    };
+    bool called = false;
+    for (NodeIndex current = node; current != no_node;
+         current = documents_[slot].document->source().nodes()[current].parent) {
+        std::uint64_t after = 0;
+        while (const ListenerStore::Listener* listener =
+                   listeners_.next(slot, current, type, after, before)) {
+            after = listener->serial;
+            const rkui_event event{
+                .struct_size = sizeof(rkui_event),
+                .type = type,
+                .document = make_handle(slot, context_tag(this), generation),
+                .target = target,
+                .current_element = source_element_handle(slot, current),
+            };
+            called = true;
+            listener->function(listener->user_data, &event);
+            // The listener can unload the document.
+            if (!document_alive()) {
+                return called;
+            }
+        }
+    }
+    return called;
+}
+
+void Context::add_pending(rkui_event_type type, std::uint32_t slot) noexcept {
+    // When the host has no memory, the event is lost.
+    if (!pending_events_.push_back(PendingEvent{
+            .type = type,
+            .slot = slot,
+            .generation = documents_[slot].generation,
+            .source = focus_source_,
+            .target = focus_handle_,
+        })) {
+        return;
+    }
+}
+
+void Context::dispatch_pending() noexcept {
+    // A listener can move the focus again: its call dispatches its own
+    // events, after the ones before it.
+    while (!pending_events_.empty()) {
+        const PendingEvent event = pending_events_[0];
+        const std::span<PendingEvent> all = pending_events_.span();
+        std::ranges::copy(all.subspan(1), all.begin());
+        pending_events_.truncate(all.size() - 1);
+        const DocumentSlot& slot = documents_[event.slot];
+        if (slot.document != nullptr && slot.generation == event.generation) {
+            dispatch(event.type, event.slot, event.source, event.target);
+        }
+    }
+}
+
+// The items of one list are the item scopes with the same parent scope and
+// list name.
+Context::ListSizes Context::list_sizes(const BoundTree& tree, NodeIndex node) noexcept {
+    ListSizes result;
+    const std::span<const BindingScope> scopes = tree.scopes.span();
+    for (std::uint32_t scope = tree.scope[node]; scopes[scope].kind != BindingScope::Kind::root;
+         scope = scopes[scope].parent) {
+        const BindingScope& item = scopes[scope];
+        if (item.kind != BindingScope::Kind::item) {
+            continue;
+        }
+        if (result.count == result.sizes.size()) {
+            result.overflow = true;
+            return result;
+        }
+        result.sizes.at(result.count++) = static_cast<std::uint32_t>(
+            std::ranges::count_if(scopes, [&](const BindingScope& other) noexcept {
+                return other.kind == BindingScope::Kind::item && other.parent == item.parent &&
+                       other.name.data() == item.name.data();
+            }));
+    }
+    return result;
+}
+
+NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
+                                  HandlerEvent event, bool* out_heard) noexcept {
+    const Document& document = *documents_[slot].document;
+    NodeIndex outside = node;
+    bool copy_handler = false;
+    while (outside != no_node && document.is_copy(outside)) {
+        copy_handler = copy_handler || document.find_call(outside, event) != nullptr;
+        outside = document.dom().nodes()[outside].parent;
+    }
+    EventFrame frame{
+        .target = PointerTarget{.slot = slot, .node = node},
+        .generation = documents_[slot].generation,
+        .outside_source = outside == no_node ? no_node : document.source_of(outside),
+        .list_sizes = list_sizes(document.tree(), node),
+        .copy_handler = copy_handler,
+        .outer = events_,
+    };
+    events_ = &frame;
+    const bool heard = dispatch(type, slot, document.source_of(node), element_handle(slot, node));
+    events_ = frame.outer;
+    if (out_heard != nullptr) {
+        *out_heard = heard;
+    }
+    // The listeners can unload the document, or change its nodes.
+    const DocumentSlot& entry = documents_[slot];
+    if (entry.document == nullptr || entry.generation != frame.generation) {
+        return no_node;
+    }
+    if (frame.target.node != no_node) {
+        return frame.target.node;
+    }
+    if (frame.copy_handler) {
+        return no_node;
+    }
+    // The element is gone: the handlers of the elements around it still
+    // run, as in a browser.
+    const std::span<const Node> source = entry.document->source().nodes();
+    for (NodeIndex up = frame.outside_source; up != no_node; up = source[up].parent) {
+        if (const NodeIndex now = entry.document->bound_of_source(up); now != no_node) {
+            return now;
+        }
+    }
+    return no_node;
+}
+
+std::uint64_t Context::source_element_handle(std::uint32_t slot, NodeIndex node) const noexcept {
+    return make_element_handle(slot, element_check(documents_[slot].generation, context_tag(this)),
+                               node);
 }
 
 std::expected<Context::ElementRef, Error>
@@ -1028,6 +1406,18 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
 }
 
 void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
+    for (EventFrame* frame = events_; frame != nullptr; frame = frame->outer) {
+        if (frame->target.slot == slot && frame->target.node != no_node) {
+            // When a list around a copy changes its item count, the copy
+            // counts as gone: its place can show another item.
+            const NodeIndex now = document.remap(frame->target.node);
+            frame->target.node = now != no_node && !frame->list_sizes.overflow &&
+                                         list_sizes(document.tree(), now) == frame->list_sizes
+                                     ? now
+                                     : no_node;
+        }
+    }
+    const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
     for (PointerTarget* target :
          {&hover_target_, &press_target_, &click_target_, &focus_target_, &accept_target_}) {
         if (target->slot == slot && target->node != no_node) {
@@ -1036,6 +1426,19 @@ void Context::remap_targets(std::uint32_t slot, const Document& document) noexce
                 *target = PointerTarget{};
             }
         }
+    }
+    if (!focused_here) {
+        return;
+    }
+    if (has_focus()) {
+        // A copy gets a new handle when the nodes change.
+        focus_handle_ = element_handle(slot, focus_target_.node);
+    } else {
+        // The bindings removed the focused element, as a removal in a
+        // browser: it gets a blur event.
+        add_pending(RKUI_EVENT_BLUR, slot);
+        focus_handle_ = 0;
+        focus_source_ = no_node;
     }
 }
 
@@ -1073,6 +1476,13 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
 std::expected<void, Error> Context::update(float delta_time) noexcept {
     // Transitions use the frame time in a later version.
     (void)delta_time;
+    const std::expected<void, Error> updated = update_frame();
+    // The blur of a focused element that the update took away.
+    dispatch_pending();
+    return updated;
+}
+
+std::expected<void, Error> Context::update_frame() noexcept {
     if (const std::expected<void, Error> read = read_models(); !read) {
         return read;
     }
@@ -1147,6 +1557,12 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
 }
 
 bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
+    const bool used = press_or_release(button, pressed);
+    dispatch_pending();
+    return used;
+}
+
+bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
     const std::uint32_t bit = 1U << button;
     // As in a browser, each press moves :active to the element under the
     // pointer, each release takes it away, and a press of another button
@@ -1210,8 +1626,13 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
-    for (NodeIndex node = first; node != no_node; node = nodes[node].parent) {
-        if (const BindingPlan::HandlerCall* call = document.find_call(node, HandlerEvent::click);
+    const NodeIndex from = dispatch_event(RKUI_EVENT_CLICK, press.slot, first, HandlerEvent::click);
+    if (from == no_node) {
+        return;
+    }
+    const Document& now = *documents_[press.slot].document;
+    for (NodeIndex node = from; node != no_node; node = now.dom().nodes()[node].parent) {
+        if (const BindingPlan::HandlerCall* call = now.find_call(node, HandlerEvent::click);
             call != nullptr) {
             call_function(press.slot, node, *call);
             return;
@@ -1540,12 +1961,29 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
     // As in a browser, a focus move stops a held accept key.
     cancel_accept();
     set_target_state(focus_target_, &Document::set_focus, no_node);
+    if (has_focus()) {
+        add_pending(RKUI_EVENT_BLUR, focus_target_.slot);
+    }
     focus_target_ = target;
     set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
+    focus_handle_ = 0;
+    focus_source_ = no_node;
+    if (has_focus()) {
+        const Document& document = *documents_[target.slot].document;
+        focus_handle_ = element_handle(target.slot, target.node);
+        focus_source_ = document.source_of(target.node);
+        add_pending(RKUI_EVENT_FOCUS, target.slot);
+    }
     return true;
 }
 
 bool Context::navigate(std::uint32_t direction) noexcept {
+    const bool moved = move_focus_in(direction);
+    dispatch_pending();
+    return moved;
+}
+
+bool Context::move_focus_in(std::uint32_t direction) noexcept {
     switch (direction) {
     case RKUI_NAV_UP:
         return navigate_spatially(NavDirection::up);
@@ -1763,16 +2201,20 @@ bool Context::back() noexcept {
 }
 
 bool Context::back_from(std::uint32_t slot, NodeIndex node) noexcept {
-    const Document& document = *documents_[slot].document;
-    const std::span<const Node> nodes = document.dom().nodes();
-    for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
-        if (const BindingPlan::HandlerCall* call = document.find_call(index, HandlerEvent::back);
+    bool heard = false;
+    const NodeIndex from = dispatch_event(RKUI_EVENT_BACK, slot, node, HandlerEvent::back, &heard);
+    if (from == no_node) {
+        return heard;
+    }
+    const Document& now = *documents_[slot].document;
+    for (NodeIndex index = from; index != no_node; index = now.dom().nodes()[index].parent) {
+        if (const BindingPlan::HandlerCall* call = now.find_call(index, HandlerEvent::back);
             call != nullptr) {
             call_function(slot, index, *call);
             return true;
         }
     }
-    return false;
+    return heard;
 }
 
 std::uint64_t Context::focused_element() const noexcept {
@@ -1785,6 +2227,7 @@ std::uint64_t Context::focused_element() const noexcept {
 std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
     if (element == 0) {
         move_focus(PointerTarget{});
+        dispatch_pending();
         return {};
     }
     const std::expected<ElementRef, Error> found = find_element(element);
@@ -1795,6 +2238,7 @@ std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
         return std::unexpected(Error::invalid_argument);
     }
     move_focus(PointerTarget{.slot = found->slot, .node = found->node});
+    dispatch_pending();
     return {};
 }
 

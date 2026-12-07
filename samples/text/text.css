@@ -23,6 +23,8 @@ p { margin: 0; }
 .levels { display: flex; gap: 8px; }
 .level { font-family: inherit; color: inherit; border: 0; font-size: 16px; padding: 8px 0; flex-grow: 1; background-color: #2b3038; }
 .level:hover { background-color: #3b4452; }
+.level.chosen { color: #fdba74; font-weight: bold; }
+.status { font-size: 14px; color: #9aa0a6; }
 .item:enabled:focus, .level:focus { background-color: #e8eaed; color: #111827; }
 .item:focus:active, .level:active { background-color: #f97316; color: #111827; }
 .slot:focus { background-color: #e8eaed; color: #111827; }

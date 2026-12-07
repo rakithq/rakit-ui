@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
+#include "core/dom_edits.hpp"
 #include "core/error.hpp"
 #include "core/expression.hpp"
 #include "core/host_allocator.hpp"
@@ -91,10 +92,17 @@ struct BoundTree {
     Array<NodeIndex> source;
     // For each node: its scope.
     Array<std::uint32_t> scope;
-    // For each node: 1 when data-for made it or a parent of it.
+    // For each node: 1 when data-for made it or a parent of it, 2 for the
+    // text of a text edit of native code that is a new node (its source node
+    // is the element), else 0.
     Array<std::uint8_t> copy;
     Array<BindingScope> scopes;
 };
+
+// True for an attribute that a binding plan reads at the load (data-model,
+// data-if, data-for, data-class-NAME and data-on-EVENT), so that a change of
+// it from code would not work. `name` can have ASCII capitals.
+bool is_binding_attribute(std::string_view name) noexcept;
 
 // The bindings of a source tree, read at the load: the {{ }} parts of text
 // and attributes, data-model, data-if, data-for, data-class-NAME and
@@ -114,12 +122,15 @@ class BindingPlan {
     // True when the tree has bindings other than data-on-click.
     [[nodiscard]] bool has_bindings() const noexcept { return has_bindings_; }
 
-    // Makes the bound tree of `source` with the values of `host`. With
-    // `diagnostics`, reports each binding that cannot find a name, once
-    // until it finds the name again (see rkui_model_create). Gives
-    // Error::out_of_memory when the host has no memory.
+    // Makes the bound tree of `source` with the values of `host` and the
+    // changes of native code in `edits` (null: none). A change of native
+    // code wins over the binding of the same attribute. With `diagnostics`,
+    // reports each binding that cannot find a name, once until it finds the
+    // name again (see rkui_model_create). Gives Error::out_of_memory when
+    // the host has no memory.
     std::expected<BoundTree, Error> expand(const Dom& source, const BindingHost& host,
-                                           const DiagnosticSink* diagnostics) noexcept;
+                                           const DiagnosticSink* diagnostics,
+                                           const DomEdits* edits = nullptr) noexcept;
 
     // The data-on-click or data-on-back call of a source element.
     struct HandlerCall {

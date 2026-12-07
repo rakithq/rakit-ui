@@ -6,6 +6,7 @@
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
+#include "core/dom_edits.hpp"
 #include "core/error.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
@@ -87,7 +88,7 @@ class Document {
           inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
           bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
           font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
     // The bound tree: the tree that the document shows.
@@ -119,8 +120,24 @@ class Document {
     // True when the bindings must run at the next update: they never ran
     // with diagnostics, or an expression calls a host function.
     [[nodiscard]] bool needs_bind(std::uint64_t version) const noexcept {
-        return plan_.has_bindings() &&
-               (!bound_once_ || version != bound_version_ || plan_.has_calls());
+        return edits_changed_ || (plan_.has_bindings() &&
+                                  (!bound_once_ || version != bound_version_ || plan_.has_calls()));
+    }
+
+    // The changes of native code to the source tree. Call edits_changed()
+    // after a change, so that the next update binds the document again.
+    [[nodiscard]] DomEdits& edits() noexcept { return edits_; }
+    void edits_changed() noexcept { edits_changed_ = true; }
+    // True when a text edit of a parent of the source node `node` removed
+    // it for good.
+    [[nodiscard]] bool removed_by_text(NodeIndex node) const noexcept {
+        for (NodeIndex up = source_.nodes()[node].parent; up != no_node;
+             up = source_.nodes()[up].parent) {
+            if (DomEdits::find_text(edits_.of(up)) != nullptr) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // What a bind changed.
@@ -169,6 +186,9 @@ class Document {
         return parent != no_node && styles()[parent].display == Display::flex &&
                styles()[node].display != Display::none;
     }
+
+    // The state bits of each node of the bound tree, for the pseudo-classes.
+    [[nodiscard]] std::span<const std::uint8_t> states() const noexcept { return states_.span(); }
 
     // True when the styles changed after the last layout.
     [[nodiscard]] bool needs_layout() const noexcept { return needs_layout_; }
@@ -272,6 +292,9 @@ class Document {
     std::uint64_t bound_version_ = 0;
     bool bound_once_ = false;
     Array<char> path_;
+    DomEdits edits_;
+    // The edits changed after the last bind.
+    bool edits_changed_ = false;
     Array<FontFace> font_faces_;
     HostAllocator allocator_;
     bool needs_layout_ = true;

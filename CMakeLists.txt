@@ -30,10 +30,12 @@ add_library(rakit_ui_core OBJECT
     src/core/css_tokenizer.cpp
     src/core/decimal.cpp
     src/core/document.cpp
+    src/core/dom_edits.cpp
     src/core/expression.cpp
     src/core/html_parser.cpp
     src/core/inline_content.cpp
     src/core/layout.cpp
+    src/core/listeners.cpp
     src/core/media_query.cpp
     src/core/models.cpp
     src/core/spatial_navigation.cpp
