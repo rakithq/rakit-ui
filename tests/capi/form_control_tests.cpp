@@ -827,6 +827,71 @@ TEST_CASE("the accept key counts as key input for the focus ring") {
                                                           "4 00000000\n"));
 }
 
+TEST_CASE("navigation after a pointer press shows the focus ring again") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    screen.click(300.0F, 300.0F);
+
+    std::uint32_t used = 0;
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_NEXT, &used) == RKUI_OK);
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 ffffffff\n"
+                                                          "4 00000000\n"
+                                                          "4 00000000\n"));
+}
+
+TEST_CASE("the back key and typed text count as key input for the focus ring") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    const rkui_element box = screen.element("box");
+    constexpr std::string_view with_ring = "4 ffffffff\n4 00000000\n4 00000000\n";
+
+    screen.click(300.0F, 300.0F);
+    std::uint32_t used = 0;
+    CHECK(rkui_back(screen.get(), &used) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), box) == RKUI_OK);
+    CHECK(rakit::test::same(command_colors(screen.get()), with_ring));
+
+    CHECK(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+    screen.click(300.0F, 300.0F);
+    CHECK(rkui_text_input(screen.get(), "a", 1, &used) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), box) == RKUI_OK);
+    CHECK(rakit::test::same(command_colors(screen.get()), with_ring));
+}
+
+TEST_CASE("a checked checkbox of size 0 draws no check mark") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" checked></body>)",
+                              "body { display: flex } input { width: 0; height: 0 }");
+    REQUIRE(screen.ok());
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 0075ffff\n"));
+}
+
+TEST_CASE("a pressed checked checkbox draws Chrome's lighter blue box with its check mark") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" checked></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    (void)screen.move(15.0F, 15.0F);
+    (void)screen.press();
+
+    CHECK(matches_golden("checkbox_pressed_checked", frame_text(screen.get())));
+}
+
+TEST_CASE("a checkbox with a light accent color draws a dark check mark") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" checked></body>)",
+                              "body { display: flex; accent-color: #f97316 }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_dark_mark", frame_text(screen.get())));
+}
+
 TEST_CASE("a range with no data-value keeps the value that the player gives it") {
     TestHost host;
     const InputFixture screen(host, R"(<body><input id="a" type="range" value="10"></body>)",

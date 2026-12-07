@@ -22,12 +22,13 @@ box, so a `:focus` background does not show on it.
 2. Checkbox: the largest square in the middle of the border box, outer
    radius 2.5 px. Not checked: a white fill and a gray (#767676) border of
    1 px. Checked: a fill in the accent color and Chrome's check mark: the
-   path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the square, with a line of 0.16
-   of the square. One box makes the path: its local axes go along the two
-   lines, so that its left border is the first line and its bottom border
-   the second. The corner is then exact, and no part of the mark is painted
-   two times, which shows when the mark is not opaque (disabled). The ends
-   are cut along the other line, about 6 degrees off Chrome's square ends.
+   path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the square, with a stroke of
+   0.16 of the square. One box makes the path: its local axes go along the
+   two segments, so that its left border is the first segment and its bottom
+   border the second. The corner is then exact, and no part of the mark is
+   painted two times, which shows when the mark is not opaque (disabled).
+   The ends are cut along the other segment, about 6 degrees off Chrome's
+   square ends.
    The radius and the border do not change with the size of the box. The
    check mark does.
 3. Range: a track 8 px high with round ends in the middle of the box, filled
@@ -49,9 +50,11 @@ box, so a `:focus` background does not show on it.
    outer radius of 3 px. On a range, it goes from 1 px out of the box to 1 px
    in it, with an outer radius of 4 px. The ring shows only when the focus
    move came after input from a key or the gamepad (`rkui_navigate`,
-   `rkui_accept`, `rkui_key`), or before any input, as `:focus-visible` in
-   Chrome. A focus move after a pointer press shows no ring. Other elements
-   keep the rule of milestone 1: no built-in focus ring.
+   `rkui_accept`, `rkui_back`, `rkui_key`, `rkui_text_input`), or before any
+   input, as `:focus-visible` in Chrome. A focus move after a pointer press
+   shows no ring. A click on a control that has the focus already keeps its
+   ring, as in Chrome. Other elements keep the rule of milestone 1: no
+   built-in focus ring.
 7. The background and the border of the box still paint below the look, so
    an author can change them, the size of the box and `accent-color`.
 

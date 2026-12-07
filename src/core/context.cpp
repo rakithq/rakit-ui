@@ -2295,7 +2295,7 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
 
 bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
     if (pressed) {
-        key_input_ = false;
+        pointer_input_ = true;
     }
     const std::uint32_t bit = 1U << button;
     // As in a browser, each press moves :active to the element under the
@@ -2521,7 +2521,7 @@ void Context::slide(float x_position) noexcept {
 }
 
 bool Context::key(std::uint32_t key) noexcept {
-    key_input_ = true;
+    pointer_input_ = false;
     if (!has_focus()) {
         return false;
     }
@@ -2582,6 +2582,7 @@ bool Context::key(std::uint32_t key) noexcept {
 }
 
 bool Context::text_input(std::string_view text) noexcept {
+    pointer_input_ = false;
     if (!has_focus()) {
         return false;
     }
@@ -3110,7 +3111,7 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
         add_pending(RKUI_EVENT_BLUR, focus_target_.slot);
     }
     focus_target_ = target;
-    focus_visible_ = key_input_;
+    focus_visible_ = !pointer_input_;
     set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
     focus_handle_ = 0;
     focus_source_ = no_node;
@@ -3128,7 +3129,7 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
 }
 
 bool Context::navigate(std::uint32_t direction) noexcept {
-    key_input_ = true;
+    pointer_input_ = false;
     // Left and right step a focused range, so that a gamepad can change it.
     if ((direction == RKUI_NAV_LEFT || direction == RKUI_NAV_RIGHT) &&
         step_focused_range(direction == RKUI_NAV_RIGHT)) {
@@ -3302,7 +3303,7 @@ NodeIndex Context::next_in_document(std::uint32_t slot, NodeIndex node,
 }
 
 bool Context::accept(bool pressed) noexcept {
-    key_input_ = true;
+    pointer_input_ = false;
     if (pressed) {
         if (accept_held_) {
             return accept_used_;
@@ -3342,6 +3343,7 @@ void Context::cancel_accept() noexcept {
 }
 
 bool Context::back() noexcept {
+    pointer_input_ = false;
     if (has_focus()) {
         return back_from(focus_target_.slot, focus_target_.node);
     }
@@ -4006,11 +4008,18 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
                                                    NodeIndex node) noexcept {
     // Chrome's look: a white box with a gray border of 1 px, or a filled box
     // with a check mark when checked. The outer radius is 2.5 px, because
-    // Chrome draws a border of radius 2 px on the middle line of the border.
+    // Chrome draws a border of radius 2 px on the middle of the border.
+    // Chrome's dark focus ring goes from 3 px to 1 px out of the box, with
+    // an outer radius of 3 px.
     constexpr float radius = 2.5F;
-    constexpr float line = 1.0F;
+    constexpr float border = 1.0F;
+    constexpr float ring_outset = 3.0F;
+    constexpr float ring_radius = 3.0F;
     const LayoutBox& box = document.boxes()[node];
     const LookState state = look_state(document, node);
+    const auto ring = [&] noexcept {
+        return paint_focus_ring(document, node, ring_outset, ring_radius);
+    };
     // Chrome draws the largest square in the middle of the box.
     const float size = std::min(box.width, box.height);
     const rkui_rect square{
@@ -4030,8 +4039,8 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
             Color{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 0x4d},
         };
         return add_look_box(square, radius, state == LookState::disabled ? disabled_white : white,
-                            line, std::span(frames)[static_cast<std::size_t>(state)])
-            .and_then([&] noexcept { return paint_checkbox_focus(document, node); });
+                            border, std::span(frames)[static_cast<std::size_t>(state)])
+            .and_then(ring);
     }
     // Chrome's disabled check: its gray of alpha 0.3 over the light fill,
     // and a white check mark of alpha 0.6 (0x99).
@@ -4051,18 +4060,7 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
         !added) {
         return added;
     }
-    return paint_check_mark(square, mark).and_then([&] noexcept {
-        return paint_checkbox_focus(document, node);
-    });
-}
-
-std::expected<void, Error> Context::paint_checkbox_focus(const Document& document,
-                                                         NodeIndex node) noexcept {
-    // Chrome's dark ring of a checkbox goes from 3 px to 1 px out of the
-    // box, with an outer radius of 3 px.
-    constexpr float outset = 3.0F;
-    constexpr float radius = 3.0F;
-    return paint_focus_ring(document, node, outset, radius);
+    return paint_check_mark(square, mark).and_then(ring);
 }
 
 std::expected<void, Error> Context::paint_focus_ring(const Document& document, NodeIndex node,
@@ -4091,20 +4089,21 @@ std::expected<void, Error> Context::paint_focus_ring(const Document& document, N
 
 std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
                                                      Color color) noexcept {
-    // Chrome strokes the path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the box
-    // with a line of 0.16 of the box. One box makes the same shape: its
-    // local x axis goes along the second line and its y axis along the
-    // first, so its left border is the first line and its bottom border the
-    // second. The corner is then exact, and no part of the mark is painted
-    // two times, which shows when the mark is not opaque. The ends are cut
-    // along the other line, about 6 degrees off the square ends of Chrome.
+    // Chrome strokes the path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the box.
+    // The stroke is 0.16 of the box wide. One box makes the same shape: its
+    // local x axis goes along the second segment of the path and its y axis
+    // along the first. Its left border is then the first segment and its
+    // bottom border the second. The corner is exact, and no part of the
+    // mark is painted two times, which shows when the mark is not opaque.
+    // The ends are cut along the other segment, about 6 degrees off the
+    // square ends of Chrome.
     constexpr double start_x = 0.2;
     constexpr double start_y = 0.5;
     constexpr double corner_x = 0.4;
     constexpr double corner_y = 0.7;
     constexpr double end_x = 0.8;
     constexpr double end_y = 0.2;
-    constexpr double line_part = 0.16;
+    constexpr double stroke_part = 0.16;
     const auto size = static_cast<double>(square.width);
     const double first_x = (corner_x - start_x) * size;
     const double first_y = (corner_y - start_y) * size;
@@ -4115,9 +4114,9 @@ std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
     if (!(first_length > 0.0) || !(second_length > 0.0)) {
         return {};
     }
-    // The unit directions of the two lines. A border that is `line` wide
-    // across a slanted axis is line / sine wide in the local space, where
-    // sine is the sine of the angle between the lines.
+    // The unit directions of the two segments. A stroke of width w across
+    // a slanted axis is w / sine wide in the local space, where sine is the
+    // sine of the angle between the segments.
     const Affine axes{
         .a = second_x / second_length,
         .b = second_y / second_length,
@@ -4125,10 +4124,10 @@ std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
         .d = first_y / first_length,
     };
     const double sine = (axes.a * axes.d) - (axes.b * axes.c);
-    const double border = (line_part * size) / sine;
+    const double border = (stroke_part * size) / sine;
     const double half = border / static_cast<double>(both_sides);
-    // The local origin is the outer corner of the box, so that the middle
-    // lines of the borders meet at the corner of the path.
+    // The local origin is the outer corner of the box, so that the middles
+    // of the borders meet at the corner of the path.
     const double corner_left = static_cast<double>(square.x) + (corner_x * size);
     const double corner_top = static_cast<double>(square.y) + (corner_y * size);
     const RestoreValue restore_transform(transform_);
@@ -4136,12 +4135,14 @@ std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
                  translation(corner_left - (half * axes.a) - (first_length * axes.c),
                              corner_top - (half * axes.b) - (first_length * axes.d)) *
                  axes;
-    // The top and right sides get a width of -1: the inner shape then
-    // goes 1 px out of the box there. With a width of 0, the soft edges of
-    // the inner and the outer shape are at the same place and leave a thin
-    // line of the mark color along those sides.
+    // The top and right sides get a negative width: the inner shape then
+    // goes out of the box there. With a width of 0, the soft edges of the
+    // inner and the outer shape are at the same place and leave a thin edge
+    // of the mark color along those sides. The soft edge is 1 px of the
+    // screen, which is more than 1 px of the box under a small scale, so the
+    // inner shape goes out by the size of the box.
     constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
-    constexpr float out_of_box = -1.0F;
+    const float out_of_box = -square.width;
     const auto width = static_cast<float>(border);
     return add_look_box(
         rkui_rect{
