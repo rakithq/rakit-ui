@@ -1033,3 +1033,28 @@ TEST_CASE("html parser uses a template whose id has a digit, a dot or an undersc
                          "  \"b\"\n");
     CHECK(result.diagnostics.empty());
 }
+
+TEST_CASE("html parser shows the own content of a slot when the use has content only for other "
+          "slots") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\"><slot name=\"icon\">*</slot><slot>No label</slot>"
+              "</template><menu-item><b slot=\"icon\">!</b></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  b slot=\"icon\"\n"
+                         "    \"!\"\n"
+                         "  \"No label\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser counts an empty element as content of a slot, also in a template") {
+    const ParseResult result =
+        parse("<template id=\"inner-item\"><slot>fallback</slot></template>"
+              "<template id=\"outer-item\"><inner-item><b></b></inner-item></template>"
+              "<outer-item></outer-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "outer-item\n"
+                         "  inner-item\n"
+                         "    b\n");
+    CHECK(result.diagnostics.empty());
+}

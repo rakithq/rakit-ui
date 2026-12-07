@@ -85,3 +85,22 @@ TEST_CASE("template expansion: each binding error in a template comes once, also
     CHECK(same(messages(host), error("1:71", "a") + error("1:83", "a") + error("1:95", "b") +
                                    error("2:6", "c") + error("2:18", "d") + error("2:30", "e")));
 }
+
+TEST_CASE("template expansion: the same binding error on two lines of a template comes for each "
+          "line") {
+    TestHost host;
+    BindingFixture screen(host, R"(<template id="two-lines">
+<b>{{a}} {{1 +}}</b>
+<b>{{a}} {{1 +}}</b></template>
+<div data-model="hud"><two-lines></two-lines><two-lines></two-lines></div>)");
+    REQUIRE(screen.ok());
+    CHECK(screen.model("hud") != 0);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    const std::string warning = " the {{ }} expression is not valid: expected an operator or the "
+                                "end\n";
+    const std::string error = " the value 'a' is not bound in the model 'hud'\n";
+    CHECK(same(messages(host), "warning screen.html:2:14" + warning + "warning screen.html:3:14" +
+                                   warning + "error screen.html:2:6" + error +
+                                   "error screen.html:3:6" + error));
+}
