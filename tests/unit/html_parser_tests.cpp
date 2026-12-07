@@ -663,3 +663,13 @@ TEST_CASE("html parser reads no more of the file after it stops") {
     // The tree of the 200 elements would need more memory.
     CHECK(allocations(longer_source) == allocations(stopped_source));
 }
+
+TEST_CASE("html parser expands a custom tag to the content of its template") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\"><span>Play</span></template><menu-item></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  span\n"
+                         "    \"Play\"\n");
+    CHECK(result.diagnostics.empty());
+}

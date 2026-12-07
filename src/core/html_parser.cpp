@@ -6,6 +6,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/source_cursor.hpp"
+#include "core/templates.hpp"
 #include "core/utf8.hpp"
 #include "rakit_ui.h"
 
@@ -128,7 +129,8 @@ class Parser {
   public:
     Parser(std::string_view source, const HostAllocator& allocator,
            DiagnosticSink diagnostics) noexcept
-        : cursor_(source), source_size_(source.size()), diagnostics_(diagnostics),
+        : cursor_(source), source_size_(source.size()), allocator_(allocator),
+          diagnostics_(diagnostics),
           nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           text_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -165,6 +167,10 @@ class Parser {
         }
         if (error_count_ != 0) {
             return std::unexpected(Error::parse);
+        }
+        if (needs_template_expansion(nodes_.span())) {
+            return expand_templates(nodes_.span(), attributes_.span(), std::move(text_), allocator_,
+                                    diagnostics_);
         }
         return Dom(std::move(nodes_), std::move(attributes_), std::move(text_));
     }
@@ -253,7 +259,9 @@ class Parser {
             skip_past('>');
             return {};
         }
-        if (!is_known_element(name)) {
+        // The expansion of templates warns for a custom tag with no
+        // template.
+        if (!is_known_element(name) && !is_custom_element_name(name)) {
             warning(position,
                     MessageBuilder().append("unknown element '").append(name).append("'").view());
         }
@@ -625,6 +633,7 @@ class Parser {
 
     SourceCursor cursor_;
     std::size_t source_size_;
+    HostAllocator allocator_;
     DiagnosticSink diagnostics_;
     Array<Node> nodes_;
     Array<Attribute> attributes_;
