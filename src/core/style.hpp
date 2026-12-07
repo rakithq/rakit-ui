@@ -916,6 +916,17 @@ template <class Writer> void write_byte(Writer& writer, std::uint8_t value) noex
     write_decimal(writer, value, 0, 0);
 }
 
+template <class Writer> void write_color(Writer& writer, Color color) noexcept;
+
+// Writes the computed accent-color: auto or a color.
+template <class Writer> void write_accent_color(Writer& writer, const Style& style) noexcept {
+    if (style.accent_color_auto) {
+        writer.append("auto");
+        return;
+    }
+    write_color(writer, style.accent_color);
+}
+
 // Writes a color as a browser computes it: rgb(r, g, b), or rgba(r, g, b, a)
 // when it is not opaque. The alpha has 2 decimals, or 3 when 2 do not give
 // the same byte back (CSS Color 4, section 15.2).
@@ -1278,11 +1289,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         detail::write_color(writer, style.background_color);
         return;
     case Property::accent_color:
-        if (style.accent_color_auto) {
-            writer.append("auto");
-        } else {
-            detail::write_color(writer, style.accent_color);
-        }
+        detail::write_accent_color(writer, style);
         return;
     case Property::rk_nav_up:
     case Property::rk_nav_down:

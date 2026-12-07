@@ -480,6 +480,10 @@ class Context {
     std::expected<void, Error> add_background_image(const LayoutBox& box, const Style& style,
                                                     std::span<const float> radii,
                                                     const ImageFile& image) noexcept;
+    // Paints the children and the lines of a box, in tree order.
+    std::expected<void, Error> paint_children(const Document& document, NodeIndex node) noexcept;
+    // True when the next quad can go in `command` for its clip.
+    [[nodiscard]] bool same_clip(const rkui_draw_command& command) const noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;

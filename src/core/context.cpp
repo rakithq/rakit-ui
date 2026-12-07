@@ -3572,6 +3572,20 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     default:
         break;
     }
+    std::expected<void, Error> painted = paint_children(document, node);
+    if (painted && control == ControlType::text && focus_target_.node == node &&
+        documents_[focus_target_.slot].document == &document) {
+        painted = paint_caret(document, node);
+    }
+    restore_clip();
+    return painted;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
+std::expected<void, Error> Context::paint_children(const Document& document,
+                                                   NodeIndex node) noexcept {
+    const InlineContent& content = document.inline_content();
+    const std::span<const Node> nodes = document.dom().nodes();
     for (NodeIndex child = nodes[node].first_child; child != no_node;
          child = nodes[child].next_sibling) {
         if (const std::uint32_t run = content.run_at(child);
@@ -3588,17 +3602,10 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
             continue;
         }
         if (const std::expected<void, Error> painted = paint_box(document, child); !painted) {
-            restore_clip();
             return painted;
         }
     }
-    std::expected<void, Error> caret{};
-    if (control == ControlType::text && focus_target_.node == node &&
-        documents_[focus_target_.slot].document == &document) {
-        caret = paint_caret(document, node);
-    }
-    restore_clip();
-    return caret;
+    return {};
 }
 
 // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
@@ -4464,6 +4471,13 @@ Color Context::faded(Color color) const noexcept {
     return color;
 }
 
+bool Context::same_clip(const rkui_draw_command& command) const noexcept {
+    return command.use_scissor == (clipped_ ? 1U : 0U) &&
+           (!clipped_ ||
+            (command.scissor.x == clip_.x && command.scissor.y == clip_.y &&
+             command.scissor.width == clip_.width && command.scissor.height == clip_.height));
+}
+
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
                                              const Quad& quad, Color color,
                                              const rkui_material_data* data) noexcept {
@@ -4471,12 +4485,6 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
-    const auto same_clip = [this](const rkui_draw_command& command) noexcept {
-        return command.use_scissor == (clipped_ ? 1U : 0U) &&
-               (!clipped_ ||
-                (command.scissor.x == clip_.x && command.scissor.y == clip_.y &&
-                 command.scissor.width == clip_.width && command.scissor.height == clip_.height));
-    };
     if (data != nullptr || commands_.empty() ||
         commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
