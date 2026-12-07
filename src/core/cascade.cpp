@@ -914,9 +914,34 @@ bool SelectorMatcher::matches_compound(const StyleSheet& sheet, const Compound& 
                 return false;
             }
             break;
+        case SimpleSelectorKind::attribute:
+            if (!matches_attribute(simple, element)) {
+                return false;
+            }
+            break;
         }
     }
     return true;
+}
+
+bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
+                                        const Node& element) const noexcept {
+    // Attribute names are in lower case, and the selector name does not
+    // depend on ASCII case.
+    for (const Attribute& attribute : dom_->attributes(element)) {
+        if (!equals_ignoring_ascii_case(simple.name, attribute.name)) {
+            continue;
+        }
+        switch (simple.attribute_match) {
+        case AttributeMatch::exists:
+            return true;
+        case AttributeMatch::equals:
+            return attribute.value == simple.value;
+        case AttributeMatch::equals_ignoring_case:
+            return equals_ignoring_ascii_case(attribute.value, simple.value);
+        }
+    }
+    return false;
 }
 
 bool SelectorMatcher::has_state(NodeIndex index, std::uint8_t state) const noexcept {

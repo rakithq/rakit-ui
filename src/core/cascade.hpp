@@ -191,6 +191,8 @@ class SelectorMatcher {
     [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept;
     [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
                                             NodeIndex index) const noexcept;
+    [[nodiscard]] bool matches_attribute(const SimpleSelector& simple,
+                                         const Node& element) const noexcept;
 
     const Dom* dom_;
     ElementStates states_;
