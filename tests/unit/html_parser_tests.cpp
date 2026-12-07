@@ -937,7 +937,7 @@ TEST_CASE("html parser expands custom tags in templates and in the content of us
     CHECK(result.diagnostics.empty());
 }
 
-TEST_CASE("html parser keeps the attributes of a custom tag and the places of template nodes") {
+TEST_CASE("html parser keeps the attributes of a custom tag on the host element") {
     const ParseResult result =
         parse("<template id=\"menu-item\">\n<b class=\"label\"></b></template>"
               "<menu-item class=\"wide\" data-on-click=\"play()\"></menu-item>");
@@ -1088,26 +1088,68 @@ TEST_CASE("html parser shows the own content of a slot that gets a passed-on slo
 }
 
 TEST_CASE("html parser stops the checks for slot content after 4194304 steps, with one warning") {
-    // 2100 slots each look at the 2100 children of the use, which go to no
-    // slot: 4410000 steps. After the limit, a slot counts as content, so the
-    // last slots show nothing in place of their own content.
-    std::string source = "<template id=\"many-slots\">";
+    // Each of the 2100 slots of a-x looks into the 250 slots that b-x or c-x
+    // passes on, which show nothing: 525000 steps for each of the 10 uses.
+    // After the limit, a slot counts as content, so the last slots show
+    // nothing in place of their own content. The limit stops checks of b-x
+    // and c-x at other places, but the warning comes once.
+    std::string source = "<template id=\"a-x\">";
     for (int slot = 0; slot < 2100; ++slot) {
         source += "<slot>f</slot>";
     }
-    source += "</template><many-slots>";
-    for (int child = 0; child < 2100; ++child) {
-        source += "<i slot=\"none\"></i>";
+    source += "</template>";
+    for (const std::string_view outer : {"b-x", "c-x"}) {
+        source.append("<template id=\"").append(outer).append("\"><a-x>");
+        for (int slot = 0; slot < 250; ++slot) {
+            source.append("<slot name=\"n").append(std::to_string(slot)).append("\"></slot>");
+        }
+        source += "</a-x></template>";
     }
-    source += "</many-slots>";
+    for (int use = 0; use < 5; ++use) {
+        source += "<b-x></b-x><c-x></c-x>";
+    }
     const ParseResult result = parse(source);
     CHECK(result.ok);
     const auto fallbacks = std::ranges::count(result.tree, 'f');
-    CHECK(fallbacks > 1900);
-    CHECK(fallbacks < 2100);
+    CHECK(fallbacks > 1000);
+    CHECK(fallbacks < 21000);
     CHECK(result.diagnostics.ends_with(" the slots of the templates need too many steps to check "
                                        "for content: the rest count as content\n"));
     CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
+}
+
+TEST_CASE("html parser checks many slots of a use with many children in a short time") {
+    // Each of the 2000 slots of in-x looks only at the children that go to
+    // it, so the checks do not reach their limit, and each slot shows its own
+    // content.
+    std::string source = "<template id=\"in-x\">";
+    for (int slot = 0; slot < 2000; ++slot) {
+        source.append("<slot name=\"s").append(std::to_string(slot)).append("\">f</slot>");
+    }
+    source += "</template><template id=\"w-x\"><in-x>";
+    for (int child = 0; child < 2000; ++child) {
+        source.append("<i slot=\"z").append(std::to_string(child)).append("\"></i>");
+    }
+    source += "</in-x></template><w-x></w-x><w-x></w-x>";
+    const ParseResult result = parse(source);
+    CHECK(result.ok);
+    CHECK(std::ranges::count(result.tree, 'f') == 4000);
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser gives no warning for the slot attribute of a slot that a template passes "
+          "on") {
+    const ParseResult result =
+        parse("<template id=\"card-x\"><b><slot name=\"head\">no head</slot></b></template>"
+              "<template id=\"panel-x\"><card-x><slot name=\"title\" slot=\"head\">no title"
+              "</slot></card-x></template><panel-x><i slot=\"title\">Title</i></panel-x>");
+    CHECK(result.ok);
+    CHECK(result.tree == "panel-x\n"
+                         "  card-x\n"
+                         "    b\n"
+                         "      i slot=\"title\"\n"
+                         "        \"Title\"\n");
+    CHECK(result.diagnostics.empty());
 }
 
 TEST_CASE("html parser gives a warning in a template once, not once for each use") {

@@ -9,10 +9,12 @@
 #include <string>
 
 using rakit::test::bind;
+using rakit::test::bind_list;
 using rakit::test::BindingFixture;
 using rakit::test::messages;
 using rakit::test::same;
 using rakit::test::Show;
+using rakit::test::SlotList;
 using rakit::test::TestHost;
 
 TEST_CASE("template expansion gives elements that the cascade styles, also across the tag") {
@@ -103,4 +105,31 @@ TEST_CASE("template expansion: the same binding error on two lines of a template
     CHECK(same(messages(host), "warning screen.html:2:14" + warning + "warning screen.html:3:14" +
                                    warning + "error screen.html:2:6" + error +
                                    "error screen.html:3:6" + error));
+}
+
+TEST_CASE("template expansion: a style attribute warning in a template comes once") {
+    TestHost host;
+    BindingFixture screen(host, R"(<template id="style-line"><b style="colr: red"></b></template>
+<style-line></style-line><style-line></style-line><style-line></style-line>)");
+    REQUIRE(screen.ok());
+    REQUIRE(screen.load());
+    CHECK(same(messages(host), "warning screen.html:1:78 the property 'colr' is not supported\n"));
+}
+
+TEST_CASE("template expansion: a use in a data-for gets the item in its content and its template") {
+    TestHost host;
+    BindingFixture screen(host, R"(<template id="slot-line"><b>{{slot.level}}</b>:<slot></slot>;
+</template><p id="list" data-model="m"><slot-line data-for="slot in slots">{{slot.name}}</slot-line></p>)");
+    REQUIRE(screen.ok());
+    const rkui_model menu = screen.model("m");
+    SlotList slots{.names = {"Ana", "Bo"}, .levels = {3, 7}};
+    bind_list(screen.get(), menu, "slots", slots.binding());
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.text("list"), "3:Ana;\n7:Bo;\n"));
+    slots.names.emplace_back("Cy");
+    slots.levels.push_back(1);
+    REQUIRE(screen.update());
+    CHECK(same(screen.text("list"), "3:Ana;\n7:Bo;\n1:Cy;\n"));
+    CHECK(same(messages(host), ""));
 }

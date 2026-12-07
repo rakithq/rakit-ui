@@ -24,8 +24,9 @@ namespace {
 
 constexpr std::uint32_t no_use = 0xFFFFFFFFU;
 
-// The most nodes that all checks for content of slots look at, so that the
-// checks take a short time also in a file with many slots and children.
+// The most slots and children that all checks for content of slots look at,
+// so that the checks take a short time also in a file with many slots that
+// templates pass on.
 constexpr std::uint32_t max_content_steps = std::uint32_t{1} << 22U;
 
 // The most slots that the check for content of one slot looks into.
@@ -82,32 +83,43 @@ struct Use {
     // The number of uses that hold the content of this use, this use
     // included.
     std::uint32_t depth;
-    // The first of the slots that got the content of the use, or no_slot.
-    std::uint32_t first_filled;
 };
 
-constexpr std::uint32_t no_slot = 0xFFFFFFFFU;
+constexpr std::uint32_t no_group = 0xFFFFFFFFU;
 
-// A slot that got the content of its use. As in a browser, only the first
-// slot with a name gets it.
-struct FilledSlot {
+// The children of a custom tag that go to the slot with one name.
+struct SlotGroup {
     std::string_view name;
-    // The next slot of the same use, or no_slot.
-    std::uint32_t next;
+    // The children, in their order, at Expander::entries_[first_entry...].
+    std::uint32_t first_entry;
+    std::uint32_t entry_count;
+    // A child is an element that is not a slot, or text that is not only
+    // white space.
+    bool has_plain_content;
+    // A child is a slot that a template passes on.
+    bool has_slots;
 };
 
-// A list of sibling nodes of the source that the expansion copies.
+// The slot groups of one custom tag of the source, in the order of their
+// names. All uses of the tag share them.
+struct HostGroups {
+    std::uint32_t first_group;
+    std::uint32_t group_count;
+};
+
+// A list of nodes of the source that the expansion copies.
 struct Frame {
-    // The next node of the list to copy, or no_node.
-    NodeIndex next;
+    // The next node of the list to copy, or no_node. For the children of a
+    // use in a slot: the index of the next entry of their group.
+    std::uint32_t next;
     // The parent of the copies in the new tree, or no_node.
     NodeIndex parent;
     // The use whose template holds the nodes, or no_use.
     std::uint32_t use;
-    // For the children of a use in a slot: true, and the name of the slot.
-    // The frame then copies only the nodes that go to the slot.
+    // True for the children of a use in a slot. The frame then copies the
+    // entries up to `end`.
     bool assigned;
-    std::string_view slot;
+    std::uint32_t end;
 };
 
 class Expander {
@@ -116,7 +128,10 @@ class Expander {
              const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept
         : source_(nodes), source_attributes_(attributes), diagnostics_(diagnostics),
           definitions_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          uses_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          uses_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          host_groups_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          hosts_(allocator, RKUI_MEMORY_TAG_DOCUMENT), groups_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          entries_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator),
           frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT), nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           last_children_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
@@ -124,6 +139,15 @@ class Expander {
     std::expected<Dom, Error> run(Array<char> text) noexcept {
         if (const std::expected<void, Error> found = find_definitions(); !found) {
             return std::unexpected(found.error());
+        }
+        if (!definitions_.empty()) {
+            if (const std::expected<void, Error> reserved = host_groups_.reserve(source_.size());
+                !reserved) {
+                return std::unexpected(reserved.error());
+            }
+            for (std::size_t index = 0; index < source_.size(); ++index) {
+                host_groups_.push_back_within_capacity(no_group);
+            }
         }
         if (const std::expected<void, Error> walked = walk(); !walked) {
             return std::unexpected(walked.error());
@@ -211,17 +235,14 @@ class Expander {
         }
         while (!frames_.empty()) {
             Frame& frame = frames_[frames_.size() - 1];
-            if (frame.next == no_node) {
+            if (frame.next == (frame.assigned ? frame.end : no_node)) {
                 frames_.truncate(frames_.size() - 1);
                 continue;
             }
-            const NodeIndex index = frame.next;
+            const NodeIndex index = frame.assigned ? entries_[frame.next] : frame.next;
             const NodeIndex parent = frame.parent;
             const std::uint32_t use = frame.use;
-            frame.next = source_[index].next_sibling;
-            if (frame.assigned && slot_name(source_[index]) != frame.slot) {
-                continue;
-            }
+            frame.next = frame.assigned ? frame.next + 1 : source_[index].next_sibling;
             if (const std::expected<void, Error> copied = copy(index, parent, use); !copied) {
                 return copied;
             }
@@ -248,24 +269,24 @@ class Expander {
         if (is_slot(node)) {
             // The slot itself is not in the tree, as in a browser, which draws
             // it as display: contents.
-            Use& owner = uses_[use];
-            const Attribute* name = find_attribute(node, "name");
-            const std::string_view slot = name != nullptr ? name->value : std::string_view();
-            if (is_filled(owner, slot) || !has_content(owner.host, slot, owner.outer)) {
+            const Use& owner = uses_[use];
+            const std::uint32_t group = find_group(owner.host, slot_own_name(node));
+            if (group == no_group || is_filled(use, group) || !has_content(group, owner.outer)) {
                 return push_frame(node.first_child, parent, use);
             }
-            if (const std::expected<void, Error> added =
-                    filled_.push_back(FilledSlot{.name = slot, .next = owner.first_filled});
+            // As in a browser, only the first slot with a name gets the
+            // children.
+            if (const std::expected<bool, Error> added = filled_.insert(filled_key(use, group));
                 !added) {
-                return added;
+                return std::unexpected(added.error());
             }
-            owner.first_filled = static_cast<std::uint32_t>(filled_.size() - 1);
+            const SlotGroup& found = groups_[group];
             return frames_.push_back(Frame{
-                .next = source_[owner.host].first_child,
+                .next = found.first_entry,
                 .parent = parent,
                 .use = owner.outer,
                 .assigned = true,
-                .slot = slot,
+                .end = found.first_entry + found.entry_count,
             });
         }
         if (nodes_.size() == source_.size() + max_added_nodes) {
@@ -309,10 +330,12 @@ class Expander {
                     .definition = definition->node,
                     .outer = use,
                     .depth = nesting(use) + 1,
-                    .first_filled = no_slot,
                 });
                 !pushed) {
                 return pushed;
+            }
+            if (const std::expected<void, Error> grouped = group_children(index); !grouped) {
+                return grouped;
             }
             return push_frame(source_[definition->node].first_child, *added, inner);
         }
@@ -333,7 +356,7 @@ class Expander {
             return {};
         }
         return frames_.push_back(
-            Frame{.next = first, .parent = parent, .use = use, .assigned = false, .slot = {}});
+            Frame{.next = first, .parent = parent, .use = use, .assigned = false, .end = 0});
     }
 
     std::expected<NodeIndex, Error> add_node(const Node& node, NodeIndex parent) noexcept {
@@ -371,12 +394,13 @@ class Expander {
         return index;
     }
 
-    // Warns for each attribute of a slot but its name: the slot is not in
-    // the tree, so they do nothing.
+    // Warns for each attribute of a slot but its name and its slot (which
+    // passes it on to a slot of another template): the slot is not in the
+    // tree, so they do nothing.
     void warn_slot_attributes(const Node& slot) const noexcept {
         for (const Attribute& attribute :
              source_attributes_.subspan(slot.first_attribute, slot.attribute_count)) {
-            if (attribute.name != "name") {
+            if (attribute.name != "name" && attribute.name != "slot") {
                 diagnostics_.report(Severity::warning, slot.position,
                                     MessageBuilder()
                                         .append("the attribute '")
@@ -388,14 +412,87 @@ class Expander {
         }
     }
 
-    [[nodiscard]] bool is_filled(const Use& use, std::string_view slot) const noexcept {
-        for (std::uint32_t filled = use.first_filled; filled != no_slot;
-             filled = filled_[filled].next) {
-            if (filled_[filled].name == slot) {
-                return true;
+    // Sorts the children of the custom tag `host` into groups by the slot
+    // that they go to, once for each tag of the source.
+    std::expected<void, Error> group_children(NodeIndex host) noexcept {
+        if (host_groups_[host] != no_group) {
+            return {};
+        }
+        const auto first_entry = static_cast<std::uint32_t>(entries_.size());
+        for (NodeIndex child = source_[host].first_child; child != no_node;
+             child = source_[child].next_sibling) {
+            if (const std::expected<void, Error> added = entries_.push_back(child); !added) {
+                return added;
             }
         }
-        return false;
+        // Node indices are in document order, so each group keeps the order
+        // of its children.
+        const std::span<NodeIndex> entries = entries_.span().subspan(first_entry);
+        std::ranges::sort(entries, [this](NodeIndex left, NodeIndex right) noexcept {
+            const std::string_view left_name = slot_name(source_[left]);
+            const std::string_view right_name = slot_name(source_[right]);
+            return left_name != right_name ? left_name < right_name : left < right;
+        });
+        const auto first_group = static_cast<std::uint32_t>(groups_.size());
+        for (std::uint32_t entry = first_entry; entry < entries_.size(); ++entry) {
+            const Node& child = source_[entries_[entry]];
+            const std::string_view name = slot_name(child);
+            if (groups_.size() == first_group || groups_[groups_.size() - 1].name != name) {
+                if (const std::expected<void, Error> added = groups_.push_back(SlotGroup{
+                        .name = name,
+                        .first_entry = entry,
+                        .entry_count = 0,
+                        .has_plain_content = false,
+                        .has_slots = false,
+                    });
+                    !added) {
+                    return added;
+                }
+            }
+            SlotGroup& group = groups_[groups_.size() - 1];
+            ++group.entry_count;
+            if (is_slot(child)) {
+                group.has_slots = true;
+            } else if (child.kind == NodeKind::element || !is_white_space_only(child)) {
+                group.has_plain_content = true;
+            }
+        }
+        if (const std::expected<void, Error> added = hosts_.push_back(HostGroups{
+                .first_group = first_group,
+                .group_count = static_cast<std::uint32_t>(groups_.size()) - first_group,
+            });
+            !added) {
+            return added;
+        }
+        host_groups_[host] = static_cast<std::uint32_t>(hosts_.size() - 1);
+        return {};
+    }
+
+    // The group of the children of the custom tag `host` that go to the
+    // slot `slot`, or no_group.
+    [[nodiscard]] std::uint32_t find_group(NodeIndex host, std::string_view slot) const noexcept {
+        const HostGroups& tag = hosts_[host_groups_[host]];
+        const std::span<const SlotGroup> all =
+            groups_.span().subspan(tag.first_group, tag.group_count);
+        const auto found = std::ranges::lower_bound(all, slot, {}, &SlotGroup::name);
+        return found != all.end() && found->name == slot
+                   ? tag.first_group + static_cast<std::uint32_t>(found - all.begin())
+                   : no_group;
+    }
+
+    // The key in filled_ of the group `group` of the use `use`, never 0.
+    [[nodiscard]] static std::uint64_t filled_key(std::uint32_t use, std::uint32_t group) noexcept {
+        return ((std::uint64_t{use} << 32U) | group) + 1;
+    }
+
+    // True when a slot of `use` took the children of the group `group`.
+    [[nodiscard]] bool is_filled(std::uint32_t use, std::uint32_t group) const noexcept {
+        return filled_.contains(filled_key(use, group));
+    }
+
+    [[nodiscard]] std::string_view slot_own_name(const Node& slot) const noexcept {
+        const Attribute* name = find_attribute(slot, "name");
+        return name != nullptr ? name->value : std::string_view();
     }
 
     // The name of the slot that a child of a use goes to: the value of its
@@ -407,64 +504,95 @@ class Expander {
         return slot != nullptr ? slot->value : std::string_view();
     }
 
-    // True when the use `host` has content for the slot `slot`. `use` is the
-    // use whose template holds the host.
-    [[nodiscard]] bool has_content(NodeIndex host, std::string_view slot,
-                                   std::uint32_t use) noexcept {
-        std::uint32_t budget = max_content_checks;
-        return shows_content(source_[host].first_child, &slot, use, budget);
+    [[nodiscard]] static bool is_white_space_only(const Node& text) noexcept {
+        return text.name_or_text.find_first_not_of(" \t\n\f\r") == std::string_view::npos;
     }
 
-    // True when the siblings from `first` show something: an element, or
-    // text that is not only white space. With `slot`, only the nodes that
-    // go to that slot count. White space alone does not hide the content of
-    // a slot, so that a use on more lines works as one on one line. A slot
-    // shows something only when its content or its own children do, so
-    // that a slot that passes on an empty slot shows its own children. Each
-    // such slot takes one of `budget`; after the last one, a slot counts as
-    // content, so that slots that pass on many slots do not take a long
-    // time. All checks of the expansion together take at most
-    // max_content_steps nodes; after them, all counts as content, so that
-    // many slots with many children do not take a long time.
+    // True when the children of the group `group` show something: an
+    // element, or text that is not only white space. White space alone does
+    // not hide the content of a slot, so that a use on more lines works as
+    // one on one line. `use` is the use whose template holds the children.
+    [[nodiscard]] bool has_content(std::uint32_t group, std::uint32_t use) noexcept {
+        std::uint32_t budget = max_content_checks;
+        return group_shows(group, use, budget);
+    }
+
+    // A slot that a template passes on shows something only when its
+    // content or its own children do, so that a slot that passes on an empty
+    // slot shows its own children. Each such slot takes one of `budget`;
+    // after the last one, a slot counts as content, so that slots that pass
+    // on many slots do not take a long time. All checks of the expansion
+    // together look at most at max_content_steps slots and children; after
+    // them, all counts as content.
     // NOLINTNEXTLINE(misc-no-recursion): `budget` limits the depth.
-    [[nodiscard]] bool shows_content(NodeIndex first, const std::string_view* slot,
-                                     std::uint32_t use, std::uint32_t& budget) noexcept {
-        for (NodeIndex child = first; child != no_node; child = source_[child].next_sibling) {
-            const Node& node = source_[child];
-            if (steps_left_ == 0) {
-                // Each later check stops at the same node, so the repeat
-                // filter keeps this to one warning.
-                diagnostics_.report(Severity::warning, node.position,
-                                    "the slots of the templates need too many steps to check "
-                                    "for content: the rest count as content");
-                return true;
-            }
-            --steps_left_;
-            if (slot != nullptr && slot_name(node) != *slot) {
-                continue;
-            }
-            if (node.kind == NodeKind::text) {
-                if (node.name_or_text.find_first_not_of(" \t\n\f\r") != std::string_view::npos) {
-                    return true;
-                }
-                continue;
-            }
-            if (!is_slot(node) || use == no_use || budget == 0) {
-                return true;
-            }
-            --budget;
-            const Use& owner = uses_[use];
-            const Attribute* name = find_attribute(node, "name");
-            const std::string_view inner = name != nullptr ? name->value : std::string_view();
-            // A slot that an earlier slot of its use took the content from
-            // shows only its own children.
-            if ((!is_filled(owner, inner) &&
-                 shows_content(source_[owner.host].first_child, &inner, owner.outer, budget)) ||
-                shows_content(node.first_child, nullptr, use, budget)) {
+    [[nodiscard]] bool group_shows(std::uint32_t group, std::uint32_t use,
+                                   std::uint32_t& budget) noexcept {
+        const SlotGroup& children = groups_[group];
+        if (children.has_plain_content) {
+            return true;
+        }
+        if (!children.has_slots) {
+            return false;
+        }
+        for (std::uint32_t entry = children.first_entry;
+             entry < children.first_entry + children.entry_count; ++entry) {
+            const Node& node = source_[entries_[entry]];
+            if (is_slot(node) && slot_shows(node, use, budget)) {
                 return true;
             }
         }
         return false;
+    }
+
+    // True when the slot `slot` in the template of `use` shows something.
+    // NOLINTNEXTLINE(misc-no-recursion): `budget` limits the depth.
+    [[nodiscard]] bool slot_shows(const Node& slot, std::uint32_t use,
+                                  std::uint32_t& budget) noexcept {
+        if (!take_step(slot)) {
+            return true;
+        }
+        // A slot outside a template shows its children, which count as
+        // content.
+        if (use == no_use || budget == 0) {
+            return true;
+        }
+        --budget;
+        const Use& owner = uses_[use];
+        const std::uint32_t group = find_group(owner.host, slot_own_name(slot));
+        // A slot that an earlier slot of its use took the content from
+        // shows only its own children.
+        if (group != no_group && !is_filled(use, group) &&
+            group_shows(group, owner.outer, budget)) {
+            return true;
+        }
+        for (NodeIndex child = slot.first_child; child != no_node;
+             child = source_[child].next_sibling) {
+            const Node& node = source_[child];
+            if (!take_step(node)) {
+                return true;
+            }
+            if (is_slot(node) ? slot_shows(node, use, budget)
+                              : node.kind == NodeKind::element || !is_white_space_only(node)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Takes one of the steps of the checks for content. Gives false, with
+    // one warning, when none are left.
+    bool take_step(const Node& node) noexcept {
+        if (steps_left_ == 0) {
+            if (!reported_steps_) {
+                reported_steps_ = true;
+                diagnostics_.report(Severity::warning, node.position,
+                                    "the slots of the templates need too many steps to check "
+                                    "for content: the rest count as content");
+            }
+            return false;
+        }
+        --steps_left_;
+        return true;
     }
 
     // The number of uses that hold the nodes of `use`, `use` included.
@@ -516,15 +644,24 @@ class Expander {
     DiagnosticSink diagnostics_;
     Array<TemplateDefinition> definitions_;
     Array<Use> uses_;
-    Array<FilledSlot> filled_;
+    // For each node of the source: its index in hosts_, or no_group before
+    // group_children().
+    Array<std::uint32_t> host_groups_;
+    Array<HostGroups> hosts_;
+    Array<SlotGroup> groups_;
+    // The children of the custom tags, in groups.
+    Array<NodeIndex> entries_;
+    // The groups of each use that a slot took.
+    KeySet filled_;
     Array<Frame> frames_;
     Array<Node> nodes_;
     Array<Attribute> attributes_;
     // The last child of each new node so far, at the index of the node.
     Array<NodeIndex> last_children_;
     NodeIndex last_root_ = no_node;
-    // The nodes that the checks for content of slots can still look at.
+    // The slots and children that the checks for content can still look at.
     std::uint32_t steps_left_ = max_content_steps;
+    bool reported_steps_ = false;
 };
 
 } // namespace
@@ -544,9 +681,8 @@ bool is_custom_element_name(std::string_view name) noexcept {
 
 bool needs_template_expansion(std::span<const Node> nodes) noexcept {
     return std::ranges::any_of(nodes, [](const Node& node) noexcept {
-        return node.kind == NodeKind::element &&
-               (node.name_or_text == "template" || node.name_or_text == "slot" ||
-                node.name_or_text.contains('-'));
+        return is_template(node) || is_slot(node) ||
+               (node.kind == NodeKind::element && node.name_or_text.contains('-'));
     });
 }
 
