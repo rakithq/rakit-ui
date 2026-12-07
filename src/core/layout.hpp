@@ -102,6 +102,20 @@ struct LayoutScratch {
     // The node whose border box the box of this node is relative to: the
     // container of its run for a box on a line, else no_node for the parent.
     NodeIndex offset_node = no_node;
+    // The nearest parent with a position other than static, which holds
+    // the absolute boxes in it, or no_node for the viewport.
+    NodeIndex positioned_parent = no_node;
+    // The first absolute box that this box holds, and the next absolute box
+    // that the same box holds: a list for each holder.
+    NodeIndex first_absolute = no_node;
+    NodeIndex next_absolute = no_node;
+    // True for an absolute box in the viewport: its place is in viewport
+    // coordinates already.
+    bool viewport_offset = false;
+    // The static place of an absolute box: where its top left margin corner
+    // would be in the flow, in the border box of its parent.
+    float static_x = 0.0F;
+    float static_y = 0.0F;
     // The max-content and min-content widths of the content box, or a
     // negative value before this layout needs them.
     float max_content_width = -1.0F;

@@ -1,0 +1,13 @@
+.frame { position: relative; width: 200px; height: 100px; margin: 10px; padding: 5px; border: 3px solid black; }
+.abs { position: absolute; }
+.w20 { width: 20px; }
+.h10 { height: 10px; }
+.top-left { top: 7px; left: 11px; }
+.bottom-right { right: 7px; bottom: 11px; }
+.stretch { left: 10px; right: 20px; top: 5px; bottom: 15px; margin: 1px 2px 3px 4px; padding: 2px; border: 1px solid; }
+.w37 { width: 37px; }
+.shrink { left: 5px; top: 5px; padding: 1px; }
+.shrink-right { right: 5px; top: 30px; }
+.m6 { margin: 6px; }
+.m4 { margin: 4px; }
+.static-left { left: 50px; }

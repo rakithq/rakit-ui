@@ -76,6 +76,11 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "align-items", .property = Property::align_items},
     PropertyInfo{.name = "align-self", .property = Property::align_self},
     PropertyInfo{.name = "align-content", .property = Property::align_content},
+    PropertyInfo{.name = "position", .property = Property::position},
+    PropertyInfo{.name = "top", .property = Property::top},
+    PropertyInfo{.name = "right", .property = Property::right},
+    PropertyInfo{.name = "bottom", .property = Property::bottom},
+    PropertyInfo{.name = "left", .property = Property::left},
     PropertyInfo{.name = "background-color", .property = Property::background_color},
     PropertyInfo{.name = "accent-color", .property = Property::accent_color},
     PropertyInfo{.name = "-rk-nav-up", .property = Property::rk_nav_up},
@@ -992,6 +997,12 @@ constexpr std::array<std::pair<std::string_view, Overflow>, 5> overflow_words = 
     {"clip", Overflow::clip},
     {"scroll", Overflow::scroll},
     {"auto", Overflow::auto_value},
+};
+
+constexpr std::array<std::pair<std::string_view, Positioning>, 3> positioning_words = {
+    std::pair<std::string_view, Positioning>{"static", Positioning::static_value},
+    {"relative", Positioning::relative},
+    {"absolute", Positioning::absolute},
 };
 
 // A font weight: normal, bold, bolder, lighter, or a number from 1 to 1000.
@@ -2145,6 +2156,11 @@ template <class S> auto* length_slot(Property property, S& style) noexcept {
     case Property::padding_bottom:
     case Property::padding_left:
         return &std::span(style.padding)[offset_from(property, Property::padding_top)];
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
+        return &std::span(style.inset)[offset_from(property, Property::top)];
     case Property::flex_basis:
         return &style.flex_basis;
     case Property::row_gap:
@@ -2927,7 +2943,13 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     case Property::margin_right:
     case Property::margin_bottom:
     case Property::margin_left:
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
         return use_value(parse_margin(*token, context), *length_slot(property, style));
+    case Property::position:
+        return use_value(parse_keyword(*token, positioning_words), style.position);
     case Property::padding_top:
     case Property::padding_right:
     case Property::padding_bottom:
@@ -3089,7 +3111,13 @@ std::string_view expected_value(Property property) noexcept {
     case Property::margin_right:
     case Property::margin_bottom:
     case Property::margin_left:
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
         return "a length, a percentage or auto";
+    case Property::position:
+        return "static, relative or absolute";
     case Property::padding_top:
     case Property::padding_right:
     case Property::padding_bottom:
@@ -3353,6 +3381,9 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::box_sizing:
         target.box_sizing = from.box_sizing;
         return;
+    case Property::position:
+        target.position = from.position;
+        return;
     case Property::border_top_width:
     case Property::border_right_width:
     case Property::border_bottom_width:
@@ -3517,6 +3548,10 @@ std::string_view keyword_name(PointerEvents value) noexcept {
 
 std::string_view keyword_name(Overflow value) noexcept {
     return name_of(value, overflow_words);
+}
+
+std::string_view keyword_name(Positioning value) noexcept {
+    return name_of(value, positioning_words);
 }
 
 namespace {

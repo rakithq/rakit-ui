@@ -166,6 +166,13 @@ enum class Overflow : std::uint8_t {
     auto_value,
 };
 
+// The values of position that the library supports.
+enum class Positioning : std::uint8_t {
+    static_value,
+    relative,
+    absolute,
+};
+
 enum class LineHeightType : std::uint8_t {
     normal,
     // A factor of the font size, which children inherit as a factor.
@@ -454,6 +461,11 @@ enum class Property : std::uint8_t {
     align_items,
     align_self,
     align_content,
+    position,
+    top,
+    right,
+    bottom,
+    left,
     background_color,
     accent_color,
     rk_nav_up,
@@ -666,6 +678,14 @@ struct Style {
     // Top, right, bottom and left (side_top and the other indices).
     std::array<Length, side_count> margin{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
     std::array<Length, side_count> padding{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
+    Positioning position = Positioning::static_value;
+    // top, right, bottom and left, in the order of the sides.
+    std::array<Length, side_count> inset{
+        keyword_length(LengthType::auto_value),
+        keyword_length(LengthType::auto_value),
+        keyword_length(LengthType::auto_value),
+        keyword_length(LengthType::auto_value),
+    };
     // The width as the author gave it. A side with no style has no width:
     // use border_width() to get the computed width.
     std::array<float, side_count> border_widths{
@@ -918,6 +938,7 @@ std::string_view keyword_name(WhiteSpace value) noexcept;
 std::string_view keyword_name(TextOverflow value) noexcept;
 std::string_view keyword_name(PointerEvents value) noexcept;
 std::string_view keyword_name(Overflow value) noexcept;
+std::string_view keyword_name(Positioning value) noexcept;
 std::string_view keyword_name(BoxSizing value) noexcept;
 std::string_view keyword_name(BorderStyle value) noexcept;
 std::string_view keyword_name(FlexDirection value) noexcept;
@@ -1533,6 +1554,9 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::display:
         writer.append(keyword_name(style.display));
+        return;
+    case Property::position:
+        writer.append(keyword_name(style.position));
         return;
     case Property::box_sizing:
         writer.append(keyword_name(style.box_sizing));

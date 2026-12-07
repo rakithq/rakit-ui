@@ -195,6 +195,7 @@ class LayoutEngine {
     void run() noexcept {
         mark_boxes();
         layout_top_level();
+        layout_all_absolute_boxes();
         to_viewport_coordinates();
     }
 
@@ -219,7 +220,159 @@ class LayoutEngine {
                 has_kind && depth <= max_layout_depth &&
                 (top_level ||
                  (boxes_[node.parent].displayed && nodes_[node.parent].name_or_text != "template"));
+            if (top_level) {
+                continue;
+            }
+            const NodeIndex parent = node.parent;
+            scratch_[index].positioned_parent = styles_[parent].position != Positioning::static_value
+                                                    ? parent
+                                                    : scratch_[parent].positioned_parent;
+            if (boxes_[index].displayed && is_absolute(index)) {
+                const NodeIndex holder = scratch_[index].positioned_parent;
+                NodeIndex& first = holder != no_node ? scratch_[holder].first_absolute
+                                                     : viewport_absolute_;
+                scratch_[index].next_absolute = first;
+                first = index;
+            }
         }
+    }
+
+    // True for a box out of the flow: it does not change the place of the
+    // other boxes, and its holder gives it its place.
+    [[nodiscard]] bool is_absolute(NodeIndex index) const noexcept {
+        return nodes_[index].kind == NodeKind::element &&
+               styles_[index].position == Positioning::absolute;
+    }
+
+    struct StaticPlace {
+        float x;
+        float y;
+    };
+
+    // The static place of an absolute box in the border box of its holder:
+    // the boxes between its parent and the holder are in the flow, so their
+    // places add up.
+    [[nodiscard]] StaticPlace static_place_of(NodeIndex index) const noexcept {
+        StaticPlace result{.x = scratch_[index].static_x, .y = scratch_[index].static_y};
+        const NodeIndex holder = scratch_[index].positioned_parent;
+        for (NodeIndex node = nodes_[index].parent; node != holder && node != no_node;) {
+            result.x += boxes_[node].x;
+            result.y += boxes_[node].y;
+            const NodeIndex offset = scratch_[node].offset_node;
+            node = offset != no_node ? offset : nodes_[node].parent;
+        }
+        return result;
+    }
+
+    // Absolute boxes come after the flow, when the size of each holder is
+    // known. A holder comes before the boxes in it in node order, so its own
+    // box is done before its absolute boxes.
+    void layout_all_absolute_boxes() noexcept {
+        layout_absolute_boxes(no_node);
+        for (NodeIndex index = 0; index < nodes_.size(); ++index) {
+            if (boxes_[index].displayed && scratch_[index].first_absolute != no_node) {
+                layout_absolute_boxes(index);
+            }
+        }
+    }
+
+    // Lays out the absolute boxes that `holder` holds, in its padding box
+    // (CSS 2, section 10.1): no_node for the viewport.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void layout_absolute_boxes(NodeIndex holder) noexcept {
+        NodeIndex index = holder != no_node ? scratch_[holder].first_absolute : viewport_absolute_;
+        float left = 0.0F;
+        float top = 0.0F;
+        float width = viewport_.width;
+        float height = viewport_.height;
+        if (holder != no_node) {
+            const LayoutBox& box = boxes_[holder];
+            left = box.border.left;
+            top = box.border.top;
+            width = box.width - horizontal(box.border);
+            height = box.height - vertical(box.border);
+        }
+        for (; index != no_node; index = scratch_[index].next_absolute) {
+            layout_absolute(index, left, top, width, height);
+        }
+    }
+
+    // Lays out one absolute box in the padding box of its holder: `left`
+    // and `top` are the place of the padding box in the border box of the
+    // holder.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void layout_absolute(NodeIndex index, float left, float top, float width,
+                         float height) noexcept {
+        const Style& style = styles_[index];
+        LayoutBox& box = boxes_[index];
+        box.border = border_of(style);
+        box.padding = padding_of(style, width);
+        box.margin = margin_of(style, width);
+        const float horizontal_edges = horizontal(box.border) + horizontal(box.padding);
+        const float vertical_edges = vertical(box.border) + vertical(box.padding);
+        // A size that is auto between two insets fills the space between
+        // them (CSS 2, sections 10.3.7 and 10.6.4).
+        const auto fill = [](const Length& start, const Length& end, float size,
+                             float margins) noexcept {
+            return size - resolve(start, size) - resolve(end, size) - margins;
+        };
+        float content_width = 0.0F;
+        if (is_definite(style.width, width)) {
+            content_width = specified_content(style.width, width, horizontal_edges, style);
+        } else if (!style.inset[side_left].is_auto() && !style.inset[side_right].is_auto()) {
+            content_width = fill(style.inset[side_left], style.inset[side_right], width,
+                                 horizontal(box.margin)) -
+                            horizontal_edges;
+        } else {
+            // Shrink to fit: the available space is the holder less the
+            // insets that are not auto.
+            const float available = width - resolve(style.inset[side_left], width) -
+                                    resolve(style.inset[side_right], width) -
+                                    horizontal(box.margin) - horizontal_edges;
+            content_width = std::min(intrinsic_width(index, true),
+                                     std::max(intrinsic_width(index, false), available));
+        }
+        content_width = std::max(
+            limits_of(style.min_width, style.max_width, width, horizontal_edges, style)
+                .clamp(content_width),
+            0.0F);
+        box.width = content_width + horizontal_edges;
+        const SizeLimits limits =
+            limits_of(style.min_height, style.max_height, height, vertical_edges, style);
+        float content_height = indefinite;
+        if (is_definite(style.height, height)) {
+            content_height = specified_content(style.height, height, vertical_edges, style);
+        } else if (!style.inset[side_top].is_auto() && !style.inset[side_bottom].is_auto()) {
+            content_height = std::max(fill(style.inset[side_top], style.inset[side_bottom], height,
+                                           vertical(box.margin)) -
+                                          vertical_edges,
+                                      0.0F);
+        }
+        if (content_height >= 0.0F) {
+            content_height = limits.clamp(content_height);
+        }
+        const ContentResult content = layout_content(index, content_width, content_height, limits);
+        box.height = (content_height >= 0.0F ? content_height
+                                             : limits.clamp(content.content_height)) +
+                     vertical_edges;
+        const auto place = [](const Length& start, const Length& end, float size, float margin_start,
+                              float margin_end, float box_size) noexcept {
+            if (start.is_auto() && !end.is_auto()) {
+                return size - resolve(end, size) - margin_end - box_size;
+            }
+            return resolve(start, size) + margin_start;
+        };
+        const StaticPlace static_place = static_place_of(index);
+        box.x = style.inset[side_left].is_auto() && style.inset[side_right].is_auto()
+                    ? static_place.x + box.margin.left
+                    : left + place(style.inset[side_left], style.inset[side_right], width,
+                                   box.margin.left, box.margin.right, box.width);
+        box.y = style.inset[side_top].is_auto() && style.inset[side_bottom].is_auto()
+                    ? static_place.y + box.margin.top
+                    : top + place(style.inset[side_top], style.inset[side_bottom], height,
+                                  box.margin.top, box.margin.bottom, box.height);
+        scratch_[index].offset_node = scratch_[index].positioned_parent;
+        scratch_[index].viewport_offset = scratch_[index].positioned_parent == no_node;
     }
 
     // The first node with a box, from `child` on in its parent.
@@ -271,7 +424,7 @@ class LayoutEngine {
         for (NodeIndex index = 0; index < nodes_.size(); ++index) {
             const NodeIndex offset = scratch_[index].offset_node;
             const NodeIndex parent = offset != no_node ? offset : nodes_[index].parent;
-            if (!boxes_[index].displayed || parent == no_node) {
+            if (!boxes_[index].displayed || parent == no_node || scratch_[index].viewport_offset) {
                 continue;
             }
             boxes_[index].x += boxes_[parent].x;
@@ -672,9 +825,18 @@ class LayoutEngine {
                 child = content_->runs()[run].last_node;
                 continue;
             }
-            if (boxes_[child].displayed && !is_inline_box(child)) {
-                place_block_child(child, content_width, content_height, flow, result);
+            if (!boxes_[child].displayed || is_inline_box(child)) {
+                continue;
             }
+            if (is_absolute(child)) {
+                scratch_[child].static_x = offset_x;
+                scratch_[child].static_y =
+                    offset_y + (result.has_content || !collapse_top
+                                    ? flow.cursor + flow.pending.size()
+                                    : 0.0F);
+                continue;
+            }
+            place_block_child(child, content_width, content_height, flow, result);
         }
         result.content_height = flow.cursor;
         result.bottom = flow.pending;
@@ -2374,6 +2536,8 @@ class LayoutEngine {
     std::span<LayoutScratch> scratch_;
     std::span<GlyphPlace> places_;
     std::span<const ReplacedSize> replaced_;
+    // The first absolute box that the viewport holds.
+    NodeIndex viewport_absolute_ = no_node;
 };
 
 } // namespace

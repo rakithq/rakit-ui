@@ -1,0 +1,17 @@
+viewport 800 513
+body 8 10 784 620
+frame 18 10 216 116
+top-left 32 20 20 10
+frame-2 18 136 216 116
+bottom-right 204 228 20 10
+frame-3 18 262 216 116
+stretch 35 271 174 86
+frame-4 18 388 216 116
+shrink 26 396 39 12
+shrink-inner 27 397 37 10
+shrink-right 189 421 37 20
+frame-5 18 514 216 116
+static-before 32 528 20 10
+static 30 548 20 10
+static-left 71 544 20 10
+static-after 32 544 20 10
