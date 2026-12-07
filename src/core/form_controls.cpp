@@ -2,12 +2,17 @@
 
 #include "core/decimal.hpp"
 #include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/inline_content.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
+#include "core/style.hpp"
+#include "rakit_ui.h"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <optional>
 #include <string_view>
@@ -77,7 +82,9 @@ namespace {
 // stays NaN.
 double floor_number(double value) noexcept {
     constexpr double no_fraction = 4503599627370496.0;
-    if (!(value > -no_fraction && value < no_fraction)) {
+    // NaN is not in the range either.
+    const bool has_fraction = value > -no_fraction && value < no_fraction;
+    if (!has_fraction) {
         return value;
     }
     const auto truncated = static_cast<double>(static_cast<std::int64_t>(value));
@@ -105,10 +112,16 @@ IntrinsicSize control_intrinsic_size(const Dom& dom, const Node& node, const Sty
     switch (control_type(dom, node)) {
     case ControlType::checkbox:
         return IntrinsicSize{
-            .width = checkbox_size, .height = checkbox_size, .baseline = checkbox_size};
+            .width = checkbox_size,
+            .height = checkbox_size,
+            .baseline = checkbox_size,
+        };
     case ControlType::range:
         return IntrinsicSize{
-            .width = range_width, .height = range_height, .baseline = range_height};
+            .width = range_width,
+            .height = range_height,
+            .baseline = range_height,
+        };
     case ControlType::text: {
         double size = attribute_number(dom, node, "size", default_size);
         if (!(size >= 1.0)) {
@@ -122,9 +135,13 @@ IntrinsicSize control_intrinsic_size(const Dom& dom, const Node& node, const Sty
         const float height = style.line_height.type == LineHeightType::normal
                                  ? font_height + metrics.line_gap
                                  : line_height_pixels(style);
-        const float half_leading = nearest_pixels((height - font_height) / 2.0F);
+        constexpr float half = 0.5F;
+        const float half_leading = nearest_pixels((height - font_height) * half);
         return IntrinsicSize{
-            .width = width, .height = height, .baseline = half_leading + metrics.ascent};
+            .width = width,
+            .height = height,
+            .baseline = half_leading + metrics.ascent,
+        };
     }
     case ControlType::none:
         break;
@@ -167,7 +184,8 @@ double RangeRules::sanitize(double value) const noexcept {
 }
 
 double RangeRules::default_value(const Dom& dom, const Node& node) const noexcept {
-    return sanitize(attribute_number(dom, node, "value", min + ((max - min) / 2.0)));
+    constexpr double half = 0.5;
+    return sanitize(attribute_number(dom, node, "value", min + ((max - min) * half)));
 }
 
 std::uint64_t text_hash(std::string_view text) noexcept {

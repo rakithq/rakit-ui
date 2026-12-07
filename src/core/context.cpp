@@ -34,6 +34,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -1453,8 +1454,14 @@ void Context::remap_targets(std::uint32_t slot, const Document& document) noexce
         }
     }
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
-    for (PointerTarget* target : {&hover_target_, &press_target_, &click_target_, &focus_target_,
-                                  &accept_target_, &slide_target_}) {
+    for (PointerTarget* target : {
+             &hover_target_,
+             &press_target_,
+             &click_target_,
+             &focus_target_,
+             &accept_target_,
+             &slide_target_,
+         }) {
         if (target->slot == slot && target->node != no_node) {
             target->node = document.remap(target->node);
             if (target->node == no_node) {
@@ -1683,7 +1690,7 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
     (void)activate(PointerTarget{.slot = clicked.slot, .node = control});
 }
 
-NodeIndex Context::labeled_control(const Document& document, NodeIndex node) const noexcept {
+NodeIndex Context::labeled_control(const Document& document, NodeIndex node) noexcept {
     const Dom& dom = document.dom();
     const std::span<const Node> nodes = dom.nodes();
     NodeIndex label = node;
@@ -1700,11 +1707,11 @@ NodeIndex Context::labeled_control(const Document& document, NodeIndex node) con
         return found != no_node && Dom::is_form_control(nodes[found]) ? found : no_node;
     }
     for (NodeIndex inside = label + 1; inside < nodes.size(); ++inside) {
-        NodeIndex up = nodes[inside].parent;
-        while (up != no_node && up != label) {
-            up = nodes[up].parent;
+        NodeIndex parent = nodes[inside].parent;
+        while (parent != no_node && parent != label) {
+            parent = nodes[parent].parent;
         }
-        if (up == no_node) {
+        if (parent == no_node) {
             return no_node;
         }
         if (Dom::is_form_control(nodes[inside])) {
@@ -1833,7 +1840,11 @@ bool Context::key(std::uint32_t key) noexcept {
     // The start of the character before the caret, and the end of the
     // character after it.
     std::uint32_t before = caret;
-    while (before > 0 && is_utf8_continuation_byte(text[--before])) {
+    while (before > 0) {
+        --before;
+        if (!is_utf8_continuation_byte(text[before])) {
+            break;
+        }
     }
     const std::uint32_t after =
         caret < text.size() ? caret + static_cast<std::uint32_t>(utf8_form_length(text, caret))
@@ -1842,10 +1853,10 @@ bool Context::key(std::uint32_t key) noexcept {
     case RKUI_KEY_BACKSPACE:
     case RKUI_KEY_DELETE: {
         const std::uint32_t from = key == RKUI_KEY_BACKSPACE ? before : caret;
-        const std::uint32_t to = key == RKUI_KEY_BACKSPACE ? caret : after;
+        const std::uint32_t until = key == RKUI_KEY_BACKSPACE ? caret : after;
         edit_text_.clear();
-        if (from != to && edit_text_.append(std::span<const char>(text.data(), from)) &&
-            edit_text_.append(std::span<const char>(text.data() + to, text.size() - to))) {
+        if (from != until && edit_text_.append(std::span<const char>(text.substr(0, from))) &&
+            edit_text_.append(std::span<const char>(text.substr(until)))) {
             change_input(slot, node, from);
         }
         break;
@@ -1878,7 +1889,7 @@ bool Context::text_input(std::string_view text) noexcept {
     if (!has_focus()) {
         return false;
     }
-    Document& document = *documents_[focus_target_.slot].document;
+    const Document& document = *documents_[focus_target_.slot].document;
     const NodeIndex node = focus_target_.node;
     if (control_type(document.dom(), document.dom().nodes()[node]) != ControlType::text) {
         return false;
@@ -1890,7 +1901,7 @@ bool Context::text_input(std::string_view text) noexcept {
     const std::size_t room = control_text_room(focus_target_.slot, node);
     const std::size_t free = room > now.size() ? room - now.size() : 0;
     edit_text_.clear();
-    bool added = edit_text_.append(std::span<const char>(now.data(), caret)).has_value();
+    bool added = edit_text_.append(std::span<const char>(now.substr(0, caret))).has_value();
     std::size_t inserted = 0;
     // A text input has one line: control characters do not go in.
     for (std::size_t index = 0; index < text.size();) {
@@ -1946,7 +1957,7 @@ std::size_t Context::control_text_room(std::uint32_t slot, NodeIndex node) const
     return models_.text_room(target.model, name);
 }
 
-bool Context::step_focused_range(bool up) noexcept {
+bool Context::step_focused_range(bool upward) noexcept {
     if (!has_focus()) {
         return false;
     }
@@ -1962,7 +1973,7 @@ bool Context::step_focused_range(bool up) noexcept {
     const double step = rules.step > 0.0 ? rules.step : (rules.max - rules.min) / any_steps;
     const double now = document.range_value(node);
     const PointerTarget changed =
-        change_range(focus_target_.slot, node, rules.sanitize(up ? now + step : now - step));
+        change_range(focus_target_.slot, node, rules.sanitize(upward ? now + step : now - step));
     if (changed.node != no_node) {
         send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, changed.slot, changed.node);
     }
@@ -2833,10 +2844,12 @@ void Context::clip_to(const rkui_rect& rect) noexcept {
     const float top = std::max(clip_.y, rect.y);
     const float right = std::min(clip_.x + clip_.width, rect.x + rect.width);
     const float bottom = std::min(clip_.y + clip_.height, rect.y + rect.height);
-    clip_ = rkui_rect{.x = left,
-                      .y = top,
-                      .width = std::max(right - left, 0.0F),
-                      .height = std::max(bottom - top, 0.0F)};
+    clip_ = rkui_rect{
+        .x = left,
+        .y = top,
+        .width = std::max(right - left, 0.0F),
+        .height = std::max(bottom - top, 0.0F),
+    };
 }
 
 // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
@@ -3182,18 +3195,19 @@ std::expected<void, Error> Context::paint_frame(const Document& document, NodeIn
     const float left = style.border_width(side_left);
     const float x_end = box.x + box.width;
     const float y_end = box.y + box.height;
-    const auto add = [&](float x0, float y0, float x1, float y1, std::size_t side) noexcept {
-        return x1 > x0 && y1 > y0 && color_of(side).alpha != 0
-                   ? add_solid(x0, y0, x1, y1, color_of(side))
+    const auto add = [&](std::size_t side, float from_x, float from_y, float to_x,
+                         float to_y) noexcept {
+        return to_x > from_x && to_y > from_y && color_of(side).alpha != 0
+                   ? add_solid(from_x, from_y, to_x, to_y, color_of(side))
                    : std::expected<void, Error>();
     };
-    return add(box.x, box.y, x_end, box.y + top, side_top)
-        .and_then([&] noexcept { return add(box.x, y_end - bottom, x_end, y_end, side_bottom); })
+    return add(side_top, box.x, box.y, x_end, box.y + top)
+        .and_then([&] noexcept { return add(side_bottom, box.x, y_end - bottom, x_end, y_end); })
         .and_then([&] noexcept {
-            return add(box.x, box.y + top, box.x + left, y_end - bottom, side_left);
+            return add(side_left, box.x, box.y + top, box.x + left, y_end - bottom);
         })
         .and_then([&] noexcept {
-            return add(x_end - right, box.y + top, x_end, y_end - bottom, side_right);
+            return add(side_right, x_end - right, box.y + top, x_end, y_end - bottom);
         });
 }
 
@@ -3222,7 +3236,7 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
     const Color accent = accent_of(document.styles()[node]);
     constexpr float track_height = 4.0F;
     constexpr float line = 1.0F;
-    constexpr float thumb_width = 8.0F;
+    constexpr float half_thumb = 4.0F;
     const LayoutBox& box = document.boxes()[node];
     const Node& element = document.dom().nodes()[node];
     const RangeRules rules = RangeRules::of(document.dom(), element);
@@ -3240,8 +3254,8 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
         })
         .and_then([&] noexcept { return add_solid(box.x, top, center, bottom, accent); })
         .and_then([&] noexcept {
-            return add_solid(center - (thumb_width / 2.0F), box.y, center + (thumb_width / 2.0F),
-                             box.y + box.height, accent);
+            return add_solid(center - half_thumb, box.y, center + half_thumb, box.y + box.height,
+                             accent);
         });
 }
 

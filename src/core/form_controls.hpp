@@ -6,12 +6,12 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/style.hpp"
+#include "rakit_ui.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <optional>
-#include <span>
 #include <string_view>
 
 namespace rakit::ui {

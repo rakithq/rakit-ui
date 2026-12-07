@@ -1276,15 +1276,12 @@ class Expander {
         // checkbox, and the value attribute of the other controls.
         const ControlType type =
             plan.has_control_value ? control_type(*source_, source) : ControlType::none;
-        const std::string_view bound_name =
-            type == ControlType::none ? std::string_view()
-                                      : (type == ControlType::checkbox ? "checked" : "value");
+        const std::string_view bound_name = bound_attribute(type);
         bool has_class = false;
         for (std::uint32_t number = 0; number < attributes.size(); ++number) {
             const DomEdit* edit =
                 edits.empty() ? nullptr : edits_->find_attribute(edits, attributes[number].name);
-            if ((edit != nullptr && edit->kind == DomEditKind::attribute_removed) ||
-                (!bound_name.empty() && attributes[number].name == bound_name)) {
+            if (is_dropped(edit, attributes[number].name, bound_name)) {
                 continue;
             }
             has_class = has_class || attributes[number].name == "class";
@@ -1315,26 +1312,44 @@ class Expander {
                 return added;
             }
         }
-        if (!bound_name.empty()) {
-            if (const std::expected<void, Error> added =
-                    add_control_value(plan, type, bound_name, scope, element, source.position);
-                !added) {
-                return added;
-            }
+        if (const std::expected<void, Error> added =
+                add_control_value(plan, type, bound_name, scope, element, source.position);
+            !added) {
+            return added;
         }
         nodes_[live].attribute_count =
             static_cast<std::uint32_t>(attributes_.size()) - nodes_[live].first_attribute;
         return {};
     }
 
+    // True for an attribute that the bound tree does not get: an edit
+    // removed it, or data-value replaces it (`bound_name`).
+    [[nodiscard]] static bool is_dropped(const DomEdit* edit, std::string_view name,
+                                         std::string_view bound_name) noexcept {
+        return (edit != nullptr && edit->kind == DomEditKind::attribute_removed) ||
+               (!bound_name.empty() && name == bound_name);
+    }
+
+    // The attribute that the value of data-value replaces, or an empty view
+    // for an element that is not a form control.
+    [[nodiscard]] static std::string_view bound_attribute(ControlType type) noexcept {
+        if (type == ControlType::none) {
+            return {};
+        }
+        return type == ControlType::checkbox ? "checked" : "value";
+    }
+
     // Adds the attribute `name` that gives the value of the data-value of a
     // control: checked when the value is true for a checkbox, else value
     // with the text of the value. A value that the binding cannot find
-    // gives no attribute.
+    // gives no attribute, and an empty name (no data-value) none at all.
     std::expected<void, Error> add_control_value(const BindingPlan::NodePlan& plan,
                                                  ControlType type, std::string_view name,
                                                  std::uint32_t scope, NodeIndex element,
                                                  SourcePosition position) noexcept {
+        if (name.empty()) {
+            return {};
+        }
         const std::expected<rkui_value, NotFound> value =
             evaluate(plan.control_value, plan.control_value_site, scope, element);
         const auto offset = static_cast<std::uint32_t>(text_.size());

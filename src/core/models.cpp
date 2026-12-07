@@ -571,10 +571,14 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
     if ((binding->host.flags & RKUI_BINDING_WRITABLE) == 0) {
         return WriteResult::not_writable;
     }
-    // The C API takes a pointer to const, but the host gave the flag.
+    // The C API takes a pointer to const, but the host gave
+    // RKUI_BINDING_WRITABLE.
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): see above.
     void* data = const_cast<void*>(binding->host.data);
-    const double number =
-        value.type == RKUI_VALUE_BOOLEAN ? (value.boolean != 0 ? 1.0 : 0.0) : value.number;
+    double number = value.number;
+    if (value.type == RKUI_VALUE_BOOLEAN) {
+        number = value.boolean != 0 ? 1.0 : 0.0;
+    }
     switch (binding->host.type) {
     case RKUI_BINDING_BOOLEAN:
         *static_cast<unsigned char*>(data) = is_truthy(value) ? 1 : 0;

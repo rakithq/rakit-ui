@@ -202,8 +202,10 @@ TEST_CASE("cascade matches a class only when the class list has the full name") 
 TEST_CASE("cascade matches attribute selectors with and without a value, as in a browser") {
     const Cascade cascade(R"(<input id="a" type="checkbox"><input id="b" type="Range">)"
                           R"(<div id="c" title=""></div><div id="d"></div>)",
-                          {"[TITLE] { width: 1px } input[type=checkbox] { height: 2px }\n"
-                           "[ type = \"range\" i ] { height: 3px } [type=range] { width: 4px }"});
+                          {
+                              "[TITLE] { width: 1px } input[type=checkbox] { height: 2px }\n"
+                              "[ type = \"range\" i ] { height: 3px } [type=range] { width: 4px }",
+                          });
 
     CHECK(cascade.value("a", "height") == "2px");
     CHECK(cascade.value("a", "width") == "auto");
@@ -224,8 +226,10 @@ TEST_CASE("cascade compares an attribute value with the i flag in any ASCII case
 
 TEST_CASE("cascade gives an attribute selector the specificity of a class") {
     const Cascade cascade(R"(<div id="a" title="x" class="c"></div>)",
-                          {"[title] { width: 1px } div { width: 2px }\n"
-                           "[title] { height: 3px } .c { height: 4px }"});
+                          {
+                              "[title] { width: 1px } div { width: 2px }\n"
+                              "[title] { height: 3px } .c { height: 4px }",
+                          });
 
     CHECK(cascade.value("a", "width") == "1px");
     CHECK(cascade.value("a", "height") == "4px");

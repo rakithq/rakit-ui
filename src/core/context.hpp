@@ -468,8 +468,8 @@ class Context {
     // The form control of the nearest label at or above `node`: the element
     // of its for attribute, or its first form control. no_node when there is
     // none.
-    [[nodiscard]] NodeIndex labeled_control(const Document& document,
-                                            NodeIndex node) const noexcept;
+    [[nodiscard]] static NodeIndex labeled_control(const Document& document,
+                                                   NodeIndex node) noexcept;
     // Toggles the checkbox `node` of the document in `slot`, or writes the
     // other check to the host value of its data-value. Gives false when the
     // library cannot write it.
@@ -504,7 +504,7 @@ class Context {
     void end_slide() noexcept;
     // Moves the value of the focused range one step up or down. Gives false
     // when the focus is not on a range.
-    bool step_focused_range(bool up) noexcept;
+    bool step_focused_range(bool upward) noexcept;
     // Writes a new value of the control `node` of the document in `slot` to
     // the host value of its data-value. Gives false, with one warning for
     // each control, when the library cannot write it.

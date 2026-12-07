@@ -641,14 +641,12 @@ std::expected<void, Error> Document::set_input_text(NodeIndex node, std::string_
 
 template <class Remap> void Document::show_input_texts(Dom& dom, Remap remap) const noexcept {
     const std::span<const Node> nodes = dom.nodes();
-    for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if (nodes[index].first_child == no_node ||
-            control_type(dom, nodes[index]) != ControlType::text) {
+    for (const Node& node : nodes) {
+        if (node.first_child == no_node || control_type(dom, node) != ControlType::text) {
             continue;
         }
-        const Attribute* value = dom.find_attribute(nodes[index], "value");
-        dom.set_text(nodes[index].first_child,
-                     value != nullptr ? value->value : std::string_view());
+        const Attribute* value = dom.find_attribute(node, "value");
+        dom.set_text(node.first_child, value != nullptr ? value->value : std::string_view());
     }
     texts_.visit([&](const ControlTexts::Entry& entry) noexcept {
         const NodeIndex now = remap(entry.node);

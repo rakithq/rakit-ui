@@ -110,12 +110,14 @@ class Font {
     hb_font_t* font_ = nullptr;
     RasterFace* raster_ = nullptr;
     float units_per_em_ = 1.0F;
-    FontMetrics metrics_{.ascent = 0.0F,
-                         .descent = 0.0F,
-                         .line_gap = 0.0F,
-                         .average_width = 0.0F,
-                         .bounding_width = 0.0F,
-                         .zero_width = 0.0F};
+    FontMetrics metrics_{
+        .ascent = 0.0F,
+        .descent = 0.0F,
+        .line_gap = 0.0F,
+        .average_width = 0.0F,
+        .bounding_width = 0.0F,
+        .zero_width = 0.0F,
+    };
 };
 
 // The shared parts of the text code for one context: the memory, the glyph

@@ -778,46 +778,46 @@ class StyleSheetParser {
     // selector.
     [[nodiscard]] bool read_attribute(TokenRange range, std::size_t& index,
                                       SimpleSelector& simple) const noexcept {
-        std::size_t at = index + 1;
+        std::size_t cursor = index + 1;
         const auto skip_white_space = [&] noexcept {
-            while (at < range.end && tokens_[at].type == TokenType::whitespace) {
-                ++at;
+            while (cursor < range.end && tokens_[cursor].type == TokenType::whitespace) {
+                ++cursor;
             }
         };
         skip_white_space();
-        if (at >= range.end || tokens_[at].type != TokenType::ident) {
+        if (cursor >= range.end || tokens_[cursor].type != TokenType::ident) {
             return false;
         }
         simple.kind = SimpleSelectorKind::attribute;
-        simple.name = tokens_[at].value;
+        simple.name = tokens_[cursor].value;
         simple.attribute_match = AttributeMatch::exists;
-        ++at;
+        ++cursor;
         skip_white_space();
-        if (at < range.end && is_delim(tokens_[at], '=')) {
-            ++at;
+        if (cursor < range.end && is_delim(tokens_[cursor], '=')) {
+            ++cursor;
             skip_white_space();
-            if (at >= range.end ||
-                (tokens_[at].type != TokenType::ident && tokens_[at].type != TokenType::string)) {
+            if (cursor >= range.end || (tokens_[cursor].type != TokenType::ident &&
+                                        tokens_[cursor].type != TokenType::string)) {
                 return false;
             }
-            simple.value = tokens_[at].value;
+            simple.value = tokens_[cursor].value;
             simple.attribute_match = AttributeMatch::equals;
-            ++at;
+            ++cursor;
             skip_white_space();
-            if (at < range.end && tokens_[at].type == TokenType::ident) {
-                if (is_ident(tokens_[at], "i")) {
+            if (cursor < range.end && tokens_[cursor].type == TokenType::ident) {
+                if (is_ident(tokens_[cursor], "i")) {
                     simple.attribute_match = AttributeMatch::equals_ignoring_case;
-                } else if (!is_ident(tokens_[at], "s")) {
+                } else if (!is_ident(tokens_[cursor], "s")) {
                     return false;
                 }
-                ++at;
+                ++cursor;
                 skip_white_space();
             }
         }
-        if (at >= range.end || tokens_[at].type != TokenType::close_square) {
+        if (cursor >= range.end || tokens_[cursor].type != TokenType::close_square) {
             return false;
         }
-        index = at;
+        index = cursor;
         return true;
     }
 
@@ -829,11 +829,13 @@ class StyleSheetParser {
         std::uint32_t count = 0;
         while (index < range.end) {
             const Token& token = tokens_[index];
-            SimpleSelector simple{.kind = SimpleSelectorKind::type,
-                                  .name = token.value,
-                                  .pseudo_class = PseudoClass::hover,
-                                  .value = {},
-                                  .attribute_match = AttributeMatch::exists};
+            SimpleSelector simple{
+                .kind = SimpleSelectorKind::type,
+                .name = token.value,
+                .pseudo_class = PseudoClass::hover,
+                .value = {},
+                .attribute_match = AttributeMatch::exists,
+            };
             if (count == 0 && token.type == TokenType::ident) {
                 ++counts.types;
             } else if (count == 0 && is_delim(token, '*')) {

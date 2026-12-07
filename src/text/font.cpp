@@ -42,15 +42,16 @@ constexpr std::array<hb_feature_t, 5> no_ligatures{
 
 // The big-endian int16 at `offset` in the table `tag` of a face, or 0 when
 // the table is missing or too short.
-std::int32_t read_table_int16(hb_face_t* face, hb_tag_t tag, std::size_t offset) noexcept {
+std::int32_t read_table_int16(const hb_face_t* face, hb_tag_t tag, std::size_t offset) noexcept {
     hb_blob_t* blob = hb_face_reference_table(face, tag);
     unsigned int length = 0;
     const char* data = hb_blob_get_data(blob, &length);
     std::int32_t value = 0;
     if (data != nullptr && offset + 2 <= length) {
-        const auto high = static_cast<unsigned char>(data[offset]);
-        const auto low = static_cast<unsigned char>(data[offset + 1]);
-        value = static_cast<std::int16_t>(static_cast<std::uint16_t>((high << 8U) | low));
+        constexpr unsigned int byte_bits = 8;
+        const unsigned int high = static_cast<unsigned char>(data[offset]);
+        const unsigned int low = static_cast<unsigned char>(data[offset + 1]);
+        value = static_cast<std::int16_t>(static_cast<std::uint16_t>((high << byte_bits) | low));
     }
     hb_blob_destroy(blob);
     return value;

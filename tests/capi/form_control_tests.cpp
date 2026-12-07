@@ -110,13 +110,13 @@ rkui_model model(rkui_context* context, std::string_view name) {
 
 // A settings screen with one range at x 10 to 139 whose value is `volume`.
 InputFixture range_screen(TestHost& host, double& volume, std::string_view attributes = "") {
-    return InputFixture(host,
-                        R"(<body data-model="settings"><input id="volume" type="range" )" +
-                            std::string(attributes) + R"( data-value="volume"></body>)",
-                        "body { display: flex }", [&](rkui_context* context) {
-                            bind(context, model(context, "settings"), "volume", RKUI_BINDING_DOUBLE,
-                                 &volume, RKUI_BINDING_WRITABLE);
-                        });
+    return {host,
+            R"(<body data-model="settings"><input id="volume" type="range" )" +
+                std::string(attributes) + R"( data-value="volume"></body>)",
+            "body { display: flex }", [&](rkui_context* context) {
+                bind(context, model(context, "settings"), "volume", RKUI_BINDING_DOUBLE, &volume,
+                     RKUI_BINDING_WRITABLE);
+            }};
 }
 
 } // namespace
@@ -632,9 +632,11 @@ struct TypeRecorder {
 
     static void record(void* user_data, const rkui_event* event) {
         auto* self = static_cast<TypeRecorder*>(user_data);
-        self->text += event->type == RKUI_EVENT_INPUT    ? "input"
-                      : event->type == RKUI_EVENT_CHANGE ? "change"
-                                                         : "other";
+        if (event->type == RKUI_EVENT_INPUT) {
+            self->text += "input";
+        } else {
+            self->text += event->type == RKUI_EVENT_CHANGE ? "change" : "other";
+        }
         self->text += event->target == self->target ? " " : "(other target) ";
     }
 };
@@ -712,8 +714,9 @@ TEST_CASE("text input adds typed text to the focused text input, and is not used
 namespace {
 
 // Binds a text buffer of the host that the library can write.
-void bind_text_buffer(rkui_context* context, rkui_model model, std::string_view name, char* text,
-                      std::size_t capacity, std::uint32_t flags = RKUI_BINDING_WRITABLE) {
+void bind_text_buffer(rkui_context* context, rkui_model model, std::string_view name,
+                      const char* text, std::size_t capacity,
+                      std::uint32_t flags = RKUI_BINDING_WRITABLE) {
     rkui_binding binding = rakit::test::binding_of(RKUI_BINDING_STRING, text, flags);
     binding.capacity = capacity;
     CHECK(rkui_model_bind(context, model, name.data(), name.size(), &binding) == RKUI_OK);
@@ -778,8 +781,8 @@ TEST_CASE("edit keys remove characters and move the caret of the focused text in
     CHECK(rkui_key(screen.get(), RKUI_KEY_BACKSPACE, &used) == RKUI_OK);
     CHECK(used == 0);
     REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
-    const auto key = [&](rkui_key_id id) {
-        CHECK(rkui_key(screen.get(), id, &used) == RKUI_OK);
+    const auto key = [&](rkui_key_id key_id) {
+        CHECK(rkui_key(screen.get(), key_id, &used) == RKUI_OK);
         CHECK(used == 1);
     };
     const auto type = [&](std::string_view text) {
