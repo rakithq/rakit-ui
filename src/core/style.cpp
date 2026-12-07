@@ -1229,13 +1229,11 @@ std::expected<void, ValueResult> apply_text_shadow(std::span<const Token> value,
     std::array<TextShadow, max_text_shadows> shadows{};
     std::size_t count = 0;
     bool too_long = false;
-    bool blur = false;
     while (true) {
         const std::expected<TextShadow, ValueResult> shadow = read_shadow(cursor, context);
         if (!shadow) {
             return std::unexpected(shadow.error());
         }
-        blur = blur || shadow->blur > 0.0F;
         if (count < shadows.size()) {
             shadows.at(count++) = *shadow;
         } else {
@@ -1253,9 +1251,6 @@ std::expected<void, ValueResult> apply_text_shadow(std::span<const Token> value,
     style.text_shadow_count = static_cast<std::uint8_t>(count);
     if (too_long) {
         return std::unexpected(ValueResult::list_too_long);
-    }
-    if (blur) {
-        return std::unexpected(ValueResult::shadow_blur);
     }
     return {};
 }

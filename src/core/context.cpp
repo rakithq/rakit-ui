@@ -2710,7 +2710,7 @@ std::expected<void, Error> Context::paint_text(const Document& document, const I
         const TextShadow& shadow = std::span(style.text_shadows)[index - 1];
         const Color color = shadow.color.is_current ? style.color : shadow.color.color;
         if (const std::expected<void, Error> painted =
-                paint_glyphs(document, run, item, shadow.x, shadow.y, color);
+                paint_glyphs(document, run, item, shadow.x, shadow.y, color, shadow.blur);
             !painted) {
             return painted;
         }
@@ -2731,7 +2731,7 @@ std::expected<void, Error> Context::paint_ellipses(const Document& document,
         float pen = cut.ellipsis_x;
         for (const InlineGlyph& glyph : content.ellipsis(run)) {
             if (const std::expected<void, Error> painted =
-                    paint_glyph(document, glyph, pen, cut.baseline, style.color);
+                    paint_glyph(document, glyph, pen, cut.baseline, style.color, 0.0F);
                 !painted) {
                 return painted;
             }
@@ -2836,7 +2836,7 @@ bool Context::glyph_visible(const Document& document, std::uint32_t index, float
 
 std::expected<void, Error> Context::paint_glyphs(const Document& document, const InlineRun& run,
                                                  const InlineItem& item, float offset_x,
-                                                 float offset_y, Color color) noexcept {
+                                                 float offset_y, Color color, float blur) noexcept {
     const InlineContent& content = document.inline_content();
     const std::span<const GlyphPlace> places = document.glyph_places();
     if (color.alpha == 0) {
@@ -2852,7 +2852,7 @@ std::expected<void, Error> Context::paint_glyphs(const Document& document, const
         }
         if (const std::expected<void, Error> painted =
                 paint_glyph(document, content.glyphs()[index], x_position + offset_x,
-                            baseline + offset_y, color);
+                            baseline + offset_y, color, blur);
             !painted) {
             return painted;
         }
@@ -2861,8 +2861,8 @@ std::expected<void, Error> Context::paint_glyphs(const Document& document, const
 }
 
 std::expected<void, Error> Context::paint_glyph(const Document& document, const InlineGlyph& glyph,
-                                                float x_position, float baseline,
-                                                Color color) noexcept {
+                                                float x_position, float baseline, Color color,
+                                                float blur) noexcept {
     if (atlas_ == nullptr || (glyph.flags & glyph_space) != 0) {
         return {};
     }
@@ -2876,9 +2876,10 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
     const auto page = static_cast<float>(atlas_->page_size());
     // A scale or a rotation would make coverage images soft, so text under
-    // one gets SDF glyphs.
-    if (device_size <= std::min(viewport_.bitmap_text_limit, max_bitmap_text_size) &&
-        transform_.is_translation()) {
+    // one gets SDF glyphs. A blurred shadow needs a coverage image, which the
+    // atlas blurs, also for large text.
+    const bool small = device_size <= viewport_.bitmap_text_limit || blur > 0.0F;
+    if (small && device_size <= max_bitmap_text_size && transform_.is_translation()) {
         // A coverage image at the real size, with its origin at one of
         // subpixel_steps places in a px. Its left side is on a whole px.
         constexpr auto steps = static_cast<float>(subpixel_steps);
@@ -2888,9 +2889,12 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
             whole_x += 1.0F;
             step = 0;
         }
+        // The CSS blur is twice the standard deviation of the Gaussian blur.
         const GlyphForm form{
             .size = static_cast<std::uint32_t>(nearest_pixels(device_size * GlyphForm::size_units)),
             .step = step,
+            .blur = static_cast<std::uint32_t>(
+                nearest_pixels(blur / 2.0F * ratio * GlyphForm::blur_units)),
         };
         // Text too small for one size unit would get the form of SDF images.
         if (form.is_sdf()) {

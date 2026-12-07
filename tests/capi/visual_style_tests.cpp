@@ -4,13 +4,17 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <numeric>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 using rakit::test::draw_list_text;
 using rakit::test::matches_golden;
@@ -654,4 +658,125 @@ TEST_CASE("opacity multiplies the alpha of the gradient stops") {
               R"html(linear-gradient(to right, red, #0000ff80)"></div>)html");
 
     CHECK(matches_golden("opacity_gradient", frame_text(context.get())));
+}
+
+namespace {
+
+// A quad of the draw list: its first vertex and the size of its rectangle.
+struct GlyphQuad {
+    rkui_vertex first;
+    float width;
+    float height;
+};
+
+// The coverage glyph quads of a draw list whose vertex color has the red
+// value `red`.
+std::vector<GlyphQuad> glyph_quads(const rkui_draw_list& list, std::uint8_t red) {
+    std::vector<GlyphQuad> quads;
+    const std::span<const rkui_vertex> vertices(list.vertices, list.vertex_count);
+    for (const rkui_draw_command& command : std::span(list.commands, list.command_count)) {
+        if (command.material != RKUI_MATERIAL_GLYPH_COVERAGE) {
+            continue;
+        }
+        const std::size_t count = std::size_t{command.index_count} / 6 * 4;
+        for (std::size_t index = 0; index < count; index += 4) {
+            const rkui_vertex& first = vertices[command.vertex_offset + index];
+            const rkui_vertex& opposite = vertices[command.vertex_offset + index + 2];
+            if (first.color[0] == red) {
+                quads.push_back(GlyphQuad{
+                    .first = first,
+                    .width = opposite.x - first.x,
+                    .height = opposite.y - first.y,
+                });
+            }
+        }
+    }
+    return quads;
+}
+
+// The pixels in the atlas image of a glyph quad, from 0 to 1, rows from the
+// top.
+std::vector<double> atlas_pixels(const rakit::test::FakeTextures& textures, const GlyphQuad& quad) {
+    const rakit::test::FakeTextures::Texture& page = textures.textures().begin()->second;
+    const auto left = static_cast<std::size_t>(quad.first.u * static_cast<float>(page.width));
+    const auto top = static_cast<std::size_t>(quad.first.v * static_cast<float>(page.height));
+    std::vector<double> pixels;
+    for (std::size_t row = 0; row < static_cast<std::size_t>(quad.height); ++row) {
+        for (std::size_t column = 0; column < static_cast<std::size_t>(quad.width); ++column) {
+            pixels.push_back(page.pixels[((top + row) * page.width) + left + column] / 255.0);
+        }
+    }
+    return pixels;
+}
+
+// Adds a font, a style sheet and "text.html": the letter I at `size`, in
+// black with a red text shadow of blur 4px.
+void add_text_files(TestHost& host, const std::string& size) {
+    host.files.add("fonts/NotoSans-Regular.ttf",
+                   rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf"));
+    host.files.add("text.css",
+                   "@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) }");
+    host.files.add("text.html",
+                   R"html(<link rel="stylesheet" href="text.css"><p style="font: )html" + size +
+                       R"html( Noto Sans; color: #000; text-shadow: 0 0 4px )html"
+                       R"html(#ff0000">I</p>)html");
+}
+
+// Sets a viewport of 400 x 300 px and loads "text.html".
+void load_text(rkui_context* context) {
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = 400.0F;
+    viewport.height = 300.0F;
+    CHECK(rkui_set_viewport(context, &viewport) == RKUI_OK);
+    rkui_document document = 0;
+    CHECK(rkui_document_load(context, "text.html", 9, &document) == RKUI_OK);
+}
+
+} // namespace
+
+TEST_CASE("a text shadow with a blur gets a blurred coverage image, 3 deviations larger") {
+    TestHost host;
+    add_text_files(host, "20px");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_text(context.get());
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    REQUIRE(rkui_render(context.get(), &list) == RKUI_OK);
+
+    const std::vector<GlyphQuad> shadow = glyph_quads(list, 255);
+    const std::vector<GlyphQuad> text = glyph_quads(list, 0);
+    REQUIRE(shadow.size() == 1);
+    REQUIRE(text.size() == 1);
+    // Blur 4px is a standard deviation of 2px: 6px more on each side.
+    CHECK(shadow[0].width == text[0].width + 12.0F);
+    CHECK(shadow[0].height == text[0].height + 12.0F);
+    CHECK(shadow[0].first.x == text[0].first.x - 6.0F);
+    CHECK(shadow[0].first.y == text[0].first.y - 6.0F);
+    // A blur spreads the coverage to more pixels, but keeps its sum.
+    const std::vector<double> blurred = atlas_pixels(host.textures, shadow[0]);
+    const std::vector<double> sharp = atlas_pixels(host.textures, text[0]);
+    const auto lit = [](const std::vector<double>& pixels) {
+        return std::ranges::count_if(pixels, [](double value) { return value > 0.0; });
+    };
+    CHECK(lit(blurred) > lit(sharp) * 2);
+    const double ratio = std::accumulate(blurred.begin(), blurred.end(), 0.0) /
+                         std::accumulate(sharp.begin(), sharp.end(), 0.0);
+    CHECK(ratio > 0.95);
+    CHECK(ratio < 1.05);
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a blurred text shadow of large text also gets a coverage image") {
+    TestHost host;
+    // 40px is above the default bitmap text limit of 32px: the text gets an
+    // SDF glyph, and its blurred shadow a coverage image.
+    add_text_files(host, "40px");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_text(context.get());
+
+    CHECK(frame_materials(context.get()) == "cg");
 }

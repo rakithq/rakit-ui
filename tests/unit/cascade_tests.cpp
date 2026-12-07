@@ -1379,14 +1379,13 @@ TEST_CASE("cascade keeps the first font families and shadows of a long list, wit
           "uses only the first ones\n");
 }
 
-TEST_CASE("cascade draws a text shadow with a blur as a sharp shadow, with a warning") {
+TEST_CASE("cascade keeps the blur of a text shadow, with no warning") {
     const Cascade cascade(R"(<div id="a"></div>)", {
                                                        "#a { text-shadow: 1px 1px 3px red }",
                                                    });
 
     CHECK(cascade.value("a", "text-shadow") == "rgb(255, 0, 0) 1px 1px 3px");
-    CHECK(cascade.diagnostics() ==
-          "warning a.css 1:19 the blur of 'text-shadow' is not drawn yet: the shadow is sharp\n");
+    CHECK(cascade.diagnostics().empty());
 }
 
 TEST_CASE("cascade rejects text property values that are not valid, with a warning") {

@@ -615,9 +615,6 @@ enum class ValueResult : std::uint8_t {
     // max_font_families, max_text_shadows or max_box_shadows. The style keeps the first
     // items, with a warning.
     list_too_long,
-    // A text-shadow with a blur. The draw list draws it with no blur yet,
-    // with a warning.
-    shadow_blur,
     // A border style that the library draws as solid: dotted, dashed,
     // double, groove, ridge, inset or outset. The computed value stays, with
     // a warning.
@@ -636,9 +633,8 @@ enum class ValueResult : std::uint8_t {
 // True for a result that still applies the value, with a warning.
 constexpr bool keeps_value(ValueResult result) noexcept {
     return result == ValueResult::display_as_block || result == ValueResult::list_too_long ||
-           result == ValueResult::shadow_blur || result == ValueResult::border_style_as_solid ||
-           result == ValueResult::too_many_stops || result == ValueResult::gradient_hint ||
-           result == ValueResult::image_layers;
+           result == ValueResult::border_style_as_solid || result == ValueResult::too_many_stops ||
+           result == ValueResult::gradient_hint || result == ValueResult::image_layers;
 }
 
 // True for a border style that the library draws as it is.

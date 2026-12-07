@@ -425,11 +425,13 @@ class Context {
     std::expected<void, Error> paint_run(const Document& document, std::uint32_t run) noexcept;
     // Paints the glyphs of a text item with an offset and a color, for the
     // text or for one of its shadows.
+    // `blur` is the CSS blur of a text shadow, or 0.
     std::expected<void, Error> paint_glyphs(const Document& document, const InlineRun& run,
                                             const InlineItem& item, float offset_x, float offset_y,
-                                            Color color) noexcept;
+                                            Color color, float blur = 0.0F) noexcept;
     std::expected<void, Error> paint_glyph(const Document& document, const InlineGlyph& glyph,
-                                           float x_position, float baseline, Color color) noexcept;
+                                           float x_position, float baseline, Color color,
+                                           float blur) noexcept;
     // Paints the text of a text item, with its shadows under it.
     std::expected<void, Error> paint_text(const Document& document, const InlineRun& run,
                                           const InlineItem& item) noexcept;

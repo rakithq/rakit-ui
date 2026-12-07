@@ -968,10 +968,6 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
             .append("' has more than 1 image: the library uses only the first one");
         return;
     }
-    if (result == ValueResult::shadow_blur) {
-        message.append("the blur of 'text-shadow' is not drawn yet: the shadow is sharp");
-        return;
-    }
     message.append("the value '");
     write_tokens(value, message);
     message.append("' of '").append(name);
