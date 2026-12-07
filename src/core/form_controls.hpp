@@ -146,6 +146,11 @@ struct ControlState {
     // A hash of the text of a text input at the focus or at the last change
     // event: Enter or blur gives change when the text is not the same.
     std::uint64_t change_base = 0;
+    // A hash of the text of a text input that the host gave at the last
+    // bind, or that the player wrote to the host value. A new text from the
+    // host is not a change of the player, so it moves change_base too, as a
+    // script change of the value does in a browser.
+    std::uint64_t host_text = 0;
     // How far the text of a focused text input moves left, so that its
     // caret shows.
     float scroll = 0.0F;

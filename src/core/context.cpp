@@ -1834,7 +1834,7 @@ void Context::slide(float x_position) noexcept {
     const Node& element = document.dom().nodes()[node];
     const RangeRules rules = RangeRules::of(document.dom(), element);
     (void)change_range(slide_target_.slot, node,
-                       rules.sanitize(rules.min + (fraction * (rules.max - rules.min))));
+                       rules.sanitize((rules.min * (1.0 - fraction)) + (rules.max * fraction)));
 }
 
 bool Context::key(std::uint32_t key) noexcept {
@@ -1951,6 +1951,9 @@ void Context::change_input(std::uint32_t slot, NodeIndex node, std::uint32_t car
     if (bound && !write_control(slot, node, string_value(text))) {
         return;
     }
+    if (bound) {
+        document.set_written_text(node, text);
+    }
     if (!document.set_input_text(node, text, caret, bound)) {
         return;
     }
@@ -1999,10 +2002,18 @@ Context::PointerTarget Context::change_range(std::uint32_t slot, NodeIndex node,
         return PointerTarget{.slot = slot, .node = no_node};
     }
     const bool bound = !document.plan().control_value_name(document.source_of(node)).empty();
-    if (bound && !write_control(slot, node, number_value(value))) {
+    // The host value can hold another number, for example an int32: the
+    // range shows that number, and a write that keeps the value changes
+    // nothing.
+    rkui_value stored = number_value(value);
+    if (bound && !write_control(slot, node, number_value(value), &stored)) {
         return PointerTarget{.slot = slot, .node = no_node};
     }
-    document.set_range_value(node, value, bound);
+    const double shown = stored.type == RKUI_VALUE_NUMBER ? stored.number : value;
+    if (shown == document.range_value(node)) {
+        return PointerTarget{.slot = slot, .node = no_node};
+    }
+    document.set_range_value(node, shown, bound);
     dirty_ = true;
     return track_event(RKUI_EVENT_INPUT, HandlerEvent::input,
                        PointerTarget{.slot = slot, .node = node});
@@ -2025,7 +2036,8 @@ bool Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
     return true;
 }
 
-bool Context::write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value) noexcept {
+bool Context::write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value,
+                            rkui_value* stored) noexcept {
     Document& document = *documents_[slot].document;
     const std::string_view name = document.plan().control_value_name(document.source_of(node));
     const WriteTarget target =
@@ -2035,7 +2047,7 @@ bool Context::write_control(std::uint32_t slot, NodeIndex node, const rkui_value
     if (target.item) {
         message.append("': the library cannot write a value of a data-for item");
     } else {
-        const WriteResult result = models_.write(target.model, name, value);
+        const WriteResult result = models_.write(target.model, name, value, stored);
         if (result == WriteResult::written) {
             return true;
         }

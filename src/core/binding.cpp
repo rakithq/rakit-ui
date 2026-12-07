@@ -295,6 +295,7 @@ class PlanReader {
                                             BindingPlan::NodePlan& plan) noexcept {
         plan.first_attribute = static_cast<std::uint32_t>(plan_->attributes_.size());
         plan.first_class = static_cast<std::uint32_t>(plan_->classes_.size());
+        warn_unsupported_type(node);
         const std::span<const Attribute> attributes = source_->attributes(node);
         for (std::uint32_t number = 0; number < attributes.size(); ++number) {
             const Attribute& attribute = attributes[number];
@@ -328,6 +329,28 @@ class PlanReader {
             static_cast<std::uint32_t>(plan_->attributes_.size()) - plan.first_attribute;
         plan.class_count = static_cast<std::uint32_t>(plan_->classes_.size()) - plan.first_class;
         return {};
+    }
+
+    // Warns for an input type other than text, checkbox, range and hidden:
+    // such an input acts as a text input, so a password would show.
+    void warn_unsupported_type(const Node& node) const noexcept {
+        if (node.name_or_text != "input") {
+            return;
+        }
+        const Attribute* type = source_->find_attribute(node, "type");
+        if (type == nullptr) {
+            return;
+        }
+        for (const std::string_view supported : {"text", "checkbox", "range", "hidden"}) {
+            if (equals_ignoring_ascii_case(type->value, supported)) {
+                return;
+            }
+        }
+        warn(type->value_position, MessageBuilder()
+                                       .append("the input type '")
+                                       .append(type->value)
+                                       .append("' is not supported: it acts as a text input")
+                                       .view());
     }
 
     // Reads data-value, which must be the name of a value, because a change

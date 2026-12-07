@@ -164,9 +164,11 @@ class ModelStore {
     std::expected<void, Error> read(const WarningSink& warn) noexcept;
 
     // Writes `value` to the host value with the name `name` in the model
-    // `model`, so that the next update reads it.
-    WriteResult write(std::string_view model, std::string_view name,
-                      const rkui_value& value) noexcept;
+    // `model`, so that the next update reads it. `stored` gets the value
+    // that the host memory holds then, for example the int32 nearest to a
+    // number.
+    WriteResult write(std::string_view model, std::string_view name, const rkui_value& value,
+                      rkui_value* stored = nullptr) noexcept;
     // The most bytes of text that write() can give the host value: the
     // capacity minus the zero for a text with RKUI_BINDING_WRITABLE, else no
     // limit.

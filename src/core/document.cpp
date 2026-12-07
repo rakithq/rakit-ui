@@ -536,6 +536,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     inline_styles_ = std::move(*inline_styles);
     bound_of_source_ = std::move(*bound_of_source);
     take(std::move(*presentation));
+    follow_host_texts();
     bound_version_ = version;
     bound_once_ = true;
     edits_changed_ = false;
@@ -684,6 +685,7 @@ bool Document::end_pending() noexcept {
     bool changed = texts_.end_pending();
     if (changed) {
         show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+        follow_host_texts();
         needs_restyle_ = true;
     }
     const std::span<const Node> nodes = tree_.dom.nodes();
@@ -781,6 +783,21 @@ float Document::caret_x(NodeIndex node) const noexcept {
         }
     }
     return x_position;
+}
+
+void Document::follow_host_texts() noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (control_type(tree_.dom, nodes[node]) != ControlType::text ||
+            texts_.find(node) != nullptr) {
+            continue;
+        }
+        ControlState& control = controls_[node];
+        if (const std::uint64_t hash = text_hash(input_text(node)); hash != control.host_text) {
+            control.host_text = hash;
+            control.change_base = hash;
+        }
+    }
 }
 
 void Document::scroll_inputs() noexcept {

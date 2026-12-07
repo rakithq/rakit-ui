@@ -1042,6 +1042,8 @@ TEST_CASE("the caret and the scroll of a text input count the place of the input
     // The content box ends at 100 px: the text scrolls to keep the caret
     // there.
     CHECK(rectangles(screen.get()).ends_with("100 3 1 18 000000ff\n"));
+    CHECK(rkui_key(screen.get(), RKUI_KEY_HOME, nullptr) == RKUI_OK);
+    CHECK(rectangles(screen.get()).ends_with("54 3 1 18 000000ff\n"));
 }
 
 namespace {
@@ -1254,7 +1256,7 @@ TEST_CASE("a range step that passes max goes down one step, and a step of 0 is 1
 
     TestHost zero_host;
     double zero = 5.0;
-    const InputFixture zero_screen = range_screen(zero_host, zero, R"(step="0")");
+    const InputFixture zero_screen = range_screen(zero_host, zero, R"(max="10" step="0")");
     REQUIRE(zero_screen.ok());
     REQUIRE(rkui_set_focus(zero_screen.get(), zero_screen.element("volume")) == RKUI_OK);
     CHECK(rkui_navigate(zero_screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
@@ -1344,4 +1346,114 @@ TEST_CASE("a type attribute selector does not depend on case, as in an HTML docu
     REQUIRE(screen.ok());
 
     CHECK(screen.computed("box", "color") == "rgb(255, 0, 0)");
+}
+
+TEST_CASE("a key step of an int32 range that rounds back to the same value changes nothing") {
+    TestHost host;
+    std::int32_t level = 7;
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="m"><div data-on-input="input(level)">)html"
+        R"html(<input id="level" type="range" max="10" step="any" data-value="level">)html"
+        R"html(</div></body>)html",
+        "", [&](rkui_context* context) {
+            bind(context, model(context, "m"), "level", RKUI_BINDING_INT32, &level,
+                 RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("input", calls);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("level")) == RKUI_OK);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+
+    CHECK(level == 7);
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a range whose span is too large for a double writes no number that is not finite") {
+    TestHost host;
+    std::int32_t level = 0;
+    const InputFixture screen(
+        host,
+        R"(<body data-model="m"><input type="range" min="-1.7e308" max="1.7e308" )"
+        R"(data-value="level"></body>)",
+        "body { display: flex }", [&](rkui_context* context) {
+            bind(context, model(context, "m"), "level", RKUI_BINDING_INT32, &level,
+                 RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+
+    screen.click(12.0F, 18.0F);
+    screen.click(138.0F, 18.0F);
+
+    CHECK(level == std::numeric_limits<std::int32_t>::max());
+}
+
+TEST_CASE("a host change of a focused text gives no change event at Enter or blur") {
+    TestHost host;
+    std::array<char, 16> name{"A"};
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="m"><input id="name" data-value="name" )html"
+        R"html(data-on-change="changed(name)"><button id="ok">OK</button></body>)html",
+        "", [&](rkui_context* context) {
+            bind_text_buffer(context, model(context, "m"), "name", name.data(), name.size());
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("changed", calls);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    std::strcpy(name.data(), "Host");
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(rkui_key(screen.get(), RKUI_KEY_ENTER, nullptr) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), screen.element("ok")) == RKUI_OK);
+
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("an input type that the library does not support warns, and hidden has no box") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body><input id="pin" type="password">)"
+                              R"(<input id="secret" type="hidden"></body>)",
+                              "");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("secret", "display") == "none");
+    CHECK(rakit::test::same(host.diagnostics.text(),
+                            "warning menu.html:1:68 the input type 'password' is not supported: "
+                            "it acts as a text input\n"));
+}
+
+TEST_CASE("rkui_key and rkui_text_input reject an unknown key and text that is not UTF-8") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="name"></body>)", "");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    std::uint32_t used = 7;
+
+    CHECK(rkui_key(screen.get(), RKUI_KEY_ENTER + 1, &used) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(used == 0);
+    CHECK(rkui_text_input(screen.get(), "a\xff", 2, &used) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(used == 0);
+    CHECK(rkui_key(nullptr, RKUI_KEY_LEFT, &used) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_text_input(screen.get(), nullptr, 1, &used) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_text_input(screen.get(), nullptr, 0, &used) == RKUI_OK);
+}
+
+TEST_CASE("a checkbox whose data-value is not bound does not toggle") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body data-model="m"><input id="box" type="checkbox" )"
+                              R"(data-value="missing"></body>)",
+                              "body { display: flex } input:checked { color: #f00 }",
+                              [&](rkui_context* context) { (void)model(context, "m"); });
+    REQUIRE(screen.ok());
+
+    screen.click(15.0F, 15.0F);
+
+    CHECK(screen.computed("box", "color") == "rgb(0, 0, 0)");
 }

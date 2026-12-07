@@ -243,6 +243,11 @@ class Document {
     // Gives Error::out_of_memory when the host has no memory.
     std::expected<void, Error> set_input_text(NodeIndex node, std::string_view text,
                                               std::uint32_t caret, bool bound) noexcept;
+    // Keeps the hash of a text that the player wrote to the host value of a
+    // text input, so that the next bind does not take it as a host change.
+    void set_written_text(NodeIndex node, std::string_view text) noexcept {
+        controls_[node].host_text = text_hash(text);
+    }
     // Moves the caret of a text input to a byte offset in its text.
     void set_input_caret(NodeIndex node, std::uint32_t caret) noexcept;
     // The x of the caret of a text input, from the glyph places of the last
@@ -289,6 +294,8 @@ class Document {
     change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source,
                  bool same_nodes) const noexcept;
 
+    // Sets change_base of each text input that shows a new text of the host.
+    void follow_host_texts() noexcept;
     // Moves the text of the focused text input left so that its caret
     // shows, after a layout. The other text inputs show the start.
     void scroll_inputs() noexcept;

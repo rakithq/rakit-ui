@@ -557,7 +557,7 @@ void ignore_warning(void* /*user_data*/, std::string_view /*message*/) noexcept 
 } // namespace
 
 WriteResult ModelStore::write(std::string_view model, std::string_view name,
-                              const rkui_value& value) noexcept {
+                              const rkui_value& value, rkui_value* stored) noexcept {
     Model* found = nullptr;
     for (const Slot& slot : slots_.span()) {
         if (slot.model != nullptr && slot.model->name() == model) {
@@ -581,6 +581,10 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
     double number = value.number;
     if (value.type == RKUI_VALUE_BOOLEAN) {
         number = value.boolean != 0 ? 1.0 : 0.0;
+    }
+    // NaN is not a value of a control.
+    if (number != number) {
+        return WriteResult::wrong_type;
     }
     switch (binding->host.type) {
     case RKUI_BINDING_BOOLEAN:
@@ -615,8 +619,9 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
     default:
         return WriteResult::not_found;
     }
-    // Bindings and events read the new value before the next update, and
-    // the documents bind again at that update.
+    // Bindings and events read the new value before the next update. The
+    // dirty flag makes the next read count a change, so that the documents
+    // bind again.
     rkui_value written = read_host_value(binding->host);
     if (written.type != RKUI_VALUE_STRING ||
         copy_host_text(*found, *binding, written,
@@ -624,8 +629,10 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
             .value_or(false)) {
         binding->value = written;
     }
+    if (stored != nullptr) {
+        *stored = binding->value;
+    }
     binding->dirty = true;
-    ++version_;
     return WriteResult::written;
 }
 

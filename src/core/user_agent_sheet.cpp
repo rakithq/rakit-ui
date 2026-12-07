@@ -33,6 +33,7 @@ std::string_view user_agent_sheet() noexcept {
            // (control_intrinsic_size).
            "input[type=checkbox i] { margin: 3px 3px 3px 4px }\n"
            "input[type=range i] { margin: 2px }\n"
+           "input[type=hidden i] { display: none }\n"
            "b, strong { font-weight: bolder }\n"
            "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"

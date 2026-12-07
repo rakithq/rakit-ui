@@ -508,7 +508,9 @@ class Context {
     // Writes a new value of the control `node` of the document in `slot` to
     // the host value of its data-value. Gives false, with one warning for
     // each control, when the library cannot write it.
-    bool write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value) noexcept;
+    // `stored` gets the value that the host memory holds after the write.
+    bool write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value,
+                       rkui_value* stored = nullptr) noexcept;
     // Calls the data-on-click or data-on-back function of `node` in the
     // document in `slot`.
     // Reports an error when no function has its name, or when an argument
