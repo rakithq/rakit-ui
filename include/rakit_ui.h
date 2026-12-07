@@ -1616,11 +1616,14 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  * rkui_back (back), rkui_navigate, rkui_pointer_button and rkui_set_focus
  * (focus and blur), rkui_update, when the focused element cannot keep the
  * focus (blur) and when a transition comes to its end (transition end), and
- * the input calls that change form controls (input and change). A toggle of a checkbox gives click,
- * then input, then change. Then the listener can call each function of the library with the same
- * context, but not rkui_context_destroy. A listener that another listener adds during an event gets
- * only the next events. When the host allocator has no memory for a focus or blur event, the
- * listeners do not get that event.
+ * the input calls that change form controls (input and change). A toggle of
+ * a checkbox gives click, then input, then change. Then the listener can call
+ * each function of the library with the same context, but not
+ * rkui_context_destroy. A listener that another listener adds during an
+ * event gets only the next events. When the host allocator has no memory for
+ * a focus or blur event, the listeners do not get that event. When it has no
+ * memory for a transition end event, rkui_update gives
+ * RKUI_ERROR_OUT_OF_MEMORY and the next update gives the event.
  *
  * When click or back listeners change the elements and call rkui_update, the
  * function of `data-on-click` or `data-on-back` of the same element still
