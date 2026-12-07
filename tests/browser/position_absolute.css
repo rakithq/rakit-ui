@@ -11,3 +11,7 @@
 .m6 { margin: 6px; }
 .m4 { margin: 4px; }
 .static-left { left: 50px; }
+.auto-frame { position: relative; width: 200px; padding: 2px; }
+.w100 { width: 100px; }
+.auto-shrink { left: 0; top: 20px; }
+.flex-frame { position: relative; display: flex; gap: 5px; justify-content: center; align-items: flex-end; width: 200px; height: 50px; padding: 3px; }

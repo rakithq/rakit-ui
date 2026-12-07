@@ -264,6 +264,50 @@ class LayoutEngine {
         return result;
     }
 
+    // The static place of an absolute box in a flex container, in its border
+    // box: the place of the box as the only item
+    // of the container (CSS Flexbox 1, section 4.1).
+    [[nodiscard]] StaticPlace flex_static_offset(NodeIndex container,
+                                                 NodeIndex index) const noexcept {
+        const Style& style = styles_[container];
+        const LayoutBox& outer = boxes_[container];
+        const LayoutBox& box = boxes_[index];
+        const bool row = is_row(style.flex_direction);
+        const bool reverse = is_reverse(style.flex_direction);
+        const float free_x = outer.width - horizontal(outer.border) - horizontal(outer.padding) -
+                             box.width - horizontal(box.margin);
+        const float free_y = outer.height - vertical(outer.border) - vertical(outer.padding) -
+                             box.height - vertical(box.margin);
+        const float main_free = row ? free_x : free_y;
+        float main = distribute(main_alignment(style.justify_content, row, reverse), main_free, 1)
+                         .offset;
+        if (reverse) {
+            main = main_free - main;
+        }
+        const float cross_free = row ? free_y : free_x;
+        const Alignment self = styles_[index].align_self;
+        float cross = 0.0F;
+        switch (self == Alignment::auto_value ? style.align_items : self) {
+        case Alignment::flex_end:
+        case Alignment::end:
+        case Alignment::self_end:
+            cross = cross_free;
+            break;
+        case Alignment::center:
+            cross = cross_free * half;
+            break;
+        default:
+            break;
+        }
+        if (style.flex_wrap == FlexWrap::wrap_reverse) {
+            cross = cross_free - cross;
+        }
+        const float left = outer.border.left + outer.padding.left;
+        const float top = outer.border.top + outer.padding.top;
+        return row ? StaticPlace{.x = left + main, .y = top + cross}
+                   : StaticPlace{.x = left + cross, .y = top + main};
+    }
+
     // Absolute boxes come after the flow, when the size of each holder is
     // known. A holder comes before the boxes in it in node order, so its own
     // box is done before its absolute boxes.
@@ -362,7 +406,13 @@ class LayoutEngine {
             }
             return resolve(start, size) + margin_start;
         };
-        const StaticPlace static_place = static_place_of(index);
+        StaticPlace static_place = static_place_of(index);
+        if (const NodeIndex parent = nodes_[index].parent;
+            parent != no_node && styles_[parent].display == Display::flex) {
+            const StaticPlace offset = flex_static_offset(parent, index);
+            static_place.x += offset.x;
+            static_place.y += offset.y;
+        }
         box.x = style.inset[side_left].is_auto() && style.inset[side_right].is_auto()
                     ? static_place.x + box.margin.left
                     : left + place(style.inset[side_left], style.inset[side_right], width,
@@ -377,7 +427,7 @@ class LayoutEngine {
 
     // The first node with a box, from `child` on in its parent.
     [[nodiscard]] NodeIndex next_box(NodeIndex child) const noexcept {
-        while (child != no_node && !boxes_[child].displayed) {
+        while (child != no_node && (!boxes_[child].displayed || is_absolute(child))) {
             child = nodes_[child].next_sibling;
         }
         return child;
@@ -424,12 +474,60 @@ class LayoutEngine {
         for (NodeIndex index = 0; index < nodes_.size(); ++index) {
             const NodeIndex offset = scratch_[index].offset_node;
             const NodeIndex parent = offset != no_node ? offset : nodes_[index].parent;
-            if (!boxes_[index].displayed || parent == no_node || scratch_[index].viewport_offset) {
+            if (!boxes_[index].displayed || scratch_[index].viewport_offset) {
+                continue;
+            }
+            if (styles_[index].position == Positioning::relative) {
+                move_relative(index);
+            }
+            if (parent == no_node) {
                 continue;
             }
             boxes_[index].x += boxes_[parent].x;
             boxes_[index].y += boxes_[parent].y;
         }
+    }
+
+    // Moves a relative box by its insets, in the content box of its parent
+    // (CSS 2, section 9.4.3). Its children move with it.
+    void move_relative(NodeIndex index) noexcept {
+        const Style& style = styles_[index];
+        const NodeIndex parent = nodes_[index].parent;
+        float width = viewport_.width;
+        float height = viewport_.height;
+        if (parent != no_node) {
+            const LayoutBox& outer = boxes_[parent];
+            width = outer.width - horizontal(outer.border) - horizontal(outer.padding);
+            height = outer.height - vertical(outer.border) - vertical(outer.padding);
+        }
+        // A percentage of a height that depends on the content acts as auto.
+        if (!has_definite_height(parent)) {
+            height = indefinite;
+        }
+        const auto offset = [](const Length& start, const Length& end, float size) noexcept {
+            if (!start.is_auto() && is_definite(start, size)) {
+                return resolve(start, size);
+            }
+            return end.is_auto() || !is_definite(end, size) ? 0.0F : -resolve(end, size);
+        };
+        boxes_[index].x += offset(style.inset[side_left], style.inset[side_right], width);
+        boxes_[index].y += offset(style.inset[side_top], style.inset[side_bottom], height);
+    }
+
+    // True when the height of the content box of `index` does not depend on
+    // its content: a length, or a percentage of such a height. no_node is
+    // the viewport.
+    [[nodiscard]] bool has_definite_height(NodeIndex index) const noexcept {
+        for (; index != no_node; index = nodes_[index].parent) {
+            const Length& height = styles_[index].height;
+            if (height.type == LengthType::pixels) {
+                return true;
+            }
+            if (height.type != LengthType::percent) {
+                return false;
+            }
+        }
+        return true;
     }
 
     // The run of a text node that is a flex item, or no_run.
@@ -1744,7 +1842,7 @@ class LayoutEngine {
                 child = content_->runs()[run].last_node;
                 continue;
             }
-            if (boxes_[child].displayed && !is_inline_box(child)) {
+            if (boxes_[child].displayed && !is_inline_box(child) && !is_absolute(child)) {
                 result = std::max(result, outer_intrinsic_width(child, max_content));
             }
         }

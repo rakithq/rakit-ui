@@ -225,3 +225,7 @@ TEST_CASE("custom tags with templates and slots give the boxes of the same tree 
 TEST_CASE("absolute position boxes give the boxes of Chrome") {
     CHECK(matches_browser("position_absolute"));
 }
+
+TEST_CASE("relative position boxes give the boxes of Chrome") {
+    CHECK(matches_browser("position_relative"));
+}
