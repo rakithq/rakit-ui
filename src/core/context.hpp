@@ -448,8 +448,17 @@ class Context {
     // nearest element that holds both, or a parent of it.
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
     // Toggles the checkbox `node` of the document in `slot`, or writes the
-    // other check to the host value of its data-value.
-    void toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept;
+    // other check to the host value of its data-value. Gives false when the
+    // library cannot write it.
+    bool toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept;
+    // Calls the listeners of an event on `node` of the document in `slot`,
+    // then the function of the nearest element with the handler attribute.
+    void send_event(rkui_event_type type, HandlerEvent event, std::uint32_t slot,
+                    NodeIndex node) noexcept;
+    // send_event() for an element that more events follow: gives the
+    // element in the tree after the calls, with no node when it is gone.
+    PointerTarget track_event(rkui_event_type type, HandlerEvent event,
+                              const PointerTarget& target) noexcept;
     // Starts to move the value of a range with the pointer, when `press` is
     // on an enabled range.
     void start_slide(const PointerTarget& press) noexcept;
@@ -457,8 +466,13 @@ class Context {
     // the pointer, as in Chrome.
     void slide(float x_position) noexcept;
     // Sets the value of the range `node` of the document in `slot`, or writes
-    // it to the host value of its data-value.
-    void change_range(std::uint32_t slot, NodeIndex node, double value) noexcept;
+    // it to the host value of its data-value, and gives input. Gives the
+    // range after the input listeners, with no node when the value did not
+    // change or the range is gone.
+    PointerTarget change_range(std::uint32_t slot, NodeIndex node, double value) noexcept;
+    // Ends the move of a range with the pointer: gives change when the value
+    // is not the value before the press.
+    void end_slide() noexcept;
     // Moves the value of the focused range one step up or down. Gives false
     // when the focus is not on a range.
     bool step_focused_range(bool up) noexcept;
@@ -700,6 +714,8 @@ class Context {
     // The range whose value the pointer moves while the primary button is
     // held.
     PointerTarget slide_target_;
+    // The value of the range of slide_target_ before the press.
+    double slide_start_ = 0.0;
     // One bit for each pointer button that is held now.
     std::uint32_t buttons_held_ = 0;
     // The text engine, made with the first font.

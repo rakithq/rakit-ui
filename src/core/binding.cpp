@@ -311,6 +311,10 @@ class PlanReader {
                 done = read_handler(index, node, attribute, HandlerEvent::click);
             } else if (attribute.name == "data-on-back") {
                 done = read_handler(index, node, attribute, HandlerEvent::back);
+            } else if (attribute.name == "data-on-input") {
+                done = read_handler(index, node, attribute, HandlerEvent::input);
+            } else if (attribute.name == "data-on-change") {
+                done = read_handler(index, node, attribute, HandlerEvent::change);
             } else if (attribute.name == "data-value") {
                 done = read_control_value(node, attribute, plan);
             } else if (attribute.value.contains("{{")) {

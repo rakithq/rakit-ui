@@ -107,8 +107,8 @@ enum {
     /**
      * @brief The function changes the context, and the host called it from a
      * host function that the library called to read a value: a function in
-     * a binding expression or in an argument of `data-on-click` or
-     * `data-on-back`, or the `bind_item` function of a list. Call it after
+     * a binding expression or in an argument of a `data-on-EVENT`
+     * attribute, or the `bind_item` function of a list. Call it after
      * the call of the library returns.
      */
     RKUI_ERROR_BUSY = 8
@@ -1228,8 +1228,8 @@ typedef struct rkui_call {
  *
  * For a call in a binding expression, the library calls it during
  * rkui_update (and rkui_document_load) at each update, because the library
- * cannot know when its result changes. For a call in an argument of
- * `data-on-click` or `data-on-back`, the library calls it during the input
+ * cannot know when its result changes. For a call in an argument of a
+ * `data-on-EVENT` attribute, the library calls it during the input
  * call, before the function of the attribute. Then the function can only
  * read: the functions that change the context return RKUI_ERROR_BUSY.
  *
@@ -1248,7 +1248,9 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * reads at the click, with the values of the last update. When no function
  * has the name, the click gives an error to the diagnostic callback. On html
  * and body, the attribute gives a warning at load and does nothing, because
- * the UI does not use the pointer there.
+ * the UI does not use the pointer there. `data-on-input` and
+ * `data-on-change` work in the same way for the changes of form controls
+ * (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE).
  *
  * @param context The context.
  * @param name The name (UTF-8). The comparison depends on case.
@@ -1280,7 +1282,20 @@ enum {
     /** @brief The element got the focus. */
     RKUI_EVENT_FOCUS = 2,
     /** @brief The element lost the focus. */
-    RKUI_EVENT_BLUR = 3
+    RKUI_EVENT_BLUR = 3,
+    /**
+     * @brief The player changed the value of a form control, on the element
+     * that `data-on-input` gets: each toggle, each step of a range, each
+     * change of a text. A bound value has the new value already.
+     */
+    RKUI_EVENT_INPUT = 4,
+    /**
+     * @brief The player ended a change of the value of a form control, on
+     * the element that `data-on-change` gets, as in a browser: a toggle, the
+     * release of a range, a key step of a range, and Enter or the loss of
+     * the focus after a change of a text input.
+     */
+    RKUI_EVENT_CHANGE = 5
 };
 
 /**
@@ -1330,12 +1345,14 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  *
  * All events go up from their target to the root: the library calls the
  * listeners of the target, then of its parent, and so on, each in the order
- * of their adds. Click and back listeners run before the function of
- * `data-on-click` or `data-on-back`. The library calls a listener during the
- * call that causes the event, after it has applied all other effects of the
- * call: rkui_pointer_button and rkui_accept (click), rkui_back (back),
- * rkui_navigate, rkui_pointer_button and rkui_set_focus (focus and blur), and
- * rkui_update, when the focused element cannot keep the focus (blur). Then
+ * of their adds. Click, back, input and change listeners run before the
+ * function of the `data-on-EVENT` attribute of the event. The library calls a
+ * listener during the call that causes the event, after it has applied all
+ * other effects of the call: rkui_pointer_button and rkui_accept (click),
+ * rkui_back (back), rkui_navigate, rkui_pointer_button and rkui_set_focus
+ * (focus and blur), rkui_update, when the focused element cannot keep the
+ * focus (blur), and the input calls that change form controls (input and
+ * change). A toggle of a checkbox gives click, then input, then change. Then
  * the listener can call each function of the library with the same context,
  * but not rkui_context_destroy. A listener that another listener adds
  * during an event gets only the next events. When the host allocator has no

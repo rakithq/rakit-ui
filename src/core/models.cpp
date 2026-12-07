@@ -584,7 +584,11 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
     default:
         return WriteResult::not_found;
     }
+    // Bindings and events read the new value before the next update, and
+    // the documents bind again at that update.
+    binding->value = read_host_value(binding->host);
     binding->dirty = true;
+    ++version_;
     return WriteResult::written;
 }
 

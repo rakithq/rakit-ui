@@ -1028,7 +1028,7 @@ std::expected<std::uint64_t, Error> Context::add_listener(std::uint64_t element,
                                                           rkui_event_type type,
                                                           rkui_listener_function function,
                                                           void* user_data) noexcept {
-    if (function == nullptr || type > RKUI_EVENT_BLUR) {
+    if (function == nullptr || type > RKUI_EVENT_CHANGE) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<ElementRef, Error> found = find_source_element(element);
@@ -1612,7 +1612,7 @@ bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = PointerTarget{};
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
-            slide_target_ = PointerTarget{};
+            end_slide();
             // The click comes last, so that the host function sees the
             // state after the release.
             const PointerTarget press = click_target_;
@@ -1652,22 +1652,58 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
         }
     }
     // A click toggles a checkbox before the listeners run, so that they see
-    // the new state, as in a browser.
-    if (control_type(document.dom(), nodes[first]) == ControlType::checkbox) {
-        toggle_checkbox(press.slot, first);
+    // the new state, and then gives input and change, as in a browser.
+    const bool toggled = control_type(document.dom(), nodes[first]) == ControlType::checkbox &&
+                         toggle_checkbox(press.slot, first);
+    if (!toggled) {
+        send_event(RKUI_EVENT_CLICK, HandlerEvent::click, press.slot, first);
+        return;
     }
-    const NodeIndex from = dispatch_event(RKUI_EVENT_CLICK, press.slot, first, HandlerEvent::click);
+    const PointerTarget control = track_event(RKUI_EVENT_CLICK, HandlerEvent::click,
+                                              PointerTarget{.slot = press.slot, .node = first});
+    if (control.node != no_node) {
+        const PointerTarget changed = track_event(RKUI_EVENT_INPUT, HandlerEvent::input, control);
+        if (changed.node != no_node) {
+            send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, changed.slot, changed.node);
+        }
+    }
+}
+
+void Context::send_event(rkui_event_type type, HandlerEvent event, std::uint32_t slot,
+                         NodeIndex node) noexcept {
+    const NodeIndex from = dispatch_event(type, slot, node, event);
     if (from == no_node) {
         return;
     }
-    const Document& now = *documents_[press.slot].document;
-    for (NodeIndex node = from; node != no_node; node = now.dom().nodes()[node].parent) {
-        if (const BindingPlan::HandlerCall* call = now.find_call(node, HandlerEvent::click);
-            call != nullptr) {
-            call_function(press.slot, node, *call);
+    const Document& now = *documents_[slot].document;
+    for (NodeIndex up = from; up != no_node; up = now.dom().nodes()[up].parent) {
+        if (const BindingPlan::HandlerCall* call = now.find_call(up, event); call != nullptr) {
+            call_function(slot, up, *call);
             return;
         }
     }
+}
+
+Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent event,
+                                            const PointerTarget& target) noexcept {
+    // The frame follows the element when the listeners or the function
+    // change the nodes.
+    EventFrame frame{
+        .target = target,
+        .generation = documents_[target.slot].generation,
+        .outside_source = no_node,
+        .list_sizes = list_sizes(documents_[target.slot].document->tree(), target.node),
+        .copy_handler = false,
+        .outer = events_,
+    };
+    events_ = &frame;
+    send_event(type, event, target.slot, target.node);
+    events_ = frame.outer;
+    const DocumentSlot& entry = documents_[target.slot];
+    if (entry.document == nullptr || entry.generation != frame.generation) {
+        return PointerTarget{.slot = target.slot, .node = no_node};
+    }
+    return frame.target;
 }
 
 void Context::start_slide(const PointerTarget& press) noexcept {
@@ -1681,7 +1717,18 @@ void Context::start_slide(const PointerTarget& press) noexcept {
         return;
     }
     slide_target_ = press;
+    slide_start_ = document.range_value(press.node);
     slide(pointer_x_);
+}
+
+void Context::end_slide() noexcept {
+    const PointerTarget target = slide_target_;
+    slide_target_ = PointerTarget{};
+    if (target.slot == no_slot || target.node == no_node ||
+        documents_[target.slot].document->range_value(target.node) == slide_start_) {
+        return;
+    }
+    send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, target.slot, target.node);
 }
 
 void Context::slide(float x_position) noexcept {
@@ -1697,8 +1744,8 @@ void Context::slide(float x_position) noexcept {
         track > 0.0F ? std::clamp(static_cast<double>(offset / track), 0.0, 1.0) : 0.0;
     const Node& element = document.dom().nodes()[node];
     const RangeRules rules = RangeRules::of(document.dom(), element);
-    change_range(slide_target_.slot, node,
-                 rules.sanitize(rules.min + (fraction * (rules.max - rules.min))));
+    (void)change_range(slide_target_.slot, node,
+                       rules.sanitize(rules.min + (fraction * (rules.max - rules.min))));
 }
 
 bool Context::step_focused_range(bool up) noexcept {
@@ -1716,36 +1763,45 @@ bool Context::step_focused_range(bool up) noexcept {
     constexpr double any_steps = 100.0;
     const double step = rules.step > 0.0 ? rules.step : (rules.max - rules.min) / any_steps;
     const double now = document.range_value(node);
-    change_range(focus_target_.slot, node, rules.sanitize(up ? now + step : now - step));
+    const PointerTarget changed =
+        change_range(focus_target_.slot, node, rules.sanitize(up ? now + step : now - step));
+    if (changed.node != no_node) {
+        send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, changed.slot, changed.node);
+    }
     return true;
 }
 
-void Context::change_range(std::uint32_t slot, NodeIndex node, double value) noexcept {
+Context::PointerTarget Context::change_range(std::uint32_t slot, NodeIndex node,
+                                             double value) noexcept {
     Document& document = *documents_[slot].document;
     if (value == document.range_value(node)) {
-        return;
+        return PointerTarget{.slot = slot, .node = no_node};
     }
     const bool bound = !document.plan().control_value_name(document.source_of(node)).empty();
     if (bound && !write_control(slot, node, number_value(value))) {
-        return;
+        return PointerTarget{.slot = slot, .node = no_node};
     }
     document.set_range_value(node, value, bound);
     dirty_ = true;
+    return track_event(RKUI_EVENT_INPUT, HandlerEvent::input,
+                       PointerTarget{.slot = slot, .node = node});
 }
 
-void Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
+bool Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
     Document& document = *documents_[slot].document;
     const std::string_view name = document.plan().control_value_name(document.source_of(node));
     if (name.empty()) {
         document.toggle_checked(node);
         dirty_ = true;
-        return;
+        return true;
     }
     const bool checked = (document.states()[node] & element_state_checked) == 0;
-    if (write_control(slot, node, boolean_value(checked))) {
-        document.set_checked(node, checked);
-        dirty_ = true;
+    if (!write_control(slot, node, boolean_value(checked))) {
+        return false;
     }
+    document.set_checked(node, checked);
+    dirty_ = true;
+    return true;
 }
 
 bool Context::write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value) noexcept {

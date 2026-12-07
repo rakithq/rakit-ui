@@ -24,6 +24,10 @@ enum class HandlerEvent : std::uint8_t {
     click,
     // data-on-back: the back key.
     back,
+    // data-on-input: a change of the value of a form control.
+    input,
+    // data-on-change: the end of a change of the value of a form control.
+    change,
 };
 
 // A scope of the bound tree: the model of a data-model element, or one item

@@ -15,6 +15,7 @@
 
 using rakit::test::bind;
 using rakit::test::bind_list;
+using rakit::test::CallRecorder;
 using rakit::test::InputFixture;
 using rakit::test::SlotList;
 using rakit::test::TestHost;
@@ -47,6 +48,16 @@ std::string rectangles(rkui_context* context) {
                           top_left.color[1], top_left.color[2], top_left.color[3]);
             text += line.data();
         }
+    }
+    return text;
+}
+
+// The lines of a recorder, joined with spaces, for a compare that prints
+// what it got.
+std::string joined(const CallRecorder& calls) {
+    std::string text;
+    for (const std::string& line : calls.lines) {
+        text += text.empty() ? line : " " + line;
     }
     return text;
 }
@@ -494,4 +505,116 @@ TEST_CASE("a range with no data-value keeps the value that the player gives it")
                                                       "11 17 127 2 efefefff\n"
                                                       "10 16 64.5 4 0075ffff\n"
                                                       "70.5 10 8 16 0075ffff\n"));
+}
+
+TEST_CASE("a checkbox toggle gives click, then input, then change, which data-on-EVENT get") {
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"html(<body><div data-on-click="clicked()" data-on-input="input()" )html"
+        R"html(data-on-change="changed()"><input id="box" type="checkbox"></div></body>)html",
+        "body, div { display: flex }");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("clicked", calls);
+    screen.record("input", calls);
+    screen.record("changed", calls);
+
+    screen.click(15.0F, 15.0F);
+
+    CHECK(rakit::test::same(joined(calls), "clicked() input() changed()"));
+    CHECK(rakit::test::same(host.diagnostics.text(), ""));
+}
+
+TEST_CASE("a range gives input at each change and change at the release, as in Chrome") {
+    TestHost host;
+    double volume = 50.0;
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="settings"><div data-on-input="input(volume)" )html"
+        R"html(data-on-change="changed(volume)"><input type="range" data-value="volume">)html"
+        R"html(</div></body>)html",
+        "body, div { display: flex }", [&](rkui_context* context) {
+            bind(context, model(context, "settings"), "volume", RKUI_BINDING_DOUBLE, &volume,
+                 RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("input", calls);
+    screen.record("changed", calls);
+
+    (void)screen.move(60.0F, 18.0F);
+    (void)screen.press();
+    (void)screen.move(60.2F, 18.0F);
+    (void)screen.move(70.0F, 18.0F);
+    (void)screen.release();
+    (void)screen.move(60.0F, 18.0F);
+    (void)screen.press();
+    (void)screen.move(70.0F, 18.0F);
+    (void)screen.move(60.0F, 18.0F);
+    (void)screen.release();
+
+    CHECK(rakit::test::same(joined(calls), "input(37) input(46) changed(46) input(37) input(46) "
+                                           "input(37) changed(37)"));
+}
+
+TEST_CASE("a key step of a range gives input and change, and a step at the end gives none") {
+    TestHost host;
+    double volume = 99.0;
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="settings"><div data-on-input="input(volume)" )html"
+        R"html(data-on-change="changed(volume)">)html"
+        R"html(<input id="volume" type="range" data-value="volume"></div></body>)html",
+        "", [&](rkui_context* context) {
+            bind(context, model(context, "settings"), "volume", RKUI_BINDING_DOUBLE, &volume,
+                 RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("input", calls);
+    screen.record("changed", calls);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("volume")) == RKUI_OK);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+
+    CHECK(rakit::test::same(joined(calls), "input(100) changed(100)"));
+}
+
+namespace {
+
+// Records the type of each event and if its target is `target`.
+struct TypeRecorder {
+    rkui_element target = 0;
+    std::string text;
+
+    static void record(void* user_data, const rkui_event* event) {
+        auto* self = static_cast<TypeRecorder*>(user_data);
+        self->text += event->type == RKUI_EVENT_INPUT    ? "input"
+                      : event->type == RKUI_EVENT_CHANGE ? "change"
+                                                         : "other";
+        self->text += event->target == self->target ? " " : "(other target) ";
+    }
+};
+
+} // namespace
+
+TEST_CASE("listeners of input and change hear the events of the controls in their element") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<body><div id="row"><input id="box" type="checkbox"></div></body>)", "");
+    REQUIRE(screen.ok());
+    TypeRecorder events{.target = screen.element("box"), .text = {}};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("row"), RKUI_EVENT_INPUT,
+                                      &TypeRecorder::record, &events, &listener) == RKUI_OK);
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("row"), RKUI_EVENT_CHANGE,
+                                      &TypeRecorder::record, &events, &listener) == RKUI_OK);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("box")) == RKUI_OK);
+
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+
+    CHECK(rakit::test::same(events.text, "input change "));
 }
