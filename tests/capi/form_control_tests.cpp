@@ -7,10 +7,10 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
-#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -714,6 +714,14 @@ TEST_CASE("text input adds typed text to the focused text input, and is not used
 
 namespace {
 
+// Writes a text and its zero into a text buffer of the host, as a game
+// does.
+template <std::size_t Size> void put_text(std::array<char, Size>& buffer, std::string_view text) {
+    REQUIRE(text.size() < Size);
+    std::ranges::copy(text, buffer.begin());
+    buffer.at(text.size()) = '\0';
+}
+
 // Binds a text buffer of the host that the library can write.
 void bind_text_buffer(rkui_context* context, rkui_model model, std::string_view name,
                       const char* text, std::size_t capacity,
@@ -1151,7 +1159,7 @@ TEST_CASE("an edit keeps the text valid UTF-8 when the host gives a new text und
     REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
     CHECK(rkui_key(screen.get(), RKUI_KEY_HOME, nullptr) == RKUI_OK);
     CHECK(rkui_key(screen.get(), RKUI_KEY_RIGHT, nullptr) == RKUI_OK);
-    std::strcpy(name.data(), "\xc3\xa9x");
+    put_text(name, "\xc3\xa9x");
     CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
 
     CHECK(rkui_text_input(screen.get(), "Z", 1, nullptr) == RKUI_OK);
@@ -1417,7 +1425,7 @@ TEST_CASE("a host change of a focused text gives no change event at Enter or blu
     CallRecorder calls;
     screen.record("changed", calls);
     REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
-    std::strcpy(name.data(), "Host");
+    put_text(name, "Host");
     CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
 
     CHECK(rkui_key(screen.get(), RKUI_KEY_ENTER, nullptr) == RKUI_OK);
