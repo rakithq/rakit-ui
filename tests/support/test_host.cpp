@@ -198,13 +198,19 @@ rkui_texture_interface FakeTextures::interface() noexcept {
     };
 }
 
+std::size_t FakeTextures::bytes_per_pixel(rkui_texture_format format) noexcept {
+    constexpr std::size_t rgba = 4;
+    return format == RKUI_TEXTURE_FORMAT_RGBA8 ? rgba : 1;
+}
+
 rkui_result FakeTextures::create(void* user_data, std::uint32_t width, std::uint32_t height,
                                  rkui_texture_format format, std::uint64_t* out_texture) noexcept {
     auto* self = static_cast<FakeTextures*>(user_data);
     if (self->fail_create_) {
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
-    if (format != RKUI_TEXTURE_FORMAT_R8 || width == 0 || height == 0) {
+    if ((format != RKUI_TEXTURE_FORMAT_R8 && format != RKUI_TEXTURE_FORMAT_RGBA8) || width == 0 ||
+        height == 0) {
         ++self->errors_;
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -213,7 +219,8 @@ rkui_result FakeTextures::create(void* user_data, std::uint32_t width, std::uint
         .width = width,
         .height = height,
         .format = format,
-        .pixels = std::vector<unsigned char>(std::size_t{width} * height, 0),
+        .pixels =
+            std::vector<unsigned char>(std::size_t{width} * height * bytes_per_pixel(format), 0),
     };
     ++self->created_;
     *out_texture = handle;
@@ -226,17 +233,21 @@ void FakeTextures::update(void* user_data, std::uint64_t texture, std::uint32_t 
     auto* self = static_cast<FakeTextures*>(user_data);
     ++self->updates_;
     const auto found = self->textures_.find(texture);
-    if (found == self->textures_.end() || data == nullptr || row_pitch < width ||
-        std::uint64_t{left} + width > found->second.width ||
-        std::uint64_t{top} + height > found->second.height) {
+    if (found == self->textures_.end() || data == nullptr) {
         ++self->errors_;
         return;
     }
     Texture& target = found->second;
+    const std::size_t pixel = bytes_per_pixel(target.format);
+    if (row_pitch < width * pixel || std::uint64_t{left} + width > target.width ||
+        std::uint64_t{top} + height > target.height) {
+        ++self->errors_;
+        return;
+    }
     const auto* bytes = static_cast<const unsigned char*>(data);
     for (std::uint32_t row = 0; row < height; ++row) {
-        std::memcpy(&target.pixels[(std::size_t{top + row} * target.width) + left],
-                    bytes + (row * row_pitch), width);
+        std::memcpy(&target.pixels[((std::size_t{top + row} * target.width) + left) * pixel],
+                    bytes + (row * row_pitch), width * pixel);
     }
 }
 

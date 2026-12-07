@@ -61,7 +61,9 @@ class Context {
           functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator), listeners_(allocator),
           call_texts_(allocator, RKUI_MEMORY_TAG_BINDING),
           pending_events_(allocator, RKUI_MEMORY_TAG_CONTEXT),
-          font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
+          font_files_(allocator, RKUI_MEMORY_TAG_TEXT), images_(allocator, RKUI_MEMORY_TAG_IMAGE),
+          image_work_(allocator, RKUI_MEMORY_TAG_IMAGE),
+          image_pixels_(allocator, RKUI_MEMORY_TAG_IMAGE),
           line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -297,6 +299,37 @@ class Context {
         std::uint32_t users;
     };
 
+    // An image file that documents of the context use, with its texture. The
+    // context keeps one texture for each path.
+    struct ImageFile {
+        // The path of the file, from the allocator.
+        char* path;
+        std::size_t path_size;
+        // 0 when the file gives no image.
+        std::uint64_t texture;
+        std::uint32_t width;
+        std::uint32_t height;
+        // True when no document used the image, so its texture went. The
+        // next use loads the file again.
+        bool released;
+    };
+    // Loads the file of `image` and makes its texture. Gives a problem to
+    // report, or an empty text.
+    std::expected<std::string_view, Error> load_image_file(ImageFile& image) noexcept;
+    // Destroys the textures of the images that no document uses other than
+    // `gone`, which goes.
+    void release_images(const Document* gone) noexcept;
+    // Gives the image at `url`, from the file `file` at `position`: its
+    // index in images_ plus 1, or 0 when it is not loaded. A relative url is
+    // relative to the folder of `file`. Loads the image and makes its texture
+    // on first use, and then reports a warning at `position` for a file that
+    // gives no image.
+    std::expected<std::uint32_t, Error> find_image(std::string_view url, std::string_view file,
+                                                   SourcePosition position) noexcept;
+    // Finds the images of each node of a document, and the natural size of
+    // each img element, before its layout.
+    std::expected<void, Error> load_images(Document& document) noexcept;
+
     // Why the context could not give a font.
     enum class FontFailure : std::uint8_t {
         not_given,
@@ -416,7 +449,17 @@ class Context {
     std::expected<void, Error> add_gradient(const LayoutBox& box, const Style& style,
                                             std::span<const float> radii) noexcept;
     // Paints the shadows, the background and the border of a box.
-    std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style) noexcept;
+    // `images` are the images of the node of the box.
+    std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style,
+                                                Document::NodeImages images) noexcept;
+    // Adds a textured command for the image of an img element: the image
+    // fills the content box, with no repeat.
+    std::expected<void, Error> add_content_image(const LayoutBox& box, const Style& style,
+                                                 const ImageFile& image) noexcept;
+    // Adds a textured command for the background image `image` of a box.
+    std::expected<void, Error> add_background_image(const LayoutBox& box, const Style& style,
+                                                    std::span<const float> radii,
+                                                    const ImageFile& image) noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
@@ -721,6 +764,10 @@ class Context {
     // The text engine, made with the first font.
     TextEngine* text_engine_ = nullptr;
     Array<FontFile> font_files_;
+    Array<ImageFile> images_;
+    // The memory of the image decoder and of the decoded pixels.
+    Array<unsigned char> image_work_;
+    Array<unsigned char> image_pixels_;
     // The glyph atlas, made with the first glyph when the host has a
     // texture interface.
     GlyphAtlas* atlas_ = nullptr;

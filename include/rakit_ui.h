@@ -133,7 +133,12 @@ enum {
      */
     RKUI_MEMORY_TAG_TEXT = 3,
     /** @brief The data models, their bindings and the values that they read. */
-    RKUI_MEMORY_TAG_BINDING = 4
+    RKUI_MEMORY_TAG_BINDING = 4,
+    /**
+     * @brief Images: the list of image files, the work memory of the decoder
+     * and the pixels before the upload to the texture.
+     */
+    RKUI_MEMORY_TAG_IMAGE = 5
 };
 
 /**
@@ -343,8 +348,9 @@ typedef struct rkui_context_desc {
      */
     uint32_t index_size;
     /**
-     * @brief The texture interface for the glyph atlas. All zero: text gets
-     * its place in the layout, but the draw list has no glyphs.
+     * @brief The texture interface for the glyph atlas and the images. All
+     * zero: text and images get their place in the layout, but the draw list
+     * has no glyphs and no images.
      */
     rkui_texture_interface textures;
 } rkui_context_desc;

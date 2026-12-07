@@ -780,3 +780,221 @@ TEST_CASE("a blurred text shadow of large text also gets a coverage image") {
 
     CHECK(frame_materials(context.get()) == "cg");
 }
+
+TEST_CASE("a background image loads through the file and texture interfaces as RGBA8") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // By default, the image has its own size at the top left of the padding
+    // box, and repeats on both axes.
+    load_html(host, context.get(),
+              R"html(<div style="width: 40px; height: 20px; )html"
+              R"html(background-image: url(images/check.png)"></div>)html");
+
+    CHECK(matches_golden("image_background", frame_text(context.get())));
+    REQUIRE(host.textures.textures().size() == 1);
+    const rakit::test::FakeTextures::Texture& texture = host.textures.textures().begin()->second;
+    CHECK(texture.format == RKUI_TEXTURE_FORMAT_RGBA8);
+    CHECK(texture.width == 2);
+    CHECK(texture.height == 2);
+    // Red, green, blue, and white with alpha 128, premultiplied.
+    const std::vector<unsigned char> expected = {
+        255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 128, 128, 128, 128,
+    };
+    CHECK(texture.pixels == expected);
+    CHECK(host.textures.errors() == 0);
+    CHECK(host.diagnostics.text().empty());
+}
+
+namespace {
+
+// The border box of the element with the id `element_id` after one update.
+rkui_rect border_box(rkui_context* context, rkui_document document, std::string_view element_id) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_element element = 0;
+    CHECK(rkui_document_find_element_by_id(context, document, element_id.data(), element_id.size(),
+                                           &element) == RKUI_OK);
+    rkui_element_layout layout{};
+    layout.struct_size = sizeof(layout);
+    CHECK(rkui_element_get_layout(context, element, &layout) == RKUI_OK);
+    return layout.border_box;
+}
+
+} // namespace
+
+TEST_CASE("an img element gets the size of its image, or keeps its aspect ratio") {
+    TestHost host;
+    host.files.add("ui/images/wide.png", rakit::test::read_browser_file("images/wide.png"));
+    host.files.add("ui/menu.html", R"html(<img id="natural" src="images/wide.png">)html"
+                                   R"html(<img id="narrow" src="images/wide.png" )html"
+                                   R"html(style="width: 20px; display: block">)html"
+                                   R"html(<img id="short" src="images/wide.png" )html"
+                                   R"html(style="height: 10px">)html");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context.get(), "ui/menu.html", 12, &document) == RKUI_OK);
+
+    const rkui_rect natural = border_box(context.get(), document, "natural");
+    CHECK(natural.width == 40.0F);
+    CHECK(natural.height == 20.0F);
+    const rkui_rect narrow = border_box(context.get(), document, "narrow");
+    CHECK(narrow.width == 20.0F);
+    CHECK(narrow.height == 10.0F);
+    const rkui_rect low = border_box(context.get(), document, "short");
+    CHECK(low.width == 20.0F);
+    CHECK(low.height == 10.0F);
+    // The two elements use one texture.
+    CHECK(host.textures.created() == 1);
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("an img element draws its image in its content box, with no repeat") {
+    TestHost host;
+    host.files.add("images/wide.png", rakit::test::read_browser_file("images/wide.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              R"html(<img src="images/wide.png" style="display: block; padding: 2px">)html");
+
+    CHECK(matches_golden("image_element", frame_text(context.get())));
+}
+
+TEST_CASE("an image that the file interface cannot give is not drawn, with a warning") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              R"html(<img id="box" src="missing.png"><div style="width: 10px; height: 10px; )html"
+              R"html(background-image: url(missing.png)"></div>)html");
+
+    CHECK(matches_golden("empty", frame_text(context.get())));
+    // The img comes first; the second use of the file gives no warning.
+    CHECK(host.diagnostics.text() == "warning screen.html:1:20 the image 'missing.png' is not "
+                                     "loaded: the file interface cannot give it\n");
+}
+
+TEST_CASE("background-size, background-position and background-repeat keep their values") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const auto value = [&](const std::string& style, std::string_view property) {
+        return computed(host, context.get(), R"(<div id="box" style=")" + style + R"("></div>)",
+                        property);
+    };
+
+    CHECK(value("", "background-size") == "auto");
+    CHECK(value("background-size: cover", "background-size") == "cover");
+    CHECK(value("background-size: 10px 50%", "background-size") == "10px 50%");
+    CHECK(value("background-size: 10px", "background-size") == "10px auto");
+    CHECK(value("", "background-position") == "0% 0%");
+    CHECK(value("background-position: bottom 10px", "background-position") == "10px 100%");
+    CHECK(value("", "background-repeat") == "repeat");
+    CHECK(value("background-repeat: repeat-x", "background-repeat") == "repeat-x");
+    CHECK(value("background-repeat: no-repeat repeat", "background-repeat") == "repeat-y");
+    CHECK(value("background-repeat: repeat-y", "background-repeat") == "repeat-y");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("background-size, position and repeat place the copies of a background image") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // cover: 2 x 2 to 40 x 40, centered. contain: to 20 x 20 at the bottom
+    // right. 10px auto: 10 x 10 at (5, 2).
+    load_html(host, context.get(),
+              R"html(<div style="width: 40px; height: 20px; background-image: )html"
+              R"html(url(images/check.png); background-size: cover; background-position: )html"
+              R"html(center; background-repeat: no-repeat"></div>)html"
+              R"html(<div style="width: 40px; height: 20px; background-image: )html"
+              R"html(url(images/check.png); background-size: contain; background-position: )html"
+              R"html(right bottom; background-repeat: repeat-x"></div>)html"
+              R"html(<div style="width: 40px; height: 20px; background-image: )html"
+              R"html(url(images/check.png); background-size: 10px auto; background-position: )html"
+              R"html(5px 2px"></div>)html");
+
+    CHECK(matches_golden("image_background_tiles", frame_text(context.get())));
+}
+
+TEST_CASE("a url in a style sheet is relative to the folder of the style sheet") {
+    TestHost host;
+    host.files.add("ui/images/check.png", rakit::test::read_browser_file("images/check.png"));
+    host.files.add("ui/css/menu.css", "div { width: 4px; height: 4px; background-image: "
+                                      "url(../images/check.png) }");
+    host.files.add("ui/menu.html", R"(<link rel="stylesheet" href="css/menu.css"><div></div>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context.get(), "ui/menu.html", 12, &document) == RKUI_OK);
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+
+    CHECK(host.textures.created() == 1);
+    CHECK(host.diagnostics.text().empty());
+}
+
+namespace {
+
+// Loads `path` and gives the document.
+rkui_document load_file(rkui_context* context, std::string_view path) {
+    rkui_document document = 0;
+    CHECK(rkui_document_load(context, path.data(), path.size(), &document) == RKUI_OK);
+    return document;
+}
+
+} // namespace
+
+TEST_CASE("an image texture stays while a document uses it, and goes with the last one") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    host.files.add("a.html", R"(<img src="images/check.png">)");
+    host.files.add("b.html", R"(<img src="images/check.png">)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const rkui_document first = load_file(context.get(), "a.html");
+    const rkui_document second = load_file(context.get(), "b.html");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+
+    CHECK(host.textures.created() == 1);
+    CHECK(rkui_document_unload(context.get(), first) == RKUI_OK);
+    CHECK(host.textures.destroyed() == 0);
+    CHECK(rkui_document_unload(context.get(), second) == RKUI_OK);
+    CHECK(host.textures.destroyed() == 1);
+}
+
+TEST_CASE("an image whose texture went loads again on a new use") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    host.files.add("a.html", R"(<img src="images/check.png">)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const rkui_document first = load_file(context.get(), "a.html");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    CHECK(rkui_document_unload(context.get(), first) == RKUI_OK);
+    load_file(context.get(), "a.html");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+
+    CHECK(host.textures.created() == 2);
+    CHECK(host.textures.textures().size() == 1);
+}
+
+TEST_CASE("an image path loses its ./ parts and name/.. parts, and keeps a .. at its start") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    host.files.add("images/too_wide.png", rakit::test::read_browser_file("images/too_wide.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(
+        host, context.get(),
+        R"html(<img src="./images/../images/check.png"><img src="../../images/check.png">)html"
+        R"html(<img src="images/too_wide.png">)html");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+
+    CHECK(host.textures.created() == 1);
+    CHECK(host.diagnostics.text() ==
+          "warning screen.html:1:51 the image '../../images/check.png' is not loaded: the file "
+          "interface cannot give it\n"
+          "warning screen.html:1:85 the image 'images/too_wide.png' is not loaded: it is larger "
+          "than 8192 x 8192 px\n");
+}

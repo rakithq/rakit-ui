@@ -266,6 +266,9 @@ struct Image {
     ImageType type = ImageType::none;
     // The path of a url, as the author wrote it.
     std::string_view url;
+    // The style sheet of the url (the style sheet input of the cascade), so
+    // that the path is relative to the folder of that file.
+    std::uint32_t source = 0;
     // A linear gradient: the angle in degrees (0 goes to the top, 90 to the
     // right) when to_sides is 0, else the sides (to_top and the others).
     float angle = default_gradient_angle;
@@ -287,6 +290,23 @@ struct Image {
     bool has_position = false;
     std::array<GradientStop, max_gradient_stops> stops{};
     std::uint8_t stop_count = 0;
+};
+
+enum class BackgroundSizeKind : std::uint8_t {
+    // The lengths of BackgroundSize, each one auto or a length.
+    lengths,
+    cover,
+    contain,
+};
+
+struct BackgroundSize {
+    BackgroundSizeKind kind = BackgroundSizeKind::lengths;
+    // The width and the height: auto, px, or a percentage of the background
+    // positioning area.
+    std::array<Length, 2> lengths{
+        Length{.value = 0.0F, .type = LengthType::auto_value},
+        Length{.value = 0.0F, .type = LengthType::auto_value},
+    };
 };
 
 enum class TransformKind : std::uint8_t {
@@ -411,6 +431,9 @@ enum class Property : std::uint8_t {
     opacity,
     transform,
     transform_origin,
+    background_size,
+    background_position,
+    background_repeat,
     // Shorthands.
     margin,
     padding,
@@ -430,7 +453,7 @@ enum class Property : std::uint8_t {
     border_radius,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transform_origin) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::background_repeat) + 1;
 constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
@@ -579,6 +602,15 @@ struct Style {
     std::array<BoxShadow, max_box_shadows> box_shadows{};
     std::uint8_t box_shadow_count = 0;
     Image background_image{};
+    BackgroundSize background_size{};
+    // The x and y of the background image in the background positioning
+    // area: px, or a percentage of the area less the image.
+    std::array<Length, 2> background_position{
+        Length{.value = 0.0F, .type = LengthType::percent},
+        Length{.value = 0.0F, .type = LengthType::percent},
+    };
+    // Whether the background image repeats horizontally and vertically.
+    std::array<bool, 2> background_repeat{true, true};
     // From 0 to 1.
     float opacity = 1.0F;
     std::array<TransformFunction, max_transform_functions> transforms{};
@@ -720,6 +752,8 @@ std::string_view keyword_name(FlexDirection value) noexcept;
 std::string_view keyword_name(FlexWrap value) noexcept;
 std::string_view keyword_name(Alignment value) noexcept;
 std::string_view keyword_name(RadialSize value) noexcept;
+// The name of a background-repeat value from its two axes.
+std::string_view repeat_name(std::array<bool, 2> repeat) noexcept;
 
 namespace detail {
 
@@ -1009,6 +1043,24 @@ template <class Writer> void write_transforms(Writer& writer, const Style& style
     }
 }
 
+// Writes a background-size value: auto, cover, contain or two sizes.
+template <class Writer>
+void write_background_size(Writer& writer, const BackgroundSize& size) noexcept {
+    if (size.kind == BackgroundSizeKind::cover) {
+        writer.append("cover");
+        return;
+    }
+    if (size.kind == BackgroundSizeKind::contain) {
+        writer.append("contain");
+        return;
+    }
+    write_length(writer, size.lengths[0]);
+    if (!size.lengths[1].is_auto() || !size.lengths[0].is_auto()) {
+        writer.append(" ");
+        write_length(writer, size.lengths[1]);
+    }
+}
+
 // Writes a background-image value, as a browser computes it.
 template <class Writer>
 void write_image(Writer& writer, const Image& image, Color current) noexcept {
@@ -1210,6 +1262,17 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         detail::write_length(writer, style.transform_origin[0]);
         writer.append(" ");
         detail::write_length(writer, style.transform_origin[1]);
+        return;
+    case Property::background_size:
+        detail::write_background_size(writer, style.background_size);
+        return;
+    case Property::background_position:
+        detail::write_length(writer, style.background_position[0]);
+        writer.append(" ");
+        detail::write_length(writer, style.background_position[1]);
+        return;
+    case Property::background_repeat:
+        writer.append(repeat_name(style.background_repeat));
         return;
     default:
         // The length properties are above, and a shorthand has no computed

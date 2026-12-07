@@ -23,6 +23,7 @@
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/user_agent_sheet.hpp"
+#include "image/png.hpp"
 #include "rakit_ui.h"
 #include "text/font.hpp"
 #include "text/glyph_atlas.hpp"
@@ -273,6 +274,67 @@ std::array<float, max_gradient_stops> stop_offsets(const Image& image, double le
     return result;
 }
 
+// The rectangle of one copy of a background image of `width` x `height` px
+// in a box: its size from background-size and its place from
+// background-position, in the padding box (CSS Backgrounds 3, sections 3.6
+// and 3.9).
+rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
+                          float height) noexcept {
+    const rkui_rect area{
+        .x = box.x + box.border.left,
+        .y = box.y + box.border.top,
+        .width = box.width - box.border.left - box.border.right,
+        .height = box.height - box.border.top - box.border.bottom,
+    };
+    const BackgroundSize& size = style.background_size;
+    float tile_width = width;
+    float tile_height = height;
+    if (size.kind != BackgroundSizeKind::lengths && width > 0.0F && height > 0.0F) {
+        const float horizontal = area.width / width;
+        const float vertical = area.height / height;
+        const float scale = size.kind == BackgroundSizeKind::cover ? std::max(horizontal, vertical)
+                                                                   : std::min(horizontal, vertical);
+        tile_width = width * scale;
+        tile_height = height * scale;
+    } else if (size.kind == BackgroundSizeKind::lengths) {
+        const bool auto_width = size.lengths[0].is_auto();
+        const bool auto_height = size.lengths[1].is_auto();
+        if (!auto_width) {
+            tile_width = static_cast<float>(
+                resolve_length(size.lengths[0], static_cast<double>(area.width)));
+        }
+        if (!auto_height) {
+            tile_height = static_cast<float>(
+                resolve_length(size.lengths[1], static_cast<double>(area.height)));
+        }
+        // One auto size keeps the aspect ratio of the image.
+        if (auto_width != auto_height && width > 0.0F && height > 0.0F) {
+            if (auto_height) {
+                tile_height = tile_width * height / width;
+            } else {
+                tile_width = tile_height * width / height;
+            }
+        }
+    }
+    // A percentage of the position is a part of the free space.
+    const auto place = [](Length length, float free) noexcept {
+        constexpr float hundred = 100.0F;
+        return length.type == LengthType::percent ? free * length.value / hundred : length.value;
+    };
+    return rkui_rect{
+        .x = area.x + place(style.background_position[0], area.width - tile_width),
+        .y = area.y + place(style.background_position[1], area.height - tile_height),
+        .width = tile_width,
+        .height = tile_height,
+    };
+}
+
+// The images of a node of a document, or none before its first image pass.
+Document::NodeImages images_of(const Document& document, NodeIndex node) noexcept {
+    const std::span<const Document::NodeImages> images = document.node_images();
+    return node < images.size() ? images[node] : Document::NodeImages{};
+}
+
 // Gives a value back its old value at the end of a scope.
 template <class T> class RestoreValue {
   public:
@@ -517,6 +579,47 @@ bool is_relative_path(std::string_view path) noexcept {
     return !path.starts_with('/') && !path.starts_with('\\') && !path.contains(':');
 }
 
+// Removes the "./" parts of a path, and each "name/../" part, as a browser
+// does with a URL: "ui/css/../images/a.png" becomes "ui/images/a.png". A
+// ".." with no name before it stays.
+void normalize_path(Array<char>& path) noexcept {
+    std::size_t read = 0;
+    std::size_t write = 0;
+    const std::span<char> text = path.span();
+    // The start of each folder that `write` has written.
+    while (read < text.size()) {
+        std::size_t end = read;
+        while (end < text.size() && text[end] != '/' && text[end] != '\\') {
+            ++end;
+        }
+        const std::string_view part(text.data() + read, end - read);
+        const bool has_separator = end < text.size();
+        const std::size_t next = has_separator ? end + 1 : end;
+        if (part == "." && has_separator) {
+            read = next;
+            continue;
+        }
+        if (part == ".." && write != 0) {
+            // The folder before: from the separator before it.
+            std::size_t start = write - 1;
+            while (start > 0 && text[start - 1] != '/' && text[start - 1] != '\\') {
+                --start;
+            }
+            const std::string_view previous(text.data() + start, write - 1 - start);
+            if (previous != "..") {
+                write = start;
+                read = next;
+                continue;
+            }
+        }
+        for (std::size_t index = read; index < next; ++index) {
+            text[write++] = text[index];
+        }
+        read = next;
+    }
+    path.truncate(write);
+}
+
 // The folder part of a path, with its last separator: "ui/" for
 // "ui/menu.html", empty for "menu.html".
 std::string_view folder_of(std::string_view path) noexcept {
@@ -561,6 +664,12 @@ Context::~Context() {
         if (slot.document != nullptr) {
             destroy_document(slot.document);
         }
+    }
+    for (const ImageFile& image : images_.span()) {
+        if (image.texture != 0) {
+            host_.textures.destroy(host_.textures.user_data, image.texture);
+        }
+        allocator_.deallocate_array(image.path, image.path_size, RKUI_MEMORY_TAG_IMAGE);
     }
     if (atlas_ != nullptr) {
         allocator_.destroy(atlas_, RKUI_MEMORY_TAG_TEXT);
@@ -681,6 +790,7 @@ void Context::release_fonts(std::span<const FontFace> faces) noexcept {
 
 void Context::destroy_document(Document* document) noexcept {
     release_fonts(document->font_faces());
+    release_images(document);
     allocator_.destroy(document, RKUI_MEMORY_TAG_DOCUMENT);
 }
 
@@ -1008,6 +1118,16 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         destroy_document(*document);
         return std::unexpected(named.error());
     }
+    Array<std::string_view> sheet_paths(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = sheet_paths.reserve(sheets.diagnostics.size());
+        !reserved) {
+        destroy_document(*document);
+        return std::unexpected(reserved.error());
+    }
+    for (const FileDiagnostics& sheet : sheets.diagnostics.span()) {
+        sheet_paths.push_back_within_capacity(sheet.path);
+    }
+    (*document)->set_sheet_paths(std::move(sheets.paths), std::move(sheet_paths));
     DocumentSlot& slot = documents_[index];
     slot.document = *document;
     draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
@@ -1749,7 +1869,186 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
         if (document.needs_layout()) {
+            if (const std::expected<void, Error> loaded = load_images(document); !loaded) {
+                return loaded;
+            }
             document.layout(viewport_);
+        }
+    }
+    return {};
+}
+
+std::expected<std::uint32_t, Error> Context::find_image(std::string_view url, std::string_view file,
+                                                        SourcePosition position) noexcept {
+    const std::string_view folder = folder_of(file);
+    if (url.empty() || host_.textures.create == nullptr || host_.files.load == nullptr) {
+        return 0;
+    }
+    Array<char> path(allocator_, RKUI_MEMORY_TAG_IMAGE);
+    if (is_relative_path(url) &&
+        !path.append(std::span<const char>(folder.data(), folder.size()))) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    if (!path.append(std::span<const char>(url.data(), url.size()))) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    normalize_path(path);
+    const std::string_view resolved(path.data(), path.size());
+    std::size_t index = 0;
+    while (index < images_.size() &&
+           std::string_view(images_[index].path, images_[index].path_size) != resolved) {
+        ++index;
+    }
+    if (index < images_.size() && !images_[index].released) {
+        return images_[index].texture != 0 ? static_cast<std::uint32_t>(index + 1) : 0;
+    }
+    if (index == images_.size()) {
+        if (const std::expected<void, Error> reserved = images_.reserve_one_more(); !reserved) {
+            return std::unexpected(reserved.error());
+        }
+        const std::expected<char*, Error> copy =
+            allocator_.allocate_array<char>(resolved.size(), RKUI_MEMORY_TAG_IMAGE);
+        if (!copy) {
+            return std::unexpected(copy.error());
+        }
+        std::ranges::copy(resolved, *copy);
+        images_.push_back_within_capacity(ImageFile{
+            .path = *copy,
+            .path_size = resolved.size(),
+            .texture = 0,
+            .width = 0,
+            .height = 0,
+            .released = true,
+        });
+    }
+    ImageFile& image = images_[index];
+    const std::expected<std::string_view, Error> problem = load_image_file(image);
+    if (!problem) {
+        return std::unexpected(problem.error());
+    }
+    image.released = false;
+    if (!problem->empty()) {
+        report(file, Diagnostic{
+                         .severity = Severity::warning,
+                         .position = position,
+                         .message = MessageBuilder()
+                                        .append("the image '")
+                                        .append(resolved)
+                                        .append("' is not loaded: ")
+                                        .append(*problem)
+                                        .view(),
+                     });
+    }
+    return image.texture != 0 ? static_cast<std::uint32_t>(index + 1) : 0;
+}
+
+std::expected<std::string_view, Error> Context::load_image_file(ImageFile& image) noexcept {
+    image.texture = 0;
+    image.width = 0;
+    image.height = 0;
+    const std::expected<FileData, FileFailure> bytes =
+        read_file(std::string_view(image.path, image.path_size));
+    if (!bytes) {
+        return "the file interface cannot give it";
+    }
+    const std::expected<DecodedImage, ImageFailure> decoded =
+        decode_png(std::span(static_cast<const unsigned char*>(bytes->data), bytes->size),
+                   image_work_, image_pixels_);
+    host_.files.release(host_.files.user_data, bytes->data, bytes->size);
+    if (!decoded) {
+        switch (decoded.error()) {
+        case ImageFailure::out_of_memory:
+            return std::unexpected(Error::out_of_memory);
+        case ImageFailure::too_large:
+            return "it is larger than 8192 x 8192 px";
+        case ImageFailure::not_png:
+            break;
+        }
+        return "it is not a PNG file that the library can read";
+    }
+    std::uint64_t texture = 0;
+    if (host_.textures.create(host_.textures.user_data, decoded->width, decoded->height,
+                              RKUI_TEXTURE_FORMAT_RGBA8, &texture) != RKUI_OK) {
+        // As for the glyph atlas: the image is not drawn, with no warning.
+        return std::string_view();
+    }
+    constexpr std::size_t bytes_per_pixel = 4;
+    image.texture = texture;
+    image.width = decoded->width;
+    image.height = decoded->height;
+    host_.textures.update(host_.textures.user_data, texture, 0, 0, image.width, image.height,
+                          image_pixels_.data(), std::size_t{image.width} * bytes_per_pixel);
+    return std::string_view();
+}
+
+void Context::release_images(const Document* gone) noexcept {
+    for (std::size_t index = 0; index < images_.size(); ++index) {
+        ImageFile& image = images_[index];
+        if (image.released) {
+            continue;
+        }
+        const auto number = static_cast<std::uint32_t>(index + 1);
+        bool used = false;
+        for (const DocumentSlot& slot : documents_.span()) {
+            if (slot.document == nullptr || slot.document == gone) {
+                continue;
+            }
+            used = used || std::ranges::any_of(slot.document->node_images(),
+                                               [number](const Document::NodeImages& images) {
+                                                   return images.background == number ||
+                                                          images.content == number;
+                                               });
+        }
+        if (!used) {
+            if (image.texture != 0) {
+                host_.textures.destroy(host_.textures.user_data, image.texture);
+            }
+            image.texture = 0;
+            image.released = true;
+        }
+    }
+}
+
+std::expected<void, Error> Context::load_images(Document& document) noexcept {
+    if (const std::expected<void, Error> cleared = document.clear_images(); !cleared) {
+        return cleared;
+    }
+    const std::span<const Node> nodes = document.dom().nodes();
+    const std::span<const Style> styles = document.styles();
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (nodes[node].kind != NodeKind::element) {
+            continue;
+        }
+        const Image& background = styles[node].background_image;
+        if (background.type == ImageType::url) {
+            // The value keeps no place in its file.
+            const std::expected<std::uint32_t, Error> found =
+                find_image(background.url, document.source_path(background.source),
+                           SourcePosition{.line = 0, .column = 0});
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            document.node_images()[node].background = *found;
+        }
+        if (nodes[node].name_or_text != "img") {
+            continue;
+        }
+        const Attribute* source = document.dom().find_attribute(nodes[node], "src");
+        if (source == nullptr) {
+            continue;
+        }
+        const std::expected<std::uint32_t, Error> found =
+            find_image(source->value, document.path(), source->value_position);
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        document.node_images()[node].content = *found;
+        if (*found != 0) {
+            const ImageFile& image = images_[*found - 1];
+            document.replaced_sizes()[node] = ReplacedSize{
+                .width = static_cast<float>(image.width),
+                .height = static_cast<float>(image.height),
+            };
         }
     }
     return {};
@@ -1775,15 +2074,24 @@ std::expected<void, Error> Context::update_frame() noexcept {
     if (!dirty_) {
         return {};
     }
+    // After a failure, give an empty draw list, never a part of one or an
+    // old one. The next update tries again, because the context is still
+    // dirty.
+    const auto fail = [this](Error error) noexcept {
+        const bool had_draw_list = !commands_.empty();
+        clear_draw_list();
+        draw_list_changed_ = draw_list_changed_ || had_draw_list;
+        return std::unexpected(error);
+    };
     if (const std::expected<void, Error> done = style_and_layout(); !done) {
-        return done;
+        return fail(done.error());
     }
     // A binding can move an element under a pointer that did not move, as
     // in a browser: find the hover again with the new boxes.
     if (*bound && pointer_inside_) {
         (void)pointer_move(pointer_x_, pointer_y_);
         if (const std::expected<void, Error> done = style_and_layout(); !done) {
-            return done;
+            return fail(done.error());
         }
     }
     // The new boxes can take the focus away, for example with display:
@@ -1791,17 +2099,12 @@ std::expected<void, Error> Context::update_frame() noexcept {
     if (const std::uint32_t slot = focus_target_.slot; drop_lost_focus()) {
         Document& document = *documents_[slot].document;
         if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
-            return restyled;
+            return fail(restyled.error());
         }
         document.layout(viewport_);
     }
-    const bool had_draw_list = !commands_.empty();
     if (const std::expected<void, Error> built = build_draw_list(); !built) {
-        // Give an empty draw list, never a part of one. The next update
-        // tries again, because the context is still dirty.
-        clear_draw_list();
-        draw_list_changed_ = draw_list_changed_ || had_draw_list;
-        return built;
+        return fail(built.error());
     }
     // Glyphs that did not fit in a full atlas are missing: the next update
     // draws again with a clear atlas. When the glyphs of one draw list do not
@@ -2627,9 +2930,18 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (style.transform_count != 0) {
         transform_ = transform_ * box_transform(box, style);
     }
-    if (const std::expected<void, Error> painted = paint_background(box, document.styles()[node]);
+    const Document::NodeImages images = images_of(document, node);
+    if (const std::expected<void, Error> painted =
+            paint_background(box, document.styles()[node], images);
         !painted) {
         return painted;
+    }
+    if (images.content != 0) {
+        if (const std::expected<void, Error> painted =
+                add_content_image(box, document.styles()[node], images_[images.content - 1]);
+            !painted) {
+            return painted;
+        }
     }
     const InlineContent& content = document.inline_content();
     const std::span<const Node> nodes = document.dom().nodes();
@@ -2677,7 +2989,8 @@ std::expected<void, Error> Context::paint_run(const Document& document,
         switch (item.kind) {
         case InlineItemKind::open: {
             if (const std::expected<void, Error> painted =
-                    paint_background(document.boxes()[item.node], document.styles()[item.node]);
+                    paint_background(document.boxes()[item.node], document.styles()[item.node],
+                                     images_of(document, item.node));
                 !painted) {
                 return painted;
             }
@@ -2946,8 +3259,8 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
                     color);
 }
 
-std::expected<void, Error> Context::paint_background(const LayoutBox& box,
-                                                     const Style& style) noexcept {
+std::expected<void, Error> Context::paint_background(const LayoutBox& box, const Style& style,
+                                                     Document::NodeImages images) noexcept {
     if (box.width <= 0.0F || box.height <= 0.0F) {
         return {};
     }
@@ -2969,7 +3282,8 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box,
     const ImageType image = style.background_image.type;
     const bool has_gradient =
         image == ImageType::linear_gradient || image == ImageType::radial_gradient;
-    if (!has_inset && !has_gradient) {
+    const bool has_image = image == ImageType::url && images.background != 0;
+    if (!has_inset && !has_gradient && !has_image) {
         return has_border ? add_rounded_box(box, style, radii, color, true)
                           : paint_background_color(box, style, radii, has_radius);
     }
@@ -2982,6 +3296,13 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box,
     }
     if (has_gradient) {
         if (const std::expected<void, Error> painted = add_gradient(box, style, radii); !painted) {
+            return painted;
+        }
+    }
+    if (has_image) {
+        if (const std::expected<void, Error> painted =
+                add_background_image(box, style, radii, images_[images.background - 1]);
+            !painted) {
             return painted;
         }
     }
@@ -3148,19 +3469,92 @@ std::expected<void, Error> Context::paint_inset_shadow(const LayoutBox& box, con
                     color, &data);
 }
 
+std::expected<void, Error> Context::add_content_image(const LayoutBox& box, const Style& style,
+                                                      const ImageFile& image) noexcept {
+    const float left = box.border.left + box.padding.left;
+    const float top = box.border.top + box.padding.top;
+    const float right = box.border.right + box.padding.right;
+    const float bottom = box.border.bottom + box.padding.bottom;
+    const rkui_rect content{
+        .x = box.x + left,
+        .y = box.y + top,
+        .width = box.width - left - right,
+        .height = box.height - top - bottom,
+    };
+    if (content.width <= 0.0F || content.height <= 0.0F) {
+        return {};
+    }
+    // The corners of the content box are the corners of the border box made
+    // smaller by the border and the padding.
+    const std::array<float, radius_count> radii = used_radii(box, style);
+    const std::array<float, radius_count> shrink = {
+        left, top, right, top, right, bottom, left, bottom,
+    };
+    rkui_material_data data{};
+    data.shape.rect = content;
+    for (std::size_t index = 0; index < radius_count; ++index) {
+        std::span(data.shape.radii)[index] =
+            std::max(std::span(radii)[index] - std::span(shrink)[index], 0.0F);
+    }
+    data.geometry[0] = content.x;
+    data.geometry[1] = content.y;
+    data.geometry[2] = content.width;
+    data.geometry[3] = content.height;
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_TEXTURED, image.texture,
+                    Quad{
+                        .left = content.x,
+                        .top = content.y,
+                        .right = content.x + content.width,
+                        .bottom = content.y + content.height,
+                        .u0 = content.x,
+                        .v0 = content.y,
+                        .u1 = content.x + content.width,
+                        .v1 = content.y + content.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
+}
+
+std::expected<void, Error> Context::add_background_image(const LayoutBox& box, const Style& style,
+                                                         std::span<const float> radii,
+                                                         const ImageFile& image) noexcept {
+    // The image fills the border box, from the top left of the padding box
+    // (the background positioning area).
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.shape.radii));
+    data.flags = (style.background_repeat[0] ? RKUI_MATERIAL_FLAG_REPEAT_X : 0U) |
+                 (style.background_repeat[1] ? RKUI_MATERIAL_FLAG_REPEAT_Y : 0U);
+    const rkui_rect tile = background_tile(box, style, static_cast<float>(image.width),
+                                           static_cast<float>(image.height));
+    data.geometry[0] = tile.x;
+    data.geometry[1] = tile.y;
+    data.geometry[2] = tile.width;
+    data.geometry[3] = tile.height;
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_TEXTURED, image.texture,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
+}
+
 std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Style& style,
                                                  std::span<const float> radii) noexcept {
     const Image& image = style.background_image;
-    // The gradient fills the border box, and its size is the padding box (the
-    // background positioning area).
-    const float top = style.border_width(side_top);
-    const float left = style.border_width(side_left);
-    const rkui_rect tile{
-        .x = box.x + left,
-        .y = box.y + top,
-        .width = box.width - left - style.border_width(side_right),
-        .height = box.height - top - style.border_width(side_bottom),
-    };
+    // The gradient fills the border box. Its natural size is the padding box
+    // (the background positioning area), and background-size and
+    // background-position change it. A gradient does not repeat.
+    const float area_width = box.width - box.border.left - box.border.right;
+    const float area_height = box.height - box.border.top - box.border.bottom;
+    const rkui_rect tile = background_tile(box, style, area_width, area_height);
     const GradientLine line = image.type == ImageType::radial_gradient
                                   ? radial_gradient_line(image, tile)
                                   : linear_gradient_line(image, tile);

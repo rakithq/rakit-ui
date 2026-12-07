@@ -99,7 +99,8 @@ class FakeTextures {
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         rkui_texture_format format = RKUI_TEXTURE_FORMAT_R8;
-        // One byte for each pixel, rows from the top.
+        // Rows from the top: one byte for each pixel of R8, and four bytes
+        // (red, green, blue, alpha) for each pixel of RGBA8.
         std::vector<unsigned char> pixels;
     };
 
@@ -113,11 +114,14 @@ class FakeTextures {
     [[nodiscard]] std::size_t created() const noexcept { return created_; }
     [[nodiscard]] std::size_t updates() const noexcept { return updates_; }
     [[nodiscard]] std::size_t destroyed() const noexcept { return destroyed_; }
-    // Calls with an unknown handle, a format that is not R8, or a rectangle
-    // outside the texture.
+    // Calls with an unknown handle, a format that is not R8 or RGBA8, or a
+    // rectangle outside the texture.
     [[nodiscard]] std::size_t errors() const noexcept { return errors_; }
     // When true, create() fails.
     void fail_create(bool fail) noexcept { fail_create_ = fail; }
+
+    // The bytes of each pixel of a format.
+    static std::size_t bytes_per_pixel(rkui_texture_format format) noexcept;
 
   private:
     static rkui_result create(void* user_data, std::uint32_t width, std::uint32_t height,

@@ -94,6 +94,9 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "opacity", .property = Property::opacity},
     PropertyInfo{.name = "transform", .property = Property::transform},
     PropertyInfo{.name = "transform-origin", .property = Property::transform_origin},
+    PropertyInfo{.name = "background-size", .property = Property::background_size},
+    PropertyInfo{.name = "background-position", .property = Property::background_position},
+    PropertyInfo{.name = "background-repeat", .property = Property::background_repeat},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -2349,6 +2352,68 @@ std::expected<void, ValueResult> apply_border_radius(std::span<const Token> valu
     return {};
 }
 
+// A background-size value: cover, contain, or one or two sizes, each auto
+// or a length or percentage of 0 or more. With one size, the height is auto.
+std::expected<BackgroundSize, ValueResult>
+parse_background_size(const Components& parts, const ValueContext& context) noexcept {
+    const Token* first = parts.single(0);
+    if (first == nullptr || parts.size() > 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    BackgroundSize size;
+    if (parts.size() == 1 && (is_ident(*first, "cover") || is_ident(*first, "contain"))) {
+        size.kind =
+            is_ident(*first, "cover") ? BackgroundSizeKind::cover : BackgroundSizeKind::contain;
+        return size;
+    }
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const Token* token = parts.single(index);
+        if (token == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const LengthResult length = parse_size(*token, context);
+        if (!length) {
+            return std::unexpected(length.error());
+        }
+        size.lengths.at(index) = *length;
+    }
+    return size;
+}
+
+// A background-repeat value: repeat, no-repeat, repeat-x, repeat-y, or one
+// of repeat and no-repeat for each axis.
+std::expected<std::array<bool, 2>, ValueResult>
+parse_background_repeat(const Components& parts) noexcept {
+    const Token* first = parts.single(0);
+    const Token* second = parts.size() == 2 ? parts.single(1) : nullptr;
+    if (first == nullptr || parts.size() > 2 || (parts.size() == 2 && second == nullptr)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (second == nullptr) {
+        if (is_ident(*first, "repeat-x")) {
+            return std::array<bool, 2>{true, false};
+        }
+        if (is_ident(*first, "repeat-y")) {
+            return std::array<bool, 2>{false, true};
+        }
+    }
+    const auto axis = [](const Token& token) noexcept -> std::expected<bool, ValueResult> {
+        if (is_ident(token, "repeat")) {
+            return true;
+        }
+        if (is_ident(token, "no-repeat")) {
+            return false;
+        }
+        return std::unexpected(ValueResult::invalid);
+    };
+    const std::expected<bool, ValueResult> horizontal = axis(*first);
+    const std::expected<bool, ValueResult> vertical = axis(second != nullptr ? *second : *first);
+    if (!horizontal || !vertical) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return std::array<bool, 2>{*horizontal, *vertical};
+}
+
 std::expected<void, ValueResult> apply_shorthand(Property property, const Components& parts,
                                                  const ValueContext& context,
                                                  Style& style) noexcept {
@@ -2433,6 +2498,12 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_font_style(parts), style.font_style);
     case Property::transform_origin:
         return use_value(parse_position(parts, 0, context), style.transform_origin);
+    case Property::background_position:
+        return use_value(parse_position(parts, 0, context), style.background_position);
+    case Property::background_size:
+        return use_value(parse_background_size(parts, context), style.background_size);
+    case Property::background_repeat:
+        return use_value(parse_background_repeat(parts), style.background_repeat);
     case Property::border_top_left_radius:
     case Property::border_top_right_radius:
     case Property::border_bottom_right_radius:
@@ -2709,6 +2780,12 @@ std::string_view expected_value(Property property) noexcept {
         return "none, or translate(), scale() and rotate() functions and their X and Y forms";
     case Property::transform_origin:
         return "1 or 2 lengths, percentages or keywords such as left and top";
+    case Property::background_size:
+        return "cover, contain, or 1 or 2 sizes of auto or a length or percentage";
+    case Property::background_position:
+        return "1 or 2 lengths, percentages or keywords such as left and top";
+    case Property::background_repeat:
+        return "repeat, no-repeat, repeat-x or repeat-y";
     case Property::margin:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
@@ -2956,6 +3033,15 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::transform_origin:
         target.transform_origin = from.transform_origin;
         return;
+    case Property::background_size:
+        target.background_size = from.background_size;
+        return;
+    case Property::background_position:
+        target.background_position = from.background_position;
+        return;
+    case Property::background_repeat:
+        target.background_repeat = from.background_repeat;
+        return;
     default:
         return;
     }
@@ -3087,6 +3173,16 @@ std::string_view keyword_name(RadialSize value) noexcept {
         }
     }
     return {};
+}
+
+std::string_view repeat_name(std::array<bool, 2> repeat) noexcept {
+    if (repeat[0] && repeat[1]) {
+        return "repeat";
+    }
+    if (repeat[0]) {
+        return "repeat-x";
+    }
+    return repeat[1] ? "repeat-y" : "no-repeat";
 }
 
 std::string_view keyword_name(BoxSizing value) noexcept {
