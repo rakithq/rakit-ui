@@ -649,7 +649,7 @@ TEST_CASE("the transform of a child comes after the transform of its parent") {
     CHECK(matches_golden("transform_nested", frame_text(context.get())));
 }
 
-TEST_CASE("opacity multiplies the alpha of the gradient stops") {
+TEST_CASE("opacity on a gradient goes into the vertex alpha, not into the stops") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(context.ok());
@@ -1093,4 +1093,29 @@ TEST_CASE("an img element on a line draws its image, as one box of the line") {
     load_html(host, context.get(), R"html(<div><img src="images/wide.png"></div>)html");
 
     CHECK(matches_golden("image_inline", frame_text(context.get())));
+}
+
+TEST_CASE("opacity on an inline element multiplies the alpha of its background and its text") {
+    TestHost host;
+    host.files.add("fonts/NotoSans-Regular.ttf",
+                   rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf"));
+    host.files.add("text.css",
+                   "@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) }");
+    host.files.add("text.html",
+                   R"html(<link rel="stylesheet" href="text.css"><p style="font: )html"
+                   R"html(14px Noto Sans"><span style="opacity: 0.5; color: #00ff00; )html"
+                   R"html(background-color: #ff0000">Play</span></p>)html");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_text(context.get());
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    REQUIRE(rkui_render(context.get(), &list) == RKUI_OK);
+
+    // Each vertex is the red background or the green text: all at alpha 128.
+    REQUIRE(list.vertex_count > 4);
+    for (const rkui_vertex& vertex : std::span(list.vertices, list.vertex_count)) {
+        CHECK(vertex.color[3] == 128);
+    }
 }

@@ -45,8 +45,9 @@ starts with `struct_size`, so it can get new members at its end.
    The library resolves the stop offsets (CSS Images 3, section 3.5.3) and
    the gradient line or ending shape. Color hints, repeating and conic
    gradients give a warning.
-8. opacity multiplies the alpha of the vertex colors, border colors and stop
-   colors of the element and its children. There are no offscreen layers.
+8. opacity multiplies the alpha of the vertex colors and border colors of
+   the element and its children, also of inline elements. A gradient gets
+   it through its vertex alpha only. There are no offscreen layers.
 9. transform: the library multiplies the vertex positions by the 2D matrix of
    the element and its parents; u and v stay. Text under a scale or rotation
    gets SDF glyphs. Under a rotation that is not a multiple of 90 degrees,

@@ -2996,9 +2996,18 @@ std::expected<void, Error> Context::paint_run(const Document& document,
     if (const std::expected<void, Error> found = find_line_cuts(document, run); !found) {
         return found;
     }
+    // The opacity of an inline element applies from its start to its end:
+    // the opacity before each open element, to give back at its end.
+    const RestoreValue restore_opacity(opacity_);
+    std::array<float, max_layout_depth> outer_opacity{};
+    std::size_t open_count = 0;
     for (const InlineItem& item : content.items(run)) {
         switch (item.kind) {
         case InlineItemKind::open: {
+            if (open_count < outer_opacity.size()) {
+                outer_opacity.at(open_count++) = opacity_;
+            }
+            opacity_ *= document.styles()[item.node].opacity;
             if (const std::expected<void, Error> painted =
                     paint_background(document.boxes()[item.node], document.styles()[item.node],
                                      images_of(document, item.node));
@@ -3007,6 +3016,11 @@ std::expected<void, Error> Context::paint_run(const Document& document,
             }
             break;
         }
+        case InlineItemKind::close:
+            if (open_count > 0) {
+                opacity_ = outer_opacity.at(--open_count);
+            }
+            break;
         case InlineItemKind::atomic:
             if (const std::expected<void, Error> painted = paint_box(document, item.node);
                 !painted) {
@@ -3622,7 +3636,9 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
     const std::array<float, max_gradient_stops> offsets = stop_offsets(image, line.length);
     for (std::size_t index = 0; index < image.stop_count; ++index) {
         const ColorValue& value = std::span(image.stops)[index].color;
-        const Color color = faded(value.is_current ? style.color : value.color);
+        // The opacity goes into the vertex alpha, which the shader multiplies
+        // by the color of the stops.
+        const Color color = value.is_current ? style.color : value.color;
         const std::expected<void, Error> added = gradient_stops_.push_back(rkui_gradient_stop{
             .offset = std::span(offsets)[index],
             .color = {color.red, color.green, color.blue, color.alpha},
