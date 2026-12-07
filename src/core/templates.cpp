@@ -96,8 +96,6 @@ struct SlotGroup {
     // A child is an element that is not a slot, or text that is not only
     // white space.
     bool has_plain_content;
-    // A child is a slot that a template passes on.
-    bool has_slots;
 };
 
 // The slot groups of one custom tag of the source, in the order of their
@@ -443,7 +441,6 @@ class Expander {
                         .first_entry = entry,
                         .entry_count = 0,
                         .has_plain_content = false,
-                        .has_slots = false,
                     });
                     !added) {
                     return added;
@@ -451,9 +448,8 @@ class Expander {
             }
             SlotGroup& group = groups_[groups_.size() - 1];
             ++group.entry_count;
-            if (is_slot(child)) {
-                group.has_slots = true;
-            } else if (child.kind == NodeKind::element || !is_white_space_only(child)) {
+            if (!is_slot(child) &&
+                (child.kind == NodeKind::element || !is_white_space_only(child))) {
                 group.has_plain_content = true;
             }
         }
@@ -531,9 +527,6 @@ class Expander {
         const SlotGroup& children = groups_[group];
         if (children.has_plain_content) {
             return true;
-        }
-        if (!children.has_slots) {
-            return false;
         }
         for (std::uint32_t entry = children.first_entry;
              entry < children.first_entry + children.entry_count; ++entry) {
