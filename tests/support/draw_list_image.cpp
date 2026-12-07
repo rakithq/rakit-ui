@@ -132,14 +132,14 @@ float clip_coverage(const rkui_command_clip& clip, float x_position, float y_pos
     if (clip.kind != RKUI_CLIP_ROUNDED_RECT) {
         return 1.0F;
     }
-    const std::span<const float, 6> m(clip.to_shape);
-    const float px = (m[0] * x_position) + (m[2] * y_position) + m[4];
-    const float py = (m[1] * x_position) + (m[3] * y_position) + m[5];
+    const std::span<const float, 6> matrix(clip.to_shape);
+    const float shape_x = (matrix[0] * x_position) + (matrix[2] * y_position) + matrix[4];
+    const float shape_y = (matrix[1] * x_position) + (matrix[3] * y_position) + matrix[5];
     const rkui_rect& rect = clip.shape.rect;
     const float half_width = rect.width * 0.5F;
     const float half_height = rect.height * 0.5F;
-    const float offset_x = px - (rect.x + half_width);
-    const float offset_y = py - (rect.y + half_height);
+    const float offset_x = shape_x - (rect.x + half_width);
+    const float offset_y = shape_y - (rect.y + half_height);
     // The radii of the corner nearest to the point: top left, top right,
     // bottom right and bottom left.
     const std::span<const float, 8> radii(clip.shape.radii);
@@ -169,7 +169,8 @@ float clip_coverage(const rkui_command_clip& clip, float x_position, float y_pos
     }
     // ddx and ddy of the point in the space of the clip are the columns of
     // the matrix.
-    const float pixel = std::max(0.5F * (std::hypot(m[0], m[1]) + std::hypot(m[2], m[3])), 1e-6F);
+    const float pixel = std::max(
+        0.5F * (std::hypot(matrix[0], matrix[1]) + std::hypot(matrix[2], matrix[3])), 1e-6F);
     return std::clamp(0.5F - (distance / pixel), 0.0F, 1.0F);
 }
 

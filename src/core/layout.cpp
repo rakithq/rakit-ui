@@ -361,44 +361,18 @@ class LayoutEngine {
         box.margin = margin_of(style, width);
         const float horizontal_edges = horizontal(box.border) + horizontal(box.padding);
         const float vertical_edges = vertical(box.border) + vertical(box.padding);
-        // A size that is auto between two insets fills the space between
-        // them (CSS 2, sections 10.3.7 and 10.6.4).
-        const auto fill = [](const Length& start, const Length& end, float size,
-                             float margins) noexcept {
-            return size - resolve(start, size) - resolve(end, size) - margins;
-        };
-        float content_width = 0.0F;
-        if (is_definite(style.width, width)) {
-            content_width = specified_content(style.width, width, horizontal_edges, style);
-        } else if (!style.inset[side_left].is_auto() && !style.inset[side_right].is_auto()) {
-            content_width = fill(style.inset[side_left], style.inset[side_right], width,
-                                 horizontal(box.margin)) -
-                            horizontal_edges;
-        } else {
-            // Shrink to fit: the available space is the holder less the
-            // insets that are not auto.
-            const float available = width - resolve(style.inset[side_left], width) -
-                                    resolve(style.inset[side_right], width) -
-                                    horizontal(box.margin) - horizontal_edges;
-            content_width = std::min(intrinsic_width(index, true),
-                                     std::max(intrinsic_width(index, false), available));
-        }
-        content_width =
+        const float content_width =
             std::max(limits_of(style.min_width, style.max_width, width, horizontal_edges, style)
-                         .clamp(content_width),
+                         .clamp(absolute_size(
+                             style.width, style.inset[side_left], style.inset[side_right], width,
+                             horizontal(box.margin), horizontal_edges, style, index)),
                      0.0F);
         box.width = content_width + horizontal_edges;
         const SizeLimits limits =
             limits_of(style.min_height, style.max_height, height, vertical_edges, style);
-        float content_height = indefinite;
-        if (is_definite(style.height, height)) {
-            content_height = specified_content(style.height, height, vertical_edges, style);
-        } else if (!style.inset[side_top].is_auto() && !style.inset[side_bottom].is_auto()) {
-            content_height = std::max(fill(style.inset[side_top], style.inset[side_bottom], height,
-                                           vertical(box.margin)) -
-                                          vertical_edges,
-                                      0.0F);
-        }
+        float content_height =
+            absolute_size(style.height, style.inset[side_top], style.inset[side_bottom], height,
+                          vertical(box.margin), vertical_edges, style, no_node);
         if (content_height >= 0.0F) {
             content_height = limits.clamp(content_height);
         }
@@ -406,38 +380,12 @@ class LayoutEngine {
         box.height =
             (content_height >= 0.0F ? content_height : limits.clamp(content.content_height)) +
             vertical_edges;
-        const auto place = [](const Length& start, const Length& end, float size,
-                              float margin_start, float margin_end, float box_size) noexcept {
-            if (start.is_auto() && !end.is_auto()) {
-                return size - resolve(end, size) - margin_end - box_size;
-            }
-            return resolve(start, size) + margin_start;
-        };
-        // With both insets, auto margins take the free space (CSS Position
-        // 3, section 5.1): equal margins, or start margin 0 when it is
-        // negative.
-        const auto share = [](const Length& start, const Length& end, const Length& margin_start,
-                              const Length& margin_end, float size, float box_size,
-                              float& used_start, float& used_end) noexcept {
-            if (start.is_auto() || end.is_auto() ||
-                (!margin_start.is_auto() && !margin_end.is_auto())) {
-                return;
-            }
-            const float free =
-                size - resolve(start, size) - resolve(end, size) - box_size - used_start - used_end;
-            if (margin_start.is_auto() && margin_end.is_auto()) {
-                used_start = std::max(free * half, 0.0F);
-                used_end = free - used_start;
-            } else if (margin_start.is_auto()) {
-                used_start = free;
-            } else {
-                used_end = free;
-            }
-        };
-        share(style.inset[side_left], style.inset[side_right], style.margin[side_left],
-              style.margin[side_right], width, box.width, box.margin.left, box.margin.right);
-        share(style.inset[side_top], style.inset[side_bottom], style.margin[side_top],
-              style.margin[side_bottom], height, box.height, box.margin.top, box.margin.bottom);
+        share_free_space(style.inset[side_left], style.inset[side_right], style.margin[side_left],
+                         style.margin[side_right], width, box.width, box.margin.left,
+                         box.margin.right);
+        share_free_space(style.inset[side_top], style.inset[side_bottom], style.margin[side_top],
+                         style.margin[side_bottom], height, box.height, box.margin.top,
+                         box.margin.bottom);
         StaticPlace static_place = static_place_of(index);
         if (const NodeIndex parent = nodes_[index].parent;
             parent != no_node && styles_[parent].display == Display::flex) {
@@ -445,16 +393,75 @@ class LayoutEngine {
             static_place.x += offset.x;
             static_place.y += offset.y;
         }
-        box.x = style.inset[side_left].is_auto() && style.inset[side_right].is_auto()
-                    ? static_place.x + box.margin.left
-                    : left + place(style.inset[side_left], style.inset[side_right], width,
-                                   box.margin.left, box.margin.right, box.width);
-        box.y = style.inset[side_top].is_auto() && style.inset[side_bottom].is_auto()
-                    ? static_place.y + box.margin.top
-                    : top + place(style.inset[side_top], style.inset[side_bottom], height,
-                                  box.margin.top, box.margin.bottom, box.height);
+        box.x = left + place_between(style.inset[side_left], style.inset[side_right], width,
+                                     box.margin.left, box.margin.right, box.width,
+                                     static_place.x - left);
+        box.y = top + place_between(style.inset[side_top], style.inset[side_bottom], height,
+                                    box.margin.top, box.margin.bottom, box.height,
+                                    static_place.y - top);
         scratch_[index].offset_node = scratch_[index].positioned_parent;
         scratch_[index].viewport_offset = scratch_[index].positioned_parent == no_node;
+    }
+
+    // The content size of an absolute box on one axis before its min and max
+    // sizes, in a holder of `size`: its size, the space between its two
+    // insets (CSS 2, sections 10.3.7 and 10.6.4), or on the horizontal axis
+    // (`index` is not no_node) shrink to fit. An auto height that is not
+    // between two insets is indefinite.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float absolute_size(const Length& length, const Length& start, const Length& end, float size,
+                        float margins, float edges, const Style& style, NodeIndex index) noexcept {
+        if (is_definite(length, size)) {
+            return specified_content(length, size, edges, style);
+        }
+        // The available space is the holder less the insets that are not
+        // auto.
+        const float available = size - resolve(start, size) - resolve(end, size) - margins - edges;
+        if (!start.is_auto() && !end.is_auto()) {
+            return std::max(available, 0.0F);
+        }
+        if (index == no_node) {
+            return indefinite;
+        }
+        return std::min(intrinsic_width(index, true),
+                        std::max(intrinsic_width(index, false), available));
+    }
+
+    // With both insets, auto margins take the free space (CSS Position 3,
+    // section 5.1): equal margins, or start margin 0 when it is negative.
+    static void share_free_space(const Length& start, const Length& end, const Length& margin_start,
+                                 const Length& margin_end, float size, float box_size,
+                                 float& used_start, float& used_end) noexcept {
+        if (start.is_auto() || end.is_auto() ||
+            (!margin_start.is_auto() && !margin_end.is_auto())) {
+            return;
+        }
+        const float free =
+            size - resolve(start, size) - resolve(end, size) - box_size - used_start - used_end;
+        if (margin_start.is_auto() && margin_end.is_auto()) {
+            used_start = std::max(free * half, 0.0F);
+            used_end = free - used_start;
+        } else if (margin_start.is_auto()) {
+            used_start = free;
+        } else {
+            used_end = free;
+        }
+    }
+
+    // The place of the border box of an absolute box on one axis, from the
+    // start of the padding box of its holder: from the start inset, else
+    // from the end inset, else the static place (`static_offset`, the margin
+    // corner in the flow).
+    [[nodiscard]] static float place_between(const Length& start, const Length& end, float size,
+                                             float margin_start, float margin_end, float box_size,
+                                             float static_offset) noexcept {
+        if (!start.is_auto()) {
+            return resolve(start, size) + margin_start;
+        }
+        if (!end.is_auto()) {
+            return size - resolve(end, size) - margin_end - box_size;
+        }
+        return static_offset + margin_start;
     }
 
     // The first node with a box, from `child` on in its parent.
@@ -533,45 +540,41 @@ class LayoutEngine {
         if (content_ == nullptr) {
             return;
         }
-        std::array<Offset, max_layout_depth> stack{};
         for (const InlineRun& run : content_->runs()) {
-            if (!boxes_[run.container].displayed) {
-                continue;
+            if (boxes_[run.container].displayed) {
+                move_run_content(run);
             }
-            std::size_t depth = 0;
-            Offset current;
-            for (const InlineItem& item : content_->items(run)) {
-                switch (item.kind) {
-                case InlineItemKind::open: {
-                    move_box(item.node, current);
-                    if (depth < stack.size()) {
-                        stack.at(depth++) = current;
-                    }
-                    if (styles_[item.node].position == Positioning::relative) {
-                        const Offset own = relative_offset(item.node, run.container);
-                        current.x += own.x;
-                        current.y += own.y;
-                    }
-                    break;
+        }
+    }
+
+    // move_relative_line_content() for one run: the offset of the relative
+    // inline boxes that each item is in.
+    void move_run_content(const InlineRun& run) noexcept {
+        // The offset outside each open inline box, to give back at its end.
+        std::array<Offset, max_layout_depth> outer{};
+        std::size_t depth = 0;
+        Offset current;
+        for (const InlineItem& item : content_->items(run)) {
+            if (item.kind == InlineItemKind::open) {
+                move_box(item.node, current);
+                if (depth < outer.size()) {
+                    outer.at(depth++) = current;
                 }
-                case InlineItemKind::close:
-                    if (depth > 0) {
-                        current = stack.at(--depth);
-                    }
-                    break;
-                case InlineItemKind::atomic:
-                    move_box(item.node, current);
-                    break;
-                case InlineItemKind::text:
-                    if (current.x != 0.0F || current.y != 0.0F) {
-                        for (std::uint32_t glyph = 0; glyph < item.glyph_count; ++glyph) {
-                            places_[item.first_glyph + glyph].x += current.x;
-                            places_[item.first_glyph + glyph].y += current.y;
-                        }
-                    }
-                    break;
-                default:
-                    break;
+                if (styles_[item.node].position == Positioning::relative) {
+                    const Offset own = relative_offset(item.node, run.container);
+                    current.x += own.x;
+                    current.y += own.y;
+                }
+            } else if (item.kind == InlineItemKind::close) {
+                if (depth > 0) {
+                    current = outer.at(--depth);
+                }
+            } else if (item.kind == InlineItemKind::atomic) {
+                move_box(item.node, current);
+            } else if (item.kind == InlineItemKind::text) {
+                for (std::uint32_t glyph = 0; glyph < item.glyph_count; ++glyph) {
+                    places_[item.first_glyph + glyph].x += current.x;
+                    places_[item.first_glyph + glyph].y += current.y;
                 }
             }
         }
@@ -1173,25 +1176,7 @@ class LayoutEngine {
         for (NodeIndex child = nodes_[index].first_child; child != no_node;
              child = nodes_[child].next_sibling) {
             if (const std::uint32_t run = run_from(index, child); run != no_run) {
-                // An anonymous block box: margins do not collapse through
-                // it, and it has none of its own.
-                const float top =
-                    result.has_content || !collapse_top ? flow.cursor + flow.pending.size() : 0.0F;
-                const RunResult lines = layout_run(run, content_width, offset_x, offset_y + top);
-                const bool has_lines = add_lines(lines, result);
-                if (has_lines) {
-                    flow.cursor = top + lines.height;
-                    flow.pending = MarginStrut();
-                }
-                // An absolute box between the nodes of a run is not on its
-                // lines: its static place is after them, as a block.
-                const NodeIndex last = content_->runs()[run].last_node;
-                for (; child != last; child = nodes_[child].next_sibling) {
-                    if (boxes_[child].displayed && is_absolute(child)) {
-                        scratch_[child].static_x = offset_x;
-                        scratch_[child].static_y = offset_y + (has_lines ? flow.cursor : top);
-                    }
-                }
+                child = place_run(run, child, content_width, flow, result);
                 continue;
             }
             if (!boxes_[child].displayed || is_inline_box(child)) {
@@ -1199,9 +1184,7 @@ class LayoutEngine {
             }
             if (is_absolute(child)) {
                 scratch_[child].static_x = offset_x;
-                scratch_[child].static_y = offset_y + (result.has_content || !collapse_top
-                                                           ? flow.cursor + flow.pending.size()
-                                                           : 0.0F);
+                scratch_[child].static_y = offset_y + flow_top(flow, result);
                 continue;
             }
             place_block_child(child, content_width, content_height, flow, result);
@@ -1223,6 +1206,36 @@ class LayoutEngine {
         // top margin of the container.
         bool collapse_top = false;
     };
+
+    // The top of the next box in the flow, in the content box.
+    [[nodiscard]] static float flow_top(const Flow& flow, const ContentResult& result) noexcept {
+        return result.has_content || !flow.collapse_top ? flow.cursor + flow.pending.size() : 0.0F;
+    }
+
+    // Lays out the lines of a run that starts at `child`, as an anonymous
+    // block box: margins do not collapse through it, and it has none of its
+    // own. Gives the last node of the run.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    NodeIndex place_run(std::uint32_t run, NodeIndex child, float content_width, Flow& flow,
+                        ContentResult& result) noexcept {
+        const float top = flow_top(flow, result);
+        const RunResult lines = layout_run(run, content_width, flow.offset_x, flow.offset_y + top);
+        const bool has_lines = add_lines(lines, result);
+        if (has_lines) {
+            flow.cursor = top + lines.height;
+            flow.pending = MarginStrut();
+        }
+        // An absolute box between the nodes of a run is not on its lines: its
+        // static place is after them, as a block.
+        const NodeIndex last = content_->runs()[run].last_node;
+        for (; child != last; child = nodes_[child].next_sibling) {
+            if (boxes_[child].displayed && is_absolute(child)) {
+                scratch_[child].static_x = flow.offset_x;
+                scratch_[child].static_y = flow.offset_y + (has_lines ? flow.cursor : top);
+            }
+        }
+        return last;
+    }
 
     // Lays out a block-level child of a container in block flow, and
     // collapses its margins.

@@ -78,8 +78,8 @@ template <class Visitor> class PaintWalk {
     // `layers` has room for one item for each node.
     PaintWalk(const Dom& dom, std::span<const Style> styles, std::span<const LayoutBox> boxes,
               const InlineContent& content, std::span<PaintLayer> layers, Visitor& visitor) noexcept
-        : dom_(dom), nodes_(dom.nodes()), styles_(styles), boxes_(boxes), content_(content),
-          layers_(layers), visitor_(visitor) {}
+        : dom_(&dom), nodes_(dom.nodes()), styles_(styles), boxes_(boxes), content_(&content),
+          layers_(layers), visitor_(&visitor) {}
 
     void run() noexcept { walk_context(no_node); }
 
@@ -103,7 +103,7 @@ template <class Visitor> class PaintWalk {
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
     void walk_context(NodeIndex root) noexcept {
         const auto context =
-            root != no_node ? visitor_.enter_context(root) : typename Visitor::Saved{};
+            root != no_node ? visitor_->enter_context(root) : typename Visitor::Saved{};
         const std::size_t first = count_;
         if (root != no_node) {
             collect(nodes_[root].first_child);
@@ -123,7 +123,7 @@ template <class Visitor> class PaintWalk {
                   });
         std::size_t index = first;
         if (root != no_node) {
-            visitor_.box(root);
+            visitor_->box(root);
         }
         for (; index < end && layers_[index].z_index < 0; ++index) {
             walk_layer(layers_[index].node);
@@ -142,7 +142,7 @@ template <class Visitor> class PaintWalk {
         }
         count_ = first;
         if (root != no_node) {
-            visitor_.leave(context);
+            visitor_->leave(context);
         }
     }
 
@@ -180,19 +180,19 @@ template <class Visitor> class PaintWalk {
 
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
     void walk_layer(NodeIndex node) noexcept {
-        const auto layer = visitor_.enter_layer(node);
+        const auto layer = visitor_->enter_layer(node);
         if (makes_context(node)) {
             walk_context(node);
         } else {
             walk_box(node);
         }
-        visitor_.leave(layer);
+        visitor_->leave(layer);
     }
 
     // A box in the flow with the boxes in its flow.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
     void walk_box(NodeIndex node) noexcept {
-        visitor_.box(node);
+        visitor_->box(node);
         walk_content(node);
     }
 
@@ -200,14 +200,14 @@ template <class Visitor> class PaintWalk {
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
     void walk_content(NodeIndex node) noexcept {
         const ClipAxes axes = nodes_[node].kind == NodeKind::element
-                                  ? clip_axes(dom_, node, styles_[node])
+                                  ? clip_axes(*dom_, node, styles_[node])
                                   : ClipAxes{.x = false, .y = false};
         const bool clips = axes.x || axes.y;
-        const auto clip = clips ? visitor_.enter_clip(node) : typename Visitor::Saved{};
+        const auto clip = clips ? visitor_->enter_clip(node) : typename Visitor::Saved{};
         walk_flow(node);
-        visitor_.end_box(node);
+        visitor_->end_box(node);
         if (clips) {
-            visitor_.leave(clip);
+            visitor_->leave(clip);
         }
     }
 
@@ -217,15 +217,15 @@ template <class Visitor> class PaintWalk {
     void walk_flow(NodeIndex node) noexcept {
         for (NodeIndex child = nodes_[node].first_child; child != no_node;
              child = nodes_[child].next_sibling) {
-            if (const std::uint32_t run = content_.run_at(child);
-                run != no_run && content_.runs()[run].container == node) {
-                visitor_.run(run);
-                for (const InlineItem& item : content_.items(content_.runs()[run])) {
+            if (const std::uint32_t run = content_->run_at(child);
+                run != no_run && content_->runs()[run].container == node) {
+                visitor_->run(run);
+                for (const InlineItem& item : content_->items(content_->runs()[run])) {
                     if (item.kind == InlineItemKind::atomic && !is_layer(item.node)) {
                         walk_box(item.node);
                     }
                 }
-                child = content_.runs()[run].last_node;
+                child = content_->runs()[run].last_node;
                 continue;
             }
             const Display display = styles_[child].display;
@@ -237,14 +237,14 @@ template <class Visitor> class PaintWalk {
         }
     }
 
-    const Dom& dom_;
+    const Dom* dom_;
     std::span<const Node> nodes_;
     std::span<const Style> styles_;
     std::span<const LayoutBox> boxes_;
-    const InlineContent& content_;
+    const InlineContent* content_;
     std::span<PaintLayer> layers_;
     std::size_t count_ = 0;
-    Visitor& visitor_;
+    Visitor* visitor_;
 };
 
 } // namespace rakit::ui

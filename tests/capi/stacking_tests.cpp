@@ -129,3 +129,19 @@ TEST_CASE("stacking: top and left of a positioned box move with a transition, as
     CHECK(screen.computed("tip", "top") == "10px");
     CHECK(screen.computed("tip", "left") == "-20px");
 }
+
+TEST_CASE("stacking: z-index computes auto or an integer, and other values warn") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="a"></div><div id="b" style="z-index: -3"></div>)"
+                              R"(<div id="c" style="z-index: 99999999999"></div>)"
+                              R"(<div id="d" style="z-index: 1.5"></div>)",
+                              "");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("a", "z-index") == "auto");
+    CHECK(screen.computed("b", "z-index") == "-3");
+    CHECK(screen.computed("c", "z-index") == "2147483647");
+    CHECK(screen.computed("d", "z-index") == "auto");
+    CHECK(host.diagnostics.text().contains("z-index"));
+}

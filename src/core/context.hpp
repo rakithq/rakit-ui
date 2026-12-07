@@ -516,6 +516,12 @@ class Context {
     // Adds the padding box of `box` to the clip of the commands, on the axes
     // that clip.
     void clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept;
+    // Sets the shape clip to the padding box of `box`, when it has round
+    // corners or the transform turns it.
+    void set_shape_clip(const LayoutBox& box, const Style& style) noexcept;
+    // Starts a draw command with the clip of the paint now.
+    std::expected<void, Error> start_command(rkui_material material, std::uint64_t texture,
+                                             const rkui_material_data* data) noexcept;
     // True when the next quad can go in `command` for its clip.
     [[nodiscard]] bool same_clip(const rkui_draw_command& command) const noexcept;
     // Paints the boxes of a document in paint order (see PaintWalk).

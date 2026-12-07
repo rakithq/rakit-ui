@@ -19,6 +19,7 @@
 #include "core/listeners.hpp"
 #include "core/math.hpp"
 #include "core/models.hpp"
+#include "core/paint_order.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
 #include "core/spatial_navigation.hpp"
@@ -97,6 +98,18 @@ std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& st
         radius *= factor;
     }
     return radii;
+}
+
+// True when two shape clips are the same, so that their quads can share a
+// command.
+bool same_shape(const rkui_command_clip& first, const rkui_command_clip& second) noexcept {
+    const auto same_rect = [](const rkui_rect& one, const rkui_rect& two) noexcept {
+        return one.x == two.x && one.y == two.y && one.width == two.width &&
+               one.height == two.height;
+    };
+    return first.kind == second.kind && same_rect(first.shape.rect, second.shape.rect) &&
+           std::ranges::equal(first.shape.radii, second.shape.radii) &&
+           std::ranges::equal(first.to_shape, second.to_shape);
 }
 
 // A corner radius of a shadow whose spread is `spread`: the radius grows by
@@ -3662,7 +3675,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 .margin = {},
                 .border = {},
                 .padding = {},
-                .scroll = {},
+                .scroll = ScrollArea(),
             };
             if (const std::expected<void, Error> added =
                     add_rectangle(viewport, document.styles()[canvas_node_].background_color);
@@ -5031,39 +5044,44 @@ Color Context::faded(Color color) const noexcept {
     return color;
 }
 
-void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept {
-    // The padding box has the radii of the border box less the borders
-    // (CSS Backgrounds 3, section 5.3). Round corners or a turn need the
-    // shape clip; the scissor holds it.
-    if (clip_x && clip_y) {
-        std::array<float, radius_count> radii = used_radii(box, style);
-        const std::array<float, radius_count> borders = {
-            box.border.left,  box.border.top,    box.border.right, box.border.top,
-            box.border.right, box.border.bottom, box.border.left,  box.border.bottom,
+// The padding box has the radii of the border box less the borders (CSS
+// Backgrounds 3, section 5.3). Round corners or a turn need the shape clip;
+// the scissor holds it.
+void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept {
+    std::array<float, radius_count> radii = used_radii(box, style);
+    const std::array<float, radius_count> borders = {
+        box.border.left,  box.border.top,    box.border.right, box.border.top,
+        box.border.right, box.border.bottom, box.border.left,  box.border.bottom,
+    };
+    bool round = false;
+    for (std::size_t index = 0; index < radii.size(); ++index) {
+        radii.at(index) = std::max(radii.at(index) - borders.at(index), 0.0F);
+        round = round || radii.at(index) > 0.0F;
+    }
+    if (round || !transform_.is_axis_aligned()) {
+        const std::expected<Affine, NoInverse> back = inverse(transform_);
+        const Affine to_shape = back ? *back : Affine{};
+        shape_clip_ = rkui_command_clip{};
+        shape_clip_.kind = RKUI_CLIP_ROUNDED_RECT;
+        shape_clip_.shape.rect = rkui_rect{
+            .x = box.x + box.border.left,
+            .y = box.y + box.border.top,
+            .width = back ? box.width - box.border.left - box.border.right : 0.0F,
+            .height = back ? box.height - box.border.top - box.border.bottom : 0.0F,
         };
-        bool round = false;
-        for (std::size_t index = 0; index < radii.size(); ++index) {
-            radii.at(index) = std::max(radii.at(index) - borders.at(index), 0.0F);
-            round = round || radii.at(index) > 0.0F;
+        std::ranges::copy(radii, std::begin(shape_clip_.shape.radii));
+        const std::array<double, 6> matrix = {
+            to_shape.a, to_shape.b, to_shape.c, to_shape.d, to_shape.e, to_shape.f,
+        };
+        for (std::size_t index = 0; index < matrix.size(); ++index) {
+            std::span(shape_clip_.to_shape)[index] = static_cast<float>(matrix.at(index));
         }
-        if (round || !transform_.is_axis_aligned()) {
-            const std::expected<Affine, NoInverse> back = inverse(transform_);
-            const Affine to_shape = back ? *back : Affine{};
-            shape_clip_ = rkui_command_clip{};
-            shape_clip_.kind = RKUI_CLIP_ROUNDED_RECT;
-            shape_clip_.shape.rect = rkui_rect{
-                .x = box.x + box.border.left,
-                .y = box.y + box.border.top,
-                .width = back ? box.width - box.border.left - box.border.right : 0.0F,
-                .height = back ? box.height - box.border.top - box.border.bottom : 0.0F,
-            };
-            std::ranges::copy(radii, std::begin(shape_clip_.shape.radii));
-            const std::array<double, 6> matrix = {to_shape.a, to_shape.b, to_shape.c,
-                                                  to_shape.d, to_shape.e, to_shape.f};
-            for (std::size_t index = 0; index < matrix.size(); ++index) {
-                std::span(shape_clip_.to_shape)[index] = static_cast<float>(matrix.at(index));
-            }
-        }
+    }
+}
+
+void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept {
+    if (clip_x && clip_y) {
+        set_shape_clip(box, style);
     }
     // A side that does not clip is far out of any screen.
     constexpr float far = 1.0e9F;
@@ -5072,8 +5090,8 @@ void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, boo
     const float right = clip_x ? box.x + box.width - box.border.right : far;
     const float bottom = clip_y ? box.y + box.height - box.border.bottom : far;
     // The scissor is the bounding box of the clip after the transform.
-    std::array<double, 4> xs{};
-    std::array<double, 4> ys{};
+    std::array<double, 4> x_values{};
+    std::array<double, 4> y_values{};
     const std::array<std::pair<float, float>, 4> corners = {
         std::pair{left, top},
         std::pair{right, top},
@@ -5083,13 +5101,13 @@ void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, boo
     for (std::size_t index = 0; index < corners.size(); ++index) {
         const auto x_position = static_cast<double>(corners.at(index).first);
         const auto y_position = static_cast<double>(corners.at(index).second);
-        xs.at(index) = transform_.x_of(x_position, y_position);
-        ys.at(index) = transform_.y_of(x_position, y_position);
+        x_values.at(index) = transform_.x_of(x_position, y_position);
+        y_values.at(index) = transform_.y_of(x_position, y_position);
     }
-    auto new_left = static_cast<float>(*std::ranges::min_element(xs));
-    auto new_top = static_cast<float>(*std::ranges::min_element(ys));
-    auto new_right = static_cast<float>(*std::ranges::max_element(xs));
-    auto new_bottom = static_cast<float>(*std::ranges::max_element(ys));
+    auto new_left = static_cast<float>(*std::ranges::min_element(x_values));
+    auto new_top = static_cast<float>(*std::ranges::min_element(y_values));
+    auto new_right = static_cast<float>(*std::ranges::max_element(x_values));
+    auto new_bottom = static_cast<float>(*std::ranges::max_element(y_values));
     if (clipped_) {
         new_left = std::max(new_left, clip_.x);
         new_top = std::max(new_top, clip_.y);
@@ -5108,14 +5126,38 @@ void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, boo
 bool Context::same_clip(const rkui_draw_command& command) const noexcept {
     const rkui_command_clip& shape = clips_[static_cast<std::size_t>(&command - commands_.data())];
     if (shape.kind != shape_clip_.kind ||
-        (shape.kind != RKUI_CLIP_NONE &&
-         std::memcmp(&shape, &shape_clip_, sizeof(rkui_command_clip)) != 0)) {
+        (shape.kind != RKUI_CLIP_NONE && !same_shape(shape, shape_clip_))) {
         return false;
     }
     return command.use_scissor == (clipped_ ? 1U : 0U) &&
            (!clipped_ ||
             (command.scissor.x == clip_.x && command.scissor.y == clip_.y &&
              command.scissor.width == clip_.width && command.scissor.height == clip_.height));
+}
+
+std::expected<void, Error> Context::start_command(rkui_material material, std::uint64_t texture,
+                                                  const rkui_material_data* data) noexcept {
+    const auto index_count =
+        static_cast<std::uint32_t>(host_.index_size == 2 ? indices16_.size() : indices32_.size());
+    const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
+        .material = material,
+        .use_scissor = clipped_ ? 1U : 0U,
+        .texture = texture,
+        .scissor =
+            clipped_ ? clip_ : rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
+        .index_offset = index_count,
+        .index_count = 0,
+        .vertex_offset = static_cast<std::uint32_t>(vertices_.size()),
+    });
+    if (!added) {
+        return added;
+    }
+    if (const std::expected<void, Error> pushed =
+            material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
+        !pushed) {
+        return pushed;
+    }
+    return clips_.push_back(shape_clip_);
 }
 
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
@@ -5132,28 +5174,9 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         (host_.index_size == 2 &&
          vertex_count + vertices_per_quad - commands_[commands_.size() - 1].vertex_offset >
              max_vertices_16_bit)) {
-        const auto index_count = static_cast<std::uint32_t>(
-            host_.index_size == 2 ? indices16_.size() : indices32_.size());
-        const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
-            .material = material,
-            .use_scissor = clipped_ ? 1U : 0U,
-            .texture = texture,
-            .scissor =
-                clipped_ ? clip_ : rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
-            .index_offset = index_count,
-            .index_count = 0,
-            .vertex_offset = vertex_count,
-        });
-        if (!added) {
-            return added;
-        }
-        if (const std::expected<void, Error> pushed =
-                material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
-            !pushed) {
-            return pushed;
-        }
-        if (const std::expected<void, Error> pushed = clips_.push_back(shape_clip_); !pushed) {
-            return pushed;
+        if (const std::expected<void, Error> started = start_command(material, texture, data);
+            !started) {
+            return started;
         }
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];

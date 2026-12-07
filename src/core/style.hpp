@@ -971,19 +971,26 @@ double resolve_length(Length length, double size) noexcept;
 
 namespace detail {
 
-template <class Writer> void write_integer(Writer& writer, std::int32_t number) noexcept {
+// Writes the value of z-index: auto or an integer.
+template <class Writer> void write_z_index(Writer& writer, const Style& style) noexcept {
+    if (style.z_index_auto) {
+        writer.append("auto");
+        return;
+    }
+    // An int32 has at most 10 digits.
+    constexpr std::size_t max_digits = 10;
     constexpr std::int64_t base = 10;
-    std::array<char, 12> digits{};
+    std::array<char, max_digits> digits{};
     std::size_t count = 0;
-    auto rest = static_cast<std::int64_t>(number);
+    auto rest = static_cast<std::int64_t>(style.z_index);
     if (rest < 0) {
         writer.append("-");
         rest = -rest;
     }
-    do {
+    for (bool first = true; first || rest != 0; first = false) {
         digits.at(count++) = static_cast<char>('0' + (rest % base));
         rest /= base;
-    } while (rest != 0);
+    }
     while (count > 0) {
         writer.append(std::string_view(&digits.at(--count), 1));
     }
@@ -1582,11 +1589,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         writer.append(keyword_name(style.position));
         return;
     case Property::z_index:
-        if (style.z_index_auto) {
-            writer.append("auto");
-        } else {
-            detail::write_integer(writer, style.z_index);
-        }
+        detail::write_z_index(writer, style);
         return;
     case Property::box_sizing:
         writer.append(keyword_name(style.box_sizing));

@@ -793,13 +793,13 @@ RKUI_API rkui_result rkui_element_get_layout(rkui_context* context, rkui_element
  *
  * @param context The context of the element.
  * @param element The element.
- * @param x How far the content moves to the left, in CSS px.
- * @param y How far the content moves up, in CSS px.
+ * @param x_offset How far the content moves to the left, in CSS px.
+ * @param y_offset How far the content moves up, in CSS px.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a value that is
  * not finite), RKUI_ERROR_INVALID_HANDLE or RKUI_ERROR_BUSY.
  */
-RKUI_API rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element, float x,
-                                             float y);
+RKUI_API rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
+                                             float x_offset, float y_offset);
 
 /* ------------------------------------------------------------------------
  * Viewport

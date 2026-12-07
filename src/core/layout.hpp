@@ -40,15 +40,15 @@ struct ScrollArea {
 struct LayoutBox {
     // False for a node with no box: text, an element with display: none or
     // in such an element, and an element that is nested too deep.
-    bool displayed;
+    bool displayed = false;
     // The border box in viewport coordinates.
-    float x;
-    float y;
-    float width;
-    float height;
-    Edges margin;
-    Edges border;
-    Edges padding;
+    float x = 0.0F;
+    float y = 0.0F;
+    float width = 0.0F;
+    float height = 0.0F;
+    Edges margin{};
+    Edges border{};
+    Edges padding{};
     ScrollArea scroll;
 };
 

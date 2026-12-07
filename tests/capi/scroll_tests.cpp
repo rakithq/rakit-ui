@@ -4,8 +4,8 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -292,9 +292,7 @@ TEST_CASE("an overflow hidden box with round corners clips its children to its r
         CHECK(radius == 7.0F);
     }
     const std::array<float, 6> identity = {1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F};
-    for (std::size_t index = 0; index < identity.size(); ++index) {
-        CHECK(clip->to_shape[index] == identity.at(index));
-    }
+    CHECK(std::ranges::equal(clip->to_shape, identity));
 }
 
 TEST_CASE("an overflow hidden box with square corners and no turn gives only a scissor") {

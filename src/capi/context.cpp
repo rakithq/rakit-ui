@@ -495,15 +495,16 @@ extern "C" rkui_result rkui_element_get_layout(rkui_context* context, rkui_eleme
     return result;
 }
 
-extern "C" rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element, float x,
-                                               float y) {
-    if (context == nullptr || !is_finite(x) || !is_finite(y)) {
+extern "C" rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
+                                               float x_offset, float y_offset) {
+    if (context == nullptr || !is_finite(x_offset) || !is_finite(y_offset)) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     if (is_busy(context)) {
         return RKUI_ERROR_BUSY;
     }
-    const std::expected<void, Error> scrolled = from_handle(context)->set_scroll(element, x, y);
+    const std::expected<void, Error> scrolled =
+        from_handle(context)->set_scroll(element, x_offset, y_offset);
     return scrolled ? RKUI_OK : to_result(scrolled.error());
 }
 

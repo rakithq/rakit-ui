@@ -15,6 +15,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/math.hpp"
+#include "core/paint_order.hpp"
 #include "core/repeat_filter.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
