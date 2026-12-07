@@ -1089,21 +1089,24 @@ TEST_CASE("html parser shows the own content of a slot that gets a passed-on slo
 }
 
 TEST_CASE("html parser stops the checks for slot content after 4194304 steps, with one warning") {
-    // Each of the 8500 slots of a-x looks into the 125 slots (with one slot
-    // in each) that b-x or c-x passes on, which show nothing: 250 steps for
-    // each slot of each use, more than 4194304 in all. The limit stops checks
-    // of b-x and c-x at other places, but the warning comes once.
+    // Each of the 8500 slots of a-x (half of them named q) looks into the
+    // 125 slots (with one slot in each) that b-x or c-x passes on to it,
+    // which show nothing: 250 steps for each slot of each use, more than
+    // 4194304 in all. After the limit, the checks of the two slot names stop
+    // at two places, but the warning comes once.
     std::string source = "<template id=\"a-x\">";
-    for (int slot = 0; slot < 8500; ++slot) {
-        source += "<slot></slot>";
+    for (int slot = 0; slot < 4250; ++slot) {
+        source += "<slot></slot><slot name=\"q\"></slot>";
     }
     source += "</template>";
     for (const std::string_view outer : {"b-x", "c-x"}) {
         source.append("<template id=\"").append(outer).append("\"><a-x>");
-        for (int slot = 0; slot < 125; ++slot) {
-            const std::string number = std::to_string(slot);
-            source.append("<slot name=\"n").append(number).append("\"><slot name=\"m");
-            source.append(number).append("\"></slot></slot>");
+        for (const std::string_view to : {"", " slot=\"q\""}) {
+            for (int slot = 0; slot < 125; ++slot) {
+                const std::string number = std::to_string(slot);
+                source.append("<slot name=\"n").append(number).append("\"").append(to);
+                source.append("><slot name=\"m").append(number).append("\"></slot></slot>");
+            }
         }
         source += "</a-x></template>";
     }
@@ -1235,4 +1238,17 @@ TEST_CASE("html parser counts the attributes and the text of each copy in the li
     CHECK(result.ok);
     CHECK(result.diagnostics.ends_with(" the copies of the templates take more than 262144 "
                                        "bytes: the rest do not show\n"));
+}
+
+TEST_CASE("html parser does not use a template or a link deeper in a template") {
+    const ParseResult result = parse(
+        "<template id=\"outer-item\"><div><template id=\"inner-item\">x</template>"
+        "<link rel=\"stylesheet\" href=\"a.css\">y</div></template><outer-item></outer-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "outer-item\n"
+                         "  div\n"
+                         "    \"y\"\n");
+    CHECK(result.diagnostics == "warning 1:32 a template in a template is not used\n"
+                                "warning 1:70 a link in a template is not used: put it in the head "
+                                "of the document\n");
 }
