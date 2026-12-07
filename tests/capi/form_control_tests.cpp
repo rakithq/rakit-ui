@@ -112,8 +112,8 @@ std::string command_colors(rkui_context* context) {
 }
 
 // The color of each check mark of the draw list after an update, one line
-// each: "rrggbbaa". A check mark is a rounded box with a left border and no
-// top border.
+// each: "rrggbbaa". A check mark is a rounded box with a left border and a
+// top border of a negative width.
 std::string mark_colors(rkui_context* context) {
     CHECK(rkui_update(context, 0.0F) == RKUI_OK);
     rkui_draw_list list{};
@@ -123,7 +123,7 @@ std::string mark_colors(rkui_context* context) {
     for (std::uint32_t command = 0; command < list.command_count; ++command) {
         const rkui_material_data& data = list.material_data[command];
         if (list.commands[command].material != RKUI_MATERIAL_ROUNDED_BOX ||
-            data.border_widths[0] != 0.0F || data.border_widths[3] == 0.0F) {
+            data.border_widths[0] >= 0.0F || data.border_widths[3] <= 0.0F) {
             continue;
         }
         std::array<char, 16> line{};
@@ -464,6 +464,24 @@ TEST_CASE("a checkbox that is not square draws the largest square in its middle,
     REQUIRE(screen.ok());
 
     CHECK(matches_golden("checkbox_wide", frame_text(screen.get())));
+}
+
+TEST_CASE("a checkbox that is taller than wide draws its square in the middle too") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex } input { width: 13px; height: 30px }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_tall", frame_text(screen.get())));
+}
+
+TEST_CASE("opacity fades the fill and the border of a checkbox") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex } input { opacity: 0.5 }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_opacity", frame_text(screen.get())));
 }
 
 TEST_CASE("a larger checkbox keeps the radius and the border, and its check mark grows") {

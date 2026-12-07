@@ -4136,7 +4136,12 @@ std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
                  translation(corner_left - (half * axes.a) - (first_length * axes.c),
                              corner_top - (half * axes.b) - (first_length * axes.d)) *
                  axes;
+    // The top and right sides get a width of -1: the inner shape then
+    // goes 1 px out of the box there. With a width of 0, the soft edges of
+    // the inner and the outer shape are at the same place and leave a thin
+    // line of the mark color along those sides.
     constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    constexpr float out_of_box = -1.0F;
     const auto width = static_cast<float>(border);
     return add_look_box(
         rkui_rect{
@@ -4145,7 +4150,7 @@ std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
             .width = static_cast<float>(second_length + half),
             .height = static_cast<float>(first_length + half),
         },
-        0.0F, clear, std::array<float, side_count>{0.0F, 0.0F, width, width}, color);
+        0.0F, clear, std::array<float, side_count>{out_of_box, out_of_box, width, width}, color);
 }
 
 std::expected<void, Error> Context::add_look_box(const rkui_rect& rect, float radius, Color fill,
