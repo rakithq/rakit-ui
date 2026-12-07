@@ -10,6 +10,7 @@
 #include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/models.hpp"
+#include "core/repeat_filter.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
@@ -33,61 +34,6 @@ constexpr std::size_t max_bound_nodes = (std::size_t{1} << 20U) - 1;
 
 // The copy value of the text of a text edit (see BoundTree::copy).
 constexpr std::uint8_t edit_text_copy = 2;
-
-// Passes on each diagnostic once: a diagnostic with the same severity,
-// place and message as an earlier one does not go on. The copies of the
-// elements of a template have the places of the template, so each
-// binding problem in a template comes once, not once for each use.
-class RepeatFilter {
-  public:
-    RepeatFilter(const DiagnosticSink& next, const HostAllocator& allocator) noexcept
-        : next_(next), seen_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
-
-    RepeatFilter(const RepeatFilter&) = delete;
-    RepeatFilter& operator=(const RepeatFilter&) = delete;
-    RepeatFilter(RepeatFilter&&) = delete;
-    RepeatFilter& operator=(RepeatFilter&&) = delete;
-    ~RepeatFilter() = default;
-
-    [[nodiscard]] DiagnosticSink sink() noexcept { return {&report, this}; }
-
-  private:
-    static void report(void* user_data, const Diagnostic& diagnostic) noexcept {
-        auto* self = static_cast<RepeatFilter*>(user_data);
-        const std::uint64_t key = hash(diagnostic);
-        const std::span<std::uint64_t> seen = self->seen_.span();
-        const auto place = std::ranges::lower_bound(seen, key);
-        if (place != seen.end() && *place == key) {
-            return;
-        }
-        // With no memory for the key, the diagnostic still goes on.
-        const auto offset = static_cast<std::size_t>(place - seen.begin());
-        if (self->seen_.push_back(key)) {
-            const std::span<std::uint64_t> grown = self->seen_.span();
-            std::rotate(grown.begin() + static_cast<std::ptrdiff_t>(offset), grown.end() - 1,
-                        grown.end());
-        }
-        self->next_.report(diagnostic.severity, diagnostic.position, diagnostic.message);
-    }
-
-    // FNV-1a of the parts of a diagnostic.
-    static std::uint64_t hash(const Diagnostic& diagnostic) noexcept {
-        constexpr std::uint64_t prime = 0x100000001B3U;
-        constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
-        std::uint64_t value = offset_basis;
-        const auto add = [&value](std::uint64_t part) noexcept { value = (value ^ part) * prime; };
-        add(static_cast<std::uint64_t>(diagnostic.severity));
-        add(diagnostic.position.line);
-        add(diagnostic.position.column);
-        for (const char character : diagnostic.message) {
-            add(static_cast<unsigned char>(character));
-        }
-        return value;
-    }
-
-    DiagnosticSink next_;
-    Array<std::uint64_t> seen_;
-};
 
 std::string_view trim(std::string_view text) noexcept {
     while (!text.empty() && is_white_space(text.front())) {

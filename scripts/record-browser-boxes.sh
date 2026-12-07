@@ -115,7 +115,9 @@ cat >"$work/expand.html" <<'EOF'
 const templates = new Map();
 for (const template of document.querySelectorAll('template[id]')) {
   const id = template.id;
-  const isName = /^[a-z]/.test(id) && id.includes('-') &&
+  const reserved = ['annotation-xml', 'color-profile', 'font-face', 'font-face-src',
+    'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'];
+  const isName = /^[a-z]/.test(id) && id.includes('-') && !reserved.includes(id) &&
     [...id].every(c => /[-.a-z0-9_]/.test(c));
   if (isName && !templates.has(id)) {
     templates.set(id, template);
@@ -135,7 +137,8 @@ const shows = (nodes, name, use) => {
     } else if (node.nodeType === Node.ELEMENT_NODE) {
       if (!isSlot(node) || use === null) return true;
       const inner = node.getAttribute('name') ?? '';
-      if (shows(use.host.childNodes, inner, use.outer) || shows(node.childNodes, null, use)) {
+      if ((!use.filled.has(inner) && shows(use.host.childNodes, inner, use.outer)) ||
+          shows(node.childNodes, null, use)) {
         return true;
       }
     }

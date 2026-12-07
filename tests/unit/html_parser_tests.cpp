@@ -861,8 +861,10 @@ TEST_CASE("html parser expands templates 32 levels deep, and keeps a deeper use 
                                     "as a plain element\n");
 }
 
-TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") {
-    // Each level uses the next one two times: 2 to the power 25 nodes.
+TEST_CASE("html parser stops the expansion when it adds 65535 nodes, with one warning") {
+    // Each level uses the next one two times: 2 to the power 25 nodes. Later
+    // steps, such as the layout of text, take long for so many nodes, so the
+    // limit is low.
     std::string source;
     for (int level = 0; level < 24; ++level) {
         const std::string next = "two-" + std::to_string(level + 1);
@@ -880,11 +882,12 @@ TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") 
         const DiagnosticSink sink(&record_diagnostic, &diagnostics);
         const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
         REQUIRE(dom);
-        CHECK(dom->nodes().size() == 1048575);
+        // The source has 74 nodes: 25 templates and 49 tags.
+        CHECK(dom->nodes().size() == 74 + 65535);
     }
     CHECK(counting.live_allocations() == 0);
     CHECK(diagnostics.starts_with("warning 1:"));
-    CHECK(diagnostics.ends_with(" the templates make more than 1048575 nodes: the rest do not "
+    CHECK(diagnostics.ends_with(" the templates add more than 65535 nodes: the rest do not "
                                 "show\n"));
     CHECK(std::ranges::count(diagnostics, '\n') == 1);
 }
@@ -1063,4 +1066,84 @@ TEST_CASE("html parser counts an empty element as content of a slot, also in a t
                          "  inner-item\n"
                          "    b\n");
     CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser shows the own content of a slot that gets a passed-on slot after an "
+          "earlier slot took the content") {
+    const ParseResult result =
+        parse("<template id=\"in-item\">{<slot>inner</slot>}</template>"
+              "<template id=\"two-item\"><slot name=\"n\"></slot><slot></slot>"
+              "<in-item><slot></slot><slot name=\"n\"></slot></in-item></template>"
+              "<two-item>Z<b slot=\"n\">N</b></two-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "two-item\n"
+                         "  b slot=\"n\"\n"
+                         "    \"N\"\n"
+                         "  \"Z\"\n"
+                         "  in-item\n"
+                         "    \"{\"\n"
+                         "    \"inner\"\n"
+                         "    \"}\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser stops the checks for slot content after 4194304 steps, with one warning") {
+    // 2100 slots each look at the 2100 children of the use, which go to no
+    // slot: 4410000 steps. After the limit, a slot counts as content, so the
+    // last slots show nothing in place of their own content.
+    std::string source = "<template id=\"many-slots\">";
+    for (int slot = 0; slot < 2100; ++slot) {
+        source += "<slot>f</slot>";
+    }
+    source += "</template><many-slots>";
+    for (int child = 0; child < 2100; ++child) {
+        source += "<i slot=\"none\"></i>";
+    }
+    source += "</many-slots>";
+    const ParseResult result = parse(source);
+    CHECK(result.ok);
+    const auto fallbacks = std::ranges::count(result.tree, 'f');
+    CHECK(fallbacks > 1900);
+    CHECK(fallbacks < 2100);
+    CHECK(result.diagnostics.ends_with(" the slots of the templates need too many steps to check "
+                                       "for content: the rest count as content\n"));
+    CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
+}
+
+TEST_CASE("html parser gives a warning in a template once, not once for each use") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\"><no-such-item></no-such-item><menu-item></menu-item>"
+              "</template><menu-item></menu-item><menu-item></menu-item><menu-item></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.diagnostics == "warning 1:26 no template has the id 'no-such-item', so the "
+                                "custom tag shows as a plain element\n"
+                                "warning 1:55 the template 'menu-item' uses itself, so this use "
+                                "shows as a plain element\n");
+}
+
+TEST_CASE("html parser gives a warning for an attribute of a slot other than its name") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\"><slot name=\"a\" class=\"x\" data-if=\"on\">y</slot>"
+              "</template><menu-item></menu-item><menu-item></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  \"y\"\n"
+                         "menu-item\n"
+                         "  \"y\"\n");
+    CHECK(result.diagnostics == "warning 1:26 the attribute 'class' of a slot does nothing: the "
+                                "slot is not in the tree\n"
+                                "warning 1:26 the attribute 'data-if' of a slot does nothing: the "
+                                "slot is not in the tree\n");
+}
+
+TEST_CASE("html parser gives a warning for a template id that HTML keeps for other elements") {
+    const ParseResult result =
+        parse("<template id=\"font-face\"></template>\n"
+              "<template id=\"missing-glyph\"></template><font-face></font-face>");
+    CHECK(result.ok);
+    CHECK(result.diagnostics ==
+          "warning 2:41 unknown element 'font-face'\n"
+          "warning 1:1 the template id 'font-face' is a name that HTML keeps for other elements\n"
+          "warning 2:1 the template id 'missing-glyph' is a name that HTML keeps for other "
+          "elements\n");
 }

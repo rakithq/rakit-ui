@@ -29,26 +29,33 @@ tree, and they must not get special cases for widgets.
    rules differ from Chrome, so that a use on more lines and a widget made
    of other widgets work as an author expects: white space alone is no
    content, and a slot that a template passes on to another slot is no
-   content when it shows nothing.
+   content when it shows nothing (also when an earlier slot of its use
+   took the content, so that it shows only its own children).
 5. Bindings in a template use the scope of each use: the data-model and
    the data-for item around the custom tag. Templates have no parameters.
    The copies of a template have the source places of the template, so a
-   warning or an error points at the template, and the binding step gives
-   each one once, not once for each use.
+   warning or an error points at the template, and the expansion and the
+   binding step give each one once, not once for each use.
 6. Names: a template id is a custom tag name when it starts with a lower
    case letter, has a hyphen, and has only lower case letters, digits,
-   `-`, `.` and `_`. A template can come after its first use.
+   `-`, `.` and `_`, and is not one of the names that HTML keeps for SVG
+   and MathML (such as `font-face`). A template can come after its first
+   use.
 7. Limits, each with a warning: a template that uses itself (also through
    other templates) leaves the inner use plain; templates nest at most 32
-   levels deep; the expanded tree has at most 1048575 nodes. The expansion
-   uses a stack of its own, not recursion, because the debug stack of
-   Windows with the address sanitizer is 1 MB. The check for content of a
-   slot that passes on slots looks into at most 256 of them.
+   levels deep; the expansion adds at most 65535 nodes to the nodes of the
+   file, because later steps (such as the layout of text) take long for
+   many more nodes. The expansion uses a stack of its own, not recursion,
+   because the debug stack of Windows with the address sanitizer is 1 MB.
+   The check for content of a slot that passes on slots looks into at most
+   256 of them, and all checks of one file look at most at 4194304 nodes;
+   after that, a slot counts as content.
 8. A tag with a hyphen and no template is a plain element with a warning,
    as an undefined custom element in a browser. A slot outside a template
-   gives a warning and shows its children. A `link` in a template gives a
-   warning and is not copied, so that a sheet does not load once for each
-   use.
+   gives a warning and shows its children. An attribute of a slot other
+   than `name` gives a warning, because the slot is not in the tree. A
+   `link` in a template gives a warning and is not copied, so that a sheet
+   does not load once for each use.
 
 ## Consequences
 

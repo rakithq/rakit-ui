@@ -5,11 +5,13 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/repeat_filter.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -22,13 +24,18 @@ namespace {
 
 constexpr std::uint32_t no_use = 0xFFFFFFFFU;
 
+// The most nodes that all checks for content of slots look at, so that the
+// checks take a short time also in a file with many slots and children.
+constexpr std::uint32_t max_content_steps = std::uint32_t{1} << 22U;
+
 // The most slots that the check for content of one slot looks into.
 constexpr std::uint32_t max_content_checks = 256;
 
-// The most nodes that the expansion makes. Each level of templates can
-// double the nodes, so a few levels could make more nodes than the memory
-// holds.
-constexpr std::size_t max_nodes = (std::size_t{1} << 20U) - 1;
+// The most nodes that the expansion adds to the nodes of the file. Each
+// level of templates can double the nodes, so a few levels could make more
+// nodes than the memory holds, and later steps (such as the layout of text)
+// take long for many nodes.
+constexpr std::size_t max_added_nodes = 65535;
 
 // The most uses of templates in each other. A deep tree costs a lot in each
 // later step, and so many levels are a mistake.
@@ -36,6 +43,16 @@ constexpr std::uint32_t max_nesting = 32;
 
 bool is_ascii_lower(char character) noexcept {
     return character >= 'a' && character <= 'z';
+}
+
+// True for a name with a hyphen that HTML keeps for SVG and MathML elements,
+// so that it is not a custom tag name.
+bool is_reserved_name(std::string_view name) noexcept {
+    constexpr std::array<std::string_view, 8> reserved = {
+        "annotation-xml", "color-profile",    "font-face",      "font-face-src",
+        "font-face-uri",  "font-face-format", "font-face-name", "missing-glyph",
+    };
+    return std::ranges::find(reserved, name) != reserved.end();
 }
 
 bool is_template(const Node& node) noexcept {
@@ -140,6 +157,15 @@ class Expander {
                                     "the template has no id, so no custom tag can use it");
                 continue;
             }
+            if (is_reserved_name(template_id->value)) {
+                diagnostics_.report(Severity::warning, node.position,
+                                    MessageBuilder()
+                                        .append("the template id '")
+                                        .append(template_id->value)
+                                        .append("' is a name that HTML keeps for other elements")
+                                        .view());
+                continue;
+            }
             if (!is_custom_element_name(template_id->value)) {
                 diagnostics_.report(Severity::warning, node.position,
                                     MessageBuilder()
@@ -210,6 +236,9 @@ class Expander {
         if (is_template(node) || (use != no_use && is_link(node))) {
             return {};
         }
+        if (is_slot(node)) {
+            warn_slot_attributes(node);
+        }
         if (use == no_use && is_slot(node)) {
             diagnostics_.report(Severity::warning, node.position,
                                 "a slot is used only in a template: its content shows in its "
@@ -239,10 +268,10 @@ class Expander {
                 .slot = slot,
             });
         }
-        if (nodes_.size() == max_nodes) {
+        if (nodes_.size() == source_.size() + max_added_nodes) {
             MessageBuilder message;
-            message.append("the templates make more than ");
-            write_decimal(message, max_nodes, 0, 0);
+            message.append("the templates add more than ");
+            write_decimal(message, max_added_nodes, 0, 0);
             message.append(" nodes: the rest do not show");
             diagnostics_.report(Severity::warning, node.position, message.view());
             frames_.clear();
@@ -342,6 +371,23 @@ class Expander {
         return index;
     }
 
+    // Warns for each attribute of a slot but its name: the slot is not in
+    // the tree, so they do nothing.
+    void warn_slot_attributes(const Node& slot) const noexcept {
+        for (const Attribute& attribute :
+             source_attributes_.subspan(slot.first_attribute, slot.attribute_count)) {
+            if (attribute.name != "name") {
+                diagnostics_.report(Severity::warning, slot.position,
+                                    MessageBuilder()
+                                        .append("the attribute '")
+                                        .append(attribute.name)
+                                        .append("' of a slot does nothing: the slot is not in "
+                                                "the tree")
+                                        .view());
+            }
+        }
+    }
+
     [[nodiscard]] bool is_filled(const Use& use, std::string_view slot) const noexcept {
         for (std::uint32_t filled = use.first_filled; filled != no_slot;
              filled = filled_[filled].next) {
@@ -364,7 +410,7 @@ class Expander {
     // True when the use `host` has content for the slot `slot`. `use` is the
     // use whose template holds the host.
     [[nodiscard]] bool has_content(NodeIndex host, std::string_view slot,
-                                   std::uint32_t use) const noexcept {
+                                   std::uint32_t use) noexcept {
         std::uint32_t budget = max_content_checks;
         return shows_content(source_[host].first_child, &slot, use, budget);
     }
@@ -377,12 +423,24 @@ class Expander {
     // that a slot that passes on an empty slot shows its own children. Each
     // such slot takes one of `budget`; after the last one, a slot counts as
     // content, so that slots that pass on many slots do not take a long
-    // time.
+    // time. All checks of the expansion together take at most
+    // max_content_steps nodes; after them, all counts as content, so that
+    // many slots with many children do not take a long time.
     // NOLINTNEXTLINE(misc-no-recursion): `budget` limits the depth.
     [[nodiscard]] bool shows_content(NodeIndex first, const std::string_view* slot,
-                                     std::uint32_t use, std::uint32_t& budget) const noexcept {
+                                     std::uint32_t use, std::uint32_t& budget) noexcept {
         for (NodeIndex child = first; child != no_node; child = source_[child].next_sibling) {
             const Node& node = source_[child];
+            if (steps_left_ == 0) {
+                if (!reported_steps_) {
+                    reported_steps_ = true;
+                    diagnostics_.report(Severity::warning, node.position,
+                                        "the slots of the templates need too many steps to "
+                                        "check for content: the rest count as content");
+                }
+                return true;
+            }
+            --steps_left_;
             if (slot != nullptr && slot_name(node) != *slot) {
                 continue;
             }
@@ -399,7 +457,10 @@ class Expander {
             const Use& owner = uses_[use];
             const Attribute* name = find_attribute(node, "name");
             const std::string_view inner = name != nullptr ? name->value : std::string_view();
-            if (shows_content(source_[owner.host].first_child, &inner, owner.outer, budget) ||
+            // A slot that an earlier slot of its use took the content from
+            // shows only its own children.
+            if ((!is_filled(owner, inner) &&
+                 shows_content(source_[owner.host].first_child, &inner, owner.outer, budget)) ||
                 shows_content(node.first_child, nullptr, use, budget)) {
                 return true;
             }
@@ -463,12 +524,16 @@ class Expander {
     // The last child of each new node so far, at the index of the node.
     Array<NodeIndex> last_children_;
     NodeIndex last_root_ = no_node;
+    // The nodes that the checks for content of slots can still look at.
+    std::uint32_t steps_left_ = max_content_steps;
+    bool reported_steps_ = false;
 };
 
 } // namespace
 
 bool is_custom_element_name(std::string_view name) noexcept {
-    if (name.empty() || !is_ascii_lower(name.front()) || !name.contains('-')) {
+    if (name.empty() || !is_ascii_lower(name.front()) || !name.contains('-') ||
+        is_reserved_name(name)) {
         return false;
     }
     // HTML also allows code points above ASCII, but the parser reads no
@@ -491,7 +556,10 @@ std::expected<Dom, Error> expand_templates(std::span<const Node> nodes,
                                            std::span<const Attribute> attributes, Array<char> text,
                                            const HostAllocator& allocator,
                                            const DiagnosticSink& diagnostics) noexcept {
-    Expander expander(nodes, attributes, allocator, diagnostics);
+    // The copies of a template have its places, so a warning in a template
+    // would come once for each use.
+    RepeatFilter filter(diagnostics, allocator);
+    Expander expander(nodes, attributes, allocator, filter.sink());
     return expander.run(std::move(text));
 }
 
