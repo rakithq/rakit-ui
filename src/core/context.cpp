@@ -4092,83 +4092,78 @@ std::expected<void, Error> Context::paint_focus_ring(const Document& document, N
 std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
                                                      Color color) noexcept {
     // Chrome strokes the path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the box
-    // with a line of 0.16 of the box. Two bars make the same shape. Each
-    // bar goes half of the line width past the corner, so that the bars
-    // fill the outer corner of the line.
-    constexpr float start_x = 0.2F;
-    constexpr float start_y = 0.5F;
-    constexpr float corner_x = 0.4F;
-    constexpr float corner_y = 0.7F;
-    constexpr float end_x = 0.8F;
-    constexpr float end_y = 0.2F;
-    constexpr float line_part = 0.16F;
-    const float size = square.width;
-    const float line = size * line_part;
-    const float half = line / 2.0F;
-    // The unit directions of the two lines of the path.
-    const float first_length =
-        static_cast<float>(
-            square_root(static_cast<double>(((corner_x - start_x) * (corner_x - start_x)) +
-                                            ((corner_y - start_y) * (corner_y - start_y))))) *
-        size;
-    const float second_length =
-        static_cast<float>(
-            square_root(static_cast<double>(((end_x - corner_x) * (end_x - corner_x)) +
-                                            ((end_y - corner_y) * (end_y - corner_y))))) *
-        size;
-    const float first_x = (corner_x - start_x) * size / first_length;
-    const float first_y = (corner_y - start_y) * size / first_length;
-    const float second_x = (end_x - corner_x) * size / second_length;
-    const float second_y = (end_y - corner_y) * size / second_length;
-    const float corner_left = square.x + (corner_x * size);
-    const float corner_top = square.y + (corner_y * size);
-    return add_look_bar(square.x + (start_x * size), square.y + (start_y * size),
-                        corner_left + (first_x * half), corner_top + (first_y * half), line, color)
-        .and_then([&] noexcept {
-            return add_look_bar(corner_left - (second_x * half), corner_top - (second_y * half),
-                                square.x + (end_x * size), square.y + (end_y * size), line, color);
-        });
-}
-
-std::expected<void, Error> Context::add_look_bar(float start_x, float start_y, float end_x,
-                                                 float end_y, float width, Color color) noexcept {
-    const auto delta_x = static_cast<double>(end_x - start_x);
-    const auto delta_y = static_cast<double>(end_y - start_y);
-    const double length = square_root((delta_x * delta_x) + (delta_y * delta_y));
-    if (!(length > 0.0)) {
+    // with a line of 0.16 of the box. One box makes the same shape: its
+    // local x axis goes along the second line and its y axis along the
+    // first, so its left border is the first line and its bottom border the
+    // second. The corner is then exact, and no part of the mark is painted
+    // two times, which shows when the mark is not opaque. The ends are cut
+    // along the other line, about 6 degrees off the square ends of Chrome.
+    constexpr double start_x = 0.2;
+    constexpr double start_y = 0.5;
+    constexpr double corner_x = 0.4;
+    constexpr double corner_y = 0.7;
+    constexpr double end_x = 0.8;
+    constexpr double end_y = 0.2;
+    constexpr double line_part = 0.16;
+    const auto size = static_cast<double>(square.width);
+    const double first_x = (corner_x - start_x) * size;
+    const double first_y = (corner_y - start_y) * size;
+    const double second_x = (end_x - corner_x) * size;
+    const double second_y = (end_y - corner_y) * size;
+    const double first_length = square_root((first_x * first_x) + (first_y * first_y));
+    const double second_length = square_root((second_x * second_x) + (second_y * second_y));
+    if (!(first_length > 0.0) || !(second_length > 0.0)) {
         return {};
     }
-    // The bar is a rounded box with no radius, in a local space that turns
-    // about the start of the bar. The shader then gives its edges coverage.
-    const RestoreValue restore_transform(transform_);
-    const auto origin_x = static_cast<double>(start_x);
-    const auto origin_y = static_cast<double>(start_y);
-    const Affine turn{
-        .a = delta_x / length,
-        .b = delta_y / length,
-        .c = -delta_y / length,
-        .d = delta_x / length,
+    // The unit directions of the two lines. A border that is `line` wide
+    // across a slanted axis is line / sine wide in the local space, where
+    // sine is the sine of the angle between the lines.
+    const Affine axes{
+        .a = second_x / second_length,
+        .b = second_y / second_length,
+        .c = first_x / first_length,
+        .d = first_y / first_length,
     };
-    transform_ =
-        transform_ * translation(origin_x, origin_y) * turn * translation(-origin_x, -origin_y);
+    const double sine = (axes.a * axes.d) - (axes.b * axes.c);
+    const double border = (line_part * size) / sine;
+    const double half = border / static_cast<double>(both_sides);
+    // The local origin is the outer corner of the box, so that the middle
+    // lines of the borders meet at the corner of the path.
+    const double corner_left = static_cast<double>(square.x) + (corner_x * size);
+    const double corner_top = static_cast<double>(square.y) + (corner_y * size);
+    const RestoreValue restore_transform(transform_);
+    transform_ = transform_ *
+                 translation(corner_left - (half * axes.a) - (first_length * axes.c),
+                             corner_top - (half * axes.b) - (first_length * axes.d)) *
+                 axes;
+    constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    const auto width = static_cast<float>(border);
     return add_look_box(
         rkui_rect{
-            .x = start_x,
-            .y = start_y - (width / both_sides),
-            .width = static_cast<float>(length),
-            .height = width,
+            .x = 0.0F,
+            .y = 0.0F,
+            .width = static_cast<float>(second_length + half),
+            .height = static_cast<float>(first_length + half),
         },
-        0.0F, color, 0.0F, color);
+        0.0F, clear, std::array<float, side_count>{0.0F, 0.0F, width, width}, color);
 }
 
 std::expected<void, Error> Context::add_look_box(const rkui_rect& rect, float radius, Color fill,
                                                  float border, Color border_color) noexcept {
+    return add_look_box(rect, radius, fill,
+                        std::array<float, side_count>{border, border, border, border},
+                        border_color);
+}
+
+std::expected<void, Error> Context::add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                                 std::array<float, side_count> borders,
+                                                 Color border_color) noexcept {
     rkui_material_data data{};
     data.shape.rect = rect;
     std::ranges::fill(data.shape.radii, radius);
     const Color faded_border = faded(border_color);
     for (std::size_t side = 0; side < side_count; ++side) {
-        std::span(data.border_widths)[side] = border;
+        std::span(data.border_widths)[side] = std::span(borders)[side];
         const std::span<std::uint8_t, 4> target(std::span(data.border_colors)[side]);
         target[0] = faded_border.red;
         target[1] = faded_border.green;

@@ -23,10 +23,13 @@ box, so a `:focus` background does not show on it.
    radius 2.5 px. Not checked: a white fill and a gray (#767676) border of
    1 px. Checked: a fill in the accent color and Chrome's check mark: the
    path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the square, with a line of 0.16
-   of the square. Two rotated bars make the path. Each bar goes half of the
-   line width past the corner, so that the bars fill the outer corner. The
-   radius and the border do not change with the size of the box. The check
-   mark does.
+   of the square. One box makes the path: its local axes go along the two
+   lines, so that its left border is the first line and its bottom border
+   the second. The corner is then exact, and no part of the mark is painted
+   two times, which shows when the mark is not opaque (disabled). The ends
+   are cut along the other line, about 6 degrees off Chrome's square ends.
+   The radius and the border do not change with the size of the box. The
+   check mark does.
 3. Range: a track 8 px high with round ends in the middle of the box, filled
    with #efefef, with a border of 1 px of #767676 at alpha 0.5. The part up
    to the center of the thumb has the accent color and the same border. The
@@ -61,4 +64,4 @@ box, so a `:focus` background does not show on it.
   remove the look yet.
 - A pressed control with a custom accent color does not change its look.
 - Each shape of a look is its own draw command (ADR 0005, decision 4): a
-  checked checkbox is 3 commands, a range 3, and a focus ring 2 more.
+  checked checkbox is 2 commands, a range 3, and a focus ring 2 more.

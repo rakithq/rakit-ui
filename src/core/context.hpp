@@ -452,10 +452,11 @@ class Context {
     // the looks of the controls.
     std::expected<void, Error> add_look_box(const rkui_rect& rect, float radius, Color fill,
                                             float border, Color border_color) noexcept;
-    // Adds a bar of the width `width` from (start_x, start_y) to (end_x,
-    // end_y), with square ends, for the check mark of a checkbox.
-    std::expected<void, Error> add_look_bar(float start_x, float start_y, float end_x, float end_y,
-                                            float width, Color color) noexcept;
+    // The same, with a border width for each side: top, right, bottom,
+    // left.
+    std::expected<void, Error> add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                            std::array<float, side_count> borders,
+                                            Color border_color) noexcept;
     // Paints the caret of the focused text input `node`.
     std::expected<void, Error> paint_caret(const Document& document, NodeIndex node) noexcept;
     // Paints the look of a range over its background, as in Chrome.

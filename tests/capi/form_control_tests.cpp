@@ -111,6 +111,29 @@ std::string command_colors(rkui_context* context) {
     return text;
 }
 
+// The color of each check mark of the draw list after an update, one line
+// each: "rrggbbaa". A check mark is a rounded box with a left border and no
+// top border.
+std::string mark_colors(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    std::string text;
+    for (std::uint32_t command = 0; command < list.command_count; ++command) {
+        const rkui_material_data& data = list.material_data[command];
+        if (list.commands[command].material != RKUI_MATERIAL_ROUNDED_BOX ||
+            data.border_widths[0] != 0.0F || data.border_widths[3] == 0.0F) {
+            continue;
+        }
+        std::array<char, 16> line{};
+        std::snprintf(line.data(), line.size(), "%02x%02x%02x%02x\n", data.border_colors[3][0],
+                      data.border_colors[3][1], data.border_colors[3][2], data.border_colors[3][3]);
+        text += line.data();
+    }
+    return text;
+}
+
 // The lines of a recorder, joined with spaces, for a compare that prints
 // what it got.
 std::string joined(const CallRecorder& calls) {
@@ -430,12 +453,8 @@ TEST_CASE("a light accent color gets a dark check mark, as in Chrome") {
                               "#b { accent-color: #969696 }");
     REQUIRE(screen.ok());
 
-    CHECK(rakit::test::same(command_colors(screen.get()), "4 949494ff\n"
-                                                          "4 ffffffff\n"
-                                                          "4 ffffffff\n"
-                                                          "4 969696ff\n"
-                                                          "4 3b3b3bff\n"
-                                                          "4 3b3b3bff\n"));
+    CHECK(rakit::test::same(mark_colors(screen.get()), "ffffffff\n"
+                                                       "3b3b3bff\n"));
 }
 
 TEST_CASE("a checkbox that is not square draws the largest square in its middle, as in Chrome") {
@@ -685,8 +704,7 @@ TEST_CASE("a pressed checked checkbox gets Chrome's lighter blue") {
     (void)screen.press();
 
     CHECK(rakit::test::same(command_colors(screen.get()), "4 3793ffff\n"
-                                                          "4 ffffffff\n"
-                                                          "4 ffffffff\n"));
+                                                          "4 00000000\n"));
 }
 
 TEST_CASE("a pressed checkbox with a custom accent color keeps its look") {
@@ -699,8 +717,7 @@ TEST_CASE("a pressed checkbox with a custom accent color keeps its look") {
     (void)screen.press();
 
     CHECK(rakit::test::same(command_colors(screen.get()), "4 ff0000ff\n"
-                                                          "4 ffffffff\n"
-                                                          "4 ffffffff\n"));
+                                                          "4 00000000\n"));
 }
 
 TEST_CASE("a pressed range gets Chrome's lighter blue, track and border") {
@@ -738,8 +755,7 @@ TEST_CASE("a checkbox that gets the focus from a click draws no focus ring, as i
     CHECK(rkui_get_focus(screen.get(), &focused) == RKUI_OK);
     CHECK(focused == screen.element("box"));
     CHECK(rakit::test::same(command_colors(screen.get()), "4 0075ffff\n"
-                                                          "4 ffffffff\n"
-                                                          "4 ffffffff\n"));
+                                                          "4 00000000\n"));
 }
 
 TEST_CASE("a range that gets the focus from navigation draws Chrome's focus ring") {
@@ -1257,8 +1273,7 @@ TEST_CASE("accent-color gives the fill color of checkboxes and ranges, and inher
     CHECK(screen.computed("volume", "accent-color") == "auto");
 
     CHECK(rakit::test::same(command_colors(screen.get()), "4 ff0000ff\n"
-                                                          "4 ffffffff\n"
-                                                          "4 ffffffff\n"
+                                                          "4 00000000\n"
                                                           "4 efefefff\n"
                                                           "4 0075ffff\n"
                                                           "4 0075ffff\n"));
