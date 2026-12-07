@@ -3,6 +3,7 @@
 #include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/binding.hpp"
+#include "core/box_transform.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
@@ -13,6 +14,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/math.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/transitions.hpp"
@@ -685,10 +687,15 @@ NodeIndex Document::hit_test(float x_position, float y_position,
         if (nodes[index].kind != NodeKind::element || !box.displayed) {
             continue;
         }
-        if (styles()[index].pointer_events != PointerEvents::none && x_position >= box.x &&
-            x_position < box.x + box.width && y_position >= box.y &&
-            y_position < box.y + box.height) {
-            return index;
+        if (styles()[index].pointer_events != PointerEvents::none) {
+            const std::expected<Point, NoInverse> local =
+                local_point(index, x_position, y_position);
+            if (local && local->x >= static_cast<double>(box.x) &&
+                local->x < static_cast<double>(box.x + box.width) &&
+                local->y >= static_cast<double>(box.y) &&
+                local->y < static_cast<double>(box.y + box.height)) {
+                return index;
+            }
         }
         if (nodes[index].parent == no_node && nodes[index].name_or_text == "html") {
             root = index;
@@ -697,6 +704,37 @@ NodeIndex Document::hit_test(float x_position, float y_position,
     const bool in_viewport = x_position >= 0.0F && x_position < viewport.width &&
                              y_position >= 0.0F && y_position < viewport.height;
     return in_viewport ? root : no_node;
+}
+
+std::expected<Point, NoInverse> Document::local_point(NodeIndex node, float x_position,
+                                                      float y_position) const noexcept {
+    // Paint multiplies the transforms from the top-level element down, so
+    // the walk up puts the transform of each parent before the product.
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    Affine drawn{};
+    bool transformed = false;
+    for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
+        const Style& style = styles()[index];
+        if (has_box_transform(style)) {
+            drawn = box_transform(boxes_[index], style) * drawn;
+            transformed = true;
+        }
+    }
+    const Point viewport_point{
+        .x = static_cast<double>(x_position),
+        .y = static_cast<double>(y_position),
+    };
+    if (!transformed) {
+        return viewport_point;
+    }
+    const std::expected<Affine, NoInverse> back = inverse(drawn);
+    if (!back) {
+        return std::unexpected(back.error());
+    }
+    return Point{
+        .x = back->x_of(viewport_point.x, viewport_point.y),
+        .y = back->y_of(viewport_point.x, viewport_point.y),
+    };
 }
 
 bool Document::set_hover(NodeIndex node) noexcept {

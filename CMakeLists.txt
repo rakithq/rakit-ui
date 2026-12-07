@@ -25,6 +25,7 @@ option(RAKIT_UI_BUILD_SAMPLES
 add_library(rakit_ui_core OBJECT
     src/core/animation.cpp
     src/core/binding.cpp
+    src/core/box_transform.cpp
     src/core/cascade.cpp
     src/core/context.cpp
     src/core/css_parser.cpp

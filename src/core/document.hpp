@@ -14,6 +14,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/math.hpp"
 #include "core/style.hpp"
 #include "core/transitions.hpp"
 #include "rakit_ui.h"
@@ -249,13 +250,20 @@ class Document {
     [[nodiscard]] bool needs_restyle() const noexcept { return needs_restyle_; }
 
     // The element under a point in viewport coordinates, from the
-    // boxes of the last layout: the last element in document order whose
-    // border box holds the point, because it is drawn last, and that does
-    // not have pointer-events: none. In the viewport
+    // boxes and styles of the last update: the last element in document
+    // order whose border box holds the point after the element's transform
+    // and the transforms of its parents, because it is drawn last, and that
+    // does not have pointer-events: none. In the viewport
     // but outside all boxes, it is the html element, as in a browser. Gives
     // no_node when no element is there.
     [[nodiscard]] NodeIndex hit_test(float x_position, float y_position,
                                      const Viewport& viewport) const noexcept;
+    // A point in viewport coordinates in the space of the border box of
+    // `node` before its transform and the transforms of its parents, as the
+    // last update draws them. A transform with no inverse, such as
+    // scale(0), puts no point of the viewport in the box.
+    [[nodiscard]] std::expected<Point, NoInverse> local_point(NodeIndex node, float x_position,
+                                                              float y_position) const noexcept;
 
     // Gives :hover to `node` and its parents, and takes it from all other
     // elements. no_node takes it from all elements. Gives true when an
