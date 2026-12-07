@@ -395,6 +395,13 @@ class Context {
     std::expected<void, Error> add_rounded_box(const LayoutBox& box, const Style& style,
                                                std::span<const float> radii, Color color,
                                                bool border) noexcept;
+    // Paints the background color of a box with no border.
+    std::expected<void, Error> paint_background_color(const LayoutBox& box, const Style& style,
+                                                      std::span<const float> radii,
+                                                      bool has_radius) noexcept;
+    // Adds a gradient command for the background image of a box.
+    std::expected<void, Error> add_gradient(const LayoutBox& box, const Style& style,
+                                            std::span<const float> radii) noexcept;
     // Paints the shadows, the background and the border of a box.
     std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style) noexcept;
     // Paints a box and its content in tree order: its background, then its

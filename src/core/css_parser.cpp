@@ -946,6 +946,24 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         message.append("' is not supported yet: the border is solid");
         return;
     }
+    if (result == ValueResult::too_many_stops) {
+        message.append("the value of '").append(name).append("' has more than ");
+        write_decimal(message, max_gradient_stops, 0, 0);
+        message.append(" color stops: the library uses only the first ones");
+        return;
+    }
+    if (result == ValueResult::gradient_hint) {
+        message.append("the color hint of '")
+            .append(name)
+            .append("' is not supported yet: the colors change linearly");
+        return;
+    }
+    if (result == ValueResult::image_layers) {
+        message.append("the value of '")
+            .append(name)
+            .append("' has more than 1 image: the library uses only the first one");
+        return;
+    }
     if (result == ValueResult::shadow_blur) {
         message.append("the blur of 'text-shadow' is not drawn yet: the shadow is sharp");
         return;

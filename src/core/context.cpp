@@ -15,6 +15,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
+#include "core/math.hpp"
 #include "core/models.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
@@ -102,6 +103,174 @@ float spread_radius(float radius, float spread) noexcept {
         amount *= 1.0F + (ratio * ratio * ratio);
     }
     return std::max(radius + amount, 0.0F);
+}
+
+// The resolved value of a length that can be a percentage of `size`.
+double resolve_length(Length length, double size) noexcept {
+    constexpr double hundred = 100.0;
+    return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
+                                              : static_cast<double>(length.value);
+}
+
+// The line of a gradient in the box `tile`: the geometry of
+// rkui_material_data, and the length in px of the line (linear) or of the
+// horizontal radius (radial), which the stop positions in px use.
+struct GradientLine {
+    std::array<float, 4> geometry;
+    double length;
+};
+
+GradientLine linear_gradient_line(const Image& image, const rkui_rect& tile) noexcept {
+    const auto width = static_cast<double>(tile.width);
+    const auto height = static_cast<double>(tile.height);
+    double x_direction = 0.0;
+    double y_direction = 0.0;
+    if (image.to_sides != 0) {
+        const auto sign = [&](std::uint8_t positive, std::uint8_t negative) noexcept {
+            if ((image.to_sides & positive) != 0) {
+                return 1.0;
+            }
+            return (image.to_sides & negative) != 0 ? -1.0 : 0.0;
+        };
+        x_direction = sign(to_right, to_left);
+        y_direction = sign(to_bottom, to_top);
+        if (x_direction != 0.0 && y_direction != 0.0) {
+            // To a corner: at right angles to the line between the two other
+            // corners, so that the middle of the gradient goes through them.
+            x_direction *= height;
+            y_direction *= width;
+            const double size =
+                square_root((x_direction * x_direction) + (y_direction * y_direction));
+            if (size > 0.0) {
+                x_direction /= size;
+                y_direction /= size;
+            }
+        }
+    } else {
+        // 0deg goes to the top and 90deg to the right.
+        const SineCosine angle = sine_cosine(static_cast<double>(image.angle));
+        x_direction = angle.sine;
+        y_direction = -angle.cosine;
+    }
+    const double length = (width * std::max(x_direction, -x_direction)) +
+                          (height * std::max(y_direction, -y_direction));
+    const double center_x = static_cast<double>(tile.x) + (width / 2.0);
+    const double center_y = static_cast<double>(tile.y) + (height / 2.0);
+    const double half_x = x_direction * length / 2.0;
+    const double half_y = y_direction * length / 2.0;
+    return GradientLine{
+        .geometry =
+            {
+                static_cast<float>(center_x - half_x),
+                static_cast<float>(center_y - half_y),
+                static_cast<float>(center_x + half_x),
+                static_cast<float>(center_y + half_y),
+            },
+        .length = length,
+    };
+}
+
+GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile) noexcept {
+    const auto width = static_cast<double>(tile.width);
+    const auto height = static_cast<double>(tile.height);
+    const double center_x = static_cast<double>(tile.x) + resolve_length(image.position[0], width);
+    const double center_y = static_cast<double>(tile.y) + resolve_length(image.position[1], height);
+    const double left =
+        std::max(center_x - static_cast<double>(tile.x), static_cast<double>(tile.x) - center_x);
+    const double right = std::max(width - left, left - width);
+    const double top =
+        std::max(center_y - static_cast<double>(tile.y), static_cast<double>(tile.y) - center_y);
+    const double bottom = std::max(height - top, top - height);
+    const double closest_x = std::min(left, right);
+    const double closest_y = std::min(top, bottom);
+    const double farthest_x = std::max(left, right);
+    const double farthest_y = std::max(top, bottom);
+    // An ellipse through a corner keeps the ratio of its side size.
+    constexpr double root_two = square_root(2.0);
+    const bool circle = image.shape == RadialShape::circle;
+    double radius_x = 0.0;
+    double radius_y = 0.0;
+    switch (image.size) {
+    case RadialSize::lengths:
+        radius_x = resolve_length(image.radii[0], width);
+        radius_y = circle ? radius_x : resolve_length(image.radii[1], height);
+        break;
+    case RadialSize::closest_side:
+        radius_x = circle ? std::min(closest_x, closest_y) : closest_x;
+        radius_y = circle ? radius_x : closest_y;
+        break;
+    case RadialSize::farthest_side:
+        radius_x = circle ? std::max(farthest_x, farthest_y) : farthest_x;
+        radius_y = circle ? radius_x : farthest_y;
+        break;
+    case RadialSize::closest_corner:
+        radius_x = circle ? square_root((closest_x * closest_x) + (closest_y * closest_y))
+                          : closest_x * root_two;
+        radius_y = circle ? radius_x : closest_y * root_two;
+        break;
+    case RadialSize::farthest_corner:
+        radius_x = circle ? square_root((farthest_x * farthest_x) + (farthest_y * farthest_y))
+                          : farthest_x * root_two;
+        radius_y = circle ? radius_x : farthest_y * root_two;
+        break;
+    }
+    return GradientLine{
+        .geometry =
+            {
+                static_cast<float>(center_x),
+                static_cast<float>(center_y),
+                static_cast<float>(radius_x),
+                static_cast<float>(radius_y),
+            },
+        .length = radius_x,
+    };
+}
+
+// The offsets of the color stops of a gradient on its line, with the rules of
+// CSS Images 3, section 3.5.3: the first and last stops with no position go
+// to the ends, a stop does not come before an earlier one, and the other
+// stops with no position share the space between their neighbors.
+std::array<float, max_gradient_stops> stop_offsets(const Image& image, double length) noexcept {
+    constexpr double hundred = 100.0;
+    std::array<double, max_gradient_stops> offset_storage{};
+    std::array<bool, max_gradient_stops> known_storage{};
+    const std::span<double> offsets(offset_storage);
+    const std::span<bool> known(known_storage);
+    const std::size_t count = image.stop_count;
+    double largest = 0.0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const GradientStop& stop = std::span(image.stops)[index];
+        double offset = 0.0;
+        if (stop.has_position && stop.position.type == LengthType::percent) {
+            offset = static_cast<double>(stop.position.value) / hundred;
+        } else if (stop.has_position) {
+            offset = length > 0.0 ? static_cast<double>(stop.position.value) / length : 0.0;
+        } else if (index == 0 || index + 1 == count) {
+            offset = index == 0 ? 0.0 : 1.0;
+        } else {
+            continue;
+        }
+        largest = index == 0 ? offset : std::max(largest, offset);
+        offsets[index] = largest;
+        known[index] = true;
+    }
+    std::size_t previous = 0;
+    for (std::size_t index = 1; index < count; ++index) {
+        if (!known[index]) {
+            continue;
+        }
+        const double start = offsets[previous];
+        const double step = (offsets[index] - start) / static_cast<double>(index - previous);
+        for (std::size_t between = previous + 1; between < index; ++between) {
+            offsets[between] = start + (step * static_cast<double>(between - previous));
+        }
+        previous = index;
+    }
+    std::array<float, max_gradient_stops> result{};
+    for (std::size_t index = 0; index < count; ++index) {
+        result.at(index) = static_cast<float>(offsets[index]);
+    }
+    return result;
 }
 
 // The border box of a layout box as a rectangle for spatial navigation.
@@ -2734,23 +2903,22 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box,
     const auto shadows = std::span(style.box_shadows).first(style.box_shadow_count);
     const bool has_inset =
         std::ranges::any_of(shadows, [](const BoxShadow& shadow) noexcept { return shadow.inset; });
-    if (!has_inset) {
-        if (!has_border) {
-            if (color.alpha == 0) {
-                return {};
-            }
-            return has_radius ? add_rounded_box(box, style, radii, color, false)
-                              : add_rectangle(box, color);
-        }
-        return add_rounded_box(box, style, radii, color, true);
+    const ImageType image = style.background_image.type;
+    const bool has_gradient =
+        image == ImageType::linear_gradient || image == ImageType::radial_gradient;
+    if (!has_inset && !has_gradient) {
+        return has_border ? add_rounded_box(box, style, radii, color, true)
+                          : paint_background_color(box, style, radii, has_radius);
     }
-    // Inset shadows go between the background and the border, so these are
-    // two commands.
-    if (color.alpha != 0) {
-        const std::expected<void, Error> painted =
-            has_radius ? add_rounded_box(box, style, radii, color, false)
-                       : add_rectangle(box, color);
-        if (!painted) {
+    // The background image and the inset shadows go between the background
+    // color and the border, so these are separate commands.
+    if (const std::expected<void, Error> painted =
+            paint_background_color(box, style, radii, has_radius);
+        !painted) {
+        return painted;
+    }
+    if (has_gradient) {
+        if (const std::expected<void, Error> painted = add_gradient(box, style, radii); !painted) {
             return painted;
         }
     }
@@ -2763,6 +2931,17 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box,
     }
     return add_rounded_box(box, style, radii, Color{.red = 0, .green = 0, .blue = 0, .alpha = 0},
                            true);
+}
+
+std::expected<void, Error> Context::paint_background_color(const LayoutBox& box, const Style& style,
+                                                           std::span<const float> radii,
+                                                           bool has_radius) noexcept {
+    const Color color = style.background_color;
+    if (color.alpha == 0) {
+        return {};
+    }
+    return has_radius ? add_rounded_box(box, style, radii, color, false)
+                      : add_rectangle(box, color);
 }
 
 std::expected<void, Error> Context::add_rounded_box(const LayoutBox& box, const Style& style,
@@ -2904,6 +3083,56 @@ std::expected<void, Error> Context::paint_inset_shadow(const LayoutBox& box, con
                         .v1 = padding.y + padding.height,
                     },
                     color, &data);
+}
+
+std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Style& style,
+                                                 std::span<const float> radii) noexcept {
+    const Image& image = style.background_image;
+    // The gradient fills the border box, and its size is the padding box (the
+    // background positioning area).
+    const float top = style.border_width(side_top);
+    const float left = style.border_width(side_left);
+    const rkui_rect tile{
+        .x = box.x + left,
+        .y = box.y + top,
+        .width = box.width - left - style.border_width(side_right),
+        .height = box.height - top - style.border_width(side_bottom),
+    };
+    const GradientLine line = image.type == ImageType::radial_gradient
+                                  ? radial_gradient_line(image, tile)
+                                  : linear_gradient_line(image, tile);
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.shape.radii));
+    data.flags = image.type == ImageType::radial_gradient ? RKUI_MATERIAL_FLAG_RADIAL : 0;
+    std::ranges::copy(line.geometry, std::begin(data.geometry));
+    data.first_stop = static_cast<std::uint32_t>(gradient_stops_.size());
+    data.stop_count = image.stop_count;
+    const std::array<float, max_gradient_stops> offsets = stop_offsets(image, line.length);
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        const ColorValue& value = std::span(image.stops)[index].color;
+        const Color color = value.is_current ? style.color : value.color;
+        const std::expected<void, Error> added = gradient_stops_.push_back(rkui_gradient_stop{
+            .offset = std::span(offsets)[index],
+            .color = {color.red, color.green, color.blue, color.alpha},
+        });
+        if (!added) {
+            return added;
+        }
+    }
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_GRADIENT, 0,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
 }
 
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {

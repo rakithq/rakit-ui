@@ -248,3 +248,183 @@ TEST_CASE("a transparent shadow gives no command, and a radius does not go below
 
     CHECK(matches_golden("shadow_edge_cases", frame_text(context.get())));
 }
+
+TEST_CASE("background-image keeps a linear gradient with its direction and color stops") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-image: linear-gradient(45deg, red, )html"
+                   R"html(#0000ff 80%, lime 10px 20px)"></div>)html",
+                   "background-image") ==
+          "linear-gradient(45deg, rgb(255, 0, 0), rgb(0, 0, 255) 80%, rgb(0, 255, 0) 10px, "
+          "rgb(0, 255, 0) 20px)");
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-image: linear-gradient(to left top, )html"
+                   R"html(red, blue)"></div>)html",
+                   "background-image") ==
+          "linear-gradient(to left top, rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("background-image keeps a radial gradient with its shape, size and position") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-image: radial-gradient(circle )html"
+                   R"html(closest-side at 20% 30px, red, blue)"></div>)html",
+                   "background-image") ==
+          "radial-gradient(circle closest-side at 20% 30px, rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(computed(host, context.get(),
+                   R"html(<div id="box" style="background-image: radial-gradient(40px 50% at )html"
+                   R"html(top, red, blue)"></div>)html",
+                   "background-image") ==
+          "radial-gradient(40px 50% at 50% 0%, rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(computed(host, context.get(), R"html(<div id="box"></div>)html", "background-image") ==
+          "none");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a gradient warns about more than 8 stops, a color hint and a second image") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const std::string html =
+        R"html(<div id="box" style="background-image: linear-gradient(red, red, red, red, red, )html"
+        R"html(red, red, red, blue)"></div>)html"
+        R"html(<p style="background-image: linear-gradient(red, 30%, blue)"></p>)html"
+        R"html(<p style="background-image: linear-gradient(red, blue), none"></p>)html"
+        R"html(<p style="background-image: radial-gradient(circle 10%, red, blue)"></p>)html";
+
+    // The library keeps the first 8 stops.
+    CHECK(computed(host, context.get(), html, "background-image") ==
+          "linear-gradient(rgb(255, 0, 0), rgb(255, 0, 0), rgb(255, 0, 0), rgb(255, 0, 0), "
+          "rgb(255, 0, 0), rgb(255, 0, 0), rgb(255, 0, 0), rgb(255, 0, 0))");
+    CHECK(host.diagnostics.text() ==
+          "warning style.html:1:40 the value of 'background-image' has more than 8 color stops: "
+          "the library uses only the first ones\n"
+          "warning style.html:1:137 the color hint of 'background-image' is not supported yet: "
+          "the colors change linearly\n"
+          "warning style.html:1:202 the value of 'background-image' has more than 1 image: the "
+          "library uses only the first one\n"
+          "warning style.html:1:268 the value 'radial-gradient(circle 10%, red, blue)' of "
+          "'background-image' is not supported: use none, url(), linear-gradient() or "
+          "radial-gradient()\n");
+}
+
+TEST_CASE("a linear gradient gives its line and its stops, with missing positions filled in") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The line is 100px long. Blue gets the middle of 20px and 50%, and
+    // black at 40% cannot come before lime at 50%.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(linear-gradient(to right, red 20px, blue, lime 50%, #000 40%)"></div>)html");
+
+    CHECK(matches_golden("gradient_linear", frame_text(context.get())));
+}
+
+TEST_CASE("a linear gradient at an angle has a line that reaches the corners") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // At 45deg in a 100 x 50 box, the line is (100 + 50) / sqrt(2) long.
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(linear-gradient(45deg, red, blue)"></div>)html");
+
+    CHECK(matches_golden("gradient_angle", frame_text(context.get())));
+}
+
+TEST_CASE("a radial gradient gives its center and radii, over the background color") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // Closest side of (20, 30) in 100 x 50: 20px. The default ellipse goes
+    // through the corners: radii 50 * sqrt(2) and 25 * sqrt(2).
+    load_html(
+        host, context.get(),
+        R"html(<div style="width: 100px; height: 50px; background-image: )html"
+        R"html(radial-gradient(circle closest-side at 20% 30px, red, blue 10px)"></div>)html"
+        R"html(<div style="width: 100px; height: 50px; background-color: #fff; )html"
+        R"html(border-radius: 8px; background-image: radial-gradient(red, blue)"></div>)html");
+
+    CHECK(matches_golden("gradient_radial", frame_text(context.get())));
+}
+
+TEST_CASE("background-image gives angles in deg, positions in percent and urls in quotes") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const auto image = [&](const std::string& value) {
+        return computed(host, context.get(),
+                        R"(<div id="box" style="background-image: )" + value + R"("></div>)",
+                        "background-image");
+    };
+
+    CHECK(image("linear-gradient(0.5turn, red, blue)") ==
+          "linear-gradient(180deg, rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(image("radial-gradient(at top left, red, blue)") ==
+          "radial-gradient(at 0% 0%, rgb(255, 0, 0), rgb(0, 0, 255))");
+    CHECK(image("url('frame.png')") == R"(url("frame.png"))");
+    CHECK(image("url(menu/back.png)") == R"(url("menu/back.png"))");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE(
+    "a gradient is not valid with two sides on one axis, a size twice, two hints or one stop") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const std::string html =
+        R"html(<div id="box" style="background-image: linear-gradient(to left right, red, )html"
+        R"html(blue)"></div>)html"
+        R"html(<p style="background-image: radial-gradient(40px closest-side, red, blue)"></p>)html"
+        R"html(<p style="background-image: linear-gradient(red, 10%, 20%, blue)"></p>)html"
+        R"html(<p style="background-image: linear-gradient(red)"></p>)html";
+
+    CHECK(computed(host, context.get(), html, "background-image") == "none");
+    const std::string expected = "of 'background-image' is not supported: use none, url(), "
+                                 "linear-gradient() or radial-gradient()\n";
+    CHECK(host.diagnostics.text() ==
+          "warning style.html:1:40 the value 'linear-gradient(to left right, red, blue)' " +
+              expected +
+              "warning style.html:1:117 the value 'radial-gradient(40px closest-side, red, "
+              "blue)' " +
+              expected +
+              "warning style.html:1:196 the value 'linear-gradient(red, 10%, 20%, blue)' " +
+              expected + "warning style.html:1:266 the value 'linear-gradient(red)' " + expected);
+}
+
+TEST_CASE("a gradient to a corner has its middle on the other two corners of the padding box") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The padding box is 100 x 50 at x 10. To the top right, the line goes
+    // at right angles to the line from (10, 0) to (110, 50).
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; color: lime; border-left: 10px )html"
+              R"html(solid #000; background-image: linear-gradient(to top right, red, )html"
+              R"html(currentcolor)"></div>)html");
+
+    CHECK(matches_golden("gradient_corner", frame_text(context.get())));
+}
+
+TEST_CASE("a radial gradient sizes its ending shape by the closest side or corner, or lengths") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(radial-gradient(circle closest-side at 20% 10px, red, blue)"></div>)html"
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(radial-gradient(40px 50%, red, blue)"></div>)html"
+              R"html(<div style="width: 100px; height: 50px; background-image: )html"
+              R"html(radial-gradient(circle closest-corner at 20px 10px, red, blue)"></div>)html");
+
+    CHECK(matches_golden("gradient_radial_sizes", frame_text(context.get())));
+}
