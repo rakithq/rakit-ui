@@ -1615,7 +1615,13 @@ void Context::add_pending(rkui_event_type type, std::uint32_t slot) noexcept {
 std::expected<void, Error> Context::add_transition_ends() noexcept {
     std::size_t count = 0;
     for (const std::uint32_t slot : draw_order_.span()) {
-        count += documents_[slot].document->ended_transitions().size();
+        // With no listener for the event, the transitions that ended give
+        // no work.
+        Document& document = *documents_[slot].document;
+        if (!listeners_.has_type(slot, RKUI_EVENT_TRANSITION_END)) {
+            document.clear_ended_transitions();
+        }
+        count += document.ended_transitions().size();
     }
     if (count == 0) {
         return {};
@@ -1645,12 +1651,10 @@ std::expected<void, Error> Context::add_transition_ends() noexcept {
 
 void Context::dispatch_pending() noexcept {
     // A listener can move the focus again: its call dispatches its own
-    // events, after the ones before it.
-    while (!pending_events_.empty()) {
-        const PendingEvent event = pending_events_[0];
-        const std::span<PendingEvent> all = pending_events_.span();
-        std::ranges::copy(all.subspan(1), all.begin());
-        pending_events_.truncate(all.size() - 1);
+    // events, after the ones before it. A call inside a listener goes on
+    // from the same next event, so that each event goes out once.
+    while (pending_head_ < pending_events_.size()) {
+        const PendingEvent event = pending_events_[pending_head_++];
         const DocumentSlot& slot = documents_[event.slot];
         if (slot.document == nullptr || slot.generation != event.generation) {
             continue;
@@ -1679,6 +1683,8 @@ void Context::dispatch_pending() noexcept {
             }
         }
     }
+    pending_events_.clear();
+    pending_head_ = 0;
 }
 
 // The items of one list are the item scopes with the same parent scope and

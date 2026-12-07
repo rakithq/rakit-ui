@@ -821,6 +821,8 @@ class Context {
         float elapsed = 0.0F;
     };
     Array<PendingEvent> pending_events_;
+    // The next event of pending_events_ that dispatch_pending() gives.
+    std::size_t pending_head_ = 0;
     // The element that had the focus at the press of the accept key, while
     // the key is held and nothing stopped it.
     PointerTarget accept_target_;

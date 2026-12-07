@@ -50,6 +50,15 @@ constexpr std::array<float, 4> ease_in_curve = {0.42F, 0.0F, 1.0F, 1.0F};
 constexpr std::array<float, 4> ease_out_curve = {0.0F, 0.0F, 0.58F, 1.0F};
 constexpr std::array<float, 4> ease_in_out_curve = {0.42F, 0.0F, 0.58F, 1.0F};
 
+// The largest size of a number of linear() and of the y of cubic-bezier():
+// larger values give no useful curve, and they could overflow a float.
+constexpr double max_control = 1e6;
+
+// True for a number whose size is at most max_control.
+bool in_control_range(double number) noexcept {
+    return number >= -max_control && number <= max_control;
+}
+
 // The timing function of a keyword (CSS Easing 2, sections 2.2 and 3.2).
 Easing keyword_easing(EasingKeyword keyword) noexcept {
     Easing easing;
@@ -138,11 +147,9 @@ std::expected<Easing, EasingError> parse_cubic_bezier(std::span<const Token> com
         if (!number) {
             return std::unexpected(number.error());
         }
-        constexpr double max_control = 1e6;
         // The x of each control point is a time: from 0 to 1.
         const bool is_x = index % 2 == 0;
-        if ((is_x && (*number < 0.0 || *number > 1.0)) ||
-            (!is_x && (*number < -max_control || *number > max_control))) {
+        if ((is_x && (*number < 0.0 || *number > 1.0)) || (!is_x && !in_control_range(*number))) {
             return std::unexpected(EasingError::invalid);
         }
         easing.bezier.at(index) = static_cast<float>(*number);
@@ -200,6 +207,9 @@ std::expected<LinearStop, EasingError> read_linear_stop(std::span<const Token> a
     for (const Token& token : argument) {
         if (token.type == TokenType::whitespace) {
             continue;
+        }
+        if (!in_control_range(token.number)) {
+            return std::unexpected(EasingError::invalid);
         }
         if (token.type == TokenType::number && !has_output) {
             stop.output = static_cast<float>(token.number);

@@ -30,11 +30,6 @@ struct Setting {
     std::size_t timing_item;
 };
 
-const TransitionTokens& longhand_value(const Style& style, Property longhand) noexcept {
-    return std::span(style.transitions)[static_cast<std::size_t>(longhand) -
-                                        static_cast<std::size_t>(Property::transition_property)];
-}
-
 // True when an item of transition-property names `property`.
 bool names(const TransitionTarget& target, Property property) noexcept {
     switch (target.kind) {
@@ -57,7 +52,7 @@ bool names(const TransitionTarget& target, Property property) noexcept {
 // Finds the setting of `property` in `style`. Gives false when no item of
 // transition-property names it.
 bool find_setting(const Style& style, Property property, Setting& setting) noexcept {
-    const TransitionTokens& targets = longhand_value(style, Property::transition_property);
+    const TransitionTokens& targets = transition_tokens(style, Property::transition_property);
     const std::size_t count = transition_item_count(targets);
     for (std::size_t index = count; index-- > 0;) {
         const TransitionItem item =
@@ -66,14 +61,15 @@ bool find_setting(const Style& style, Property property, Setting& setting) noexc
             continue;
         }
         const auto item_of = [&style, index](Property longhand) noexcept {
-            return index % transition_item_count(longhand_value(style, longhand));
+            return index % transition_item_count(transition_tokens(style, longhand));
         };
         setting = Setting{
-            .duration = read_transition_item(longhand_value(style, Property::transition_duration),
-                                             Property::transition_duration,
-                                             item_of(Property::transition_duration), nullptr)
-                            .duration,
-            .delay = read_transition_item(longhand_value(style, Property::transition_delay),
+            .duration =
+                read_transition_item(transition_tokens(style, Property::transition_duration),
+                                     Property::transition_duration,
+                                     item_of(Property::transition_duration), nullptr)
+                    .duration,
+            .delay = read_transition_item(transition_tokens(style, Property::transition_delay),
                                           Property::transition_delay,
                                           item_of(Property::transition_delay), nullptr)
                          .delay,
@@ -87,8 +83,8 @@ bool find_setting(const Style& style, Property property, Setting& setting) noexc
 // True when the style can give a transition: a duration or a delay that is
 // not the initial 0s.
 bool has_settings(const Style& style) noexcept {
-    return longhand_value(style, Property::transition_duration).data != nullptr ||
-           longhand_value(style, Property::transition_delay).data != nullptr;
+    return transition_tokens(style, Property::transition_duration).data != nullptr ||
+           transition_tokens(style, Property::transition_delay).data != nullptr;
 }
 
 // True when the element and each of its parents have a display other than
@@ -160,6 +156,21 @@ bool Transitions::follow_nodes(std::span<const NodeIndex> remap) noexcept {
     return removed;
 }
 
+Transitions::ElementChange Transitions::element_change(const StyleChange& change,
+                                                       NodeIndex old_node,
+                                                       NodeIndex node) noexcept {
+    const bool has_box = node < change.boxes.size();
+    return ElementChange{
+        .node = node,
+        .before = &change.before[old_node],
+        .after = &change.after[node],
+        .rendered =
+            has_box && change.boxes[node].displayed && is_rendered(*change.dom, change.after, node),
+        .width = has_box ? change.boxes[node].width : 0.0F,
+        .height = has_box ? change.boxes[node].height : 0.0F,
+    };
+}
+
 std::expected<bool, Error> Transitions::change(const StyleChange& change) noexcept {
     // The transitions follow their nodes. A node that went away stops its
     // transitions.
@@ -176,16 +187,7 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
             nodes[node].kind != NodeKind::element) {
             continue;
         }
-        const bool has_box = node < change.boxes.size();
-        const ElementChange element{
-            .node = node,
-            .before = &change.before[old_node],
-            .after = &change.after[node],
-            .rendered = has_box && change.boxes[node].displayed &&
-                        is_rendered(*change.dom, change.after, node),
-            .width = has_box ? change.boxes[node].width : 0.0F,
-            .height = has_box ? change.boxes[node].height : 0.0F,
-        };
+        const ElementChange element = element_change(change, old_node, node);
         if (first_of(node) == searchable_ && !has_settings(*element.after)) {
             continue;
         }
@@ -256,6 +258,13 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
     if (const std::expected<void, Error> reserved = running_.reserve_one_more(); !reserved) {
         return std::unexpected(reserved.error());
     }
+    // Room for its end record now, so that advance() needs no memory and
+    // time never stops for a lack of it.
+    if (const std::expected<void, Error> reserved =
+            ended_.reserve(ended_.size() + running_.size() + 1);
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
     Running started{
         .node = element.node,
         .property = property,
@@ -274,20 +283,45 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
         started.delay *= shortening;
     }
     started.easing = read_transition_item(
-                         longhand_value(*element.after, Property::transition_timing_function),
+                         transition_tokens(*element.after, Property::transition_timing_function),
                          Property::transition_timing_function, setting.timing_item, &started.points)
                          .easing;
     running_.push_back_within_capacity(started);
     return true;
 }
 
-void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
-                        float pixel_ratio) const noexcept {
+namespace {
+
+// Gives a child the values of color, text-shadow and accent-color of its
+// parent that it inherits.
+void inherit_paint(const Style& parent, Style& style) noexcept {
     constexpr std::array<Property, 3> inherited = {
         Property::color,
         Property::text_shadow,
         Property::accent_color,
     };
+    for (const Property property : inherited) {
+        if ((style.from_parent & inherited_bit(property)) != 0) {
+            copy_value(property, parent, style);
+        }
+    }
+}
+
+// Gives background-color and accent-color of currentcolor the color of the
+// element now.
+void follow_color(Style& style) noexcept {
+    if ((style.current_colors & current_background) != 0) {
+        style.background_color = style.color;
+    }
+    if ((style.current_colors & current_accent) != 0) {
+        style.accent_color = style.color;
+    }
+}
+
+} // namespace
+
+void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
+                        float pixel_ratio) const noexcept {
     bool inherits_changes = false;
     for (const Running& running : running_.span()) {
         inherits_changes = inherits_changes || inherited_bit(running.property) != 0;
@@ -297,16 +331,29 @@ void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
         // The parent has its final values: a child takes the inherited ones,
         // then its own transitions win over them.
         const NodeIndex parent = nodes[node].parent;
-        if (inherits_changes && parent != no_node && styles[node].from_parent != 0) {
-            for (const Property property : inherited) {
-                if ((styles[node].from_parent & inherited_bit(property)) != 0) {
-                    copy_value(property, styles[parent], styles[node]);
-                }
+        if (inherits_changes && parent != no_node) {
+            inherit_paint(styles[parent], styles[node]);
+        }
+        const std::size_t first = next;
+        while (next < running_.size() && running_[next].node == node) {
+            ++next;
+        }
+        apply_node(running_.span().subspan(first, next - first), styles[node], pixel_ratio);
+    }
+}
+
+void Transitions::apply_node(std::span<const Running> transitions, Style& style,
+                             float pixel_ratio) noexcept {
+    // The color comes first: a mix with currentcolor in the other values
+    // uses it.
+    for (const bool color_pass : {true, false}) {
+        for (const Running& running : transitions) {
+            if ((running.property == Property::color) == color_pass) {
+                write_animated(running.property, value_now(running), style, pixel_ratio);
             }
         }
-        for (; next < running_.size() && running_[next].node == node; ++next) {
-            write_animated(running_[next].property, value_now(running_[next]), styles[node],
-                           pixel_ratio);
+        if (color_pass) {
+            follow_color(style);
         }
     }
 }
@@ -330,7 +377,12 @@ Transitions::overrides(const HostAllocator& allocator) const noexcept {
 double Transitions::eased_progress(const Running& running) noexcept {
     const double active = running.elapsed - running.delay;
     if (active < 0.0) {
-        return 0.0;
+        // A transition fills backwards: the delay shows the output at 0, with
+        // the before flag of steps() (CSS Easing 2, section 3.1), which
+        // makes it 0.
+        return running.easing.kind == EasingKind::steps
+                   ? 0.0
+                   : evaluate_easing(running.easing, running.points.span(), 0.0);
     }
     const double progress = running.duration > 0.0 ? std::min(active / running.duration, 1.0) : 1.0;
     return evaluate_easing(running.easing, running.points.span(), progress);

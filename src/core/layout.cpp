@@ -436,9 +436,6 @@ class LayoutEngine {
         return content;
     }
 
-    // Lays out a block-level box in block flow: its size, its edges and its
-    // content. The parent gives it its place.
-    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     // The sizes of a block-level box before the layout of its content.
     struct BlockSizes {
         float content_width;
@@ -475,6 +472,9 @@ class LayoutEngine {
         };
     }
 
+    // Lays out a block-level box in block flow: its size, its edges and its
+    // content. The parent gives it its place.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     BlockResult layout_block_level(NodeIndex index, float containing_width,
                                    float containing_height) noexcept {
         LayoutBox& box = boxes_[index];

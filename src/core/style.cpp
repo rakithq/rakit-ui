@@ -2609,8 +2609,6 @@ std::expected<Easing, ValueResult> parse_timing(std::span<const Token> component
     return *easing;
 }
 
-// Reads one item of the transition shorthand: a property, a duration, a
-// timing function and a delay, in any order. The first time is the duration.
 // Reads a time of a shorthand item: the first one is the duration, the
 // second the delay. `times` counts the times before.
 std::expected<void, ValueResult> read_item_time(const Token& token, int& times,
@@ -2625,6 +2623,8 @@ std::expected<void, ValueResult> read_item_time(const Token& token, int& times,
     return {};
 }
 
+// Reads one item of the transition shorthand: a property, a duration, a
+// timing function and a delay, in any order. The first time is the duration.
 std::expected<TransitionItem, ValueResult> read_shorthand_item(std::span<const Token> item,
                                                                LinearPoints* points) noexcept {
     Components parts;
@@ -2758,7 +2758,7 @@ std::expected<void, ValueResult> apply_transition(Property property, std::span<c
         .shorthand = property == Property::transition,
     };
     for (const Property longhand : longhands_of(property)) {
-        std::span(style.transitions)[offset_from(longhand, Property::transition_property)] = tokens;
+        transition_tokens(style, longhand) = tokens;
     }
     return {};
 }

@@ -562,6 +562,10 @@ constexpr float snap_border_width(float width, float pixel_ratio) noexcept {
     return static_cast<float>(static_cast<std::int64_t>(device)) / pixel_ratio;
 }
 
+// Bits of Style::current_colors.
+constexpr std::uint8_t current_background = 1U;
+constexpr std::uint8_t current_accent = 2U;
+
 // The font size of the root when no style sets it.
 constexpr float initial_font_size = 16.0F;
 // The initial border width, medium.
@@ -736,6 +740,9 @@ struct Style {
     // The inherited_bit() of each inherited property that has the value of
     // the parent: the element has no declaration of its own, or inherit.
     std::uint8_t from_parent = 0;
+    // current_background and current_accent: background-color or
+    // accent-color is currentcolor, so that it follows a transition of color.
+    std::uint8_t current_colors = 0;
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -876,6 +883,17 @@ TransitionItem read_transition_item(const TransitionTokens& value, Property long
 
 // The name of a property as a browser writes it, for example "margin-top".
 std::string_view property_name(Property property) noexcept;
+
+// The value of the transition longhand `longhand` in a style.
+inline TransitionTokens& transition_tokens(Style& style, Property longhand) noexcept {
+    return std::span(style.transitions)[static_cast<std::size_t>(longhand) -
+                                        static_cast<std::size_t>(Property::transition_property)];
+}
+
+inline const TransitionTokens& transition_tokens(const Style& style, Property longhand) noexcept {
+    return std::span(style.transitions)[static_cast<std::size_t>(longhand) -
+                                        static_cast<std::size_t>(Property::transition_property)];
+}
 
 // The target id of a -rk-nav-* property.
 inline std::string_view& nav_target(Style& style, Property property) noexcept {
@@ -1394,9 +1412,7 @@ void write_easing(Writer& writer, const Easing& easing, const LinearPoints& poin
 // Writes the computed value of a transition longhand: its part of each item.
 template <class Writer>
 void write_transition_longhand(Writer& writer, const Style& style, Property longhand) noexcept {
-    const TransitionTokens& value =
-        std::span(style.transitions)[static_cast<std::size_t>(longhand) -
-                                     static_cast<std::size_t>(Property::transition_property)];
+    const TransitionTokens& value = transition_tokens(style, longhand);
     const std::size_t count = transition_item_count(value);
     for (std::size_t index = 0; index < count; ++index) {
         writer.append(index != 0 ? ", " : "");

@@ -111,8 +111,8 @@ class Transitions {
         bool stopped = false;
     };
 
-    // The output of the timing function at the time now: 0 before the end
-    // of the delay.
+    // The output of the timing function at the time now: its output at 0
+    // during the delay.
     [[nodiscard]] static double eased_progress(const Running& running) noexcept;
     [[nodiscard]] static AnimatedValue value_now(const Running& running) noexcept;
     // During a change of styles: the index in running_ of the transition of
@@ -142,6 +142,11 @@ class Transitions {
         float width;
         float height;
     };
+    static ElementChange element_change(const StyleChange& change, NodeIndex old_node,
+                                        NodeIndex node) noexcept;
+    // Writes the values of the transitions of one element into its style.
+    static void apply_node(std::span<const Running> transitions, Style& style,
+                           float pixel_ratio) noexcept;
     // Starts, keeps or stops the transition of one property of an element.
     // Gives true when a transition starts or stops.
     std::expected<bool, Error> change_property(const ElementChange& element,

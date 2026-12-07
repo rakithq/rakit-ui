@@ -784,9 +784,7 @@ class Cascader {
         if (const std::expected<void, Error> added = tokens_.append(value); !added) {
             return added;
         }
-        TransitionTokens& kept =
-            std::span(style.transitions)[static_cast<std::size_t>(property) -
-                                         static_cast<std::size_t>(Property::transition_property)];
+        TransitionTokens& kept = transition_tokens(style, property);
         kept.data = nullptr;
         kept.substituted = true;
         kept.first = first;
@@ -888,9 +886,19 @@ class Cascader {
     }
 
     // Sets the from_parent bits of the inherited properties with no
-    // declaration of the element, or with inherit or unset.
+    // declaration of the element, or with inherit or unset, and the
+    // current_colors bits.
     static void mark_from_parent(std::span<const Candidate*> winners, bool has_parent,
                                  Style& style) noexcept {
+        const auto is_current = [&winners](Property property) noexcept {
+            const Candidate* winner = winners[static_cast<std::size_t>(property)];
+            const std::span<const Token> value =
+                winner == nullptr ? std::span<const Token>() : trim_white_space(value_of(*winner));
+            return value.size() == 1 && is_ident(value[0], "currentcolor");
+        };
+        style.current_colors = static_cast<std::uint8_t>(
+            (is_current(Property::background_color) ? current_background : 0U) |
+            (is_current(Property::accent_color) ? current_accent : 0U));
         if (!has_parent) {
             return;
         }
@@ -900,10 +908,7 @@ class Cascader {
             const CssWideKeyword keyword =
                 winner == nullptr ? CssWideKeyword::inherit : css_wide_keyword(value_of(*winner));
             // color: currentcolor is the color of the parent.
-            const std::span<const Token> value =
-                winner == nullptr ? std::span<const Token>() : trim_white_space(value_of(*winner));
-            const bool current = property == Property::color && value.size() == 1 &&
-                                 is_ident(value[0], "currentcolor");
+            const bool current = property == Property::color && is_current(property);
             if (keyword == CssWideKeyword::inherit || keyword == CssWideKeyword::unset || current) {
                 style.from_parent =
                     static_cast<std::uint8_t>(style.from_parent | inherited_bit(property));

@@ -1,3 +1,4 @@
+#include "draw_list_text.hpp"
 #include "input_fixture.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -11,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+using rakit::test::draw_list_text;
 using rakit::test::InputFixture;
 using rakit::test::TestHost;
 
@@ -638,4 +640,180 @@ TEST_CASE("an update that has no memory for the start of a transition fails, nev
         step(screen, 0.0F);
         CHECK(screen.computed("play", "background-color") == "rgb(0, 0, 0)");
     }
+}
+
+TEST_CASE("background-color and accent-color of currentcolor follow a color transition") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="e"><div id="child"></div></div>)",
+                              "#e { color: #000; background-color: currentcolor; "
+                              "accent-color: currentcolor; transition: color 1s linear }\n"
+                              "#e.on { color: #fff }\n"
+                              "#child { background-color: currentcolor }");
+    REQUIRE(screen.ok());
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.5F);
+
+    CHECK(screen.computed("e", "background-color") == "rgb(128, 128, 128)");
+    CHECK(screen.computed("e", "accent-color") == "rgb(128, 128, 128)");
+    CHECK(screen.computed("child", "background-color") == "rgb(128, 128, 128)");
+}
+
+// Chrome 158 mixes with currentcolor at each frame: at 0.5 s it gives
+// rgb(191, 64, 64) for both borders. The library keeps colors in bytes, so a
+// time with a color of whole bytes (0.4 s: rgb(102, 102, 102)) gives the
+// same values as Chrome.
+TEST_CASE("a transition between currentcolor and a color follows the color transition") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="b"></div><div id="c"></div><div id="s"></div>)",
+                              "div { width: 10px; height: 10px; color: #000; border: 2px solid; "
+                              "transition: all 1s linear }\n"
+                              "#b.on { color: #fff; border-color: #f00 }\n"
+                              "#c { border-color: #f00 }\n"
+                              "#c.on { color: #fff; border-color: currentcolor }\n"
+                              "#s { box-shadow: 0px 0px currentcolor; transition: all 1s linear, "
+                              "color 2s linear }\n"
+                              "#s.on { color: #fff; box-shadow: 4px 4px currentcolor }");
+    REQUIRE(screen.ok());
+    for (const char* element_id : {"b", "c", "s"}) {
+        set_class(screen, element_id, "on", true);
+    }
+    step(screen, 0.0F);
+
+    step(screen, 0.4F);
+
+    CHECK(screen.computed("b", "color") == "rgb(102, 102, 102)");
+    CHECK(screen.computed("b", "border-top-color") == "rgb(163, 61, 61)");
+    CHECK(screen.computed("c", "border-top-color") == "rgb(194, 41, 41)");
+    CHECK(screen.computed("s", "box-shadow") == "rgb(51, 51, 51) 1.6px 1.6px 0px 0px");
+}
+
+TEST_CASE("a linear() timing function with a number past the largest value is not valid") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                              "#a { transition-timing-function: linear(0, 1e39, 1) }\n"
+                              "#b { transition-timing-function: linear(0 -1e39%, 1) }\n"
+                              "#c { width: 10px; transition: width 1s linear(0, 1e39, 1) }\n"
+                              "#c.on { width: 20px }");
+    REQUIRE(screen.ok());
+    set_class(screen, "c", "on", true);
+    step(screen, 0.0F);
+    step(screen, 0.25F);
+
+    CHECK(screen.computed("a", "transition-timing-function") == "ease");
+    CHECK(screen.computed("b", "transition-timing-function") == "ease");
+    CHECK(screen.computed("c", "transition-timing-function") == "ease");
+    CHECK(screen.computed("c", "width") == "20px");
+    CHECK(host.diagnostics.text().contains("linear(0, 1e39, 1)"));
+}
+
+TEST_CASE("during the delay of a transition, the value is at the start of its timing function") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div><div id="b"></div>)",
+                              "div { opacity: 0 }\n"
+                              "#a { transition: opacity 1s linear(0.5, 1) 1s }\n"
+                              "#b { transition: opacity 1s steps(2, jump-start) 1s }\n"
+                              "div.on { opacity: 1 }");
+    REQUIRE(screen.ok());
+    set_class(screen, "a", "on", true);
+    set_class(screen, "b", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.5F);
+
+    CHECK(screen.computed("a", "opacity") == "0.5");
+    CHECK(screen.computed("b", "opacity") == "0");
+}
+
+TEST_CASE("a property that leaves transition-property stops its transition at once") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="box"></div>)",
+                              "#box { width: 100px; height: 10px; transition: width 1s linear }\n"
+                              "#box.wide { width: 200px }\n"
+                              "#box.still { transition: none }");
+    REQUIRE(screen.ok());
+    set_class(screen, "box", "wide", true);
+    step(screen, 0.0F);
+    step(screen, 0.5F);
+    CHECK(screen.computed("box", "width") == "150px");
+
+    set_class(screen, "box", "still", true);
+    step(screen, 0.0F);
+
+    CHECK(screen.computed("box", "width") == "200px");
+}
+
+TEST_CASE("a border width snaps to whole device pixels, as in a browser") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div><div id="b"></div>)",
+                              "div { width: 10px; height: 10px }\n"
+                              "#a { border: 1.5px solid #000 }\n"
+                              "#b { border: 0.25px solid #000 }");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("a", "border-top-width") == "1px");
+    CHECK(screen.computed("b", "border-top-width") == "1px");
+    CHECK(screen.layout("a").border_box.width == 12.0F);
+}
+
+namespace {
+
+// The draw list of a document with one element `#box` and `css`, after
+// `class_name` (when not empty) goes on the element and the time moves
+// 0.5 s.
+std::string half_way_draw_list(std::string_view css, std::string_view class_name) {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="box"></div>)", css);
+    if (!screen.ok()) {
+        return "no document";
+    }
+    if (!class_name.empty()) {
+        set_class(screen, "box", class_name, true);
+    }
+    step(screen, 0.0F);
+    step(screen, 0.5F);
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(screen.get(), &draw_list) == RKUI_OK);
+    return draw_list_text(draw_list);
+}
+
+} // namespace
+
+TEST_CASE("the draw list half way through a transition is the draw list of the half way style") {
+    const std::string box = "#box { width: 100px; height: 40px; background-color: #f00; ";
+    // A matrix of the parts of two transform lists.
+    CHECK(half_way_draw_list(box + "transform: scale(1); transition: transform 1s linear }\n"
+                                   "#box.on { transform: rotate(10deg) scale(1.1) }",
+                             "on") ==
+          half_way_draw_list(box + "transform: rotate(5deg) scale(1.05) }", ""));
+    // A mixed radius: calc(25% + 0px).
+    CHECK(half_way_draw_list(box + "border-top-left-radius: 0px; "
+                                   "transition: border-top-left-radius 1s linear }\n"
+                                   "#box.on { border-top-left-radius: 50% }",
+                             "on") ==
+          half_way_draw_list(box + "border-top-left-radius: 25% }", ""));
+    // A background position from the right side.
+    const std::string image = box + "background-image: linear-gradient(#f00, #00f); "
+                                    "background-size: 50px 20px; background-repeat: no-repeat; ";
+    CHECK(half_way_draw_list(image + "background-position: right 10px top 0px; "
+                                     "transition: background-position 1s linear }\n"
+                                     "#box.on { background-position: right 0px top 0px }",
+                             "on") ==
+          half_way_draw_list(image + "background-position: right 5px top 0px }", ""));
+}
+
+TEST_CASE("time moves for running transitions also when the host has no memory") {
+    TestHost host;
+    const InputFixture screen(host, hover_html, hover_css);
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    step(screen, 0.0F);
+
+    host.allocator.fail_after(0);
+    (void)rkui_update(screen.get(), 0.5F);
+    host.allocator.fail_after(1000000);
+
+    CHECK(screen.computed("play", "background-color") == "rgb(128, 128, 128)");
 }

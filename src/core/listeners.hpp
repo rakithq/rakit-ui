@@ -6,6 +6,7 @@
 #include "core/host_allocator.hpp"
 #include "rakit_ui.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -64,6 +65,14 @@ class ListenerStore {
     // listeners with a smaller serial number, so that a listener that an
     // event adds gets only the next events.
     [[nodiscard]] std::uint64_t next_serial() const noexcept { return next_serial_; }
+
+    // True when a listener of `type` on an element of the document in
+    // `slot` exists.
+    [[nodiscard]] bool has_type(std::uint32_t slot, rkui_event_type type) const noexcept {
+        return std::ranges::any_of(order_.span(), [&](std::uint32_t index) noexcept {
+            return listeners_[index].slot == slot && listeners_[index].type == type;
+        });
+    }
 
     // The listener of `type` on the element (`slot`, `node`) with the
     // smallest serial number after `after` and before `before`, or null.

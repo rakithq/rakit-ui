@@ -22,14 +22,20 @@ struct AnimatedValue {
     // opacity, flex-grow, flex-shrink, font-size and the border widths.
     float number = 0.0F;
     LineHeight line_height{.value = 0.0F, .type = LineHeightType::normal};
-    // accent-color: auto. A border color: currentcolor, which follows the
-    // color of the element and has no transition of its own.
+    // accent-color: auto.
     bool flag = false;
+    // The part of currentcolor in a color, from 0 to 1: the value is `color`
+    // mixed with the color of the element, which can change in each frame
+    // (CSS Color 5, color-mix()). 1 for currentcolor, which has no
+    // transition of its own.
+    float current = 0.0F;
     // The number of transform functions or shadows.
     std::uint8_t count = 0;
     std::array<TransformFunction, max_transform_functions> transforms{};
     // A text shadow has no spread and is not inset.
     std::array<BoxShadow, max_box_shadows> shadows{};
+    // The part of currentcolor in the color of each shadow, as `current`.
+    std::array<float, max_box_shadows> shadow_current{};
 };
 
 // The value of a running transition for the cascade: it wins over all

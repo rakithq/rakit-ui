@@ -220,12 +220,61 @@ bool same_function(const TransformFunction& first, const TransformFunction& seco
     return false;
 }
 
-bool same_shadow(const BoxShadow& first, const BoxShadow& second) noexcept {
-    // currentcolor stays currentcolor when the color changes.
-    const bool same_paint = (first.color.is_current && second.color.is_current) ||
-                            same_color(first.color.color, second.color.color);
+// A color with a part `current` of currentcolor, for the color `element` of
+// the element now.
+Color with_current(Color color, float current, Color element) noexcept {
+    if (current <= 0.0F) {
+        return color;
+    }
+    return current >= 1.0F ? element : mix_color(color, element, static_cast<double>(current));
+}
+
+// A color property value with a part `current` of currentcolor: currentcolor
+// itself stays a keyword, so that it follows the color.
+ColorValue color_value(Color color, float current, Color element) noexcept {
+    if (current >= 1.0F) {
+        return ColorValue{.color = color, .is_current = true};
+    }
+    return ColorValue{.color = with_current(color, current, element), .is_current = false};
+}
+
+// Sets or clears a Style::current_colors bit for a value with a part
+// `current` of currentcolor.
+void set_current(Style& style, std::uint8_t bit, float current) noexcept {
+    const unsigned bits = style.current_colors;
+    style.current_colors =
+        static_cast<std::uint8_t>(current >= 1.0F ? bits | bit : bits & ~unsigned{bit});
+}
+
+// True when two colors with their parts of currentcolor give the same color
+// in each frame.
+bool same_paint(Color first, float first_current, Color second, float second_current) noexcept {
+    if (first_current >= 1.0F && second_current >= 1.0F) {
+        return true;
+    }
+    return first_current == second_current && same_color(first, second);
+}
+
+// Mixes two colors with their parts of currentcolor (CSS Color 5: a mix
+// with currentcolor stays a mix until the color of the element is known).
+// The result keeps the explicit color and the part of currentcolor.
+void mix_paint(Color from, float from_current, Color goal, float goal_current, double progress,
+               Color& color, float& current) noexcept {
+    current = mix(from_current, goal_current, progress);
+    if (from_current >= 1.0F) {
+        color = goal;
+    } else if (goal_current >= 1.0F) {
+        color = from;
+    } else {
+        color = mix_color(from, goal, progress);
+    }
+}
+
+bool same_shadow(const BoxShadow& first, float first_current, const BoxShadow& second,
+                 float second_current) noexcept {
     return first.x == second.x && first.y == second.y && first.blur == second.blur &&
-           first.spread == second.spread && first.inset == second.inset && same_paint;
+           first.spread == second.spread && first.inset == second.inset &&
+           same_paint(first.color.color, first_current, second.color.color, second_current);
 }
 
 // The identity function of the kind of `function`: translate(0, 0),
@@ -392,6 +441,7 @@ bool prepare_shadows(AnimatedValue& from, AnimatedValue& goal) noexcept {
             .color = ColorValue{.color = {}, .is_current = false},
             .inset = long_list.shadows.at(index).inset,
         };
+        short_list.shadow_current.at(index) = 0.0F;
     }
     short_list.count = long_list.count;
     for (std::size_t index = 0; index < from.count; ++index) {
@@ -407,8 +457,28 @@ void read_shadows(std::span<const BoxShadow> shadows, Color current,
     value.count = static_cast<std::uint8_t>(shadows.size());
     for (std::size_t index = 0; index < shadows.size(); ++index) {
         BoxShadow shadow = shadows[index];
-        shadow.color.color = resolved(shadow.color, current);
+        value.shadow_current.at(index) = shadow.color.is_current ? 1.0F : 0.0F;
+        shadow.color = ColorValue{.color = resolved(shadow.color, current), .is_current = false};
         value.shadows.at(index) = shadow;
+    }
+}
+
+// Reads a color property, with its part of currentcolor.
+void read_color(Property property, const Style& style, AnimatedValue& value) noexcept {
+    if (property == Property::color) {
+        value.color = style.color;
+    } else if (property == Property::background_color) {
+        value.color = style.background_color;
+        value.current = (style.current_colors & current_background) != 0 ? 1.0F : 0.0F;
+    } else if (property == Property::accent_color) {
+        value.color = style.accent_color;
+        value.flag = style.accent_color_auto;
+        value.current = (style.current_colors & current_accent) != 0 ? 1.0F : 0.0F;
+    } else {
+        const ColorValue& border =
+            std::span(style.border_color)[offset_of(property, Property::border_top_color)];
+        value.color = resolved(border, style.color);
+        value.current = border.is_current ? 1.0F : 0.0F;
     }
 }
 
@@ -446,20 +516,8 @@ AnimatedValue read_animated(Property property, const Style& style) noexcept {
     case ValueKind::none:
         break;
     case ValueKind::color:
-        if (property == Property::color) {
-            value.color = style.color;
-        } else if (property == Property::background_color) {
-            value.color = style.background_color;
-        } else {
-            const ColorValue& border =
-                std::span(style.border_color)[offset_of(property, Property::border_top_color)];
-            value.color = resolved(border, style.color);
-            value.flag = border.is_current;
-        }
-        break;
     case ValueKind::accent:
-        value.color = style.accent_color;
-        value.flag = style.accent_color_auto;
+        read_color(property, style, value);
         break;
     case ValueKind::length:
         value.lengths[0] = property == Property::letter_spacing ? style.letter_spacing
@@ -518,10 +576,11 @@ AnimatedValue read_animated(Property property, const Style& style) noexcept {
                 .y = shadow.y,
                 .blur = shadow.blur,
                 .spread = 0.0F,
-                .color = ColorValue{.color = resolved(shadow.color, style.color),
-                                    .is_current = shadow.color.is_current},
+                .color =
+                    ColorValue{.color = resolved(shadow.color, style.color), .is_current = false},
                 .inset = false,
             };
+            value.shadow_current.at(index) = shadow.color.is_current ? 1.0F : 0.0F;
         }
         value.count = style.text_shadow_count;
         break;
@@ -538,15 +597,17 @@ void write_animated(Property property, const AnimatedValue& value, Style& style,
         if (property == Property::color) {
             style.color = value.color;
         } else if (property == Property::background_color) {
-            style.background_color = value.color;
+            style.background_color = with_current(value.color, value.current, style.color);
+            set_current(style, current_background, value.current);
         } else {
             std::span(style.border_color)[offset_of(property, Property::border_top_color)] =
-                ColorValue{.color = value.color, .is_current = value.flag};
+                color_value(value.color, value.current, style.color);
         }
         break;
     case ValueKind::accent:
-        style.accent_color = value.color;
+        style.accent_color = with_current(value.color, value.current, style.color);
         style.accent_color_auto = value.flag;
+        set_current(style, current_accent, value.current);
         break;
     case ValueKind::length:
         if (property == Property::letter_spacing) {
@@ -589,6 +650,10 @@ void write_animated(Property property, const AnimatedValue& value, Style& style,
         break;
     case ValueKind::box_shadow:
         style.box_shadows = value.shadows;
+        for (std::size_t index = 0; index < value.count; ++index) {
+            style.box_shadows.at(index).color = color_value(
+                value.shadows.at(index).color.color, value.shadow_current.at(index), style.color);
+        }
         style.box_shadow_count = value.count;
         break;
     case ValueKind::text_shadow:
@@ -598,7 +663,8 @@ void write_animated(Property property, const AnimatedValue& value, Style& style,
                 .x = shadow.x,
                 .y = shadow.y,
                 .blur = shadow.blur,
-                .color = shadow.color,
+                .color =
+                    color_value(shadow.color.color, value.shadow_current.at(index), style.color),
             };
         }
         style.text_shadow_count = value.count;
@@ -612,10 +678,10 @@ bool same_animated(Property property, const AnimatedValue& first,
     case ValueKind::none:
         return true;
     case ValueKind::color:
-        // currentcolor stays currentcolor when the color changes.
-        return (first.flag && second.flag) || same_color(first.color, second.color);
+        return same_paint(first.color, first.current, second.color, second.current);
     case ValueKind::accent:
-        return first.flag == second.flag && (first.flag || same_color(first.color, second.color));
+        return first.flag == second.flag &&
+               (first.flag || same_paint(first.color, first.current, second.color, second.current));
     case ValueKind::length:
         return same_length(first.lengths[0], second.lengths[0]);
     case ValueKind::number:
@@ -645,7 +711,8 @@ bool same_animated(Property property, const AnimatedValue& first,
             return false;
         }
         for (std::size_t index = 0; index < first.count; ++index) {
-            if (!same_shadow(first.shadows.at(index), second.shadows.at(index))) {
+            if (!same_shadow(first.shadows.at(index), first.shadow_current.at(index),
+                             second.shadows.at(index), second.shadow_current.at(index))) {
                 return false;
             }
         }
@@ -699,8 +766,8 @@ AnimatedValue interpolate(Property property, const AnimatedValue& from, const An
         break;
     case ValueKind::color:
     case ValueKind::accent:
-        value.color = mix_color(from.color, goal.color, progress);
-        value.flag = false;
+        mix_paint(from.color, from.current, goal.color, goal.current, progress, value.color,
+                  value.current);
         break;
     case ValueKind::length:
         value.lengths[0] =
@@ -740,16 +807,16 @@ AnimatedValue interpolate(Property property, const AnimatedValue& from, const An
             const BoxShadow& first = from.shadows.at(index);
             const BoxShadow& second = goal.shadows.at(index);
             const float blur = mix(first.blur, second.blur, progress);
+            Color color{};
+            mix_paint(first.color.color, from.shadow_current.at(index), second.color.color,
+                      goal.shadow_current.at(index), progress, color,
+                      value.shadow_current.at(index));
             value.shadows.at(index) = BoxShadow{
                 .x = mix(first.x, second.x, progress),
                 .y = mix(first.y, second.y, progress),
                 .blur = blur < 0.0F ? 0.0F : blur,
                 .spread = mix(first.spread, second.spread, progress),
-                .color =
-                    ColorValue{
-                        .color = mix_color(first.color.color, second.color.color, progress),
-                        .is_current = false,
-                    },
+                .color = ColorValue{.color = color, .is_current = false},
                 .inset = first.inset,
             };
         }
