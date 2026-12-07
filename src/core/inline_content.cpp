@@ -5,6 +5,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/font_face.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
@@ -180,6 +181,10 @@ class InlineBuilder {
             !reserved) {
             return reserved;
         }
+        if (const std::expected<void, Error> reserved = out_->intrinsic_.reserve(nodes.size());
+            !reserved) {
+            return reserved;
+        }
         Array<std::uint32_t> depths(allocator_, RKUI_MEMORY_TAG_TEXT);
         if (const std::expected<void, Error> reserved = depths.reserve(nodes.size()); !reserved) {
             return reserved;
@@ -200,11 +205,15 @@ class InlineBuilder {
                 lists_.push_back_within_capacity(top_level ? FaceList{} : lists_[node.parent]);
                 out_->metrics_.push_back_within_capacity(top_level ? FontBoxMetrics{}
                                                                    : out_->metrics_[node.parent]);
+                out_->intrinsic_.push_back_within_capacity(IntrinsicSize{});
                 continue;
             }
             const FaceList list = match_faces(styles_[index]);
             lists_.push_back_within_capacity(list);
-            out_->metrics_.push_back_within_capacity(metrics_of(list, styles_[index].font_size));
+            const FontBoxMetrics metrics = metrics_of(list, styles_[index].font_size);
+            out_->metrics_.push_back_within_capacity(metrics);
+            out_->intrinsic_.push_back_within_capacity(
+                control_intrinsic_size(*dom_, node, styles_[index], metrics));
         }
         return {};
     }

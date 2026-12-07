@@ -518,6 +518,14 @@ class LayoutEngine {
                 result.bottom = MarginStrut();
             }
         }
+        // A form control has the height and the baseline of its look,
+        // whatever its content.
+        if (const IntrinsicSize intrinsic = content_->intrinsic(index); intrinsic.width >= 0.0F) {
+            result.content_height = intrinsic.height;
+            result.first_baseline = box.border.top + box.padding.top + intrinsic.baseline;
+            result.last_baseline = result.first_baseline;
+            result.has_content = true;
+        }
         // The layout of the children changes only their own entries, so the
         // reference is still valid.
         LayoutScratch& saved = scratch_[index];
@@ -1443,7 +1451,10 @@ class LayoutEngine {
         }
         const Style& style = styles_[index];
         float result = 0.0F;
-        if (nodes_[index].kind == NodeKind::text) {
+        if (const IntrinsicSize intrinsic = content_->intrinsic(index); intrinsic.width >= 0.0F) {
+            // A form control has the size of its look, whatever its content.
+            result = intrinsic.width;
+        } else if (nodes_[index].kind == NodeKind::text) {
             result = run_intrinsic_width(own_run(index), max_content);
         } else if (style.display == Display::flex) {
             const bool side_by_side = is_row(style.flex_direction) &&

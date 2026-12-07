@@ -20,7 +20,7 @@ std::string_view user_agent_sheet() noexcept {
            "button:disabled { color: #1010104d; background-color: #efefef4d; "
            "border-color: #7676764d }\n"
            // Chrome's text input style, but font-family inherits, as for
-           // buttons. The size comes from the font (size_text_inputs). The
+           // buttons. The size comes from the font (control_intrinsic_size). The
            // value shows on one line with its spaces, as in Chrome's inner
            // editor.
            "input { padding: 1px 2px; border: 2px inset #767676; background-color: #fff; "
@@ -29,11 +29,10 @@ std::string_view user_agent_sheet() noexcept {
            "text-shadow: none; white-space: pre }\n"
            "input[type=checkbox i], input[type=range i] { padding: 0; border: 0; "
            "background-color: transparent }\n"
-           // Chrome draws a checkbox with its own look at this size.
-           "input[type=checkbox i] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; "
-           "box-sizing: border-box }\n"
-           "input[type=range i] { width: 129px; height: 16px; margin: 2px; "
-           "box-sizing: border-box }\n"
+           // The sizes of checkboxes and ranges come from their look
+           // (control_intrinsic_size).
+           "input[type=checkbox i] { margin: 3px 3px 3px 4px }\n"
+           "input[type=range i] { margin: 2px }\n"
            "b, strong { font-weight: bolder }\n"
            "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"

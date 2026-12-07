@@ -321,7 +321,6 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!content) {
         return std::unexpected(content.error());
     }
-    size_text_inputs(dom, computed->styles(), *content);
     std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator);
     if (!places) {
         return std::unexpected(places.error());
@@ -355,7 +354,6 @@ Document::present(const Dom& dom, const InlineStyles& inline_styles,
     if (!content) {
         return std::unexpected(content.error());
     }
-    size_text_inputs(dom, computed->styles(), *content);
     std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator_);
     if (!places) {
         return std::unexpected(places.error());

@@ -57,12 +57,13 @@ constexpr float range_thumb_width = 16.0F;
 // or no value.
 std::optional<double> parse_html_number(std::string_view text) noexcept;
 
-// Gives each text input with width or height auto Chrome's size from its
-// font, as a used size in px: the width of its size attribute (20 when it
-// is not a valid number above 0) in average characters, and the height of
-// one line.
-void size_text_inputs(const Dom& dom, std::span<Style> styles,
-                      const InlineContent& content) noexcept;
+// The intrinsic size of a form control, as in Chrome: 13 x 13 px for a
+// checkbox and 129 x 16 px for a range, with the baseline at the bottom;
+// for a text input, its size attribute (20 when it is not a valid number of
+// 1 or more) in average characters of its font, and the height of one line,
+// with the baseline of that line.
+IntrinsicSize control_intrinsic_size(const Dom& dom, const Node& node, const Style& style,
+                                     const FontBoxMetrics& metrics) noexcept;
 
 // The texts of the text inputs that the player changed, with their carets.
 // Each text has its own memory from the host allocator.

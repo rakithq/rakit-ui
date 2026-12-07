@@ -2,6 +2,7 @@
 
 #include "core/decimal.hpp"
 #include "core/dom.hpp"
+#include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
 
 #include <algorithm>
@@ -95,46 +96,40 @@ double attribute_number(const Dom& dom, const Node& node, std::string_view name,
 
 } // namespace
 
-void size_text_inputs(const Dom& dom, std::span<Style> styles,
-                      const InlineContent& content) noexcept {
+IntrinsicSize control_intrinsic_size(const Dom& dom, const Node& node, const Style& style,
+                                     const FontBoxMetrics& metrics) noexcept {
+    constexpr float checkbox_size = 13.0F;
+    constexpr float range_width = 129.0F;
+    constexpr float range_height = 16.0F;
     constexpr double default_size = 20.0;
-    const std::span<const Node> nodes = dom.nodes();
-    for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if (control_type(dom, nodes[index]) != ControlType::text) {
-            continue;
+    switch (control_type(dom, node)) {
+    case ControlType::checkbox:
+        return IntrinsicSize{
+            .width = checkbox_size, .height = checkbox_size, .baseline = checkbox_size};
+    case ControlType::range:
+        return IntrinsicSize{
+            .width = range_width, .height = range_height, .baseline = range_height};
+    case ControlType::text: {
+        double size = attribute_number(dom, node, "size", default_size);
+        if (!(size >= 1.0)) {
+            size = default_size;
         }
-        Style& style = styles[index];
-        const FontBoxMetrics metrics = content.metrics(index);
-        const bool border_box = style.box_sizing == BoxSizing::border_box;
-        const auto px = [](const Length& length) noexcept {
-            return length.type == LengthType::pixels ? length.value : 0.0F;
-        };
-        if (style.width.type == LengthType::auto_value) {
-            double size = attribute_number(dom, nodes[index], "size", default_size);
-            if (!(size >= 1.0)) {
-                size = default_size;
-            }
-            float width = (metrics.character_width * static_cast<float>(size)) +
-                          (metrics.max_character_width > 0.0F
-                               ? metrics.max_character_width - metrics.character_width
-                               : 0.0F);
-            if (border_box) {
-                width += px(style.padding[side_left]) + px(style.padding[side_right]) +
-                         style.border_width(side_left) + style.border_width(side_right);
-            }
-            style.width = pixels(width);
-        }
-        if (style.height.type == LengthType::auto_value) {
-            float height = style.line_height.type == LineHeightType::normal
-                               ? metrics.ascent + metrics.descent + metrics.line_gap
-                               : line_height_pixels(style);
-            if (border_box) {
-                height += px(style.padding[side_top]) + px(style.padding[side_bottom]) +
-                          style.border_width(side_top) + style.border_width(side_bottom);
-            }
-            style.height = pixels(height);
-        }
+        const float width = (metrics.character_width * static_cast<float>(size)) +
+                            (metrics.max_character_width > 0.0F
+                                 ? metrics.max_character_width - metrics.character_width
+                                 : 0.0F);
+        const float font_height = metrics.ascent + metrics.descent;
+        const float height = style.line_height.type == LineHeightType::normal
+                                 ? font_height + metrics.line_gap
+                                 : line_height_pixels(style);
+        const float half_leading = nearest_pixels((height - font_height) / 2.0F);
+        return IntrinsicSize{
+            .width = width, .height = height, .baseline = half_leading + metrics.ascent};
     }
+    case ControlType::none:
+        break;
+    }
+    return IntrinsicSize{};
 }
 
 RangeRules RangeRules::of(const Dom& dom, const Node& node) noexcept {

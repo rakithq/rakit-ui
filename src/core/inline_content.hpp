@@ -34,6 +34,15 @@ struct FontBoxMetrics {
     float max_character_width;
 };
 
+// The size of the content box of a form control that its children do not
+// give, as in Chrome, and its baseline from the top of the content box. A
+// negative width means that the element has none.
+struct IntrinsicSize {
+    float width = -1.0F;
+    float height = -1.0F;
+    float baseline = -1.0F;
+};
+
 enum class InlineItemKind : std::uint8_t {
     // Glyphs of one text node, or of a part of it between forced breaks.
     text,
@@ -125,7 +134,7 @@ class InlineContent {
     explicit InlineContent(const HostAllocator& allocator) noexcept
         : runs_(allocator, RKUI_MEMORY_TAG_TEXT), items_(allocator, RKUI_MEMORY_TAG_TEXT),
           glyphs_(allocator, RKUI_MEMORY_TAG_TEXT), run_starts_(allocator, RKUI_MEMORY_TAG_TEXT),
-          metrics_(allocator, RKUI_MEMORY_TAG_TEXT) {}
+          metrics_(allocator, RKUI_MEMORY_TAG_TEXT), intrinsic_(allocator, RKUI_MEMORY_TAG_TEXT) {}
 
     [[nodiscard]] std::span<const InlineRun> runs() const noexcept { return runs_.span(); }
     [[nodiscard]] std::span<const InlineItem> items() const noexcept { return items_.span(); }
@@ -151,6 +160,10 @@ class InlineContent {
     [[nodiscard]] FontBoxMetrics metrics(NodeIndex node) const noexcept {
         return node < metrics_.size() ? metrics_[node] : FontBoxMetrics{};
     }
+    // The intrinsic size of a form control.
+    [[nodiscard]] IntrinsicSize intrinsic(NodeIndex node) const noexcept {
+        return node < intrinsic_.size() ? intrinsic_[node] : IntrinsicSize{};
+    }
 
   private:
     friend class InlineBuilder;
@@ -161,6 +174,7 @@ class InlineContent {
     // For each node, the run that starts at it, or no_run.
     Array<std::uint32_t> run_starts_;
     Array<FontBoxMetrics> metrics_;
+    Array<IntrinsicSize> intrinsic_;
 };
 
 } // namespace rakit::ui

@@ -472,7 +472,8 @@ TEST_CASE("a control writes int32, float and boolean bindings with the nearest v
         R"(<input id="level" type="range" step="0.5" data-value="level">)"
         R"(<input id="gamma" type="range" data-value="gamma">)"
         R"(<input id="shadows" type="checkbox" data-value="shadows"></body>)",
-        "body { display: flex; flex-direction: column }", [&](rkui_context* context) {
+        "body { display: flex; flex-direction: column; align-items: flex-start }",
+        [&](rkui_context* context) {
             const rkui_model settings = model(context, "settings");
             bind(context, settings, "level", RKUI_BINDING_INT32, &level, RKUI_BINDING_WRITABLE);
             bind(context, settings, "gamma", RKUI_BINDING_FLOAT, &gamma, RKUI_BINDING_WRITABLE);
@@ -510,10 +511,11 @@ TEST_CASE("a value outside the float range writes the largest float") {
 
 TEST_CASE("a range draws a track, a filled part up to its value and a thumb") {
     TestHost host;
-    const InputFixture screen(host,
-                              R"(<body><input id="a" type="range">)"
-                              R"(<input id="b" type="range" min="50" max="10"></body>)",
-                              "body { display: flex; flex-direction: column }");
+    const InputFixture screen(
+        host,
+        R"(<body><input id="a" type="range">)"
+        R"(<input id="b" type="range" min="50" max="10"></body>)",
+        "body { display: flex; flex-direction: column; align-items: flex-start }");
     REQUIRE(screen.ok());
 
     CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
@@ -973,11 +975,12 @@ TEST_CASE("a click on a label clicks and focuses its input, as in Chrome") {
 
 TEST_CASE("accent-color gives the fill color of checkboxes and ranges, and inherits") {
     TestHost host;
-    const InputFixture screen(host,
-                              R"(<body><input id="box" type="checkbox" checked>)"
-                              R"(<input id="volume" type="range" value="0"></body>)",
-                              "body { display: flex; accent-color: #ff0000 }\n"
-                              "#volume { accent-color: auto }");
+    const InputFixture screen(
+        host,
+        R"(<body><input id="box" type="checkbox" checked>)"
+        R"(<input id="volume" type="range" value="0"></body>)",
+        "body { display: flex; align-items: flex-start; accent-color: #ff0000 }\n"
+        "#volume { accent-color: auto }");
     REQUIRE(screen.ok());
     CHECK(screen.computed("box", "accent-color") == "rgb(255, 0, 0)");
     CHECK(screen.computed("volume", "accent-color") == "auto");
