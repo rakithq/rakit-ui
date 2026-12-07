@@ -181,9 +181,10 @@ class LayoutEngine {
   public:
     LayoutEngine(std::span<const Node> nodes, std::span<const Style> styles,
                  const InlineContent* content, const Viewport& viewport, std::span<LayoutBox> boxes,
-                 std::span<LayoutScratch> scratch, std::span<GlyphPlace> places) noexcept
+                 std::span<LayoutScratch> scratch, std::span<GlyphPlace> places,
+                 std::span<const ReplacedSize> replaced) noexcept
         : nodes_(nodes), styles_(styles), content_(content), viewport_(viewport), boxes_(boxes),
-          scratch_(scratch), places_(places) {}
+          scratch_(scratch), places_(places), replaced_(replaced) {}
 
     void run() noexcept {
         mark_boxes();
@@ -298,6 +299,31 @@ class LayoutEngine {
                (display == Display::inline_level || display == Display::inline_block);
     }
 
+    // True for a replaced element with a natural size.
+    [[nodiscard]] bool is_replaced(NodeIndex index) const noexcept {
+        return index < replaced_.size() && replaced_[index].width > 0.0F &&
+               replaced_[index].height > 0.0F;
+    }
+
+    // The content width of a replaced element with an auto width: its natural
+    // width, or the width of its aspect ratio at a height in px.
+    [[nodiscard]] float replaced_width(NodeIndex index) const noexcept {
+        const Style& style = styles_[index];
+        const ReplacedSize size = replaced_[index];
+        if (style.height.type != LengthType::pixels) {
+            return size.width;
+        }
+        // With border-box sizing, the height holds the vertical border and
+        // padding. A percentage of padding needs the containing width, which
+        // is not known here: it counts as 0.
+        const float edges = style.box_sizing == BoxSizing::border_box
+                                ? style.border_width(side_top) + style.border_width(side_bottom) +
+                                      resolve(style.padding[side_top], 0.0F) +
+                                      resolve(style.padding[side_bottom], 0.0F)
+                                : 0.0F;
+        return std::max(style.height.value - edges, 0.0F) * size.width / size.height;
+    }
+
     [[nodiscard]] static Edges border_of(const Style& style) noexcept {
         return Edges{
             .top = style.border_width(side_top),
@@ -371,6 +397,11 @@ class LayoutEngine {
         bool has_width = is_definite(style.width, containing_width);
         float content = has_width ? specified_content(style.width, containing_width, edges, style)
                                   : containing_width - horizontal(box.margin) - edges;
+        // A replaced element with an auto width has the width of its image.
+        if (!has_width && is_replaced(index)) {
+            content = replaced_width(index);
+            has_width = true;
+        }
         const float limited =
             limits_of(style.min_width, style.max_width, containing_width, edges, style)
                 .clamp(content);
@@ -502,7 +533,14 @@ class LayoutEngine {
             }
         }
         ContentResult result{};
-        if (styles_[index].display == Display::flex) {
+        if (is_replaced(index)) {
+            // An auto height keeps the aspect ratio of the image.
+            const ReplacedSize size = replaced_[index];
+            result.content_height =
+                content_height >= 0.0F ? content_height : content_width * size.height / size.width;
+            result.top = strut_of(box.margin.top);
+            result.has_content = true;
+        } else if (styles_[index].display == Display::flex) {
             result.content_height = layout_flex(index, content_width, content_height, limits);
             result.top = strut_of(box.margin.top);
             result.has_content = true;
@@ -1443,7 +1481,9 @@ class LayoutEngine {
         }
         const Style& style = styles_[index];
         float result = 0.0F;
-        if (nodes_[index].kind == NodeKind::text) {
+        if (is_replaced(index)) {
+            result = replaced_width(index);
+        } else if (nodes_[index].kind == NodeKind::text) {
             result = run_intrinsic_width(own_run(index), max_content);
         } else if (style.display == Display::flex) {
             const bool side_by_side = is_row(style.flex_direction) &&
@@ -1459,20 +1499,29 @@ class LayoutEngine {
                 result += style.column_gap.value * static_cast<float>(count - 1);
             }
         } else {
-            for (NodeIndex child = nodes_[index].first_child; child != no_node;
-                 child = nodes_[child].next_sibling) {
-                if (const std::uint32_t run = run_from(index, child); run != no_run) {
-                    result = std::max(result, run_intrinsic_width(run, max_content));
-                    child = content_->runs()[run].last_node;
-                    continue;
-                }
-                if (boxes_[child].displayed && !is_inline_box(child)) {
-                    result = std::max(result, outer_intrinsic_width(child, max_content));
-                }
-            }
+            result = block_intrinsic_width(index, max_content);
         }
         (max_content ? scratch_[index].max_content_width : scratch_[index].min_content_width) =
             result;
+        return result;
+    }
+
+    // The intrinsic width of a box in block flow: the widest of its runs and
+    // of its block children.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float block_intrinsic_width(NodeIndex index, bool max_content) noexcept {
+        float result = 0.0F;
+        for (NodeIndex child = nodes_[index].first_child; child != no_node;
+             child = nodes_[child].next_sibling) {
+            if (const std::uint32_t run = run_from(index, child); run != no_run) {
+                result = std::max(result, run_intrinsic_width(run, max_content));
+                child = content_->runs()[run].last_node;
+                continue;
+            }
+            if (boxes_[child].displayed && !is_inline_box(child)) {
+                result = std::max(result, outer_intrinsic_width(child, max_content));
+            }
+        }
         return result;
     }
 
@@ -2259,6 +2308,7 @@ class LayoutEngine {
     std::span<LayoutBox> boxes_;
     std::span<LayoutScratch> scratch_;
     std::span<GlyphPlace> places_;
+    std::span<const ReplacedSize> replaced_;
 };
 
 } // namespace
@@ -2266,8 +2316,8 @@ class LayoutEngine {
 void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
                     const InlineContent* content, const Viewport& viewport,
                     std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
-                    std::span<GlyphPlace> places) noexcept {
-    LayoutEngine(nodes, styles, content, viewport, boxes, scratch, places).run();
+                    std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced) noexcept {
+    LayoutEngine(nodes, styles, content, viewport, boxes, scratch, places, replaced).run();
 }
 
 } // namespace rakit::ui

@@ -1,0 +1,13 @@
+changed 1
+vertices 4
+  0: xy 0 0 uv 0 0 rgba 255 255 255 255
+  1: xy 100 0 uv 100 0 rgba 255 255 255 255
+  2: xy 100 50 uv 100 50 rgba 255 255 255 255
+  3: xy 0 50 uv 0 50 rgba 255 255 255 255
+indices 6 (16-bit)
+  0 1 2
+  0 2 3
+commands 1
+  0: gradient texture 0 indices 0+6 vertex_offset 0 no scissor
+     shape 0 0 100 50 radii 0 0 0 0 0 0 0 0
+     flags 0 geometry 12.5 62.5 87.5 -12.5 stops 0 255 0 0 255, 1 0 0 255 255

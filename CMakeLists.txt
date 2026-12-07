@@ -19,7 +19,7 @@ include(RakitBuild)
 
 option(RAKIT_UI_BUILD_TESTS "Build the tests of Rakit UI" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_UI_BUILD_SAMPLES
-    "Build the SDL3 GPU backend and the sample programs (needs SDL3 and glslangValidator)" OFF)
+    "Build the SDL3 GPU backend and the sample programs (needs SDL3; downloads slangc)" OFF)
 
 # The core: all behavior, in C++. Internal; tests at module seams use it.
 add_library(rakit_ui_core OBJECT
@@ -76,12 +76,25 @@ set(RAKIT_UI_TEXT_OBJECTS
     $<TARGET_OBJECTS:rakit_ui_harfbuzz>
     ${RAKIT_UI_RASTER_OBJECTS})
 
+# The image module: PNG files through Wuffs
+# (docs/adr/0005-visual-style-materials.md). Internal, as the core.
+include(RakitImageDependencies)
+add_library(rakit_ui_image OBJECT
+    src/image/png.cpp)
+target_include_directories(rakit_ui_image PUBLIC include src)
+target_include_directories(rakit_ui_image SYSTEM PRIVATE "${rakit_ui_wuffs_SOURCE_DIR}")
+target_compile_definitions(rakit_ui_image PRIVATE ${RAKIT_UI_WUFFS_MODULES})
+set(RAKIT_UI_IMAGE_OBJECTS
+    $<TARGET_OBJECTS:rakit_ui_image>
+    $<TARGET_OBJECTS:rakit_ui_wuffs>)
+
 # The public library: the stable C API over the core.
 add_library(rakit_ui
     src/capi/context.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_ui_core>
-    ${RAKIT_UI_TEXT_OBJECTS})
+    ${RAKIT_UI_TEXT_OBJECTS}
+    ${RAKIT_UI_IMAGE_OBJECTS})
 add_library(rakit::ui ALIAS rakit_ui)
 target_include_directories(rakit_ui PRIVATE src)
 rakit_configure_library(rakit_ui PREFIX RKUI VERSION ${PROJECT_VERSION})

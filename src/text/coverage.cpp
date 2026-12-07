@@ -168,4 +168,114 @@ std::expected<GlyphImage, Error> make_coverage(std::span<const OutlineEdge> edge
     };
 }
 
+namespace {
+
+// Blurs `source` (rows of `width` floats) along each row into `out`, which
+// gets rows of width + 2 * pad floats.
+void blur_rows(std::span<const float> kernel, std::span<const float> source, std::size_t width,
+               std::size_t pad, Array<float>& out) noexcept {
+    const std::size_t wide = width + (2 * pad);
+    const std::size_t height = source.size() / width;
+    for (std::size_t row = 0; row < height; ++row) {
+        const std::span<const float> line = source.subspan(row * width, width);
+        for (std::size_t column = 0; column < wide; ++column) {
+            float sum = 0.0F;
+            // The source column of each tap is column - 2 * pad + tap.
+            for (std::size_t tap = 0; tap < kernel.size(); ++tap) {
+                if (column + tap >= 2 * pad && column + tap - (2 * pad) < width) {
+                    sum += kernel[tap] * line[column + tap - (2 * pad)];
+                }
+            }
+            out.push_back_within_capacity(sum);
+        }
+    }
+}
+
+// Blurs `rows` (`height` rows of `wide` floats) along each column into
+// `pixels`, which gets height + 2 * pad rows of bytes.
+void blur_columns(std::span<const float> kernel, std::span<const float> rows, std::size_t wide,
+                  std::size_t pad, Array<unsigned char>& pixels) noexcept {
+    constexpr float full = 255.0F;
+    const std::size_t height = rows.size() / wide;
+    const std::size_t tall = height + (2 * pad);
+    for (std::size_t row = 0; row < tall; ++row) {
+        for (std::size_t column = 0; column < wide; ++column) {
+            float sum = 0.0F;
+            for (std::size_t tap = 0; tap < kernel.size(); ++tap) {
+                if (row + tap >= 2 * pad && row + tap - (2 * pad) < height) {
+                    sum += kernel[tap] * rows[((row + tap - (2 * pad)) * wide) + column];
+                }
+            }
+            pixels.push_back_within_capacity(
+                static_cast<unsigned char>(std::lround(std::clamp(sum, 0.0F, 1.0F) * full)));
+        }
+    }
+}
+
+// Adds the weights of a Gaussian kernel of `2 * pad + 1` taps to `work`. The
+// weights add up to 1.
+void add_kernel(float sigma, std::size_t pad, Array<float>& work) noexcept {
+    const std::size_t kernel_size = (2 * pad) + 1;
+    float total = 0.0F;
+    for (std::size_t index = 0; index < kernel_size; ++index) {
+        const float distance = static_cast<float>(index) - static_cast<float>(pad);
+        const float weight = std::exp(-(distance * distance) / (2.0F * sigma * sigma));
+        work.push_back_within_capacity(weight);
+        total += weight;
+    }
+    for (std::size_t index = 0; index < kernel_size; ++index) {
+        work[index] /= total;
+    }
+}
+
+} // namespace
+
+std::expected<GlyphImage, Error> blur_coverage(const GlyphImage& image, float sigma,
+                                               Array<float>& work,
+                                               Array<unsigned char>& pixels) noexcept {
+    if (image.width == 0 || image.height == 0 || !(sigma > 0.0F)) {
+        return image;
+    }
+    constexpr float deviations = 3.0F;
+    constexpr float full = 255.0F;
+    const auto pad = static_cast<std::size_t>(std::ceil(deviations * sigma));
+    const std::size_t width = image.width;
+    const std::size_t height = image.height;
+    const std::size_t wide = width + (2 * pad);
+    const std::size_t tall = height + (2 * pad);
+    if (wide > static_cast<std::size_t>(max_coverage_size) ||
+        tall > static_cast<std::size_t>(max_coverage_size)) {
+        return GlyphImage{.width = 0, .height = 0, .left = 0, .top = 0};
+    }
+    // The work buffer holds the weights of the kernel, the image, and the
+    // image blurred along each row.
+    const std::size_t kernel_size = (2 * pad) + 1;
+    work.clear();
+    if (const std::expected<void, Error> reserved =
+            work.reserve(kernel_size + (width * height) + (wide * height));
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    add_kernel(sigma, pad, work);
+    for (const unsigned char value : pixels.span().first(width * height)) {
+        work.push_back_within_capacity(static_cast<float>(value) / full);
+    }
+    blur_rows(work.span().first(kernel_size), work.span().subspan(kernel_size, width * height),
+              width, pad, work);
+    pixels.clear();
+    if (const std::expected<void, Error> reserved = pixels.reserve(wide * tall); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    blur_columns(work.span().first(kernel_size),
+                 work.span().subspan(kernel_size + (width * height), wide * height), wide, pad,
+                 pixels);
+    const auto grow = static_cast<std::int32_t>(pad);
+    return GlyphImage{
+        .width = static_cast<std::uint32_t>(wide),
+        .height = static_cast<std::uint32_t>(tall),
+        .left = image.left - grow,
+        .top = image.top + grow,
+    };
+}
+
 } // namespace rakit::ui

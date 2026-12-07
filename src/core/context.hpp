@@ -14,6 +14,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
+#include "core/math.hpp"
 #include "core/models.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
@@ -60,12 +61,16 @@ class Context {
           functions_(allocator, RKUI_MEMORY_TAG_CONTEXT), models_(allocator), listeners_(allocator),
           call_texts_(allocator, RKUI_MEMORY_TAG_BINDING),
           pending_events_(allocator, RKUI_MEMORY_TAG_CONTEXT),
-          font_files_(allocator, RKUI_MEMORY_TAG_TEXT),
+          font_files_(allocator, RKUI_MEMORY_TAG_TEXT), images_(allocator, RKUI_MEMORY_TAG_IMAGE),
+          image_work_(allocator, RKUI_MEMORY_TAG_IMAGE),
+          image_pixels_(allocator, RKUI_MEMORY_TAG_IMAGE),
           line_cuts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
-          commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
+          commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -294,6 +299,37 @@ class Context {
         std::uint32_t users;
     };
 
+    // An image file that documents of the context use, with its texture. The
+    // context keeps one texture for each path.
+    struct ImageFile {
+        // The path of the file, from the allocator.
+        char* path;
+        std::size_t path_size;
+        // 0 when the file gives no image.
+        std::uint64_t texture;
+        std::uint32_t width;
+        std::uint32_t height;
+        // True when no document used the image, so its texture went. The
+        // next use loads the file again.
+        bool released;
+    };
+    // Loads the file of `image` and makes its texture. Gives a problem to
+    // report, or an empty text.
+    std::expected<std::string_view, Error> load_image_file(ImageFile& image) noexcept;
+    // Destroys the textures of the images that no document uses other than
+    // `gone`, which goes.
+    void release_images(const Document* gone) noexcept;
+    // Gives the image at `url`, from the file `file` at `position`: its
+    // index in images_ plus 1, or 0 when it is not loaded. A relative url is
+    // relative to the folder of `file`. Loads the image and makes its texture
+    // on first use, and then reports a warning at `position` for a file that
+    // gives no image.
+    std::expected<std::uint32_t, Error> find_image(std::string_view url, std::string_view file,
+                                                   SourcePosition position) noexcept;
+    // Finds the images of each node of a document, and the natural size of
+    // each img element, before its layout.
+    std::expected<void, Error> load_images(Document& document) noexcept;
+
     // Why the context could not give a font.
     enum class FontFailure : std::uint8_t {
         not_given,
@@ -358,6 +394,8 @@ class Context {
     find_source_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
+    // The vertices of a quad of the draw list.
+    static constexpr std::size_t vertices_per_quad = 4;
     // A rectangle of the draw list in px, and its texture coordinates.
     struct Quad {
         float left;
@@ -369,11 +407,62 @@ class Context {
         float u1;
         float v1;
     };
+    // A quad with 1 px more on each side, in its positions and its local u
+    // and v.
+    static Quad widened(Quad quad) noexcept;
+    // Moves the positions of the corners of a quad by the transform of the
+    // box that build_draw_list() paints.
+    void transform_corners(rkui_material material,
+                           std::span<rkui_vertex, vertices_per_quad> corners) const noexcept;
+    // `color` with its alpha multiplied by the opacity of the box that
+    // build_draw_list() paints.
+    [[nodiscard]] Color faded(Color color) const noexcept;
     // Adds a quad to the last command when it has the same material and
-    // texture, else to a new command.
+    // texture, else to a new command. A quad with material data always gets
+    // a new command, because each command has one material data.
     std::expected<void, Error> add_quad(rkui_material material, std::uint64_t texture,
-                                        const Quad& quad, Color color) noexcept;
+                                        const Quad& quad, Color color,
+                                        const rkui_material_data* data = nullptr) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
+    // Paints the outer or the inset box shadows of a box.
+    std::expected<void, Error> paint_box_shadows(const LayoutBox& box, const Style& style,
+                                                 std::span<const float> radii, bool inset) noexcept;
+    // Paints one box-shadow of a box with the used radii `radii`.
+    std::expected<void, Error> paint_box_shadow(const LayoutBox& box, const Style& style,
+                                                std::span<const float> radii,
+                                                const BoxShadow& shadow) noexcept;
+    // Paints an inset box-shadow, with the blur in `data`.
+    std::expected<void, Error> paint_inset_shadow(const LayoutBox& box, const Style& style,
+                                                  std::span<const float> radii,
+                                                  const BoxShadow& shadow, Color color,
+                                                  rkui_material_data& data) noexcept;
+    // Adds a rounded box command for a box, with its border when `border` is
+    // true.
+    std::expected<void, Error> add_rounded_box(const LayoutBox& box, const Style& style,
+                                               std::span<const float> radii, Color color,
+                                               bool border) noexcept;
+    // Paints the background color of a box with no border.
+    std::expected<void, Error> paint_background_color(const LayoutBox& box, const Style& style,
+                                                      std::span<const float> radii,
+                                                      bool has_radius) noexcept;
+    // Adds a gradient command for the background image of a box.
+    std::expected<void, Error> add_gradient(const LayoutBox& box, const Style& style,
+                                            std::span<const float> radii) noexcept;
+    // Paints the shadows, the background and the border of a box.
+    // `images` are the images of the node of the box.
+    std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style,
+                                                Document::NodeImages images) noexcept;
+    // Adds a nine-slice command for the -rk-nine-slice image of a box.
+    std::expected<void, Error> add_nine_slice(const LayoutBox& box, const Style& style,
+                                              const ImageFile& image) noexcept;
+    // Adds a textured command for the image of an img element: the image
+    // fills the content box, with no repeat.
+    std::expected<void, Error> add_content_image(const LayoutBox& box, const Style& style,
+                                                 const ImageFile& image) noexcept;
+    // Adds a textured command for the background image `image` of a box.
+    std::expected<void, Error> add_background_image(const LayoutBox& box, const Style& style,
+                                                    std::span<const float> radii,
+                                                    const ImageFile& image) noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
@@ -382,11 +471,13 @@ class Context {
     std::expected<void, Error> paint_run(const Document& document, std::uint32_t run) noexcept;
     // Paints the glyphs of a text item with an offset and a color, for the
     // text or for one of its shadows.
+    // `blur` is the CSS blur of a text shadow, or 0.
     std::expected<void, Error> paint_glyphs(const Document& document, const InlineRun& run,
                                             const InlineItem& item, float offset_x, float offset_y,
-                                            Color color) noexcept;
+                                            Color color, float blur = 0.0F) noexcept;
     std::expected<void, Error> paint_glyph(const Document& document, const InlineGlyph& glyph,
-                                           float x_position, float baseline, Color color) noexcept;
+                                           float x_position, float baseline, Color color,
+                                           float blur) noexcept;
     // Paints the text of a text item, with its shadows under it.
     std::expected<void, Error> paint_text(const Document& document, const InlineRun& run,
                                           const InlineItem& item) noexcept;
@@ -676,6 +767,10 @@ class Context {
     // The text engine, made with the first font.
     TextEngine* text_engine_ = nullptr;
     Array<FontFile> font_files_;
+    Array<ImageFile> images_;
+    // The memory of the image decoder and of the decoded pixels.
+    Array<std::max_align_t> image_work_;
+    Array<unsigned char> image_pixels_;
     // The glyph atlas, made with the first glyph when the host has a
     // texture interface.
     GlyphAtlas* atlas_ = nullptr;
@@ -694,6 +789,18 @@ class Context {
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;
     Array<rkui_draw_command> commands_;
+    // The product of the opacity of the box that build_draw_list() paints
+    // and of its parents.
+    float opacity_ = 1.0F;
+    // The element whose background color fills the viewport for the
+    // document that build_draw_list() paints, or no_node.
+    NodeIndex canvas_node_ = no_node;
+    // The transform of the box that build_draw_list() paints: its own CSS
+    // transform after the transforms of its parents.
+    Affine transform_{};
+    // One for each command.
+    Array<rkui_material_data> material_data_;
+    Array<rkui_gradient_stop> gradient_stops_;
 };
 
 } // namespace rakit::ui

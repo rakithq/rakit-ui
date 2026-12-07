@@ -88,6 +88,13 @@ struct ContentInput {
     Edges padding;
 };
 
+// The natural size of a replaced element, such as an img element with its
+// image, in px. 0 x 0 for another node.
+struct ReplacedSize {
+    float width = 0.0F;
+    float height = 0.0F;
+};
+
 // The working state of the layout for one node. Only compute_layout() uses
 // it; the caller gives the memory, so that the layout needs no allocation.
 struct LayoutScratch {
@@ -150,10 +157,13 @@ constexpr std::uint32_t max_layout_depth = 256;
 // content. The top-level elements are in a block of the size of the
 // viewport. `styles`, `boxes` and `scratch` have one item for each node, and
 // `places` one item for each glyph of `content`. With no inline content
-// (null), inline-level elements act as blocks.
+// (null), inline-level elements act as blocks. `replaced` has one item for
+// each node, or none: a replaced element gets its natural size, or keeps its
+// aspect ratio when its style gives one size.
 void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
                     const InlineContent* content, const Viewport& viewport,
                     std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
-                    std::span<GlyphPlace> places) noexcept;
+                    std::span<GlyphPlace> places,
+                    std::span<const ReplacedSize> replaced = {}) noexcept;
 
 } // namespace rakit::ui

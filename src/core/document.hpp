@@ -89,7 +89,11 @@ class Document {
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
           bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
-          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
+          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
     // The bound tree: the tree that the document shows.
     [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
@@ -161,6 +165,42 @@ class Document {
     [[nodiscard]] NodeIndex remap(NodeIndex old_node) const noexcept {
         return old_node < remap_.size() ? remap_[old_node] : no_node;
     }
+    // The images of a node: for each one, the index of the image in the
+    // image list of the context plus 1, or 0 for none.
+    struct NodeImages {
+        std::uint32_t background = 0;
+        // The image of an img element.
+        std::uint32_t content = 0;
+        // The image of -rk-nine-slice.
+        std::uint32_t frame = 0;
+    };
+    // Keeps the paths of the linked style sheets, in their order. `views`
+    // point into `paths`.
+    void set_sheet_paths(Array<char> paths, Array<std::string_view> views) noexcept {
+        sheet_paths_ = std::move(paths);
+        sheet_path_views_ = std::move(views);
+    }
+    // The path of the file of a style sheet input (Candidate::source): the
+    // linked sheet, or the HTML file for the style attribute. Empty for the
+    // built-in sheet.
+    [[nodiscard]] std::string_view source_path(std::uint32_t source) const noexcept {
+        if (source == 0) {
+            return {};
+        }
+        return source <= sheet_path_views_.size() ? sheet_path_views_[source - 1] : path();
+    }
+    // Makes one NodeImages and one ReplacedSize for each node, all empty.
+    // Gives Error::out_of_memory when the host has no memory.
+    std::expected<void, Error> clear_images() noexcept;
+    [[nodiscard]] std::span<NodeImages> node_images() noexcept { return node_images_.span(); }
+    [[nodiscard]] std::span<const NodeImages> node_images() const noexcept {
+        return node_images_.span();
+    }
+    // The natural size of each img element with an image, for the layout.
+    [[nodiscard]] std::span<ReplacedSize> replaced_sizes() noexcept { return replaced_.span(); }
+    // Marks the layout as out of date, for a change of an image.
+    void invalidate_layout() noexcept { needs_layout_ = true; }
+
     // The path of the HTML file, as the host gave it to the load.
     [[nodiscard]] std::string_view path() const noexcept { return {path_.data(), path_.size()}; }
     // Keeps a copy of the path of the HTML file. Gives Error::out_of_memory
@@ -296,6 +336,10 @@ class Document {
     // The edits changed after the last bind.
     bool edits_changed_ = false;
     Array<FontFace> font_faces_;
+    Array<char> sheet_paths_;
+    Array<std::string_view> sheet_path_views_;
+    Array<NodeImages> node_images_;
+    Array<ReplacedSize> replaced_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;

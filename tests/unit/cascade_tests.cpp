@@ -345,7 +345,7 @@ TEST_CASE("cascade gives a warning for each declaration that it does not support
                                                       "div {\n"
                                                       "  width: 10dpi;\n"
                                                       "  colour: red;\n"
-                                                      "  -rk-nine-slice: 4px;\n"
+                                                      "  -rk-glow: 4px;\n"
                                                       "  height 4px;\n"
                                                       "  background-color: #ff0000;\n"
                                                       "}",
@@ -357,7 +357,7 @@ TEST_CASE("cascade gives a warning for each declaration that it does not support
           "warning a.css 2:10 the value '10dpi' of 'width' is not supported: use auto, or a "
           "length or percentage of 0 or more\n"
           "warning a.css 3:3 the property 'colour' is not supported\n"
-          "warning a.css 4:3 the property '-rk-nine-slice' is not supported\n"
+          "warning a.css 4:3 the property '-rk-glow' is not supported\n"
           "warning a.css 5:3 expected ':' after 'height 4px'\n");
 }
 
@@ -770,7 +770,8 @@ TEST_CASE("cascade computes the box model properties in px, as a browser does") 
     CHECK(cascade.value("a", "border-left-style") == "solid");
     CHECK(cascade.value("a", "border-top-width") == "1px");
     CHECK(cascade.value("a", "border-top-style") == "dashed");
-    CHECK(cascade.diagnostics().empty());
+    CHECK(cascade.diagnostics() == "warning a.css 1:284 the border style 'dashed' is not supported "
+                                   "yet: the border is solid\n");
 }
 
 TEST_CASE("cascade gives the initial values of the box model properties") {
@@ -880,7 +881,12 @@ TEST_CASE("cascade expands the border shorthands to the width, style and color o
     CHECK(cascade.value("c", "border-right-style") == "dashed");
     CHECK(cascade.value("c", "border-left-color") == "rgb(102, 51, 153)");
     CHECK(cascade.value("d", "border-top-width") == "0px");
-    CHECK(cascade.diagnostics().empty());
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:71 the border style 'dotted' is not supported yet: the border is solid\n"
+          "warning a.css 1:143 the border style 'dashed' is not supported yet: the border is "
+          "solid\n"
+          "warning a.css 1:163 the border style 'double' is not supported yet: the border is "
+          "solid\n");
 }
 
 TEST_CASE("cascade computes the display and flex longhands") {
@@ -1373,14 +1379,13 @@ TEST_CASE("cascade keeps the first font families and shadows of a long list, wit
           "uses only the first ones\n");
 }
 
-TEST_CASE("cascade draws a text shadow with a blur as a sharp shadow, with a warning") {
+TEST_CASE("cascade keeps the blur of a text shadow, with no warning") {
     const Cascade cascade(R"(<div id="a"></div>)", {
                                                        "#a { text-shadow: 1px 1px 3px red }",
                                                    });
 
     CHECK(cascade.value("a", "text-shadow") == "rgb(255, 0, 0) 1px 1px 3px");
-    CHECK(cascade.diagnostics() ==
-          "warning a.css 1:19 the blur of 'text-shadow' is not drawn yet: the shadow is sharp\n");
+    CHECK(cascade.diagnostics().empty());
 }
 
 TEST_CASE("cascade rejects text property values that are not valid, with a warning") {

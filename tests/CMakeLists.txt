@@ -49,7 +49,8 @@ foreach(_target rakit_ui_freetype rakit_ui_stb)
         list(APPEND _text_targets ${_target})
     endif()
 endforeach()
-rakit_add_heap_check(rakit_ui_heap_check TARGETS rakit_ui_core ${_text_targets} rakit_ui)
+rakit_add_heap_check(rakit_ui_heap_check
+    TARGETS rakit_ui_core ${_text_targets} rakit_ui_image rakit_ui_wuffs rakit_ui)
 add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
 rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
     EXPECT_HEAP_CALLS)
@@ -69,6 +70,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/style_tests.cpp
         capi/text_tests.cpp
         capi/version_tests.cpp
+        capi/visual_style_tests.cpp
     LIBRARIES rakit_ui_test_host)
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
@@ -83,7 +85,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/html_parser_tests.cpp
         unit/layout_tests.cpp
         unit/spatial_navigation_tests.cpp
-    LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_test_host)
+    LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host)
 # Only FreeType gives hinted glyphs (docs/adr/0003-text-stack.md).
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
     target_compile_definitions(rakit_ui_unit_tests PRIVATE RAKIT_UI_TEST_HINTING)

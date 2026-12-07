@@ -133,7 +133,12 @@ enum {
      */
     RKUI_MEMORY_TAG_TEXT = 3,
     /** @brief The data models, their bindings and the values that they read. */
-    RKUI_MEMORY_TAG_BINDING = 4
+    RKUI_MEMORY_TAG_BINDING = 4,
+    /**
+     * @brief Images: the list of image files, the work memory of the decoder
+     * and the pixels before the upload to the texture.
+     */
+    RKUI_MEMORY_TAG_IMAGE = 5
 };
 
 /**
@@ -197,7 +202,12 @@ enum {
      * @brief One byte for each pixel, in the red channel, from 0 to 255. The
      * glyph atlas uses it.
      */
-    RKUI_TEXTURE_FORMAT_R8 = 0
+    RKUI_TEXTURE_FORMAT_R8 = 0,
+    /**
+     * @brief Four bytes for each pixel: red, green, blue and alpha, from 0 to
+     * 255, with the color premultiplied by alpha. Images use it.
+     */
+    RKUI_TEXTURE_FORMAT_RGBA8 = 1
 };
 
 /**
@@ -340,6 +350,7 @@ typedef struct rkui_context_desc {
     /**
      * @brief The texture interface for the glyph atlas. All zero: text gets
      * its place in the layout, but the draw list has no glyphs.
+     * Images use it too: with all zero, the draw list has no images.
      */
     rkui_texture_interface textures;
 } rkui_context_desc;
@@ -851,7 +862,86 @@ enum {
      * backends/sdl3_gpu/shaders/glyph_coverage.frag and
      * docs/adr/0004-coverage-glyphs-for-small-text.md.
      */
-    RKUI_MATERIAL_GLYPH_COVERAGE = 2
+    RKUI_MATERIAL_GLYPH_COVERAGE = 2,
+    /**
+     * @brief An image: an RKUI_TEXTURE_FORMAT_RGBA8 texture, which fills the
+     * shape of the material data of the command.
+     *
+     * The u and v of each vertex are the position in the local space of the
+     * command, in px (see rkui_material_data). The geometry of the material
+     * data is the rectangle of one copy of the image in that space: x, y,
+     * width and height. With RKUI_MATERIAL_FLAG_REPEAT_X or
+     * RKUI_MATERIAL_FLAG_REPEAT_Y, the copies repeat on that axis. A
+     * reference shader samples the texture with linear filtering, multiplies
+     * it by the vertex color, and multiplies the alpha by the coverage of the
+     * shape. See backends/sdl3_gpu/shaders/textured.frag.
+     */
+    RKUI_MATERIAL_TEXTURED = 3,
+    /**
+     * @brief A box with round corners and a border: the vertex color fills
+     * the shape of the material data, and the border colors fill the border.
+     *
+     * The u and v of each vertex are the position in the local space of the
+     * command, in px. The border is the part of the shape that is not in the
+     * inner shape: the shape made smaller by the border width of each side,
+     * with radii made smaller in the same way. The border color of each side
+     * goes over the vertex color, with normal blending. See
+     * backends/sdl3_gpu/shaders/rounded_box.frag.
+     */
+    RKUI_MATERIAL_ROUNDED_BOX = 4,
+    /**
+     * @brief A box shadow: the shape of the material data, blurred with a
+     * Gaussian blur, in the vertex color.
+     *
+     * The u and v of each vertex are the position in the local space of the
+     * command, in px. `blur` is the standard deviation of the blur in px.
+     * With RKUI_MATERIAL_FLAG_INSET, the shadow is inside the clip and
+     * outside the shape. Else it is outside the clip. See
+     * backends/sdl3_gpu/shaders/shadow.frag.
+     */
+    RKUI_MATERIAL_SHADOW = 5,
+    /**
+     * @brief A linear or radial gradient, which fills the shape of the
+     * material data.
+     *
+     * The u and v of each vertex are the position in the local space of the
+     * command, in px. The stops are `stop_count` items of
+     * rkui_draw_list.gradient_stops from `first_stop`. Without
+     * RKUI_MATERIAL_FLAG_RADIAL, the geometry is the start point and the end
+     * point of the gradient line (offset 0 and 1). With it, the geometry is
+     * the center and the horizontal and vertical radius of the ending shape
+     * (offset 1). A reference shader interpolates the colors of the stops
+     * with premultiplied alpha, and multiplies the alpha by the alpha of the
+     * vertex color and the coverage of the shape. See
+     * backends/sdl3_gpu/shaders/gradient.frag.
+     */
+    RKUI_MATERIAL_GRADIENT = 6,
+    /**
+     * @brief A nine-slice image: an RKUI_TEXTURE_FORMAT_RGBA8 texture in
+     * nine parts, which fills the shape of the material data.
+     *
+     * The u and v of each vertex are the position in the local space of the
+     * command, in px. `slice` gives the insets of the four sides of the
+     * image in texture coordinates (top, right, bottom, left), and
+     * `slice_widths` gives the size of the same sides in px. The corners keep
+     * their size, the sides stretch on one axis, and the center stretches on
+     * both axes. A reference shader multiplies the texture by the vertex
+     * color. See backends/sdl3_gpu/shaders/nine_slice.frag.
+     */
+    RKUI_MATERIAL_NINE_SLICE = 7
+};
+
+/** @brief The options of a draw command, in rkui_material_data.flags. */
+typedef uint32_t rkui_material_flags;
+enum {
+    /** @brief RKUI_MATERIAL_SHADOW: the shadow is inside the clip. */
+    RKUI_MATERIAL_FLAG_INSET = 1,
+    /** @brief RKUI_MATERIAL_GRADIENT: a radial gradient, not a linear one. */
+    RKUI_MATERIAL_FLAG_RADIAL = 2,
+    /** @brief RKUI_MATERIAL_TEXTURED: the image repeats horizontally. */
+    RKUI_MATERIAL_FLAG_REPEAT_X = 4,
+    /** @brief RKUI_MATERIAL_TEXTURED: the image repeats vertically. */
+    RKUI_MATERIAL_FLAG_REPEAT_Y = 8
 };
 
 /**
@@ -900,6 +990,94 @@ typedef struct rkui_draw_command {
 } rkui_draw_command;
 
 /**
+ * @brief A rectangle with round corners, in the local space of a draw
+ * command.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_rounded_rect {
+    /** @brief The rectangle. */
+    rkui_rect rect;
+    /**
+     * @brief The horizontal and the vertical radius of each corner, in px:
+     * top left, top right, bottom right and bottom left. A radius of 0 gives
+     * a square corner.
+     */
+    float radii[8];
+} rkui_rounded_rect;
+
+/**
+ * @brief One color stop of a gradient.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_gradient_stop {
+    /**
+     * @brief The place of the stop on the gradient line: 0 at the start and 1
+     * at the end. The offsets of the stops of a gradient do not go down. An
+     * offset can be below 0 or above 1.
+     */
+    float offset;
+    /** @brief Red, green, blue and alpha, from 0 to 255, not premultiplied. */
+    uint8_t color[4];
+} rkui_gradient_stop;
+
+/**
+ * @brief The data that the shader of a draw command needs, other than the
+ * vertices and the texture.
+ *
+ * The draw list has one for each command. The materials RKUI_MATERIAL_SOLID,
+ * RKUI_MATERIAL_GLYPH and RKUI_MATERIAL_GLYPH_COVERAGE use none of it, and
+ * their data is zero. For the other materials, the u and v of each vertex are
+ * the position of the vertex in the local space of the command, in px. The
+ * library moves the x and y of the vertices by the CSS transforms, but not u
+ * and v, so the shapes stay in local space. With no transform, the local
+ * space is the same as the space of x and y.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_material_data {
+    /** @brief The shape that the command fills. */
+    rkui_rounded_rect shape;
+    /** @brief RKUI_MATERIAL_SHADOW: the box of the shadow. */
+    rkui_rounded_rect clip;
+    /**
+     * @brief RKUI_MATERIAL_ROUNDED_BOX: the border width of each side in px:
+     * top, right, bottom and left.
+     */
+    float border_widths[4];
+    /**
+     * @brief RKUI_MATERIAL_ROUNDED_BOX: the border color of each side: top,
+     * right, bottom and left. Each is red, green, blue and alpha, from 0 to
+     * 255, not premultiplied.
+     */
+    uint8_t border_colors[4][4];
+    /** @brief RKUI_MATERIAL_SHADOW: the standard deviation of the blur in px. */
+    float blur;
+    /** @brief A combination of RKUI_MATERIAL_FLAG_INSET and the other flags. */
+    rkui_material_flags flags;
+    /**
+     * @brief RKUI_MATERIAL_GRADIENT: the gradient line or the ending shape.
+     * RKUI_MATERIAL_TEXTURED: the rectangle of one copy of the image.
+     */
+    float geometry[4];
+    /**
+     * @brief RKUI_MATERIAL_NINE_SLICE: the insets of the sides of the image in
+     * texture coordinates: top, right, bottom and left.
+     */
+    float slice[4];
+    /**
+     * @brief RKUI_MATERIAL_NINE_SLICE: the size of the sides of the image on
+     * the screen in px: top, right, bottom and left.
+     */
+    float slice_widths[4];
+    /** @brief RKUI_MATERIAL_GRADIENT: the index of the first stop. */
+    uint32_t first_stop;
+    /** @brief RKUI_MATERIAL_GRADIENT: the number of stops, 2 or more. */
+    uint32_t stop_count;
+} rkui_material_data;
+
+/**
  * @brief The draw list of a frame: flat arrays that a host can copy to GPU
  * buffers with no change.
  *
@@ -931,6 +1109,15 @@ typedef struct rkui_draw_list {
     const rkui_draw_command* commands;
     /** @brief The number of draw commands. */
     uint32_t command_count;
+    /**
+     * @brief The material data of the commands: command_count items, one for
+     * each command, in the same order.
+     */
+    const rkui_material_data* material_data;
+    /** @brief The stops of the gradients of RKUI_MATERIAL_GRADIENT commands. */
+    const rkui_gradient_stop* gradient_stops;
+    /** @brief The number of gradient stops. */
+    uint32_t gradient_stop_count;
 } rkui_draw_list;
 
 /**

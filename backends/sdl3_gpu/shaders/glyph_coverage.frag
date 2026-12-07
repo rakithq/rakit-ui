@@ -1,39 +1,38 @@
-// Reference fragment shader for RKUI_MATERIAL_GLYPH_COVERAGE: a glyph of
-// small text from an atlas of coverage images at the size of device pixels.
-// The red channel is the part of the pixel inside the glyph.
+// Generated from slang/glyph_coverage.slang by scripts/generate-reference-shaders.sh.
+// Do not change this file: change the Slang source and run the script.
 #version 450
+layout(row_major) uniform;
+layout(row_major) buffer;
+layout(binding = 0, set = 2)
+uniform sampler2D atlas_0;
 
-layout(location = 0) in vec4 in_color;
-layout(location = 1) in vec2 in_uv;
-
-layout(location = 0) out vec4 out_color;
-
-// SDL GPU puts the samplers of a fragment shader in set 2.
-layout(set = 2, binding = 0) uniform sampler2D atlas;
-
-// tests/support/draw_list_image.cpp has a C++ copy of this shader for the
-// image test against Chrome: change both together.
-//
-// Corrects the coverage a for the luminance of the text color, as Chrome
-// does on Linux (Skia, contrast 0.2 and gamma 1.2). glyph.frag has the same
-// function.
-float correct(float a, vec3 color) {
-    const float gamma = 1.2;
-    const float contrast = 0.2;
-    vec3 linear_color = pow(color, vec3(gamma));
-    float text = pow(dot(linear_color, vec3(0.2126, 0.7152, 0.0722)), 1.0 / gamma);
-    float background = 1.0 - text;
-    float linear_text = pow(text, gamma);
-    float linear_background = pow(background, gamma);
-    float boosted = a + (1.0 - a) * contrast * linear_background * a;
-    if (abs(text - background) < 1.0 / 256.0) {
-        return boosted;
+float correct_0(float a_0, vec3 color_0)
+{
+    float text_0 = pow(dot(pow(color_0, vec3(1.2000000476837158)), vec3(0.2125999927520752, 0.71520000696182251, 0.072200000286102295)), 0.83333331346511841);
+    float background_0 = 1.0 - text_0;
+    float linear_text_0 = pow(text_0, 1.2000000476837158);
+    float linear_background_0 = pow(background_0, 1.2000000476837158);
+    float boosted_0 = a_0 + (1.0 - a_0) * 0.20000000298023224 * linear_background_0 * a_0;
+    float _S1 = text_0 - background_0;
+    if((abs(_S1)) < 0.00390625)
+    {
+        return boosted_0;
     }
-    float wanted = pow(linear_text * boosted + (1.0 - boosted) * linear_background, 1.0 / gamma);
-    return clamp((wanted - background) / (text - background), 0.0, 1.0);
+    return clamp((pow(linear_text_0 * boosted_0 + (1.0 - boosted_0) * linear_background_0, 0.83333331346511841) - background_0) / _S1, 0.0, 1.0);
 }
 
-void main() {
-    float coverage = texture(atlas, in_uv).r;
-    out_color = vec4(in_color.rgb, in_color.a * correct(coverage, in_color.rgb));
+layout(location = 0)
+out vec4 entryPointParam_main_0;
+
+layout(location = 0)
+in vec4 input_color_0;
+
+layout(location = 1)
+in vec2 input_uv_0;
+
+void main()
+{
+    entryPointParam_main_0 = vec4(input_color_0.xyz, input_color_0.w * correct_0((texture((atlas_0), (input_uv_0))).x, input_color_0.xyz));
+    return;
 }
+

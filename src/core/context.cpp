@@ -15,6 +15,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
+#include "core/math.hpp"
 #include "core/models.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
@@ -22,6 +23,7 @@
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/user_agent_sheet.hpp"
+#include "image/png.hpp"
 #include "rakit_ui.h"
 #include "text/font.hpp"
 #include "text/glyph_atlas.hpp"
@@ -46,6 +48,432 @@ constexpr float max_bitmap_text_size = 256.0F;
 // positions overflow, and a smaller one would put all text on one baseline.
 constexpr float min_glyph_pixel_ratio = 0.25F;
 constexpr float max_glyph_pixel_ratio = 256.0F;
+
+// A spread or a margin changes a box on both sides of each axis.
+constexpr float both_sides = 2.0F;
+
+// The number of radii in rkui_rounded_rect.radii: two for each corner.
+constexpr std::size_t radius_count = 2 * corner_count;
+
+// The used radii of the corners of a box in px, in the order of
+// rkui_rounded_rect.radii.
+std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
+    constexpr float hundred = 100.0F;
+    const auto resolve = [](Length length, float size) noexcept {
+        return length.type == LengthType::percent ? length.value * size / hundred : length.value;
+    };
+    std::array<float, radius_count> radii{};
+    const std::span<float> out(radii);
+    for (std::size_t corner = 0; corner < corner_count; ++corner) {
+        const CornerRadius& radius = std::span(style.radii)[corner];
+        out[corner * 2] = resolve(radius.horizontal, box.width);
+        out[(corner * 2) + 1] = resolve(radius.vertical, box.height);
+    }
+    // When the two radii on a side need more than the side, all radii get
+    // smaller by the same factor (CSS Backgrounds 3, section 5.5).
+    const std::array<float, side_count> needed = {
+        out[0] + out[2], // Top: horizontal radii of top left and top right.
+        out[3] + out[5], // Right: vertical radii of top right and bottom right.
+        out[4] + out[6], // Bottom: horizontal radii of bottom right and left.
+        out[7] + out[1], // Left: vertical radii of bottom left and top left.
+    };
+    const std::array<float, side_count> sizes = {box.width, box.height, box.width, box.height};
+    float factor = 1.0F;
+    for (std::size_t side = 0; side < side_count; ++side) {
+        if (std::span(needed)[side] > std::span(sizes)[side]) {
+            factor = std::min(factor, std::span(sizes)[side] / std::span(needed)[side]);
+        }
+    }
+    for (float& radius : radii) {
+        radius *= factor;
+    }
+    return radii;
+}
+
+// A corner radius of a shadow whose spread is `spread`: the radius grows by
+// the spread, but a radius smaller than the spread grows less, so that a
+// square corner stays square (CSS Backgrounds 3, section 7.1.1).
+float spread_radius(float radius, float spread) noexcept {
+    if (radius <= 0.0F) {
+        return 0.0F;
+    }
+    float amount = spread;
+    const float size = spread < 0.0F ? -spread : spread;
+    if (radius < size) {
+        const float ratio = (radius / size) - 1.0F;
+        amount *= 1.0F + (ratio * ratio * ratio);
+    }
+    return std::max(radius + amount, 0.0F);
+}
+
+// The resolved value of a length that can be a percentage of `size`.
+double resolve_length(Length length, double size) noexcept {
+    constexpr double hundred = 100.0;
+    return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
+                                              : static_cast<double>(length.value);
+}
+
+// The color of a gradient stop. A color hint gets half of each color stop
+// next to it, with premultiplied alpha: the gradient is exact at the hint
+// and at its two color stops, and linear between them (CSS Images 4 gives a
+// curve there).
+Color stop_color(const Image& image, std::size_t index, Color current) noexcept {
+    const auto color_of = [&](const GradientStop& stop) noexcept {
+        return stop.color.is_current ? current : stop.color.color;
+    };
+    const std::span<const GradientStop> stops = std::span(image.stops).first(image.stop_count);
+    if (!stops[index].hint) {
+        return color_of(stops[index]);
+    }
+    // A hint is never first or last, and has a color stop on each side.
+    const Color before = color_of(stops[index - 1]);
+    const Color after = color_of(stops[index + 1]);
+    const unsigned alpha = before.alpha + after.alpha;
+    if (alpha == 0) {
+        return Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    }
+    // The average of the premultiplied colors, as straight alpha again.
+    const auto channel = [&](std::uint8_t first, std::uint8_t second) noexcept {
+        const unsigned sum = (unsigned{first} * before.alpha) + (unsigned{second} * after.alpha);
+        return static_cast<std::uint8_t>((sum + (alpha / 2)) / alpha);
+    };
+    return Color{
+        .red = channel(before.red, after.red),
+        .green = channel(before.green, after.green),
+        .blue = channel(before.blue, after.blue),
+        .alpha = static_cast<std::uint8_t>((alpha + 1) / 2),
+    };
+}
+
+// The line of a gradient in the box `tile`: the geometry of
+// rkui_material_data, and the length in px of the line (linear) or of the
+// horizontal radius (radial), which the stop positions in px use.
+struct GradientLine {
+    std::array<float, 4> geometry;
+    double length;
+};
+
+GradientLine linear_gradient_line(const Image& image, const rkui_rect& tile) noexcept {
+    const auto width = static_cast<double>(tile.width);
+    const auto height = static_cast<double>(tile.height);
+    double x_direction = 0.0;
+    double y_direction = 0.0;
+    if (image.to_sides != 0) {
+        const auto sign = [&](std::uint8_t positive, std::uint8_t negative) noexcept {
+            if ((image.to_sides & positive) != 0) {
+                return 1.0;
+            }
+            return (image.to_sides & negative) != 0 ? -1.0 : 0.0;
+        };
+        x_direction = sign(to_right, to_left);
+        y_direction = sign(to_bottom, to_top);
+        if (x_direction != 0.0 && y_direction != 0.0) {
+            // To a corner: at right angles to the line between the two other
+            // corners, so that the middle of the gradient goes through them.
+            x_direction *= height;
+            y_direction *= width;
+            const double size =
+                square_root((x_direction * x_direction) + (y_direction * y_direction));
+            if (size > 0.0) {
+                x_direction /= size;
+                y_direction /= size;
+            }
+        }
+    } else {
+        // 0deg goes to the top and 90deg to the right.
+        const SineCosine angle = sine_cosine(static_cast<double>(image.angle));
+        x_direction = angle.sine;
+        y_direction = -angle.cosine;
+    }
+    const double length = (width * std::max(x_direction, -x_direction)) +
+                          (height * std::max(y_direction, -y_direction));
+    const double center_x = static_cast<double>(tile.x) + (width / 2.0);
+    const double center_y = static_cast<double>(tile.y) + (height / 2.0);
+    const double half_x = x_direction * length / 2.0;
+    const double half_y = y_direction * length / 2.0;
+    return GradientLine{
+        .geometry =
+            {
+                static_cast<float>(center_x - half_x),
+                static_cast<float>(center_y - half_y),
+                static_cast<float>(center_x + half_x),
+                static_cast<float>(center_y + half_y),
+            },
+        .length = length,
+    };
+}
+
+GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile) noexcept {
+    const auto width = static_cast<double>(tile.width);
+    const auto height = static_cast<double>(tile.height);
+    const auto place = [&](std::size_t axis, double size) noexcept {
+        const double offset = resolve_length(image.position.offsets.at(axis), size);
+        return image.position.from_end.at(axis) ? size - offset : offset;
+    };
+    const double center_x = static_cast<double>(tile.x) + place(0, width);
+    const double center_y = static_cast<double>(tile.y) + place(1, height);
+    const double left =
+        std::max(center_x - static_cast<double>(tile.x), static_cast<double>(tile.x) - center_x);
+    const double right = std::max(width - left, left - width);
+    const double top =
+        std::max(center_y - static_cast<double>(tile.y), static_cast<double>(tile.y) - center_y);
+    const double bottom = std::max(height - top, top - height);
+    const double closest_x = std::min(left, right);
+    const double closest_y = std::min(top, bottom);
+    const double farthest_x = std::max(left, right);
+    const double farthest_y = std::max(top, bottom);
+    // An ellipse through a corner keeps the ratio of its side size.
+    constexpr double root_two = square_root(2.0);
+    const bool circle = image.shape == RadialShape::circle;
+    double radius_x = 0.0;
+    double radius_y = 0.0;
+    switch (image.size) {
+    case RadialSize::lengths:
+        radius_x = resolve_length(image.radii[0], width);
+        radius_y = circle ? radius_x : resolve_length(image.radii[1], height);
+        break;
+    case RadialSize::closest_side:
+        radius_x = circle ? std::min(closest_x, closest_y) : closest_x;
+        radius_y = circle ? radius_x : closest_y;
+        break;
+    case RadialSize::farthest_side:
+        radius_x = circle ? std::max(farthest_x, farthest_y) : farthest_x;
+        radius_y = circle ? radius_x : farthest_y;
+        break;
+    case RadialSize::closest_corner:
+        radius_x = circle ? square_root((closest_x * closest_x) + (closest_y * closest_y))
+                          : closest_x * root_two;
+        radius_y = circle ? radius_x : closest_y * root_two;
+        break;
+    case RadialSize::farthest_corner:
+        radius_x = circle ? square_root((farthest_x * farthest_x) + (farthest_y * farthest_y))
+                          : farthest_x * root_two;
+        radius_y = circle ? radius_x : farthest_y * root_two;
+        break;
+    }
+    return GradientLine{
+        .geometry =
+            {
+                static_cast<float>(center_x),
+                static_cast<float>(center_y),
+                static_cast<float>(radius_x),
+                static_cast<float>(radius_y),
+            },
+        .length = radius_x,
+    };
+}
+
+// Gives each stop with no known offset its place between the known stops
+// before and after it, at equal steps.
+void share_space(std::span<double> offsets, std::span<const bool> known) noexcept {
+    std::size_t previous = 0;
+    for (std::size_t number = 1; number < offsets.size(); ++number) {
+        if (!known[number]) {
+            continue;
+        }
+        const double start = offsets[previous];
+        const double step = (offsets[number] - start) / static_cast<double>(number - previous);
+        for (std::size_t between = previous + 1; between < number; ++between) {
+            offsets[between] = start + (step * static_cast<double>(between - previous));
+        }
+        previous = number;
+    }
+}
+
+// The offsets of the color stops of a gradient on its line, with the rules of
+// CSS Images 3, section 3.5.3: the first and last stops with no position go
+// to the ends, a stop does not come before an earlier one, and the other
+// stops with no position share the space between their neighbors.
+std::array<float, max_gradient_stops> stop_offsets(const Image& image, double length) noexcept {
+    constexpr double hundred = 100.0;
+    const auto offset_of = [&](const GradientStop& stop) noexcept {
+        if (stop.position.type == LengthType::percent) {
+            return static_cast<double>(stop.position.value) / hundred;
+        }
+        return length > 0.0 ? static_cast<double>(stop.position.value) / length : 0.0;
+    };
+    // The color stops, with no hints: their indices in the stop list.
+    std::array<std::size_t, max_gradient_stops> color_storage{};
+    const std::span<std::size_t> colors(color_storage);
+    std::size_t count = 0;
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        if (!std::span(image.stops)[index].hint) {
+            colors[count++] = index;
+        }
+    }
+    std::array<double, max_gradient_stops> offset_storage{};
+    std::array<bool, max_gradient_stops> known_storage{};
+    const std::span<double> offsets(offset_storage);
+    const std::span<bool> known(known_storage);
+    double largest = 0.0;
+    for (std::size_t number = 0; number < count; ++number) {
+        const GradientStop& stop = std::span(image.stops)[colors[number]];
+        double offset = 0.0;
+        if (stop.has_position) {
+            offset = offset_of(stop);
+        } else if (number == 0 || number + 1 == count) {
+            offset = number == 0 ? 0.0 : 1.0;
+        } else {
+            continue;
+        }
+        largest = number == 0 ? offset : std::max(largest, offset);
+        offsets[number] = largest;
+        known[number] = true;
+    }
+    share_space(offsets.first(count), known.first(count));
+    // A hint stays between the color stops before and after it.
+    std::array<float, max_gradient_stops> result{};
+    std::size_t number = 0;
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        const GradientStop& stop = std::span(image.stops)[index];
+        if (!stop.hint) {
+            result.at(index) = static_cast<float>(offsets[number++]);
+            continue;
+        }
+        const double low = number > 0 ? offsets[number - 1] : 0.0;
+        const double high = number < count ? offsets[number] : low;
+        result.at(index) =
+            static_cast<float>(std::clamp(offset_of(stop), low, std::max(low, high)));
+    }
+    return result;
+}
+
+// The rectangle of one copy of a background image of `width` x `height` px
+// in a box: its size from background-size and its place from
+// background-position, in the padding box (CSS Backgrounds 3, sections 3.6
+// and 3.9).
+rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
+                          float height) noexcept {
+    const rkui_rect area{
+        .x = box.x + box.border.left,
+        .y = box.y + box.border.top,
+        .width = box.width - box.border.left - box.border.right,
+        .height = box.height - box.border.top - box.border.bottom,
+    };
+    const BackgroundSize& size = style.background_size;
+    float tile_width = width;
+    float tile_height = height;
+    if (size.kind != BackgroundSizeKind::lengths && width > 0.0F && height > 0.0F) {
+        const float horizontal = area.width / width;
+        const float vertical = area.height / height;
+        const float scale = size.kind == BackgroundSizeKind::cover ? std::max(horizontal, vertical)
+                                                                   : std::min(horizontal, vertical);
+        tile_width = width * scale;
+        tile_height = height * scale;
+    } else if (size.kind == BackgroundSizeKind::lengths) {
+        const bool auto_width = size.lengths[0].is_auto();
+        const bool auto_height = size.lengths[1].is_auto();
+        if (!auto_width) {
+            tile_width = static_cast<float>(
+                resolve_length(size.lengths[0], static_cast<double>(area.width)));
+        }
+        if (!auto_height) {
+            tile_height = static_cast<float>(
+                resolve_length(size.lengths[1], static_cast<double>(area.height)));
+        }
+        // One auto size keeps the aspect ratio of the image.
+        if (auto_width != auto_height && width > 0.0F && height > 0.0F) {
+            if (auto_height) {
+                tile_height = tile_width * height / width;
+            } else {
+                tile_width = tile_height * width / height;
+            }
+        }
+    }
+    // A percentage of the position is a part of the free space. An offset
+    // from the right or bottom side is the free space less the offset.
+    const auto place = [&](std::size_t axis, float free) noexcept {
+        constexpr float hundred = 100.0F;
+        const Length length = style.background_position.offsets.at(axis);
+        const float offset =
+            length.type == LengthType::percent ? free * length.value / hundred : length.value;
+        return style.background_position.from_end.at(axis) ? free - offset : offset;
+    };
+    return rkui_rect{
+        .x = area.x + place(0, area.width - tile_width),
+        .y = area.y + place(1, area.height - tile_height),
+        .width = tile_width,
+        .height = tile_height,
+    };
+}
+
+// The element whose background color fills the viewport: the html root
+// element, or its body element when the root has a transparent background.
+// no_node when neither has a background color.
+NodeIndex canvas_node(const Document& document) noexcept {
+    const std::span<const Node> nodes = document.dom().nodes();
+    const std::span<const Style> styles = document.styles();
+    NodeIndex root = 0;
+    while (root < nodes.size() &&
+           (nodes[root].parent != no_node || nodes[root].kind != NodeKind::element)) {
+        ++root;
+    }
+    // A browser always has an html root. A document with other top-level
+    // elements has no canvas element.
+    if (root == nodes.size() || nodes[root].name_or_text != "html") {
+        return no_node;
+    }
+    if (styles[root].background_color.alpha != 0) {
+        return root;
+    }
+    for (NodeIndex child = nodes[root].first_child; child != no_node;
+         child = nodes[child].next_sibling) {
+        if (nodes[child].kind == NodeKind::element && nodes[child].name_or_text == "body") {
+            return styles[child].background_color.alpha != 0 ? child : no_node;
+        }
+    }
+    return no_node;
+}
+
+// The images of a node of a document, or none before its first image pass.
+Document::NodeImages images_of(const Document& document, NodeIndex node) noexcept {
+    const std::span<const Document::NodeImages> images = document.node_images();
+    return node < images.size() ? images[node] : Document::NodeImages{};
+}
+
+// Gives a value back its old value at the end of a scope.
+template <class T> class RestoreValue {
+  public:
+    explicit RestoreValue(T& value) noexcept : value_(value), saved_(value) {}
+    RestoreValue(const RestoreValue&) = delete;
+    RestoreValue& operator=(const RestoreValue&) = delete;
+    RestoreValue(RestoreValue&&) = delete;
+    RestoreValue& operator=(RestoreValue&&) = delete;
+    ~RestoreValue() { value_ = saved_; }
+
+  private:
+    T& value_;
+    T saved_;
+};
+
+// The CSS transform of a box: its functions in order, around the transform
+// origin.
+Affine box_transform(const LayoutBox& box, const Style& style) noexcept {
+    const auto width = static_cast<double>(box.width);
+    const auto height = static_cast<double>(box.height);
+    const double origin_x =
+        static_cast<double>(box.x) + resolve_length(style.transform_origin[0], width);
+    const double origin_y =
+        static_cast<double>(box.y) + resolve_length(style.transform_origin[1], height);
+    Affine result = translation(origin_x, origin_y);
+    for (std::size_t index = 0; index < style.transform_count; ++index) {
+        const TransformFunction& function = std::span(style.transforms)[index];
+        switch (function.kind) {
+        case TransformKind::translate:
+            result = result * translation(resolve_length(function.offset[0], width),
+                                          resolve_length(function.offset[1], height));
+            break;
+        case TransformKind::scale:
+            result = result * scaling(static_cast<double>(function.factor[0]),
+                                      static_cast<double>(function.factor[1]));
+            break;
+        case TransformKind::rotate:
+            result = result * rotation(static_cast<double>(function.angle));
+            break;
+        }
+    }
+    return result * translation(-origin_x, -origin_y);
+}
 
 // The border box of a layout box as a rectangle for spatial navigation.
 NavRect border_rect(const LayoutBox& box) noexcept {
@@ -247,6 +675,46 @@ bool is_relative_path(std::string_view path) noexcept {
     return !path.starts_with('/') && !path.starts_with('\\') && !path.contains(':');
 }
 
+// Removes the "./" parts of a path, and each "name/../" part, as a browser
+// does with a URL: "ui/css/../images/a.png" becomes "ui/images/a.png". A
+// ".." with no name before it stays.
+void normalize_path(Array<char>& path) noexcept {
+    std::size_t read = 0;
+    std::size_t write = 0;
+    const std::span<char> text = path.span();
+    while (read < text.size()) {
+        std::size_t end = read;
+        while (end < text.size() && text[end] != '/' && text[end] != '\\') {
+            ++end;
+        }
+        const std::string_view part(text.data() + read, end - read);
+        const bool has_separator = end < text.size();
+        const std::size_t next = has_separator ? end + 1 : end;
+        if (part == "." && has_separator) {
+            read = next;
+            continue;
+        }
+        if (part == ".." && write != 0) {
+            // The folder before: from the separator before it.
+            std::size_t start = write - 1;
+            while (start > 0 && text[start - 1] != '/' && text[start - 1] != '\\') {
+                --start;
+            }
+            const std::string_view previous(text.data() + start, write - 1 - start);
+            if (previous != "..") {
+                write = start;
+                read = next;
+                continue;
+            }
+        }
+        for (std::size_t index = read; index < next; ++index) {
+            text[write++] = text[index];
+        }
+        read = next;
+    }
+    path.truncate(write);
+}
+
 // The folder part of a path, with its last separator: "ui/" for
 // "ui/menu.html", empty for "menu.html".
 std::string_view folder_of(std::string_view path) noexcept {
@@ -291,6 +759,12 @@ Context::~Context() {
         if (slot.document != nullptr) {
             destroy_document(slot.document);
         }
+    }
+    for (const ImageFile& image : images_.span()) {
+        if (image.texture != 0) {
+            host_.textures.destroy(host_.textures.user_data, image.texture);
+        }
+        allocator_.deallocate_array(image.path, image.path_size, RKUI_MEMORY_TAG_IMAGE);
     }
     if (atlas_ != nullptr) {
         allocator_.destroy(atlas_, RKUI_MEMORY_TAG_TEXT);
@@ -411,6 +885,7 @@ void Context::release_fonts(std::span<const FontFace> faces) noexcept {
 
 void Context::destroy_document(Document* document) noexcept {
     release_fonts(document->font_faces());
+    release_images(document);
     allocator_.destroy(document, RKUI_MEMORY_TAG_DOCUMENT);
 }
 
@@ -738,6 +1213,16 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         destroy_document(*document);
         return std::unexpected(named.error());
     }
+    Array<std::string_view> sheet_paths(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = sheet_paths.reserve(sheets.diagnostics.size());
+        !reserved) {
+        destroy_document(*document);
+        return std::unexpected(reserved.error());
+    }
+    for (const FileDiagnostics& sheet : sheets.diagnostics.span()) {
+        sheet_paths.push_back_within_capacity(sheet.path);
+    }
+    (*document)->set_sheet_paths(std::move(sheets.paths), std::move(sheet_paths));
     DocumentSlot& slot = documents_[index];
     slot.document = *document;
     draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
@@ -1479,7 +1964,198 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
         if (document.needs_layout()) {
+            if (const std::expected<void, Error> loaded = load_images(document); !loaded) {
+                return loaded;
+            }
             document.layout(viewport_);
+        }
+    }
+    return {};
+}
+
+std::expected<std::uint32_t, Error> Context::find_image(std::string_view url, std::string_view file,
+                                                        SourcePosition position) noexcept {
+    const std::string_view folder = folder_of(file);
+    if (url.empty() || host_.textures.create == nullptr || host_.files.load == nullptr) {
+        return 0;
+    }
+    Array<char> path(allocator_, RKUI_MEMORY_TAG_IMAGE);
+    if (is_relative_path(url) &&
+        !path.append(std::span<const char>(folder.data(), folder.size()))) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    if (!path.append(std::span<const char>(url.data(), url.size()))) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    normalize_path(path);
+    const std::string_view resolved(path.data(), path.size());
+    std::size_t index = 0;
+    while (index < images_.size() &&
+           std::string_view(images_[index].path, images_[index].path_size) != resolved) {
+        ++index;
+    }
+    if (index < images_.size() && !images_[index].released) {
+        return images_[index].texture != 0 ? static_cast<std::uint32_t>(index + 1) : 0;
+    }
+    if (index == images_.size()) {
+        if (const std::expected<void, Error> reserved = images_.reserve_one_more(); !reserved) {
+            return std::unexpected(reserved.error());
+        }
+        const std::expected<char*, Error> copy =
+            allocator_.allocate_array<char>(resolved.size(), RKUI_MEMORY_TAG_IMAGE);
+        if (!copy) {
+            return std::unexpected(copy.error());
+        }
+        std::ranges::copy(resolved, *copy);
+        images_.push_back_within_capacity(ImageFile{
+            .path = *copy,
+            .path_size = resolved.size(),
+            .texture = 0,
+            .width = 0,
+            .height = 0,
+            .released = true,
+        });
+    }
+    ImageFile& image = images_[index];
+    const std::expected<std::string_view, Error> problem = load_image_file(image);
+    if (!problem) {
+        return std::unexpected(problem.error());
+    }
+    image.released = false;
+    if (!problem->empty()) {
+        report(file, Diagnostic{
+                         .severity = Severity::warning,
+                         .position = position,
+                         .message = MessageBuilder()
+                                        .append("the image '")
+                                        .append(resolved)
+                                        .append("' is not loaded: ")
+                                        .append(*problem)
+                                        .view(),
+                     });
+    }
+    return image.texture != 0 ? static_cast<std::uint32_t>(index + 1) : 0;
+}
+
+std::expected<std::string_view, Error> Context::load_image_file(ImageFile& image) noexcept {
+    image.texture = 0;
+    image.width = 0;
+    image.height = 0;
+    const std::expected<FileData, FileFailure> bytes =
+        read_file(std::string_view(image.path, image.path_size));
+    if (!bytes) {
+        return "the file interface cannot give it";
+    }
+    const std::expected<DecodedImage, ImageFailure> decoded =
+        decode_png(std::span(static_cast<const unsigned char*>(bytes->data), bytes->size),
+                   image_work_, image_pixels_);
+    host_.files.release(host_.files.user_data, bytes->data, bytes->size);
+    if (!decoded) {
+        switch (decoded.error()) {
+        case ImageFailure::out_of_memory:
+            return std::unexpected(Error::out_of_memory);
+        case ImageFailure::too_large:
+            return "it is larger than 8192 x 8192 px";
+        case ImageFailure::not_png:
+            break;
+        }
+        return "it is not a PNG file that the library can read";
+    }
+    std::uint64_t texture = 0;
+    if (host_.textures.create(host_.textures.user_data, decoded->width, decoded->height,
+                              RKUI_TEXTURE_FORMAT_RGBA8, &texture) != RKUI_OK) {
+        // As for the glyph atlas: the image is not drawn, with no warning.
+        return std::string_view();
+    }
+    constexpr std::size_t bytes_per_pixel = 4;
+    image.texture = texture;
+    image.width = decoded->width;
+    image.height = decoded->height;
+    host_.textures.update(host_.textures.user_data, texture, 0, 0, image.width, image.height,
+                          image_pixels_.data(), std::size_t{image.width} * bytes_per_pixel);
+    return std::string_view();
+}
+
+void Context::release_images(const Document* gone) noexcept {
+    for (std::size_t index = 0; index < images_.size(); ++index) {
+        ImageFile& image = images_[index];
+        if (image.released) {
+            continue;
+        }
+        const auto number = static_cast<std::uint32_t>(index + 1);
+        bool used = false;
+        for (const DocumentSlot& slot : documents_.span()) {
+            if (slot.document == nullptr || slot.document == gone) {
+                continue;
+            }
+            used =
+                used || std::ranges::any_of(slot.document->node_images(),
+                                            [number](const Document::NodeImages& images) noexcept {
+                                                return images.background == number ||
+                                                       images.content == number ||
+                                                       images.frame == number;
+                                            });
+        }
+        if (!used) {
+            if (image.texture != 0) {
+                host_.textures.destroy(host_.textures.user_data, image.texture);
+            }
+            image.texture = 0;
+            image.released = true;
+        }
+    }
+}
+
+std::expected<void, Error> Context::load_images(Document& document) noexcept {
+    if (const std::expected<void, Error> cleared = document.clear_images(); !cleared) {
+        return cleared;
+    }
+    const std::span<const Node> nodes = document.dom().nodes();
+    const std::span<const Style> styles = document.styles();
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (nodes[node].kind != NodeKind::element) {
+            continue;
+        }
+        const Image& background = styles[node].background_image;
+        if (background.type == ImageType::url) {
+            // The value keeps no place in its file.
+            const std::expected<std::uint32_t, Error> found =
+                find_image(background.url, document.source_path(background.source),
+                           SourcePosition{.line = 0, .column = 0});
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            document.node_images()[node].background = *found;
+        }
+        const NineSlice& slice = styles[node].nine_slice;
+        if (!slice.url.empty()) {
+            const std::expected<std::uint32_t, Error> found =
+                find_image(slice.url, document.source_path(slice.source),
+                           SourcePosition{.line = 0, .column = 0});
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            document.node_images()[node].frame = *found;
+        }
+        if (nodes[node].name_or_text != "img") {
+            continue;
+        }
+        const Attribute* source = document.dom().find_attribute(nodes[node], "src");
+        if (source == nullptr) {
+            continue;
+        }
+        const std::expected<std::uint32_t, Error> found =
+            find_image(source->value, document.path(), source->value_position);
+        if (!found) {
+            return std::unexpected(found.error());
+        }
+        document.node_images()[node].content = *found;
+        if (*found != 0) {
+            const ImageFile& image = images_[*found - 1];
+            document.replaced_sizes()[node] = ReplacedSize{
+                .width = static_cast<float>(image.width),
+                .height = static_cast<float>(image.height),
+            };
         }
     }
     return {};
@@ -1505,15 +2181,24 @@ std::expected<void, Error> Context::update_frame() noexcept {
     if (!dirty_) {
         return {};
     }
+    // After a failure, give an empty draw list, never a part of one or an
+    // old one. The next update tries again, because the context is still
+    // dirty.
+    const auto fail = [this](Error error) noexcept {
+        const bool had_draw_list = !commands_.empty();
+        clear_draw_list();
+        draw_list_changed_ = draw_list_changed_ || had_draw_list;
+        return std::unexpected(error);
+    };
     if (const std::expected<void, Error> done = style_and_layout(); !done) {
-        return done;
+        return fail(done.error());
     }
     // A binding can move an element under a pointer that did not move, as
     // in a browser: find the hover again with the new boxes.
     if (*bound && pointer_inside_) {
         (void)pointer_move(pointer_x_, pointer_y_);
         if (const std::expected<void, Error> done = style_and_layout(); !done) {
-            return done;
+            return fail(done.error());
         }
     }
     // The new boxes can take the focus away, for example with display:
@@ -1521,17 +2206,12 @@ std::expected<void, Error> Context::update_frame() noexcept {
     if (const std::uint32_t slot = focus_target_.slot; drop_lost_focus()) {
         Document& document = *documents_[slot].document;
         if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
-            return restyled;
+            return fail(restyled.error());
         }
         document.layout(viewport_);
     }
-    const bool had_draw_list = !commands_.empty();
     if (const std::expected<void, Error> built = build_draw_list(); !built) {
-        // Give an empty draw list, never a part of one. The next update
-        // tries again, because the context is still dirty.
-        clear_draw_list();
-        draw_list_changed_ = draw_list_changed_ || had_draw_list;
-        return built;
+        return fail(built.error());
     }
     // Glyphs that did not fit in a full atlas are missing: the next update
     // draws again with a clear atlas. When the glyphs of one draw list do not
@@ -2294,6 +2974,9 @@ void Context::render(rkui_draw_list& out) noexcept {
     }
     out.commands = commands_.data();
     out.command_count = static_cast<std::uint32_t>(commands_.size());
+    out.material_data = material_data_.data();
+    out.gradient_stops = gradient_stops_.data();
+    out.gradient_stop_count = static_cast<std::uint32_t>(gradient_stops_.size());
 }
 
 void Context::clear_draw_list() noexcept {
@@ -2301,6 +2984,8 @@ void Context::clear_draw_list() noexcept {
     indices16_.clear();
     indices32_.clear();
     commands_.clear();
+    material_data_.clear();
+    gradient_stops_.clear();
 }
 
 std::expected<void, Error> Context::build_draw_list() noexcept {
@@ -2322,6 +3007,26 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
         const std::span<const Node> nodes = document.dom().nodes();
+        // The background color of the root element, or of the body when the
+        // root has none, fills the viewport (CSS Backgrounds 3, section 2.11).
+        canvas_node_ = canvas_node(document);
+        if (canvas_node_ != no_node) {
+            const LayoutBox viewport{
+                .displayed = true,
+                .x = 0.0F,
+                .y = 0.0F,
+                .width = viewport_.width,
+                .height = viewport_.height,
+                .margin = {},
+                .border = {},
+                .padding = {},
+            };
+            if (const std::expected<void, Error> added =
+                    add_rectangle(viewport, document.styles()[canvas_node_].background_color);
+                !added) {
+                return added;
+            }
+        }
         for (NodeIndex node = 0; node < nodes.size(); ++node) {
             if (nodes[node].parent != no_node) {
                 continue;
@@ -2330,6 +3035,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 return painted;
             }
         }
+        canvas_node_ = no_node;
     }
     return {};
 }
@@ -2340,10 +3046,35 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (!box.displayed) {
         return {};
     }
-    const Color color = document.styles()[node].background_color;
-    if (box.width > 0.0F && box.height > 0.0F && color.alpha != 0) {
-        if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
-            return added;
+    // Opacity applies to the box and all of its children.
+    const Style& style = document.styles()[node];
+    const RestoreValue restore_opacity(opacity_);
+    opacity_ *= style.opacity;
+    if (opacity_ <= 0.0F) {
+        return {};
+    }
+    // A transform applies to the box and all of its children.
+    const RestoreValue restore_transform(transform_);
+    if (style.transform_count != 0) {
+        transform_ = transform_ * box_transform(box, style);
+    }
+    const Document::NodeImages images = images_of(document, node);
+    // The canvas has the background color of the canvas element already.
+    Style canvas_style;
+    if (node == canvas_node_) {
+        canvas_style = style;
+        canvas_style.background_color = Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    }
+    if (const std::expected<void, Error> painted =
+            paint_background(box, node == canvas_node_ ? canvas_style : style, images);
+        !painted) {
+        return painted;
+    }
+    if (images.content != 0) {
+        if (const std::expected<void, Error> painted =
+                add_content_image(box, document.styles()[node], images_[images.content - 1]);
+            !painted) {
+            return painted;
         }
     }
     const InlineContent& content = document.inline_content();
@@ -2388,18 +3119,31 @@ std::expected<void, Error> Context::paint_run(const Document& document,
     if (const std::expected<void, Error> found = find_line_cuts(document, run); !found) {
         return found;
     }
+    // The opacity of an inline element applies from its start to its end:
+    // the opacity before each open element, to give back at its end.
+    const RestoreValue restore_opacity(opacity_);
+    std::array<float, max_layout_depth> outer_opacity{};
+    std::size_t open_count = 0;
     for (const InlineItem& item : content.items(run)) {
         switch (item.kind) {
         case InlineItemKind::open: {
-            const LayoutBox& box = document.boxes()[item.node];
-            const Color color = document.styles()[item.node].background_color;
-            if (box.width > 0.0F && box.height > 0.0F && color.alpha != 0) {
-                if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
-                    return added;
-                }
+            if (open_count < outer_opacity.size()) {
+                outer_opacity.at(open_count++) = opacity_;
+            }
+            opacity_ *= document.styles()[item.node].opacity;
+            if (const std::expected<void, Error> painted =
+                    paint_background(document.boxes()[item.node], document.styles()[item.node],
+                                     images_of(document, item.node));
+                !painted) {
+                return painted;
             }
             break;
         }
+        case InlineItemKind::close:
+            if (open_count > 0) {
+                opacity_ = outer_opacity.at(--open_count);
+            }
+            break;
         case InlineItemKind::atomic:
             if (const std::expected<void, Error> painted = paint_box(document, item.node);
                 !painted) {
@@ -2427,7 +3171,7 @@ std::expected<void, Error> Context::paint_text(const Document& document, const I
         const TextShadow& shadow = std::span(style.text_shadows)[index - 1];
         const Color color = shadow.color.is_current ? style.color : shadow.color.color;
         if (const std::expected<void, Error> painted =
-                paint_glyphs(document, run, item, shadow.x, shadow.y, color);
+                paint_glyphs(document, run, item, shadow.x, shadow.y, color, shadow.blur);
             !painted) {
             return painted;
         }
@@ -2448,7 +3192,7 @@ std::expected<void, Error> Context::paint_ellipses(const Document& document,
         float pen = cut.ellipsis_x;
         for (const InlineGlyph& glyph : content.ellipsis(run)) {
             if (const std::expected<void, Error> painted =
-                    paint_glyph(document, glyph, pen, cut.baseline, style.color);
+                    paint_glyph(document, glyph, pen, cut.baseline, style.color, 0.0F);
                 !painted) {
                 return painted;
             }
@@ -2553,7 +3297,7 @@ bool Context::glyph_visible(const Document& document, std::uint32_t index, float
 
 std::expected<void, Error> Context::paint_glyphs(const Document& document, const InlineRun& run,
                                                  const InlineItem& item, float offset_x,
-                                                 float offset_y, Color color) noexcept {
+                                                 float offset_y, Color color, float blur) noexcept {
     const InlineContent& content = document.inline_content();
     const std::span<const GlyphPlace> places = document.glyph_places();
     if (color.alpha == 0) {
@@ -2569,7 +3313,7 @@ std::expected<void, Error> Context::paint_glyphs(const Document& document, const
         }
         if (const std::expected<void, Error> painted =
                 paint_glyph(document, content.glyphs()[index], x_position + offset_x,
-                            baseline + offset_y, color);
+                            baseline + offset_y, color, blur);
             !painted) {
             return painted;
         }
@@ -2578,8 +3322,8 @@ std::expected<void, Error> Context::paint_glyphs(const Document& document, const
 }
 
 std::expected<void, Error> Context::paint_glyph(const Document& document, const InlineGlyph& glyph,
-                                                float x_position, float baseline,
-                                                Color color) noexcept {
+                                                float x_position, float baseline, Color color,
+                                                float blur) noexcept {
     if (atlas_ == nullptr || (glyph.flags & glyph_space) != 0) {
         return {};
     }
@@ -2592,7 +3336,12 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const float device_x = (x_position + glyph.x_offset) * ratio;
     const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
     const auto page = static_cast<float>(atlas_->page_size());
-    if (device_size <= std::min(viewport_.bitmap_text_limit, max_bitmap_text_size)) {
+    // A scale or a rotation would make coverage images soft, so text under
+    // one gets SDF glyphs. A blurred shadow needs a coverage image, which the
+    // atlas blurs, also for large text and under a transform: it is soft in
+    // any case.
+    const bool small = device_size <= viewport_.bitmap_text_limit && transform_.is_translation();
+    if ((small || blur > 0.0F) && device_size <= max_bitmap_text_size) {
         // A coverage image at the real size, with its origin at one of
         // subpixel_steps places in a px. Its left side is on a whole px.
         constexpr auto steps = static_cast<float>(subpixel_steps);
@@ -2602,9 +3351,12 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
             whole_x += 1.0F;
             step = 0;
         }
+        // The CSS blur is twice the standard deviation of the Gaussian blur.
         const GlyphForm form{
             .size = static_cast<std::uint32_t>(nearest_pixels(device_size * GlyphForm::size_units)),
             .step = step,
+            .blur = static_cast<std::uint32_t>(
+                nearest_pixels(blur / 2.0F * ratio * GlyphForm::blur_units)),
         };
         // Text too small for one size unit would get the form of SDF images.
         if (form.is_sdf()) {
@@ -2656,7 +3408,403 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
                     color);
 }
 
+std::expected<void, Error> Context::paint_background(const LayoutBox& box, const Style& style,
+                                                     Document::NodeImages images) noexcept {
+    if (box.width <= 0.0F || box.height <= 0.0F) {
+        return {};
+    }
+    const Color color = style.background_color;
+    const std::array<float, radius_count> radii = used_radii(box, style);
+    if (const std::expected<void, Error> painted = paint_box_shadows(box, style, radii, false);
+        !painted) {
+        return painted;
+    }
+    const bool has_radius =
+        std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
+    // A nine-slice image takes the place of the border.
+    const bool has_frame = images.frame != 0;
+    bool has_border = false;
+    for (std::size_t side = 0; side < side_count; ++side) {
+        has_border = has_border || (style.border_width(side) > 0.0F && !has_frame);
+    }
+    const auto shadows = std::span(style.box_shadows).first(style.box_shadow_count);
+    const bool has_inset =
+        std::ranges::any_of(shadows, [](const BoxShadow& shadow) noexcept { return shadow.inset; });
+    const ImageType image = style.background_image.type;
+    const bool has_gradient =
+        image == ImageType::linear_gradient || image == ImageType::radial_gradient;
+    const bool has_image = image == ImageType::url && images.background != 0;
+    if (!has_inset && !has_gradient && !has_image) {
+        const std::expected<void, Error> painted =
+            has_border ? add_rounded_box(box, style, radii, color, true)
+                       : paint_background_color(box, style, radii, has_radius);
+        if (!painted || !has_frame) {
+            return painted;
+        }
+        return add_nine_slice(box, style, images_[images.frame - 1]);
+    }
+    // The background image and the inset shadows go between the background
+    // color and the border, so these are separate commands.
+    if (const std::expected<void, Error> painted =
+            paint_background_color(box, style, radii, has_radius);
+        !painted) {
+        return painted;
+    }
+    if (has_gradient) {
+        if (const std::expected<void, Error> painted = add_gradient(box, style, radii); !painted) {
+            return painted;
+        }
+    }
+    if (has_image) {
+        if (const std::expected<void, Error> painted =
+                add_background_image(box, style, radii, images_[images.background - 1]);
+            !painted) {
+            return painted;
+        }
+    }
+    if (const std::expected<void, Error> painted = paint_box_shadows(box, style, radii, true);
+        !painted) {
+        return painted;
+    }
+    if (has_frame) {
+        return add_nine_slice(box, style, images_[images.frame - 1]);
+    }
+    if (!has_border) {
+        return {};
+    }
+    return add_rounded_box(box, style, radii, Color{.red = 0, .green = 0, .blue = 0, .alpha = 0},
+                           true);
+}
+
+std::expected<void, Error> Context::add_nine_slice(const LayoutBox& box, const Style& style,
+                                                   const ImageFile& image) noexcept {
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    const std::array<float, side_count> sizes = {
+        static_cast<float>(image.height),
+        static_cast<float>(image.width),
+        static_cast<float>(image.height),
+        static_cast<float>(image.width),
+    };
+    for (std::size_t side = 0; side < side_count; ++side) {
+        const float inset = std::span(style.nine_slice.insets)[side];
+        // An inset larger than the image is all of the image.
+        std::span(data.slice)[side] = std::min(inset / std::span(sizes)[side], 1.0F);
+        std::span(data.slice_widths)[side] = inset;
+    }
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_NINE_SLICE, image.texture,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
+}
+
+std::expected<void, Error> Context::paint_background_color(const LayoutBox& box, const Style& style,
+                                                           std::span<const float> radii,
+                                                           bool has_radius) noexcept {
+    const Color color = style.background_color;
+    if (color.alpha == 0) {
+        return {};
+    }
+    return has_radius ? add_rounded_box(box, style, radii, color, false)
+                      : add_rectangle(box, color);
+}
+
+std::expected<void, Error> Context::add_rounded_box(const LayoutBox& box, const Style& style,
+                                                    std::span<const float> radii, Color color,
+                                                    bool border) noexcept {
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.shape.radii));
+    for (std::size_t side = 0; side < side_count; ++side) {
+        std::span(data.border_widths)[side] = border ? style.border_width(side) : 0.0F;
+        const ColorValue& value = std::span(style.border_color)[side];
+        const Color side_color = faded(value.is_current ? style.color : value.color);
+        const std::span<std::uint8_t, 4> target(std::span(data.border_colors)[side]);
+        target[0] = side_color.red;
+        target[1] = side_color.green;
+        target[2] = side_color.blue;
+        target[3] = side_color.alpha;
+    }
+    // The shader works in the local space of the box, which is the same as
+    // the space of the vertices with no transform.
+    return add_quad(RKUI_MATERIAL_ROUNDED_BOX, 0,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    color, &data);
+}
+
+std::expected<void, Error> Context::paint_box_shadows(const LayoutBox& box, const Style& style,
+                                                      std::span<const float> radii,
+                                                      bool inset) noexcept {
+    // The first shadow is on top, so the last one comes first.
+    for (std::size_t index = style.box_shadow_count; index > 0; --index) {
+        const BoxShadow& shadow = std::span(style.box_shadows)[index - 1];
+        if (shadow.inset != inset) {
+            continue;
+        }
+        if (const std::expected<void, Error> painted = paint_box_shadow(box, style, radii, shadow);
+            !painted) {
+            return painted;
+        }
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::paint_box_shadow(const LayoutBox& box, const Style& style,
+                                                     std::span<const float> radii,
+                                                     const BoxShadow& shadow) noexcept {
+    const Color color = shadow.color.is_current ? style.color : shadow.color.color;
+    // The blur of CSS is twice the standard deviation of the Gaussian blur.
+    const float sigma = shadow.blur / 2.0F;
+    rkui_material_data data{};
+    data.blur = sigma;
+    if (shadow.inset) {
+        return paint_inset_shadow(box, style, radii, shadow, color, data);
+    }
+    data.clip.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.clip.radii));
+    const float width = box.width + (both_sides * shadow.spread);
+    const float height = box.height + (both_sides * shadow.spread);
+    if (color.alpha == 0 || width <= 0.0F || height <= 0.0F) {
+        return {};
+    }
+    data.shape.rect = rkui_rect{
+        .x = box.x + shadow.x - shadow.spread,
+        .y = box.y + shadow.y - shadow.spread,
+        .width = width,
+        .height = height,
+    };
+    for (std::size_t index = 0; index < radii.size(); ++index) {
+        std::span(data.shape.radii)[index] = spread_radius(radii[index], shadow.spread);
+    }
+    // The blur goes 3 standard deviations past the shape: past that, it
+    // adds less than 1/256 of the color.
+    const float margin = 3.0F * sigma;
+    const Quad quad{
+        .left = data.shape.rect.x - margin,
+        .top = data.shape.rect.y - margin,
+        .right = data.shape.rect.x + data.shape.rect.width + margin,
+        .bottom = data.shape.rect.y + data.shape.rect.height + margin,
+        .u0 = data.shape.rect.x - margin,
+        .v0 = data.shape.rect.y - margin,
+        .u1 = data.shape.rect.x + data.shape.rect.width + margin,
+        .v1 = data.shape.rect.y + data.shape.rect.height + margin,
+    };
+    return add_quad(RKUI_MATERIAL_SHADOW, 0, quad, color, &data);
+}
+
+std::expected<void, Error> Context::paint_inset_shadow(const LayoutBox& box, const Style& style,
+                                                       std::span<const float> radii,
+                                                       const BoxShadow& shadow, Color color,
+                                                       rkui_material_data& data) noexcept {
+    // An inset shadow is in the padding box, whose radii are the radii of
+    // the border box made smaller by the border widths.
+    const float top = style.border_width(side_top);
+    const float right = style.border_width(side_right);
+    const float bottom = style.border_width(side_bottom);
+    const float left = style.border_width(side_left);
+    const rkui_rect padding{
+        .x = box.x + left,
+        .y = box.y + top,
+        .width = box.width - left - right,
+        .height = box.height - top - bottom,
+    };
+    if (color.alpha == 0 || padding.width <= 0.0F || padding.height <= 0.0F) {
+        return {};
+    }
+    const std::array<float, radius_count> shrink = {
+        left, top, right, top, right, bottom, left, bottom,
+    };
+    data.flags = RKUI_MATERIAL_FLAG_INSET;
+    data.clip.rect = padding;
+    for (std::size_t index = 0; index < radius_count; ++index) {
+        std::span(data.clip.radii)[index] = std::max(radii[index] - std::span(shrink)[index], 0.0F);
+        std::span(data.shape.radii)[index] =
+            spread_radius(std::span(data.clip.radii)[index], -shadow.spread);
+    }
+    data.shape.rect = rkui_rect{
+        .x = padding.x + shadow.x + shadow.spread,
+        .y = padding.y + shadow.y + shadow.spread,
+        .width = std::max(padding.width - (both_sides * shadow.spread), 0.0F),
+        .height = std::max(padding.height - (both_sides * shadow.spread), 0.0F),
+    };
+    return add_quad(RKUI_MATERIAL_SHADOW, 0,
+                    Quad{
+                        .left = padding.x,
+                        .top = padding.y,
+                        .right = padding.x + padding.width,
+                        .bottom = padding.y + padding.height,
+                        .u0 = padding.x,
+                        .v0 = padding.y,
+                        .u1 = padding.x + padding.width,
+                        .v1 = padding.y + padding.height,
+                    },
+                    color, &data);
+}
+
+std::expected<void, Error> Context::add_content_image(const LayoutBox& box, const Style& style,
+                                                      const ImageFile& image) noexcept {
+    const float left = box.border.left + box.padding.left;
+    const float top = box.border.top + box.padding.top;
+    const float right = box.border.right + box.padding.right;
+    const float bottom = box.border.bottom + box.padding.bottom;
+    const rkui_rect content{
+        .x = box.x + left,
+        .y = box.y + top,
+        .width = box.width - left - right,
+        .height = box.height - top - bottom,
+    };
+    if (content.width <= 0.0F || content.height <= 0.0F) {
+        return {};
+    }
+    // The corners of the content box are the corners of the border box made
+    // smaller by the border and the padding.
+    const std::array<float, radius_count> radii = used_radii(box, style);
+    const std::array<float, radius_count> shrink = {
+        left, top, right, top, right, bottom, left, bottom,
+    };
+    rkui_material_data data{};
+    data.shape.rect = content;
+    for (std::size_t index = 0; index < radius_count; ++index) {
+        std::span(data.shape.radii)[index] =
+            std::max(std::span(radii)[index] - std::span(shrink)[index], 0.0F);
+    }
+    data.geometry[0] = content.x;
+    data.geometry[1] = content.y;
+    data.geometry[2] = content.width;
+    data.geometry[3] = content.height;
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_TEXTURED, image.texture,
+                    Quad{
+                        .left = content.x,
+                        .top = content.y,
+                        .right = content.x + content.width,
+                        .bottom = content.y + content.height,
+                        .u0 = content.x,
+                        .v0 = content.y,
+                        .u1 = content.x + content.width,
+                        .v1 = content.y + content.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
+}
+
+std::expected<void, Error> Context::add_background_image(const LayoutBox& box, const Style& style,
+                                                         std::span<const float> radii,
+                                                         const ImageFile& image) noexcept {
+    // The image fills the border box, from the top left of the padding box
+    // (the background positioning area).
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.shape.radii));
+    constexpr rkui_material_flags repeat_x = RKUI_MATERIAL_FLAG_REPEAT_X;
+    constexpr rkui_material_flags repeat_y = RKUI_MATERIAL_FLAG_REPEAT_Y;
+    data.flags =
+        (style.background_repeat[0] ? repeat_x : 0U) | (style.background_repeat[1] ? repeat_y : 0U);
+    const rkui_rect tile = background_tile(box, style, static_cast<float>(image.width),
+                                           static_cast<float>(image.height));
+    data.geometry[0] = tile.x;
+    data.geometry[1] = tile.y;
+    data.geometry[2] = tile.width;
+    data.geometry[3] = tile.height;
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_TEXTURED, image.texture,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
+}
+
+std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Style& style,
+                                                 std::span<const float> radii) noexcept {
+    const Image& image = style.background_image;
+    // The gradient fills the border box. Its natural size is the padding box
+    // (the background positioning area), and background-size and
+    // background-position change it. A gradient does not repeat.
+    const float area_width = box.width - box.border.left - box.border.right;
+    const float area_height = box.height - box.border.top - box.border.bottom;
+    const rkui_rect tile = background_tile(box, style, area_width, area_height);
+    const GradientLine line = image.type == ImageType::radial_gradient
+                                  ? radial_gradient_line(image, tile)
+                                  : linear_gradient_line(image, tile);
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.shape.radii));
+    data.flags = image.type == ImageType::radial_gradient ? RKUI_MATERIAL_FLAG_RADIAL : 0;
+    std::ranges::copy(line.geometry, std::begin(data.geometry));
+    data.first_stop = static_cast<std::uint32_t>(gradient_stops_.size());
+    data.stop_count = image.stop_count;
+    const std::array<float, max_gradient_stops> offsets = stop_offsets(image, line.length);
+    for (std::size_t index = 0; index < image.stop_count; ++index) {
+        // The opacity goes into the vertex alpha, which the shader multiplies
+        // by the color of the stops.
+        const Color color = stop_color(image, index, style.color);
+        const std::expected<void, Error> added = gradient_stops_.push_back(rkui_gradient_stop{
+            .offset = std::span(offsets)[index],
+            .color = {color.red, color.green, color.blue, color.alpha},
+        });
+        if (!added) {
+            return added;
+        }
+    }
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_GRADIENT, 0,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
+}
+
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
+    // Under a rotation, a solid rectangle would have jagged edges, so it is
+    // a rounded box with no radius: its shader gives the edges coverage.
+    if (!transform_.is_axis_aligned()) {
+        rkui_material_data data{};
+        data.shape.rect =
+            rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+        return add_quad(RKUI_MATERIAL_ROUNDED_BOX, 0,
+                        Quad{
+                            .left = box.x,
+                            .top = box.y,
+                            .right = box.x + box.width,
+                            .bottom = box.y + box.height,
+                            .u0 = box.x,
+                            .v0 = box.y,
+                            .u1 = box.x + box.width,
+                            .v1 = box.y + box.height,
+                        },
+                        color, &data);
+    }
     // Solid rectangles do not read the texture coordinates, so they are 0.
     return add_quad(RKUI_MATERIAL_SOLID, 0,
                     Quad{
@@ -2672,17 +3820,60 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
                     color);
 }
 
+// A quad with 1 px more on each side, in its positions and its local u and v.
+Context::Quad Context::widened(Quad quad) noexcept {
+    quad.left -= 1.0F;
+    quad.top -= 1.0F;
+    quad.right += 1.0F;
+    quad.bottom += 1.0F;
+    quad.u0 -= 1.0F;
+    quad.v0 -= 1.0F;
+    quad.u1 += 1.0F;
+    quad.v1 += 1.0F;
+    return quad;
+}
+
+void Context::transform_corners(rkui_material material,
+                                std::span<rkui_vertex, vertices_per_quad> corners) const noexcept {
+    if (transform_.is_identity()) {
+        return;
+    }
+    Affine transform = transform_;
+    if (material == RKUI_MATERIAL_GLYPH_COVERAGE) {
+        // Coverage glyphs stay on whole device px.
+        const auto ratio = static_cast<double>(
+            std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio));
+        transform.e =
+            static_cast<double>(nearest_pixels(static_cast<float>(transform.e * ratio))) / ratio;
+        transform.f =
+            static_cast<double>(nearest_pixels(static_cast<float>(transform.f * ratio))) / ratio;
+    }
+    for (rkui_vertex& corner : corners) {
+        const auto x_position = static_cast<double>(corner.x);
+        const auto y_position = static_cast<double>(corner.y);
+        corner.x = static_cast<float>(transform.x_of(x_position, y_position));
+        corner.y = static_cast<float>(transform.y_of(x_position, y_position));
+    }
+}
+
+Color Context::faded(Color color) const noexcept {
+    constexpr float half = 0.5F;
+    color.alpha = static_cast<std::uint8_t>((static_cast<float>(color.alpha) * opacity_) + half);
+    return color;
+}
+
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
-                                             const Quad& quad, Color color) noexcept {
-    constexpr std::uint32_t vertices_per_rectangle = 4;
+                                             const Quad& quad, Color color,
+                                             const rkui_material_data* data) noexcept {
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
-    if (commands_.empty() || commands_[commands_.size() - 1].material != material ||
+    if (data != nullptr || commands_.empty() ||
+        commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
         (host_.index_size == 2 &&
-         vertex_count + vertices_per_rectangle - commands_[commands_.size() - 1].vertex_offset >
+         vertex_count + vertices_per_quad - commands_[commands_.size() - 1].vertex_offset >
              max_vertices_16_bit)) {
         const auto index_count = static_cast<std::uint32_t>(
             host_.index_size == 2 ? indices16_.size() : indices32_.size());
@@ -2698,8 +3889,17 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         if (!added) {
             return added;
         }
+        if (const std::expected<void, Error> pushed =
+                material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
+            !pushed) {
+            return pushed;
+        }
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];
+    color = faded(color);
+    // Under a rotation, the edge pixels of a shape can be outside the quad,
+    // so the quad of a material with a shape gets 1 px more on each side.
+    const Quad area = data != nullptr && !transform_.is_axis_aligned() ? widened(quad) : quad;
     const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
                                       float v_coordinate) noexcept {
         rkui_vertex vertex{};
@@ -2713,12 +3913,14 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         vertex.color[3] = color.alpha;
         return vertex;
     };
-    const std::array<rkui_vertex, vertices_per_rectangle> corners = {
-        make_vertex(quad.left, quad.top, quad.u0, quad.v0),
-        make_vertex(quad.right, quad.top, quad.u1, quad.v0),
-        make_vertex(quad.right, quad.bottom, quad.u1, quad.v1),
-        make_vertex(quad.left, quad.bottom, quad.u0, quad.v1),
+    std::array<rkui_vertex, vertices_per_quad> corners = {
+        make_vertex(area.left, area.top, area.u0, area.v0),
+        make_vertex(area.right, area.top, area.u1, area.v0),
+        make_vertex(area.right, area.bottom, area.u1, area.v1),
+        make_vertex(area.left, area.bottom, area.u0, area.v1),
     };
+    // The transform moves the positions only: u and v stay in local space.
+    transform_corners(material, corners);
     for (const rkui_vertex& corner : corners) {
         if (const std::expected<void, Error> added = vertices_.push_back(corner); !added) {
             return added;

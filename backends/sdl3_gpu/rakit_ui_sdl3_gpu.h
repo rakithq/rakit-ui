@@ -87,9 +87,10 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
 /**
  * @brief Draws the last uploaded draw list.
  *
- * It draws RKUI_MATERIAL_SOLID, RKUI_MATERIAL_GLYPH and
- * RKUI_MATERIAL_GLYPH_COVERAGE commands, and skips commands of other
- * materials.
+ * It draws the commands of each material of this header version with the
+ * reference shaders in shaders/ (GLSL) or shaders/hlsl/ (HLSL), and skips
+ * commands of an unknown material. A command with material data gets it as a
+ * uniform block of its fragment shader.
  *
  * @param renderer The renderer.
  * @param command_buffer The command buffer of the render pass.

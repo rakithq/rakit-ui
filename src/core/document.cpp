@@ -589,9 +589,31 @@ void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept 
 }
 
 void Document::layout(const Viewport& viewport) noexcept {
+    // The natural sizes are for the nodes of the last image pass; after a
+    // bind that changed the nodes, the next pass has them.
+    const std::span<const ReplacedSize> replaced = replaced_.size() == tree_.dom.nodes().size()
+                                                       ? replaced_.span()
+                                                       : std::span<const ReplacedSize>();
     compute_layout(tree_.dom.nodes(), computed_.styles(), &inline_content_, viewport, boxes_.span(),
-                   scratch_.span(), places_.span());
+                   scratch_.span(), places_.span(), replaced);
     needs_layout_ = false;
+}
+
+std::expected<void, Error> Document::clear_images() noexcept {
+    const std::size_t count = tree_.dom.nodes().size();
+    node_images_.clear();
+    replaced_.clear();
+    if (const std::expected<void, Error> reserved = node_images_.reserve(count); !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = replaced_.reserve(count); !reserved) {
+        return reserved;
+    }
+    for (std::size_t index = 0; index < count; ++index) {
+        node_images_.push_back_within_capacity(NodeImages{});
+        replaced_.push_back_within_capacity(ReplacedSize{});
+    }
+    return {};
 }
 
 } // namespace rakit::ui
