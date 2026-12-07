@@ -229,3 +229,8 @@ TEST_CASE("absolute position boxes give the boxes of Chrome") {
 TEST_CASE("relative position boxes give the boxes of Chrome") {
     CHECK(matches_browser("position_relative"));
 }
+
+TEST_CASE("relative position moves text and absolute position takes text out of lines, as in "
+          "Chrome") {
+    CHECK(matches_browser_text("position_text"));
+}

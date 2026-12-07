@@ -196,6 +196,7 @@ class LayoutEngine {
         mark_boxes();
         layout_top_level();
         layout_all_absolute_boxes();
+        move_relative_line_content();
         to_viewport_coordinates();
     }
 
@@ -488,11 +489,82 @@ class LayoutEngine {
         }
     }
 
-    // Moves a relative box by its insets, in the content box of its parent
-    // (CSS 2, section 9.4.3). Its children move with it.
+    struct Offset {
+        float x = 0.0F;
+        float y = 0.0F;
+    };
+
+    // The glyphs and boxes on a line are relative to the container of the
+    // run, not to the inline box around them: they move with each relative
+    // inline box that they are in. The relative box itself moves in
+    // to_viewport_coordinates().
+    void move_relative_line_content() noexcept {
+        if (content_ == nullptr) {
+            return;
+        }
+        std::array<Offset, max_layout_depth> stack{};
+        for (const InlineRun& run : content_->runs()) {
+            if (!boxes_[run.container].displayed) {
+                continue;
+            }
+            std::size_t depth = 0;
+            Offset current;
+            for (const InlineItem& item : content_->items(run)) {
+                switch (item.kind) {
+                case InlineItemKind::open: {
+                    move_box(item.node, current);
+                    if (depth < stack.size()) {
+                        stack.at(depth++) = current;
+                    }
+                    if (styles_[item.node].position == Positioning::relative) {
+                        const Offset own = relative_offset(item.node, run.container);
+                        current.x += own.x;
+                        current.y += own.y;
+                    }
+                    break;
+                }
+                case InlineItemKind::close:
+                    if (depth > 0) {
+                        current = stack.at(--depth);
+                    }
+                    break;
+                case InlineItemKind::atomic:
+                    move_box(item.node, current);
+                    break;
+                case InlineItemKind::text:
+                    if (current.x != 0.0F || current.y != 0.0F) {
+                        for (std::uint32_t glyph = 0; glyph < item.glyph_count; ++glyph) {
+                            places_[item.first_glyph + glyph].x += current.x;
+                            places_[item.first_glyph + glyph].y += current.y;
+                        }
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+        }
+    }
+
+    void move_box(NodeIndex index, Offset offset) noexcept {
+        boxes_[index].x += offset.x;
+        boxes_[index].y += offset.y;
+    }
+
+    // Moves a relative box by its insets (CSS 2, section 9.4.3). Its
+    // children move with it.
     void move_relative(NodeIndex index) noexcept {
+        NodeIndex holder = nodes_[index].parent;
+        if (const NodeIndex offset = scratch_[index].offset_node; offset != no_node) {
+            holder = offset;
+        }
+        move_box(index, relative_offset(index, holder));
+    }
+
+    // The offset of a relative box from its insets, in the content box of
+    // `holder`, the box that holds it in the flow.
+    [[nodiscard]] Offset relative_offset(NodeIndex index, NodeIndex parent) const noexcept {
         const Style& style = styles_[index];
-        const NodeIndex parent = nodes_[index].parent;
         float width = viewport_.width;
         float height = viewport_.height;
         if (parent != no_node) {
@@ -510,8 +582,10 @@ class LayoutEngine {
             }
             return end.is_auto() || !is_definite(end, size) ? 0.0F : -resolve(end, size);
         };
-        boxes_[index].x += offset(style.inset[side_left], style.inset[side_right], width);
-        boxes_[index].y += offset(style.inset[side_top], style.inset[side_bottom], height);
+        return Offset{
+            .x = offset(style.inset[side_left], style.inset[side_right], width),
+            .y = offset(style.inset[side_top], style.inset[side_bottom], height),
+        };
     }
 
     // True when the height of the content box of `index` does not depend on
@@ -916,11 +990,21 @@ class LayoutEngine {
                 const float top =
                     result.has_content || !collapse_top ? flow.cursor + flow.pending.size() : 0.0F;
                 const RunResult lines = layout_run(run, content_width, offset_x, offset_y + top);
-                if (add_lines(lines, result)) {
+                const bool has_lines = add_lines(lines, result);
+                if (has_lines) {
                     flow.cursor = top + lines.height;
                     flow.pending = MarginStrut();
                 }
-                child = content_->runs()[run].last_node;
+                // An absolute box between the nodes of a run is not on its
+                // lines: its static place is after them, as a block.
+                const NodeIndex last = content_->runs()[run].last_node;
+                for (; child != last; child = nodes_[child].next_sibling) {
+                    if (boxes_[child].displayed && is_absolute(child)) {
+                        scratch_[child].static_x = offset_x;
+                        scratch_[child].static_y =
+                            offset_y + (has_lines ? flow.cursor : top);
+                    }
+                }
                 continue;
             }
             if (!boxes_[child].displayed || is_inline_box(child)) {

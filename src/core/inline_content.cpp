@@ -288,6 +288,13 @@ class InlineBuilder {
         };
     }
 
+    // True for a node with a box in the flow: an absolute box is not on the
+    // lines of its parent.
+    [[nodiscard]] bool in_lines(NodeIndex index) const noexcept {
+        return boxed_[index] != 0 && (dom_->nodes()[index].kind == NodeKind::text ||
+                                      styles_[index].position != Positioning::absolute);
+    }
+
     [[nodiscard]] bool is_inline_level(NodeIndex index) const noexcept {
         const Node& node = dom_->nodes()[index];
         if (node.kind == NodeKind::text) {
@@ -303,7 +310,7 @@ class InlineBuilder {
         const std::span<const Node> nodes = dom_->nodes();
         NodeIndex child = nodes[container].first_child;
         while (child != no_node) {
-            if (boxed_[child] == 0 || !is_inline_level(child)) {
+            if (!in_lines(child) || !is_inline_level(child)) {
                 child = nodes[child].next_sibling;
                 continue;
             }
@@ -312,9 +319,9 @@ class InlineBuilder {
             if (const std::expected<void, Error> started = start_run(container, first); !started) {
                 return started;
             }
-            // A child with no box does not end the group.
-            while (child != no_node && (boxed_[child] == 0 || is_inline_level(child))) {
-                if (boxed_[child] != 0) {
+            // A child with no box or out of the flow does not end the group.
+            while (child != no_node && (!in_lines(child) || is_inline_level(child))) {
+                if (in_lines(child)) {
                     if (const std::expected<void, Error> walked = walk(child); !walked) {
                         return walked;
                     }
@@ -424,7 +431,7 @@ class InlineBuilder {
         }
         for (NodeIndex child = node.first_child; child != no_node;
              child = dom_->nodes()[child].next_sibling) {
-            if (boxed_[child] == 0) {
+            if (!in_lines(child)) {
                 continue;
             }
             if (const std::expected<void, Error> walked = walk(child); !walked) {
