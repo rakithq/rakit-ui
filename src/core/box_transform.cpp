@@ -7,16 +7,6 @@
 
 namespace rakit::ui {
 
-double resolve_length(Length length, double size) noexcept {
-    constexpr double hundred = 100.0;
-    if (length.type == LengthType::mixed) {
-        return static_cast<double>(length.value) +
-               (static_cast<double>(length.percent) * size / hundred);
-    }
-    return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
-                                              : static_cast<double>(length.value);
-}
-
 Affine box_transform(const LayoutBox& box, const Style& style) noexcept {
     const auto width = static_cast<double>(box.width);
     const auto height = static_cast<double>(box.height);

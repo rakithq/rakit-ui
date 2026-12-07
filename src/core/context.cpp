@@ -3588,7 +3588,7 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     }
     // A transform applies to the box and all of its children.
     const RestoreValue restore_transform(transform_);
-    if (style.transform_count != 0) {
+    if (takes_transform(document.dom().nodes()[node], style)) {
         transform_ = transform_ * box_transform(box, style);
     }
     const Document::NodeImages images = images_of(document, node);

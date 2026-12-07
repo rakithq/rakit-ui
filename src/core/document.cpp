@@ -22,6 +22,7 @@
 #include "rakit_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -678,28 +679,96 @@ std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
     return {};
 }
 
+namespace {
+
+// The parts of a bound tree that a hit test reads.
+struct HitTree {
+    std::span<const Node> nodes;
+    std::span<const LayoutBox> boxes;
+    std::span<const Style> styles;
+};
+
+// `point` in the space of the box of `node` before its own transform, from
+// a point in the space of its parent. Paint applies the transforms from the
+// top-level element down, and this undoes them one at a time in the same
+// order.
+std::expected<Point, NoInverse> into_box(const HitTree& tree, NodeIndex node,
+                                         Point point) noexcept {
+    const Style& style = tree.styles[node];
+    if (!takes_transform(tree.nodes[node], style)) {
+        return point;
+    }
+    const std::expected<Affine, NoInverse> back = inverse(box_transform(tree.boxes[node], style));
+    if (!back) {
+        return std::unexpected(back.error());
+    }
+    return Point{
+        .x = back->x_of(point.x, point.y),
+        .y = back->y_of(point.x, point.y),
+    };
+}
+
+bool holds(const LayoutBox& box, Point point) noexcept {
+    return point.x >= static_cast<double>(box.x) &&
+           point.x < static_cast<double>(box.x + box.width) &&
+           point.y >= static_cast<double>(box.y) &&
+           point.y < static_cast<double>(box.y + box.height);
+}
+
+// The last element in document order in `node` and its children whose box
+// holds `point`, a point in the space of the parent of `node`. Paint draws
+// in document order, so that element is on top. An element with no box has
+// no children with a box, and a transform with no inverse leaves no point
+// in its boxes.
+// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
+NodeIndex hit_in(const HitTree& tree, NodeIndex node, Point point) noexcept {
+    const Node& element = tree.nodes[node];
+    if (element.kind != NodeKind::element || !tree.boxes[node].displayed) {
+        return no_node;
+    }
+    const std::expected<Point, NoInverse> local = into_box(tree, node, point);
+    if (!local) {
+        return no_node;
+    }
+    NodeIndex found =
+        tree.styles[node].pointer_events != PointerEvents::none && holds(tree.boxes[node], *local)
+            ? node
+            : no_node;
+    for (NodeIndex child = element.first_child; child != no_node;
+         child = tree.nodes[child].next_sibling) {
+        if (const NodeIndex hit = hit_in(tree, child, *local); hit != no_node) {
+            found = hit;
+        }
+    }
+    return found;
+}
+
+} // namespace
+
 NodeIndex Document::hit_test(float x_position, float y_position,
                              const Viewport& viewport) const noexcept {
     const std::span<const Node> nodes = tree_.dom.nodes();
+    const HitTree tree{.nodes = nodes, .boxes = boxes_.span(), .styles = styles()};
+    const Point point{
+        .x = static_cast<double>(x_position),
+        .y = static_cast<double>(y_position),
+    };
+    NodeIndex found = no_node;
     NodeIndex root = no_node;
-    for (auto index = static_cast<NodeIndex>(nodes.size()); index-- > 0;) {
-        const LayoutBox& box = boxes_[index];
-        if (nodes[index].kind != NodeKind::element || !box.displayed) {
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (nodes[node].parent != no_node) {
             continue;
         }
-        if (styles()[index].pointer_events != PointerEvents::none) {
-            const std::expected<Point, NoInverse> local =
-                local_point(index, x_position, y_position);
-            if (local && local->x >= static_cast<double>(box.x) &&
-                local->x < static_cast<double>(box.x + box.width) &&
-                local->y >= static_cast<double>(box.y) &&
-                local->y < static_cast<double>(box.y + box.height)) {
-                return index;
-            }
+        if (const NodeIndex hit = hit_in(tree, node, point); hit != no_node) {
+            found = hit;
         }
-        if (nodes[index].parent == no_node && nodes[index].name_or_text == "html") {
-            root = index;
+        if (nodes[node].kind == NodeKind::element && boxes_[node].displayed &&
+            nodes[node].name_or_text == "html") {
+            root = node;
         }
+    }
+    if (found != no_node) {
+        return found;
     }
     const bool in_viewport = x_position >= 0.0F && x_position < viewport.width &&
                              y_position >= 0.0F && y_position < viewport.height;
@@ -708,33 +777,30 @@ NodeIndex Document::hit_test(float x_position, float y_position,
 
 std::expected<Point, NoInverse> Document::local_point(NodeIndex node, float x_position,
                                                       float y_position) const noexcept {
-    // Paint multiplies the transforms from the top-level element down, so
-    // the walk up puts the transform of each parent before the product.
-    const std::span<const Node> nodes = tree_.dom.nodes();
-    Affine drawn{};
-    bool transformed = false;
-    for (NodeIndex index = node; index != no_node; index = nodes[index].parent) {
-        const Style& style = styles()[index];
-        if (has_box_transform(style)) {
-            drawn = box_transform(boxes_[index], style) * drawn;
-            transformed = true;
-        }
-    }
-    const Point viewport_point{
+    Point point{
         .x = static_cast<double>(x_position),
         .y = static_cast<double>(y_position),
     };
-    if (!transformed) {
-        return viewport_point;
+    // The walk up finds the parents, and the point goes into their boxes
+    // from the top down, as in a hit test. A node with a box is at most
+    // max_layout_depth deep; for a deeper node, which paint does not draw,
+    // the walk stops there.
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    std::array<NodeIndex, max_layout_depth> chain{};
+    std::size_t count = 0;
+    for (NodeIndex index = node; index != no_node && count < chain.size();
+         index = nodes[index].parent) {
+        chain.at(count++) = index;
     }
-    const std::expected<Affine, NoInverse> back = inverse(drawn);
-    if (!back) {
-        return std::unexpected(back.error());
+    const HitTree tree{.nodes = nodes, .boxes = boxes_.span(), .styles = styles()};
+    while (count > 0) {
+        const std::expected<Point, NoInverse> local = into_box(tree, chain.at(--count), point);
+        if (!local) {
+            return local;
+        }
+        point = *local;
     }
-    return Point{
-        .x = back->x_of(viewport_point.x, viewport_point.y),
-        .y = back->y_of(viewport_point.x, viewport_point.y),
-    };
+    return point;
 }
 
 bool Document::set_hover(NodeIndex node) noexcept {

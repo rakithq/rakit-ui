@@ -308,3 +308,47 @@ TEST_CASE("a mirrored element is hit in its drawn box") {
 
     CHECK(screen.computed("play", "background-color") == "rgb(255, 255, 255)");
 }
+
+TEST_CASE("a transformed img on a line is hit where it is drawn") {
+    TestHost host;
+    // An img is a replaced element: one box on the line, which takes its
+    // transform, as an inline-block does.
+    const InputFixture screen(host, R"(<p><img id="play"></p>)",
+                              hover_sheet("transform: translate(200px, 0)") + "\np { margin: 0 }");
+    REQUIRE(screen.ok());
+    const rkui_element_layout box = screen.layout("play");
+
+    CHECK(screen.move(box.border_box.x + 210.0F, box.border_box.y + 10.0F) == 1);
+    CHECK(screen.computed("play", "background-color") == "rgb(255, 255, 255)");
+
+    CHECK(screen.move(box.border_box.x + 10.0F, box.border_box.y + 10.0F) == 1);
+    CHECK(screen.computed("play", "background-color") == "rgb(0, 0, 0)");
+}
+
+TEST_CASE("a turned range in a moved parent takes its value along its drawn track") {
+    TestHost host;
+    double volume = 50.0;
+    const InputFixture screen(
+        host,
+        R"(<body data-model="settings"><div id="panel">)"
+        R"(<input id="volume" type="range" data-value="volume"></div></body>)",
+        "#panel { transform: translate(100px, 50px) }\n#volume { transform: rotate(90deg) }",
+        [&](rkui_context* context) {
+            rkui_model settings = 0;
+            CHECK(rkui_model_create(context, "settings", 8, &settings) == RKUI_OK);
+            bind(context, settings, "volume", RKUI_BINDING_DOUBLE, &volume, RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+    // The range turns around its center, then the parent moves it. The
+    // track place 50 px from the left edge of the range, which gives 37, is
+    // 14.5 px before the center, so it is 14.5 px above the center on the
+    // screen.
+    const rkui_rect box = screen.layout("volume").border_box;
+    const float center_x = box.x + (box.width / 2.0F);
+    const float center_y = box.y + (box.height / 2.0F);
+
+    (void)screen.move(center_x + 100.0F, center_y - 14.5F + 50.0F);
+    (void)screen.press();
+
+    CHECK(volume == 37.0);
+}

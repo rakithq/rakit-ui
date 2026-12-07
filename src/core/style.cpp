@@ -3699,6 +3699,16 @@ TransitionItem read_transition_item(const TransitionTokens& value, Property long
     return result;
 }
 
+double resolve_length(Length length, double size) noexcept {
+    constexpr double hundred = 100.0;
+    if (length.type == LengthType::mixed) {
+        return static_cast<double>(length.value) +
+               (static_cast<double>(length.percent) * size / hundred);
+    }
+    return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
+                                              : static_cast<double>(length.value);
+}
+
 MatrixParts matrix_of(const TransformFunction& function) noexcept {
     const SineCosine angle = sine_cosine(static_cast<double>(function.angle));
     const auto scale_x = static_cast<double>(function.factor[0]);

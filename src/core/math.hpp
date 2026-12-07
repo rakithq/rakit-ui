@@ -171,10 +171,10 @@ constexpr Affine operator*(const Affine& first, const Affine& second) noexcept {
 }
 
 // The reason why a transform has no inverse: it puts all points on one line
-// or on one point, as scale(0) does, or its inverse is too large for a
-// double.
+// or on one point, as scale(0) does, or so near to one that its inverse is
+// too large for a double.
 enum class NoInverse : std::uint8_t {
-    flat,
+    singular,
 };
 
 // The transform that moves each point back to where `transform` took it from.
@@ -185,7 +185,7 @@ constexpr std::expected<Affine, NoInverse> inverse(const Affine& transform) noex
     constexpr double smallest = std::numeric_limits<double>::min();
     const double size = determinant < 0.0 ? -determinant : determinant;
     if (!(size >= smallest)) {
-        return std::unexpected(NoInverse::flat);
+        return std::unexpected(NoInverse::singular);
     }
     const double reciprocal = 1.0 / determinant;
     return Affine{
