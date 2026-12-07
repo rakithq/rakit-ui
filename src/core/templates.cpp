@@ -482,7 +482,8 @@ class Expander {
 
     // The key in filled_ of the group `group` of the use `use`, never 0.
     [[nodiscard]] static std::uint64_t filled_key(std::uint32_t use, std::uint32_t group) noexcept {
-        return ((std::uint64_t{use} << 32U) | group) + 1;
+        constexpr unsigned group_bits = 32;
+        return ((std::uint64_t{use} << group_bits) | group) + 1;
     }
 
     // True when a slot of `use` took the children of the group `group`.
