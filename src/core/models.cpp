@@ -539,6 +539,23 @@ std::expected<void, Error> ModelStore::mark_dirty(std::uint64_t handle, std::uin
     return {};
 }
 
+std::size_t ModelStore::text_room(std::string_view model, std::string_view name) const noexcept {
+    const Model* found = find(model);
+    const Binding* binding = found == nullptr ? nullptr : found->find(name);
+    if (binding == nullptr || binding->host.type != RKUI_BINDING_STRING ||
+        (binding->host.flags & RKUI_BINDING_WRITABLE) == 0) {
+        return std::numeric_limits<std::size_t>::max();
+    }
+    return binding->host.capacity - 1;
+}
+
+namespace {
+
+// A warning sink for a text that the library wrote: it is valid UTF-8.
+void ignore_warning(void* /*user_data*/, std::string_view /*message*/) noexcept {}
+
+} // namespace
+
 WriteResult ModelStore::write(std::string_view model, std::string_view name,
                               const rkui_value& value) noexcept {
     Model* found = nullptr;
@@ -581,12 +598,25 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
     case RKUI_BINDING_DOUBLE:
         std::memcpy(data, &number, sizeof(number));
         break;
+    case RKUI_BINDING_STRING: {
+        // The caller keeps the text in text_room().
+        const std::string_view text = string_of(value);
+        text.copy(static_cast<char*>(data), text.size());
+        static_cast<char*>(data)[text.size()] = '\0';
+        break;
+    }
     default:
         return WriteResult::not_found;
     }
     // Bindings and events read the new value before the next update, and
     // the documents bind again at that update.
-    binding->value = read_host_value(binding->host);
+    rkui_value written = read_host_value(binding->host);
+    if (written.type != RKUI_VALUE_STRING ||
+        copy_host_text(*found, *binding, written,
+                       WarningSink{.user_data = nullptr, .warn = &ignore_warning})
+            .value_or(false)) {
+        binding->value = written;
+    }
     binding->dirty = true;
     ++version_;
     return WriteResult::written;

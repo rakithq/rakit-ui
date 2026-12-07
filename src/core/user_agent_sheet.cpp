@@ -19,6 +19,16 @@ std::string_view user_agent_sheet() noexcept {
            // 0x4d is the alpha 0.3.
            "button:disabled { color: #1010104d; background-color: #efefef4d; "
            "border-color: #7676764d }\n"
+           // Chrome's text input style, but font-family inherits, as for
+           // buttons. The size comes from the font (size_text_inputs). The
+           // value shows on one line with its spaces, as in Chrome's inner
+           // editor.
+           "input { padding: 1px 2px; border: 2px inset #767676; background-color: #fff; "
+           "color: #000; font-style: normal; font-weight: normal; font-size: 13.333333px; "
+           "line-height: normal; letter-spacing: normal; text-align: start; "
+           "text-shadow: none; white-space: pre }\n"
+           "input[type=checkbox i], input[type=range i] { padding: 0; border: 0; "
+           "background-color: transparent }\n"
            // Chrome draws a checkbox with its own look at this size.
            "input[type=checkbox i] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; "
            "box-sizing: border-box }\n"

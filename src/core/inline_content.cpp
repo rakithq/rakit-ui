@@ -263,13 +263,19 @@ class InlineBuilder {
 
     [[nodiscard]] FontBoxMetrics metrics_of(const FaceList& list, float size) const noexcept {
         if (list.count == 0) {
-            return FontBoxMetrics{.ascent = 0.0F, .descent = 0.0F, .line_gap = 0.0F};
+            return FontBoxMetrics{};
         }
         const FontMetrics& metrics = faces_[list.faces[0]].font->metrics();
+        // With no valid average, Chrome takes the width of a zero, and no
+        // widest character.
+        const bool has_average = metrics.average_width > 0.0F;
         return FontBoxMetrics{
             .ascent = round_pixels(metrics.ascent * size),
             .descent = round_pixels(metrics.descent * size),
             .line_gap = round_pixels(metrics.line_gap * size),
+            .character_width = has_average ? round_pixels(metrics.average_width * size)
+                                           : metrics.zero_width * size,
+            .max_character_width = has_average ? round_pixels(metrics.bounding_width * size) : 0.0F,
         };
     }
 
@@ -655,6 +661,7 @@ class InlineBuilder {
                 .x_offset = glyph.x_offset * size,
                 .y_offset = glyph.y_offset * size,
                 .size = size,
+                .cluster = glyph.cluster,
             });
         }
         // Fonts from fallback can make a line taller with line-height:
@@ -720,6 +727,7 @@ class InlineBuilder {
                     .x_offset = glyph.x_offset * style.font_size,
                     .y_offset = glyph.y_offset * style.font_size,
                     .size = style.font_size,
+                    .cluster = glyph.cluster,
                 });
                 !added) {
                 return added;

@@ -345,8 +345,15 @@ TEST_CASE("model bind and mark_dirty reject arguments that are not valid") {
     binding = binding_of(RKUI_BINDING_LIST, nullptr);
     CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_ARGUMENT);
     binding = binding_of(RKUI_BINDING_INT32, &value);
-    binding.struct_size = sizeof(rkui_binding) - 1;
+    binding.struct_size = offsetof(rkui_binding, capacity) - 1;
     CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_STRUCT_SIZE);
+    // The first version of the struct had no capacity.
+    binding.struct_size = offsetof(rkui_binding, capacity);
+    CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_OK);
+    // A text that the library can write needs room for the zero.
+    std::array<char, 4> text{};
+    binding = binding_of(RKUI_BINDING_STRING, text.data(), RKUI_BINDING_WRITABLE);
+    CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_ARGUMENT);
     binding.struct_size = sizeof(rkui_binding) + 1;
     CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_STRUCT_SIZE);
     // Removing a name with no binding does nothing.

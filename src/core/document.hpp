@@ -90,7 +90,7 @@ class Document {
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
           controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
           remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
           allocator_(allocator) {}
 
     // The bound tree: the tree that the document shows.
@@ -235,6 +235,19 @@ class Document {
     // Ends the changes of the controls with data-value at an update: they
     // show the host values again. Gives true when a control changed.
     bool end_pending() noexcept;
+    // The text of a text input now, and the byte offset of its caret.
+    [[nodiscard]] std::string_view input_text(NodeIndex node) const noexcept;
+    [[nodiscard]] std::uint32_t input_caret(NodeIndex node) const noexcept;
+    // Sets the text and the caret of a text input that the player changed.
+    // A text input with data-value (`bound`) shows it until the next update.
+    // Gives Error::out_of_memory when the host has no memory.
+    std::expected<void, Error> set_input_text(NodeIndex node, std::string_view text,
+                                              std::uint32_t caret, bool bound) noexcept;
+    // Moves the caret of a text input to a byte offset in its text.
+    void set_input_caret(NodeIndex node, std::uint32_t caret) noexcept;
+    // The x of the caret of a text input, from the glyph places of the last
+    // layout.
+    [[nodiscard]] float caret_x(NodeIndex node) const noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old
@@ -275,6 +288,14 @@ class Document {
     [[nodiscard]] std::expected<NodeChange, Error>
     change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source,
                  bool same_nodes) const noexcept;
+
+    // Moves the text of the focused text input left so that its caret
+    // shows, after a layout. The other text inputs show the start.
+    void scroll_inputs() noexcept;
+    // Points the text node of each text input of `dom` at its text now: the
+    // text of its entry in texts_, else its value attribute. `remap` maps
+    // the nodes of the entries (nodes of tree_) to the nodes of `dom`.
+    template <class Remap> void show_input_texts(Dom& dom, Remap remap) const noexcept;
 
     // Sets or clears the bit `state` of `node` and its parents. no_node does
     // nothing.
@@ -318,6 +339,8 @@ class Document {
     // The edits changed after the last bind.
     bool edits_changed_ = false;
     Array<FontFace> font_faces_;
+    // The texts that the player gave the text inputs.
+    ControlTexts texts_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;

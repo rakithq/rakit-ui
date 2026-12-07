@@ -1118,6 +1118,63 @@ RKUI_API rkui_result rkui_accept(rkui_context* context, uint32_t pressed, uint32
  */
 RKUI_API rkui_result rkui_back(rkui_context* context, uint32_t* out_used);
 
+/** @brief A key that edits the text of a focused text input. */
+typedef uint32_t rkui_key_id;
+enum {
+    /** @brief Removes the character before the caret. */
+    RKUI_KEY_BACKSPACE = 0,
+    /** @brief Removes the character after the caret. */
+    RKUI_KEY_DELETE = 1,
+    /** @brief Moves the caret one character to the left. */
+    RKUI_KEY_LEFT = 2,
+    /** @brief Moves the caret one character to the right. */
+    RKUI_KEY_RIGHT = 3,
+    /** @brief Moves the caret to the start of the text. */
+    RKUI_KEY_HOME = 4,
+    /** @brief Moves the caret to the end of the text. */
+    RKUI_KEY_END = 5,
+    /**
+     * @brief Ends the change of the text: gives change when the text changed
+     * after the last change event, as Enter does in a browser.
+     */
+    RKUI_KEY_ENTER = 6
+};
+
+/**
+ * @brief Tells the context that a key that edits text was pressed, for
+ * example Backspace on a keyboard. Send each press, also a key repeat.
+ *
+ * Only a focused text input uses the keys. Send a key to this function
+ * first, and send it to rkui_navigate or rkui_accept only when the UI did
+ * not use it, so that the arrow keys move the caret in a text input and the
+ * focus elsewhere.
+ *
+ * @param context The context.
+ * @param key The key, for example RKUI_KEY_BACKSPACE.
+ * @param out_used Gets 1 when a focused text input used the key, else 0. It
+ * can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_key(rkui_context* context, rkui_key_id key, uint32_t* out_used);
+
+/**
+ * @brief Gives typed text to the focused text input, for example the text
+ * of a text input event of SDL.
+ *
+ * The text goes in at the caret. A new line or another control character
+ * in the text does not go in.
+ *
+ * @param context The context.
+ * @param text The text (UTF-8). It can be null when `text_length` is 0.
+ * @param text_length The length of `text` in bytes.
+ * @param out_used Gets 1 when a focused text input got the text, else 0. It
+ * can be null.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for text that is not
+ * valid UTF-8) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_text_input(rkui_context* context, const char* text, size_t text_length,
+                                     uint32_t* out_used);
+
 /**
  * @brief Gives the element that has the focus.
  *
@@ -1488,6 +1545,13 @@ typedef struct rkui_binding {
     const void* data;
     /** @brief The functions of a RKUI_BINDING_LIST. */
     rkui_list list;
+    /**
+     * @brief The size in bytes of the memory at `data` of a RKUI_BINDING_STRING
+     * that has RKUI_BINDING_WRITABLE, with the zero at the end: a text input
+     * writes at most capacity - 1 bytes and a zero. A text input that is
+     * full takes no more characters. Other bindings do not use it.
+     */
+    size_t capacity;
 } rkui_binding;
 
 /**

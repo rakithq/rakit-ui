@@ -1,6 +1,7 @@
 // Tests of the form controls: input elements of type checkbox, range and
 // text, label, and the two-way binding of data-value.
 #include "binding_fixture.hpp"
+#include "browser_boxes.hpp"
 #include "input_fixture.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -61,6 +62,44 @@ std::string joined(const CallRecorder& calls) {
     }
     return text;
 }
+
+// The left x of each glyph quad of the draw list after an update, one
+// number each, in draw order.
+std::string glyph_lefts(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    std::string text;
+    for (std::uint32_t command = 0; command < list.command_count; ++command) {
+        const rkui_draw_command& draw = list.commands[command];
+        if (draw.material == RKUI_MATERIAL_SOLID) {
+            continue;
+        }
+        for (std::uint32_t index = 0; index < draw.index_count; index += 6) {
+            const auto* indices = static_cast<const std::uint16_t*>(list.indices);
+            const rkui_vertex& top_left =
+                list.vertices[draw.vertex_offset + indices[draw.index_offset + index]];
+            std::array<char, 32> number{};
+            std::snprintf(number.data(), number.size(), text.empty() ? "%g" : " %g",
+                          static_cast<double>(top_left.x));
+            text += number.data();
+        }
+    }
+    return text;
+}
+
+// Adds Noto Sans Regular of the browser fixtures to the files of a host.
+void add_font(TestHost& host) {
+    host.files.add("fonts/NotoSans-Regular.ttf",
+                   rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf"));
+}
+
+// A style sheet start that gives the document Noto Sans.
+constexpr std::string_view noto_sans =
+    "@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) }\n"
+    "body { font-family: Noto Sans; display: flex; align-items: flex-start }\n"
+    "input { font-family: inherit }\n";
 
 // Makes a model with the name `name`.
 rkui_model model(rkui_context* context, std::string_view name) {
@@ -617,4 +656,294 @@ TEST_CASE("listeners of input and change hear the events of the controls in thei
     CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
 
     CHECK(rakit::test::same(events.text, "input change "));
+}
+
+TEST_CASE("a text input has Chrome's size: its size attribute in average characters of its font") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host,
+                              R"(<body><input id="name" type="text" value="Player 1">)"
+                              R"(<input id="short" size="10"><input id="empty"></body>)",
+                              noto_sans);
+    REQUIRE(screen.ok());
+
+    const rkui_element_layout name = screen.layout("name");
+    CHECK(name.border_box.width == 206.0F);
+    CHECK(name.border_box.height == 24.0F);
+    CHECK(screen.layout("short").border_box.width == 126.0F);
+    CHECK(screen.layout("empty").border_box.height == 24.0F);
+    CHECK(screen.computed("name", "border-top-width") == "2px");
+    CHECK(screen.computed("name", "padding-left") == "2px");
+}
+
+TEST_CASE("a text input shows its value in its content box, on one line") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input value="H  H H H H H" size="1"></body>)",
+                              std::string(noto_sans) + "body { margin: 0 }");
+    REQUIRE(screen.ok());
+
+    // The content box starts at 4 px, and H has a left side bearing of 1 px.
+    // An H is 9.84 px wide and a space 3.47 px, and the spaces stay.
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), "5 22 35 48 62 75"));
+}
+
+TEST_CASE("text input adds typed text to the focused text input, and is not used elsewhere") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input id="name"></body>)",
+                              std::string(noto_sans) + "body { margin: 0 }");
+    REQUIRE(screen.ok());
+    std::uint32_t used = 7;
+    CHECK(rkui_text_input(screen.get(), "H", 1, &used) == RKUI_OK);
+    CHECK(used == 0);
+    CHECK(glyph_lefts(screen.get()).empty());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    CHECK(rkui_text_input(screen.get(), "H ", 2, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(rkui_text_input(screen.get(), "H", 1, &used) == RKUI_OK);
+
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), "5 18"));
+}
+
+namespace {
+
+// Binds a text buffer of the host that the library can write.
+void bind_text_buffer(rkui_context* context, rkui_model model, std::string_view name, char* text,
+                      std::size_t capacity, std::uint32_t flags = RKUI_BINDING_WRITABLE) {
+    rkui_binding binding = rakit::test::binding_of(RKUI_BINDING_STRING, text, flags);
+    binding.capacity = capacity;
+    CHECK(rkui_model_bind(context, model, name.data(), name.size(), &binding) == RKUI_OK);
+}
+
+} // namespace
+
+TEST_CASE("typed text goes into the bound text at once, and stops when the buffer is full") {
+    TestHost host;
+    add_font(host);
+    std::array<char, 6> name{'A', 'b', '\0'};
+    const InputFixture screen(host,
+                              R"(<body data-model="player"><input id="name" data-value="name">)"
+                              R"(</body>)",
+                              noto_sans, [&](rkui_context* context) {
+                                  bind_text_buffer(context, model(context, "player"), "name",
+                                                   name.data(), name.size());
+                              });
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    CHECK(rkui_text_input(screen.get(), "c", 1, nullptr) == RKUI_OK);
+    CHECK(std::string(name.data()) == "Abc");
+    CHECK(rkui_text_input(screen.get(), "d\xc3\xa9", 3, nullptr) == RKUI_OK);
+    CHECK(std::string(name.data()) == "Abcd");
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(rkui_text_input(screen.get(), "e", 1, nullptr) == RKUI_OK);
+    CHECK(std::string(name.data()) == "Abcde");
+    CHECK(rkui_text_input(screen.get(), "f", 1, nullptr) == RKUI_OK);
+    CHECK(std::string(name.data()) == "Abcde");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("the value of a text input is not in the text of the elements, as in a browser") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<body><div id="row">A<input id="name" value="B"></div></body>)", "");
+    REQUIRE(screen.ok());
+    std::array<char, 16> buffer{};
+    std::size_t length = 7;
+
+    CHECK(rkui_element_get_text(screen.get(), screen.element("name"), buffer.data(), buffer.size(),
+                                &length) == RKUI_OK);
+    CHECK(length == 0);
+    CHECK(rkui_element_get_text(screen.get(), screen.element("row"), buffer.data(), buffer.size(),
+                                &length) == RKUI_OK);
+    CHECK(std::string_view(buffer.data(), length) == "A");
+}
+
+TEST_CASE("edit keys remove characters and move the caret of the focused text input") {
+    TestHost host;
+    std::array<char, 16> name{"H\xc3\xa9llo"};
+    const InputFixture screen(host,
+                              R"(<body data-model="player"><input id="name" data-value="name">)"
+                              R"(</body>)",
+                              "", [&](rkui_context* context) {
+                                  bind_text_buffer(context, model(context, "player"), "name",
+                                                   name.data(), name.size());
+                              });
+    REQUIRE(screen.ok());
+    std::uint32_t used = 7;
+    CHECK(rkui_key(screen.get(), RKUI_KEY_BACKSPACE, &used) == RKUI_OK);
+    CHECK(used == 0);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    const auto key = [&](rkui_key_id id) {
+        CHECK(rkui_key(screen.get(), id, &used) == RKUI_OK);
+        CHECK(used == 1);
+    };
+    const auto type = [&](std::string_view text) {
+        CHECK(rkui_text_input(screen.get(), text.data(), text.size(), nullptr) == RKUI_OK);
+    };
+
+    key(RKUI_KEY_BACKSPACE);
+    CHECK(std::string(name.data()) == "H\xc3\xa9ll");
+    key(RKUI_KEY_LEFT);
+    key(RKUI_KEY_LEFT);
+    key(RKUI_KEY_BACKSPACE);
+    CHECK(std::string(name.data()) == "Hll");
+    type("e");
+    key(RKUI_KEY_DELETE);
+    CHECK(std::string(name.data()) == "Hel");
+    key(RKUI_KEY_HOME);
+    key(RKUI_KEY_LEFT);
+    key(RKUI_KEY_BACKSPACE);
+    type("<");
+    key(RKUI_KEY_END);
+    key(RKUI_KEY_RIGHT);
+    key(RKUI_KEY_DELETE);
+    type(">");
+    CHECK(std::string(name.data()) == "<Hel>");
+    key(RKUI_KEY_LEFT);
+    key(RKUI_KEY_LEFT);
+    key(RKUI_KEY_RIGHT);
+    type("!");
+    CHECK(std::string(name.data()) == "<Hel!>");
+}
+
+TEST_CASE("a text input gives input at each edit, and change at Enter or blur after a change") {
+    TestHost host;
+    std::array<char, 16> name{"A"};
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="player"><div data-on-input="input(name)" )html"
+        R"html(data-on-change="changed(name)"><input id="name" data-value="name">)html"
+        R"html(<button id="ok">OK</button></div></body>)html",
+        "", [&](rkui_context* context) {
+            bind_text_buffer(context, model(context, "player"), "name", name.data(), name.size());
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("input", calls);
+    screen.record("changed", calls);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    CHECK(rkui_key(screen.get(), RKUI_KEY_ENTER, nullptr) == RKUI_OK);
+    CHECK(rkui_text_input(screen.get(), "b", 1, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_LEFT, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_DELETE, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_ENTER, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_ENTER, nullptr) == RKUI_OK);
+    CHECK(rkui_text_input(screen.get(), "c", 1, nullptr) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), screen.element("ok")) == RKUI_OK);
+
+    CHECK(rakit::test::same(joined(calls), "input('Ab') input('A') input('Ac') changed('Ac')"));
+}
+
+TEST_CASE("the accept key does not click a focused text input, so Space can type a space") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<body><div data-on-click="clicked()"><input id="name">)html"
+                              R"html(</div></body>)html",
+                              "");
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("clicked", calls);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    std::uint32_t used = 7;
+
+    CHECK(rkui_accept(screen.get(), 1, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
+    CHECK(used == 1);
+
+    CHECK(calls.lines.empty());
+}
+
+TEST_CASE("a text input draws its border as a frame, and a caret while it has the focus") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input id="name"></body>)",
+                              std::string(noto_sans) + "body { margin: 0 }");
+    REQUIRE(screen.ok());
+    const std::string frame = "0 0 206 24 ffffffff\n"
+                              "0 0 206 2 767676ff\n"
+                              "0 22 206 2 767676ff\n"
+                              "0 2 2 20 767676ff\n"
+                              "204 2 2 20 767676ff\n";
+    CHECK(rakit::test::same(rectangles(screen.get()), frame));
+
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    CHECK(rakit::test::same(rectangles(screen.get()), frame + "4 3 1 18 000000ff\n"));
+}
+
+TEST_CASE("the caret of a text input is after the character before it, on whole px") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input id="name" value="HH"></body>)",
+                              std::string(noto_sans) + "body { margin: 0 }");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    // An H is 9.84 px wide.
+    CHECK(rectangles(screen.get()).ends_with("24 3 1 18 000000ff\n"));
+
+    CHECK(rkui_key(screen.get(), RKUI_KEY_LEFT, nullptr) == RKUI_OK);
+
+    CHECK(rectangles(screen.get()).ends_with("14 3 1 18 000000ff\n"));
+}
+
+namespace {
+
+// The scissor rectangle of each command with glyphs, "x y width height", or
+// "none".
+std::string glyph_scissors(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    std::string text;
+    for (std::uint32_t command = 0; command < list.command_count; ++command) {
+        const rkui_draw_command& draw = list.commands[command];
+        if (draw.material == RKUI_MATERIAL_SOLID) {
+            continue;
+        }
+        std::array<char, 64> line{};
+        if (draw.use_scissor == 0) {
+            std::snprintf(line.data(), line.size(), "none\n");
+        } else {
+            std::snprintf(line.data(), line.size(), "%g %g %g %g\n",
+                          static_cast<double>(draw.scissor.x), static_cast<double>(draw.scissor.y),
+                          static_cast<double>(draw.scissor.width),
+                          static_cast<double>(draw.scissor.height));
+        }
+        text += line.data();
+    }
+    return text;
+}
+
+} // namespace
+
+TEST_CASE("a text input clips its text to its padding box") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input value="HHHHHHHHHH" size="1"><p>H</p></body>)",
+                              std::string(noto_sans) + "body { margin: 0 } p { margin: 0 }");
+    REQUIRE(screen.ok());
+
+    CHECK(rakit::test::same(glyph_scissors(screen.get()), "2 2 50 20\nnone\n"));
+}
+
+TEST_CASE("a focused text input scrolls its text so that the caret shows") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input id="name" value="HHHHHHHHHH" size="1"></body>)",
+                              std::string(noto_sans) + "body { margin: 0 }");
+    REQUIRE(screen.ok());
+    CHECK(glyph_lefts(screen.get()).starts_with("5 "));
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    // The text is 98.4 px wide, and the content box ends at 50 px.
+    CHECK(rectangles(screen.get()).ends_with("50 3 1 18 000000ff\n"));
+    CHECK(rkui_key(screen.get(), RKUI_KEY_HOME, nullptr) == RKUI_OK);
+    CHECK(rectangles(screen.get()).ends_with("4 3 1 18 000000ff\n"));
+    CHECK(glyph_lefts(screen.get()).starts_with("5 "));
 }

@@ -1034,11 +1034,53 @@ class Expander {
             !added) {
             return added;
         }
+        // A text input shows its value as its only child.
+        if (control_type(*source_, source) == ControlType::text) {
+            return add_value_text(live, *scope, source.position);
+        }
         // A text edit replaces the children, with their bindings.
         if (const DomEdit* text = DomEdits::find_text(edits_of(task)); text != nullptr) {
             return add_edit_text(task, live, *scope, *text);
         }
         return push_siblings(source.first_child, *scope, live, task.copy);
+    }
+
+    // Adds the value attribute of the text input `parent` as its only
+    // child, a new node whose source node is the input.
+    std::expected<void, Error> add_value_text(NodeIndex parent, std::uint32_t scope,
+                                              SourcePosition position) noexcept {
+        std::string_view value;
+        const Node& input = nodes_[parent];
+        for (const Attribute& attribute :
+             attributes_.span().subspan(input.first_attribute, input.attribute_count)) {
+            if (attribute.name == "value") {
+                value = attribute.value;
+            }
+        }
+        // The node is there also with no value, so that the document can
+        // show the text that the player types.
+        if (!has_room(position)) {
+            return {};
+        }
+        const auto text_node = static_cast<NodeIndex>(nodes_.size());
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        if (!nodes_.push_back(Node{
+                .kind = NodeKind::text,
+                .name_or_text = {},
+                .parent = parent,
+                .first_child = no_node,
+                .next_sibling = no_node,
+                .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
+                .attribute_count = 0,
+                .position = position,
+            }) ||
+            !last_child_.push_back(no_node) || !source_of_.push_back(source_of_[parent]) ||
+            !scope_of_.push_back(scope) || !copy_.push_back(edit_text_copy) || !append(value) ||
+            !add_fix(FixTarget::text, text_node, offset)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        link(text_node, parent);
+        return {};
     }
 
     // Adds the text of a text edit as the only child of the element `parent`.

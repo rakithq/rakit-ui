@@ -321,6 +321,7 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!content) {
         return std::unexpected(content.error());
     }
+    size_text_inputs(dom, computed->styles(), *content);
     std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator);
     if (!places) {
         return std::unexpected(places.error());
@@ -354,6 +355,7 @@ Document::present(const Dom& dom, const InlineStyles& inline_styles,
     if (!content) {
         return std::unexpected(content.error());
     }
+    size_text_inputs(dom, computed->styles(), *content);
     std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator_);
     if (!places) {
         return std::unexpected(places.error());
@@ -506,6 +508,11 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     }
     const std::span<std::uint8_t> states = structure ? states_.span() : nodes->states.span();
     set_checked_states(tree->dom, states, structure ? controls_.span() : nodes->controls.span());
+    const std::span<const NodeIndex> remap = nodes->remap.span();
+    const auto moved = [structure, remap](NodeIndex node) noexcept {
+        return structure ? node : remap[node];
+    };
+    show_input_texts(tree->dom, moved);
     // The styles of the new tree come with it, so that a read of the
     // document never sees the new nodes with the old styles.
     std::expected<Presentation, Error> presentation =
@@ -514,6 +521,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         return std::unexpected(presentation.error());
     }
     if (!structure) {
+        texts_.remap(moved);
         remap_ = std::move(nodes->remap);
         states_ = std::move(nodes->states);
         controls_ = std::move(nodes->controls);
@@ -601,6 +609,57 @@ void Document::set_checked(NodeIndex node, bool checked) noexcept {
     needs_restyle_ = true;
 }
 
+std::string_view Document::input_text(NodeIndex node) const noexcept {
+    if (const ControlTexts::Entry* entry = texts_.find(node); entry != nullptr) {
+        return {entry->data, entry->size};
+    }
+    const Attribute* value = tree_.dom.find_attribute(tree_.dom.nodes()[node], "value");
+    return value != nullptr ? value->value : std::string_view();
+}
+
+std::uint32_t Document::input_caret(NodeIndex node) const noexcept {
+    const auto size = static_cast<std::uint32_t>(input_text(node).size());
+    const ControlState& control = controls_[node];
+    return control.has_caret ? std::min(control.caret, size) : size;
+}
+
+void Document::set_input_caret(NodeIndex node, std::uint32_t caret) noexcept {
+    controls_[node].caret = caret;
+    controls_[node].has_caret = true;
+    // The text can scroll to show the caret.
+    needs_layout_ = true;
+}
+
+std::expected<void, Error> Document::set_input_text(NodeIndex node, std::string_view text,
+                                                    std::uint32_t caret, bool bound) noexcept {
+    if (const std::expected<void, Error> set = texts_.set(node, text, bound); !set) {
+        return set;
+    }
+    set_input_caret(node, caret);
+    show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+    needs_restyle_ = true;
+    return {};
+}
+
+template <class Remap> void Document::show_input_texts(Dom& dom, Remap remap) const noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (nodes[index].first_child == no_node ||
+            control_type(dom, nodes[index]) != ControlType::text) {
+            continue;
+        }
+        const Attribute* value = dom.find_attribute(nodes[index], "value");
+        dom.set_text(nodes[index].first_child,
+                     value != nullptr ? value->value : std::string_view());
+    }
+    texts_.visit([&](const ControlTexts::Entry& entry) noexcept {
+        const NodeIndex now = remap(entry.node);
+        if (now != no_node && nodes[now].first_child != no_node) {
+            dom.set_text(nodes[now].first_child, std::string_view(entry.data, entry.size));
+        }
+    });
+}
+
 double Document::range_value(NodeIndex node) const noexcept {
     const ControlState& control = controls_[node];
     if (control.dirty || control.pending) {
@@ -618,7 +677,11 @@ void Document::set_range_value(NodeIndex node, double value, bool bound) noexcep
 }
 
 bool Document::end_pending() noexcept {
-    bool changed = false;
+    bool changed = texts_.end_pending();
+    if (changed) {
+        show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+        needs_restyle_ = true;
+    }
     const std::span<const Node> nodes = tree_.dom.nodes();
     for (NodeIndex index = 0; index < controls_.size(); ++index) {
         if (!controls_[index].pending) {
@@ -682,7 +745,79 @@ void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept 
 void Document::layout(const Viewport& viewport) noexcept {
     compute_layout(tree_.dom.nodes(), computed_.styles(), &inline_content_, viewport, boxes_.span(),
                    scratch_.span(), places_.span());
+    scroll_inputs();
     needs_layout_ = false;
+}
+
+float Document::caret_x(NodeIndex node) const noexcept {
+    const LayoutBox& box = boxes_[node];
+    float x_position = box.x + box.border.left + box.padding.left;
+    const std::uint32_t caret = input_caret(node);
+    const NodeIndex text = tree_.dom.nodes()[node].first_child;
+    const std::uint32_t run = text == no_node ? no_run : inline_content_.run_at(text);
+    if (run == no_run) {
+        return x_position;
+    }
+    // The caret is at the start of the first glyph at or after it, or at
+    // the end of the last glyph.
+    for (const InlineItem& item : inline_content_.items(inline_content_.runs()[run])) {
+        if (item.kind != InlineItemKind::text || item.node != text) {
+            continue;
+        }
+        const std::span<const InlineGlyph> glyphs = inline_content_.glyphs(item);
+        const std::span<const GlyphPlace> places =
+            places_.span().subspan(item.first_glyph, glyphs.size());
+        for (std::size_t index = 0; index < glyphs.size(); ++index) {
+            if (glyphs[index].cluster >= caret) {
+                return places[index].x;
+            }
+            x_position = places[index].x + glyphs[index].advance;
+        }
+    }
+    return x_position;
+}
+
+void Document::scroll_inputs() noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        if (control_type(tree_.dom, nodes[node]) != ControlType::text ||
+            nodes[node].first_child == no_node) {
+            continue;
+        }
+        ControlState& control = controls_[node];
+        const LayoutBox& box = boxes_[node];
+        const float left = box.x + box.border.left + box.padding.left;
+        const float right = box.x + box.width - box.border.right - box.padding.right;
+        float scroll = 0.0F;
+        if (node == focus_node_) {
+            // The least move from the last one that shows the caret, and
+            // no space after the end of the text.
+            const float caret = caret_x(node);
+            const std::uint32_t saved = controls_[node].caret;
+            const bool had_caret = controls_[node].has_caret;
+            controls_[node].caret = static_cast<std::uint32_t>(input_text(node).size());
+            controls_[node].has_caret = true;
+            const float end = caret_x(node);
+            controls_[node].caret = saved;
+            controls_[node].has_caret = had_caret;
+            scroll = std::min(control.scroll, std::max(end - right, 0.0F));
+            scroll = std::max(scroll, caret - right);
+            scroll = std::min(scroll, caret - left);
+            scroll = std::max(scroll, 0.0F);
+        }
+        control.scroll = scroll;
+        if (scroll == 0.0F) {
+            continue;
+        }
+        const std::uint32_t run = inline_content_.run_at(nodes[node].first_child);
+        for (const InlineItem& item : inline_content_.items(inline_content_.runs()[run])) {
+            if (item.kind == InlineItemKind::text) {
+                for (std::size_t index = 0; index < item.glyph_count; ++index) {
+                    places_[item.first_glyph + index].x -= scroll;
+                }
+            }
+        }
+    }
 }
 
 } // namespace rakit::ui

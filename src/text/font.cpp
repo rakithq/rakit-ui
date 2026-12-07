@@ -40,6 +40,22 @@ constexpr std::array<hb_feature_t, 5> no_ligatures{
     feature_off("hlig"), feature_off("calt"),
 };
 
+// The big-endian int16 at `offset` in the table `tag` of a face, or 0 when
+// the table is missing or too short.
+std::int32_t read_table_int16(hb_face_t* face, hb_tag_t tag, std::size_t offset) noexcept {
+    hb_blob_t* blob = hb_face_reference_table(face, tag);
+    unsigned int length = 0;
+    const char* data = hb_blob_get_data(blob, &length);
+    std::int32_t value = 0;
+    if (data != nullptr && offset + 2 <= length) {
+        const auto high = static_cast<unsigned char>(data[offset]);
+        const auto low = static_cast<unsigned char>(data[offset + 1]);
+        value = static_cast<std::int16_t>(static_cast<std::uint16_t>((high << 8U) | low));
+    }
+    hb_blob_destroy(blob);
+    return value;
+}
+
 } // namespace
 
 std::expected<TextEngine*, Error> TextEngine::create(const HostAllocator& allocator) noexcept {
@@ -148,10 +164,27 @@ std::expected<void, Error> Font::open() noexcept {
         return failure();
     }
     units_per_em_ = static_cast<float>(units);
+    // A text input of a browser gets its width from these.
+    constexpr hb_tag_t os2_tag = HB_TAG('O', 'S', '/', '2');
+    constexpr hb_tag_t head_tag = HB_TAG('h', 'e', 'a', 'd');
+    constexpr std::size_t average_offset = 2;
+    constexpr std::size_t x_min_offset = 36;
+    constexpr std::size_t x_max_offset = 40;
+    const std::int32_t average = read_table_int16(face_, os2_tag, average_offset);
+    const std::int32_t x_min = read_table_int16(face_, head_tag, x_min_offset);
+    const std::int32_t x_max = read_table_int16(face_, head_tag, x_max_offset);
+    hb_codepoint_t zero = 0;
+    const float zero_advance =
+        hb_font_get_nominal_glyph(font_, U'0', &zero) != 0
+            ? static_cast<float>(hb_font_get_glyph_h_advance(font_, zero)) / units_per_em_
+            : 0.0F;
     metrics_ = FontMetrics{
         .ascent = static_cast<float>(extents.ascender) / units_per_em_,
         .descent = -static_cast<float>(extents.descender) / units_per_em_,
         .line_gap = static_cast<float>(extents.line_gap) / units_per_em_,
+        .average_width = average > 0 ? static_cast<float>(average) / units_per_em_ : 0.0F,
+        .bounding_width = static_cast<float>(x_max - x_min) / units_per_em_,
+        .zero_width = zero_advance,
     };
     const std::expected<RasterFace*, Error> raster =
         create_raster_face(engine_->raster_library(), engine_->allocator(), bytes_.span());

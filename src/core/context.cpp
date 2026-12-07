@@ -23,6 +23,7 @@
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
 #include "core/user_agent_sheet.hpp"
+#include "core/utf8.hpp"
 #include "rakit_ui.h"
 #include "text/font.hpp"
 #include "text/glyph_atlas.hpp"
@@ -1107,8 +1108,23 @@ void Context::dispatch_pending() noexcept {
         std::ranges::copy(all.subspan(1), all.begin());
         pending_events_.truncate(all.size() - 1);
         const DocumentSlot& slot = documents_[event.slot];
-        if (slot.document != nullptr && slot.generation == event.generation) {
-            dispatch(event.type, event.slot, event.source, event.target);
+        if (slot.document == nullptr || slot.generation != event.generation) {
+            continue;
+        }
+        dispatch(event.type, event.slot, event.source, event.target);
+        // The change of a text input at a blur runs its data-on-change too.
+        const Document* now = documents_[event.slot].document;
+        if (event.type != RKUI_EVENT_CHANGE || now == nullptr ||
+            documents_[event.slot].generation != event.generation) {
+            continue;
+        }
+        for (NodeIndex node = now->bound_of_source(event.source); node != no_node;
+             node = now->dom().nodes()[node].parent) {
+            if (const BindingPlan::HandlerCall* call = now->find_call(node, HandlerEvent::change);
+                call != nullptr) {
+                call_function(event.slot, node, *call);
+                break;
+            }
         }
     }
 }
@@ -1748,6 +1764,134 @@ void Context::slide(float x_position) noexcept {
                        rules.sanitize(rules.min + (fraction * (rules.max - rules.min))));
 }
 
+bool Context::key(std::uint32_t key) noexcept {
+    if (!has_focus()) {
+        return false;
+    }
+    const std::uint32_t slot = focus_target_.slot;
+    const NodeIndex node = focus_target_.node;
+    Document& document = *documents_[slot].document;
+    if (control_type(document.dom(), document.dom().nodes()[node]) != ControlType::text) {
+        return false;
+    }
+    const std::string_view text = document.input_text(node);
+    const std::uint32_t caret = document.input_caret(node);
+    // The start of the character before the caret, and the end of the
+    // character after it.
+    std::uint32_t before = caret;
+    while (before > 0 && is_utf8_continuation_byte(text[--before])) {
+    }
+    const std::uint32_t after =
+        caret < text.size() ? caret + static_cast<std::uint32_t>(utf8_form_length(text, caret))
+                            : caret;
+    switch (key) {
+    case RKUI_KEY_BACKSPACE:
+    case RKUI_KEY_DELETE: {
+        const std::uint32_t from = key == RKUI_KEY_BACKSPACE ? before : caret;
+        const std::uint32_t to = key == RKUI_KEY_BACKSPACE ? caret : after;
+        edit_text_.clear();
+        if (from != to && edit_text_.append(std::span<const char>(text.data(), from)) &&
+            edit_text_.append(std::span<const char>(text.data() + to, text.size() - to))) {
+            change_input(slot, node, from);
+        }
+        break;
+    }
+    case RKUI_KEY_LEFT:
+        document.set_input_caret(node, before);
+        break;
+    case RKUI_KEY_RIGHT:
+        document.set_input_caret(node, after);
+        break;
+    case RKUI_KEY_HOME:
+        document.set_input_caret(node, 0);
+        break;
+    case RKUI_KEY_END:
+        document.set_input_caret(node, static_cast<std::uint32_t>(text.size()));
+        break;
+    default:
+        if (const std::uint64_t hash = text_hash(text);
+            hash != document.control(node).change_base) {
+            document.control(node).change_base = hash;
+            send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, slot, node);
+        }
+        break;
+    }
+    dirty_ = true;
+    return true;
+}
+
+bool Context::text_input(std::string_view text) noexcept {
+    if (!has_focus()) {
+        return false;
+    }
+    Document& document = *documents_[focus_target_.slot].document;
+    const NodeIndex node = focus_target_.node;
+    if (control_type(document.dom(), document.dom().nodes()[node]) != ControlType::text) {
+        return false;
+    }
+    const std::string_view now = document.input_text(node);
+    const std::uint32_t caret = document.input_caret(node);
+    // A full bound text takes no more characters: only the whole characters
+    // that fit go in.
+    const std::size_t room = control_text_room(focus_target_.slot, node);
+    const std::size_t free = room > now.size() ? room - now.size() : 0;
+    edit_text_.clear();
+    bool added = edit_text_.append(std::span<const char>(now.data(), caret)).has_value();
+    std::size_t inserted = 0;
+    // A text input has one line: control characters do not go in.
+    for (std::size_t index = 0; index < text.size();) {
+        const std::size_t size = utf8_form_length(text, index);
+        const auto byte = static_cast<unsigned char>(text[index]);
+        constexpr unsigned char first_printable = 0x20;
+        constexpr unsigned char delete_character = 0x7f;
+        if (inserted + size > free) {
+            break;
+        }
+        if (byte >= first_printable && byte != delete_character) {
+            added = added &&
+                    edit_text_.append(std::span<const char>(text.data() + index, size)).has_value();
+            inserted += size;
+        }
+        index += size;
+    }
+    const auto new_caret = static_cast<std::uint32_t>(edit_text_.size());
+    added =
+        added && edit_text_.append(std::span<const char>(now.data() + caret, now.size() - caret))
+                     .has_value();
+    if (added) {
+        change_input(focus_target_.slot, node, new_caret);
+    }
+    return true;
+}
+
+void Context::change_input(std::uint32_t slot, NodeIndex node, std::uint32_t caret) noexcept {
+    Document& document = *documents_[slot].document;
+    const std::string_view text(edit_text_.data(), edit_text_.size());
+    if (text == document.input_text(node)) {
+        return;
+    }
+    const bool bound = !document.plan().control_value_name(document.source_of(node)).empty();
+    if (bound && !write_control(slot, node, string_value(text))) {
+        return;
+    }
+    if (!document.set_input_text(node, text, caret, bound)) {
+        return;
+    }
+    dirty_ = true;
+    send_event(RKUI_EVENT_INPUT, HandlerEvent::input, slot, node);
+}
+
+std::size_t Context::control_text_room(std::uint32_t slot, NodeIndex node) const noexcept {
+    const Document& document = *documents_[slot].document;
+    const std::string_view name = document.plan().control_value_name(document.source_of(node));
+    if (name.empty()) {
+        return std::numeric_limits<std::size_t>::max();
+    }
+    const WriteTarget target =
+        find_write_target(document.tree().scopes.span(), document.tree().scope[node], name);
+    return models_.text_room(target.model, name);
+}
+
 bool Context::step_focused_range(bool up) noexcept {
     if (!has_focus()) {
         return false;
@@ -2058,15 +2202,22 @@ std::expected<std::size_t, Error> Context::element_text(std::uint64_t element, c
         }
         return false;
     };
+    // The value of a text input shows as its child, but it is not text of
+    // the document, as in a browser.
+    const Dom& dom = found->document->dom();
+    const auto counts = [&](NodeIndex node) noexcept {
+        return nodes[node].kind == NodeKind::text &&
+               control_type(dom, nodes[nodes[node].parent]) != ControlType::text;
+    };
     for (NodeIndex node = found->node + 1; node < nodes.size() && inside(node); ++node) {
-        if (nodes[node].kind == NodeKind::text) {
+        if (counts(node)) {
             length += nodes[node].name_or_text.size();
         }
     }
     if (length <= capacity) {
         std::size_t offset = 0;
         for (NodeIndex node = found->node + 1; node < nodes.size() && inside(node); ++node) {
-            if (nodes[node].kind == NodeKind::text) {
+            if (counts(node)) {
                 const std::string_view text = nodes[node].name_or_text;
                 text.copy(buffer + offset, text.size());
                 offset += text.size();
@@ -2159,6 +2310,17 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
     cancel_accept();
     set_target_state(focus_target_, &Document::set_focus, no_node);
     if (has_focus()) {
+        // A text input that the player changed gives change before blur, as
+        // in a browser.
+        Document& document = *documents_[focus_target_.slot].document;
+        const NodeIndex node = focus_target_.node;
+        if (control_type(document.dom(), document.dom().nodes()[node]) == ControlType::text) {
+            if (const std::uint64_t hash = text_hash(document.input_text(node));
+                hash != document.control(node).change_base) {
+                document.control(node).change_base = hash;
+                add_pending(RKUI_EVENT_CHANGE, focus_target_.slot);
+            }
+        }
         add_pending(RKUI_EVENT_BLUR, focus_target_.slot);
     }
     focus_target_ = target;
@@ -2166,7 +2328,11 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
     focus_handle_ = 0;
     focus_source_ = no_node;
     if (has_focus()) {
-        const Document& document = *documents_[target.slot].document;
+        Document& document = *documents_[target.slot].document;
+        if (control_type(document.dom(), document.dom().nodes()[target.node]) ==
+            ControlType::text) {
+            document.control(target.node).change_base = text_hash(document.input_text(target.node));
+        }
         focus_handle_ = element_handle(target.slot, target.node);
         focus_source_ = document.source_of(target.node);
         add_pending(RKUI_EVENT_FOCUS, target.slot);
@@ -2354,7 +2520,15 @@ bool Context::accept(bool pressed) noexcept {
         }
         accept_held_ = true;
         accept_used_ = has_focus();
-        accept_target_ = focus_target_;
+        // A text input takes Space as text (rkui_text_input), so the accept
+        // key does not press or click it.
+        accept_target_ =
+            has_focus() && control_type(documents_[focus_target_.slot].document->dom(),
+                                        documents_[focus_target_.slot]
+                                            .document->dom()
+                                            .nodes()[focus_target_.node]) == ControlType::text
+                ? PointerTarget{}
+                : focus_target_;
         set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
         return accept_used_;
     }
@@ -2539,7 +2713,26 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (nodes[node].kind == NodeKind::text) {
         return paint_run(document, content.run_at(node));
     }
-    switch (control_type(document.dom(), nodes[node])) {
+    const ControlType control = control_type(document.dom(), nodes[node]);
+    // A text input clips its text and its caret to its padding box.
+    const bool was_clipped = clipped_;
+    const rkui_rect old_clip = clip_;
+    const auto restore_clip = [&] noexcept {
+        clipped_ = was_clipped;
+        clip_ = old_clip;
+    };
+    if (control == ControlType::text) {
+        if (const std::expected<void, Error> framed = paint_frame(document, node); !framed) {
+            return framed;
+        }
+        clip_to(rkui_rect{
+            .x = box.x + box.border.left,
+            .y = box.y + box.border.top,
+            .width = box.width - box.border.left - box.border.right,
+            .height = box.height - box.border.top - box.border.bottom,
+        });
+    }
+    switch (control) {
     case ControlType::checkbox:
         return paint_checkbox(document, node);
     case ControlType::range:
@@ -2563,10 +2756,33 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
             continue;
         }
         if (const std::expected<void, Error> painted = paint_box(document, child); !painted) {
+            restore_clip();
             return painted;
         }
     }
-    return {};
+    std::expected<void, Error> caret{};
+    if (control == ControlType::text && focus_target_.node == node &&
+        documents_[focus_target_.slot].document == &document) {
+        caret = paint_caret(document, node);
+    }
+    restore_clip();
+    return caret;
+}
+
+void Context::clip_to(const rkui_rect& rect) noexcept {
+    if (!clipped_) {
+        clipped_ = true;
+        clip_ = rect;
+        return;
+    }
+    const float left = std::max(clip_.x, rect.x);
+    const float top = std::max(clip_.y, rect.y);
+    const float right = std::min(clip_.x + clip_.width, rect.x + rect.width);
+    const float bottom = std::min(clip_.y + clip_.height, rect.y + rect.height);
+    clip_ = rkui_rect{.x = left,
+                      .y = top,
+                      .width = std::max(right - left, 0.0F),
+                      .height = std::max(bottom - top, 0.0F)};
 }
 
 // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
@@ -2886,6 +3102,52 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
     return added;
 }
 
+std::expected<void, Error> Context::paint_frame(const Document& document, NodeIndex node) noexcept {
+    // Each side of the border in its color, as one solid rectangle, before
+    // the border look of M1-10.
+    const LayoutBox& box = document.boxes()[node];
+    const Style& style = document.styles()[node];
+    const auto color_of = [&style](std::size_t side) noexcept {
+        const ColorValue& value = std::span(style.border_color)[side];
+        return value.is_current ? style.color : value.color;
+    };
+    const float top = style.border_width(side_top);
+    const float right = style.border_width(side_right);
+    const float bottom = style.border_width(side_bottom);
+    const float left = style.border_width(side_left);
+    const float x_end = box.x + box.width;
+    const float y_end = box.y + box.height;
+    const auto add = [&](float x0, float y0, float x1, float y1, std::size_t side) noexcept {
+        return x1 > x0 && y1 > y0 && color_of(side).alpha != 0
+                   ? add_solid(x0, y0, x1, y1, color_of(side))
+                   : std::expected<void, Error>();
+    };
+    return add(box.x, box.y, x_end, box.y + top, side_top)
+        .and_then([&] noexcept { return add(box.x, y_end - bottom, x_end, y_end, side_bottom); })
+        .and_then([&] noexcept {
+            return add(box.x, box.y + top, box.x + left, y_end - bottom, side_left);
+        })
+        .and_then([&] noexcept {
+            return add(x_end - right, box.y + top, x_end, y_end - bottom, side_right);
+        });
+}
+
+std::expected<void, Error> Context::paint_caret(const Document& document, NodeIndex node) noexcept {
+    // A line one px wide in the text color, as high as the font, at the
+    // caret.
+    constexpr float caret_width = 1.0F;
+    const LayoutBox& box = document.boxes()[node];
+    const Style& style = document.styles()[node];
+    const float content_top = box.y + box.border.top + box.padding.top;
+    const float content_height =
+        box.height - box.border.top - box.padding.top - box.border.bottom - box.padding.bottom;
+    const FontBoxMetrics metrics = document.inline_content().metrics(node);
+    const float height = metrics.ascent + metrics.descent;
+    const float top = content_top + ((content_height - height) / 2.0F);
+    const float x_position = nearest_pixels(document.caret_x(node));
+    return add_solid(x_position, top, x_position + caret_width, top + height, style.color);
+}
+
 std::expected<void, Error> Context::paint_range(const Document& document, NodeIndex node) noexcept {
     // The simple look: a track with a frame, the part up to the value in
     // the accent color, and a rectangle thumb whose center is at the place
@@ -2957,8 +3219,15 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
+    const auto same_clip = [this](const rkui_draw_command& command) noexcept {
+        return command.use_scissor == (clipped_ ? 1U : 0U) &&
+               (!clipped_ ||
+                (command.scissor.x == clip_.x && command.scissor.y == clip_.y &&
+                 command.scissor.width == clip_.width && command.scissor.height == clip_.height));
+    };
     if (commands_.empty() || commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
+        !same_clip(commands_[commands_.size() - 1]) ||
         (host_.index_size == 2 &&
          vertex_count + vertices_per_rectangle - commands_[commands_.size() - 1].vertex_offset >
              max_vertices_16_bit)) {
@@ -2966,9 +3235,10 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
             host_.index_size == 2 ? indices16_.size() : indices32_.size());
         const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
             .material = material,
-            .use_scissor = 0,
+            .use_scissor = clipped_ ? 1U : 0U,
             .texture = texture,
-            .scissor = rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
+            .scissor =
+                clipped_ ? clip_ : rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
             .index_offset = index_count,
             .index_count = 0,
             .vertex_offset = vertex_count,

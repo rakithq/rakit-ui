@@ -54,6 +54,9 @@ class ComputedStyles {
           tokens_(std::move(tokens)) {}
 
     [[nodiscard]] std::span<const Style> styles() const noexcept { return styles_.span(); }
+    // For the sizes that come from the fonts after the cascade: the size of
+    // a text input.
+    [[nodiscard]] std::span<Style> styles() noexcept { return styles_.span(); }
 
     // The custom property `name` of the node at `index`, or null.
     [[nodiscard]] const CustomProperty* find_custom(NodeIndex index,

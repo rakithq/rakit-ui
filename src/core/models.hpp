@@ -164,6 +164,11 @@ class ModelStore {
     // `model`, so that the next update reads it.
     WriteResult write(std::string_view model, std::string_view name,
                       const rkui_value& value) noexcept;
+    // The most bytes of text that write() can give the host value: the
+    // capacity minus the zero for a text with RKUI_BINDING_WRITABLE, else no
+    // limit.
+    [[nodiscard]] std::size_t text_room(std::string_view model,
+                                        std::string_view name) const noexcept;
 
     // Changes each time a model, a binding or a value changes.
     [[nodiscard]] std::uint64_t version() const noexcept { return version_; }

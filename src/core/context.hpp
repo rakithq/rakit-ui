@@ -65,7 +65,8 @@ class Context {
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
-          commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
+          commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          edit_text_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -184,6 +185,13 @@ class Context {
     // Calls the data-on-back function of the focused element or of its
     // nearest parent with one. Gives true when an element had one.
     bool back() noexcept;
+
+    // Edits the text of the focused text input with a key (RKUI_KEY_...).
+    // Gives true when a text input has the focus.
+    bool key(std::uint32_t key) noexcept;
+    // Puts typed text (valid UTF-8) at the caret of the focused text input.
+    // Gives true when a text input has the focus.
+    bool text_input(std::string_view text) noexcept;
 
     // The handle of the focused element, or zero.
     [[nodiscard]] std::uint64_t focused_element() const noexcept;
@@ -379,6 +387,12 @@ class Context {
                                          Color color) noexcept;
     // Paints the simple look of a checkbox over its background.
     std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
+    // Clips the next quads to `rect` too.
+    void clip_to(const rkui_rect& rect) noexcept;
+    // Paints the border of a box as solid rectangles.
+    std::expected<void, Error> paint_frame(const Document& document, NodeIndex node) noexcept;
+    // Paints the caret of the focused text input `node`.
+    std::expected<void, Error> paint_caret(const Document& document, NodeIndex node) noexcept;
     // Paints the simple look of a range over its background.
     std::expected<void, Error> paint_range(const Document& document, NodeIndex node) noexcept;
     // Paints a box and its content in tree order: its background, then its
@@ -470,6 +484,12 @@ class Context {
     // range after the input listeners, with no node when the value did not
     // change or the range is gone.
     PointerTarget change_range(std::uint32_t slot, NodeIndex node, double value) noexcept;
+    // Gives the text input `node` of the document in `slot` the text in
+    // edit_text_ with its caret at `caret`.
+    void change_input(std::uint32_t slot, NodeIndex node, std::uint32_t caret) noexcept;
+    // The most bytes of text that the text input `node` of the document in
+    // `slot` can have: the room of the host value of its data-value.
+    [[nodiscard]] std::size_t control_text_room(std::uint32_t slot, NodeIndex node) const noexcept;
     // Ends the move of a range with the pointer: gives change when the value
     // is not the value before the press.
     void end_slide() noexcept;
@@ -739,6 +759,11 @@ class Context {
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;
     Array<rkui_draw_command> commands_;
+    // The new text of a text input during an edit.
+    Array<char> edit_text_;
+    // The clip rectangle of the quads that the paint adds now.
+    bool clipped_ = false;
+    rkui_rect clip_{};
 };
 
 } // namespace rakit::ui

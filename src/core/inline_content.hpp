@@ -27,6 +27,11 @@ struct FontBoxMetrics {
     float ascent;
     float descent;
     float line_gap;
+    // The widths that give the width of a text input, as in Chrome: the
+    // average width of a character, and the width of the widest one, or 0
+    // when the font has no valid average width.
+    float character_width;
+    float max_character_width;
 };
 
 enum class InlineItemKind : std::uint8_t {
@@ -84,6 +89,9 @@ struct InlineGlyph {
     float y_offset;
     // The font size in px.
     float size;
+    // The byte offset of the first character of the cluster of the glyph in
+    // the text of its item, after white-space.
+    std::uint32_t cluster;
 };
 
 // A run of inline content: the lines of a block container, or of an

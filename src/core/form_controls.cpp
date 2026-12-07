@@ -95,6 +95,48 @@ double attribute_number(const Dom& dom, const Node& node, std::string_view name,
 
 } // namespace
 
+void size_text_inputs(const Dom& dom, std::span<Style> styles,
+                      const InlineContent& content) noexcept {
+    constexpr double default_size = 20.0;
+    const std::span<const Node> nodes = dom.nodes();
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (control_type(dom, nodes[index]) != ControlType::text) {
+            continue;
+        }
+        Style& style = styles[index];
+        const FontBoxMetrics metrics = content.metrics(index);
+        const bool border_box = style.box_sizing == BoxSizing::border_box;
+        const auto px = [](const Length& length) noexcept {
+            return length.type == LengthType::pixels ? length.value : 0.0F;
+        };
+        if (style.width.type == LengthType::auto_value) {
+            double size = attribute_number(dom, nodes[index], "size", default_size);
+            if (!(size >= 1.0)) {
+                size = default_size;
+            }
+            float width = (metrics.character_width * static_cast<float>(size)) +
+                          (metrics.max_character_width > 0.0F
+                               ? metrics.max_character_width - metrics.character_width
+                               : 0.0F);
+            if (border_box) {
+                width += px(style.padding[side_left]) + px(style.padding[side_right]) +
+                         style.border_width(side_left) + style.border_width(side_right);
+            }
+            style.width = pixels(width);
+        }
+        if (style.height.type == LengthType::auto_value) {
+            float height = style.line_height.type == LineHeightType::normal
+                               ? metrics.ascent + metrics.descent + metrics.line_gap
+                               : line_height_pixels(style);
+            if (border_box) {
+                height += px(style.padding[side_top]) + px(style.padding[side_bottom]) +
+                          style.border_width(side_top) + style.border_width(side_bottom);
+            }
+            style.height = pixels(height);
+        }
+    }
+}
+
 RangeRules RangeRules::of(const Dom& dom, const Node& node) noexcept {
     constexpr double default_max = 100.0;
     RangeRules rules{
@@ -131,6 +173,96 @@ double RangeRules::sanitize(double value) const noexcept {
 
 double RangeRules::default_value(const Dom& dom, const Node& node) const noexcept {
     return sanitize(attribute_number(dom, node, "value", min + ((max - min) / 2.0)));
+}
+
+std::uint64_t text_hash(std::string_view text) noexcept {
+    constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
+    constexpr std::uint64_t prime = 0x100000001B3U;
+    std::uint64_t hash = offset_basis;
+    for (const char character : text) {
+        hash = (hash ^ static_cast<unsigned char>(character)) * prime;
+    }
+    return hash;
+}
+
+ControlTexts::~ControlTexts() {
+    for (const Entry& entry : slots_.span()) {
+        release(entry);
+    }
+}
+
+void ControlTexts::release(const Entry& entry) const noexcept {
+    if (entry.data != nullptr) {
+        allocator_.deallocate_array(entry.data, entry.capacity, RKUI_MEMORY_TAG_DOCUMENT);
+    }
+}
+
+const ControlTexts::Entry* ControlTexts::find(NodeIndex node) const noexcept {
+    for (const Entry& entry : slots_.span()) {
+        if (entry.node == node) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+std::expected<void, Error> ControlTexts::set(NodeIndex node, std::string_view text,
+                                             bool pending) noexcept {
+    Entry* found = nullptr;
+    for (Entry& entry : slots_.span()) {
+        if (entry.node == node) {
+            found = &entry;
+        }
+    }
+    if (found == nullptr) {
+        if (const std::expected<void, Error> added = slots_.push_back(Entry{
+                .node = node,
+                .data = nullptr,
+                .size = 0,
+                .capacity = 0,
+                .pending = pending,
+            });
+            !added) {
+            return added;
+        }
+        found = &slots_[slots_.size() - 1];
+    }
+    if (text.size() > found->capacity) {
+        // Room to grow, so that each typed character needs no new memory.
+        const std::size_t capacity = text.size() * 2;
+        const std::expected<char*, Error> data =
+            allocator_.allocate_array<char>(capacity, RKUI_MEMORY_TAG_DOCUMENT);
+        if (!data) {
+            if (found->capacity == 0) {
+                slots_.truncate(slots_.size() - 1);
+            }
+            return std::unexpected(data.error());
+        }
+        release(*found);
+        found->data = *data;
+        found->capacity = static_cast<std::uint32_t>(capacity);
+    }
+    text.copy(found->data, text.size());
+    found->size = static_cast<std::uint32_t>(text.size());
+    found->pending = pending;
+    return {};
+}
+
+bool ControlTexts::end_pending() noexcept {
+    bool any = false;
+    for (std::size_t index = slots_.size(); index-- > 0;) {
+        if (slots_[index].pending) {
+            remove(index);
+            any = true;
+        }
+    }
+    return any;
+}
+
+void ControlTexts::remove(std::size_t index) noexcept {
+    release(slots_[index]);
+    slots_[index] = slots_[slots_.size() - 1];
+    slots_.truncate(slots_.size() - 1);
 }
 
 } // namespace rakit::ui

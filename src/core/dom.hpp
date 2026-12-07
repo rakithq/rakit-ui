@@ -63,6 +63,12 @@ class Dom {
         return attributes_.span().subspan(node.first_attribute, node.attribute_count);
     }
 
+    // Points the text node `node` at other text, which must live as long as
+    // the tree or until the next change of the node.
+    void set_text(NodeIndex node, std::string_view text) noexcept {
+        nodes_[node].name_or_text = text;
+    }
+
     // The attribute of `node` with the name `name` (in lower case), or null.
     [[nodiscard]] const Attribute* find_attribute(const Node& node,
                                                   std::string_view name) const noexcept {
