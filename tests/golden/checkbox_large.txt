@@ -1,0 +1,31 @@
+changed 1
+vertices 12
+  0: xy 12 11 uv 12 11 rgba 0 117 255 255
+  1: xy 38 11 uv 38 11 rgba 0 117 255 255
+  2: xy 38 37 uv 38 37 rgba 0 117 255 255
+  3: xy 12 37 uv 12 37 rgba 0 117 255 255
+  4: xy 18.6708 21.115 uv 16.2 20.92 rgba 255 255 255 255
+  5: xy 26.7558 29.2 uv 27.6339 20.92 rgba 255 255 255 255
+  6: xy 22.4 33.5558 uv 27.6339 27.08 rgba 255 255 255 255
+  7: xy 14.315 25.4708 uv 16.2 27.08 rgba 255 255 255 255
+  8: xy 18.0709 29.681 uv 20.1006 27.7442 rgba 255 255 255 255
+  9: xy 31.0196 13.4951 uv 40.8288 27.7442 rgba 255 255 255 255
+  10: xy 35.8298 17.3432 uv 40.8288 33.9042 rgba 255 255 255 255
+  11: xy 22.881 33.5291 uv 20.1006 33.9042 rgba 255 255 255 255
+indices 18 (16-bit)
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+commands 3
+  0: rounded_box texture 0 indices 0+6 vertex_offset 0 no scissor
+     shape 12 11 26 26 radii 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5
+     border 0 0 0 0 colors 0 117 255 255, 0 117 255 255, 0 117 255 255, 0 117 255 255
+  1: rounded_box texture 0 indices 6+6 vertex_offset 4 no scissor
+     shape 17.2 21.92 9.43391 4.16 radii 0 0 0 0 0 0 0 0
+     border 0 0 0 0 colors 255 255 255 255, 255 255 255 255, 255 255 255 255, 255 255 255 255
+  2: rounded_box texture 0 indices 12+6 vertex_offset 8 no scissor
+     shape 21.1006 28.7442 18.7281 4.16 radii 0 0 0 0 0 0 0 0
+     border 0 0 0 0 colors 255 255 255 255, 255 255 255 255, 255 255 255 255, 255 255 255 255

@@ -435,11 +435,21 @@ class Context {
     // Adds a solid rectangle.
     std::expected<void, Error> add_solid(float left, float top, float right, float bottom,
                                          Color color) noexcept;
-    // Paints the simple look of a checkbox over its background.
+    // Paints the look of a checkbox over its background, as in Chrome.
     std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
+    // Paints Chrome's check mark of a checkbox in the square `square`.
+    std::expected<void, Error> paint_check_mark(const rkui_rect& square, Color color) noexcept;
+    // Adds a rounded box command with one radius and one border color, for
+    // the looks of the controls.
+    std::expected<void, Error> add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                            float border, Color border_color) noexcept;
+    // Adds a bar of the width `width` from (start_x, start_y) to (end_x,
+    // end_y), with square ends, for the check mark of a checkbox.
+    std::expected<void, Error> add_look_bar(float start_x, float start_y, float end_x, float end_y,
+                                            float width, Color color) noexcept;
     // Paints the caret of the focused text input `node`.
     std::expected<void, Error> paint_caret(const Document& document, NodeIndex node) noexcept;
-    // Paints the simple look of a range over its background.
+    // Paints the look of a range over its background, as in Chrome.
     std::expected<void, Error> paint_range(const Document& document, NodeIndex node) noexcept;
     // Paints the outer or the inset box shadows of a box.
     std::expected<void, Error> paint_box_shadows(const LayoutBox& box, const Style& style,

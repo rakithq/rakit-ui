@@ -2,6 +2,7 @@
 // text, label, and the two-way binding of data-value.
 #include "binding_fixture.hpp"
 #include "browser_boxes.hpp"
+#include "draw_list_text.hpp"
 #include "input_fixture.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -18,7 +19,9 @@
 using rakit::test::bind;
 using rakit::test::bind_list;
 using rakit::test::CallRecorder;
+using rakit::test::draw_list_text;
 using rakit::test::InputFixture;
+using rakit::test::matches_golden;
 using rakit::test::SlotList;
 using rakit::test::TestHost;
 
@@ -50,6 +53,60 @@ std::string rectangles(rkui_context* context) {
                           top_left.color[1], top_left.color[2], top_left.color[3]);
             text += line.data();
         }
+    }
+    return text;
+}
+
+// The shape rectangles of the rounded box commands of the draw list after
+// an update, one line each: "x y width height rrggbbaa", with the color of
+// the first vertex, in draw order.
+std::string shapes(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    std::string text;
+    for (std::uint32_t command = 0; command < list.command_count; ++command) {
+        const rkui_draw_command& draw = list.commands[command];
+        if (draw.material != RKUI_MATERIAL_ROUNDED_BOX) {
+            continue;
+        }
+        const rkui_rect& rect = list.material_data[command].shape.rect;
+        const rkui_vertex& first = list.vertices[draw.vertex_offset];
+        std::array<char, 96> line{};
+        std::snprintf(line.data(), line.size(), "%g %g %g %g %02x%02x%02x%02x\n",
+                      static_cast<double>(rect.x), static_cast<double>(rect.y),
+                      static_cast<double>(rect.width), static_cast<double>(rect.height),
+                      first.color[0], first.color[1], first.color[2], first.color[3]);
+        text += line.data();
+    }
+    return text;
+}
+
+// The draw list after an update, as text for a golden file.
+std::string frame_text(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    return draw_list_text(list);
+}
+
+// The material and the color of the first vertex of each command after an
+// update, one line each: "material rrggbbaa", in draw order.
+std::string command_colors(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &list) == RKUI_OK);
+    std::string text;
+    for (std::uint32_t command = 0; command < list.command_count; ++command) {
+        const rkui_draw_command& draw = list.commands[command];
+        const rkui_vertex& first = list.vertices[draw.vertex_offset];
+        std::array<char, 32> line{};
+        std::snprintf(line.data(), line.size(), "%u %02x%02x%02x%02x\n", draw.material,
+                      first.color[0], first.color[1], first.color[2], first.color[3]);
+        text += line.data();
     }
     return text;
 }
@@ -325,21 +382,78 @@ TEST_CASE("a disabled checkbox does not toggle and cannot get the focus") {
     CHECK(screen.computed("box", "background-color") == "rgba(0, 0, 0, 0)");
 }
 
-TEST_CASE("a checkbox draws a frame, and a filled square with a white center when checked") {
+TEST_CASE("an unchecked checkbox draws a white rounded box with a gray border, as in Chrome") {
     TestHost host;
     const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
                               "body { display: flex }");
     REQUIRE(screen.ok());
-    CHECK(rakit::test::same(rectangles(screen.get()), "12 11 13 13 ffffffff\n"
-                                                      "12 11 13 1 767676ff\n"
-                                                      "12 23 13 1 767676ff\n"
-                                                      "12 12 1 11 767676ff\n"
-                                                      "24 12 1 11 767676ff\n"));
 
-    screen.click(15.0F, 15.0F);
+    CHECK(matches_golden("checkbox_unchecked", frame_text(screen.get())));
+}
 
-    CHECK(rakit::test::same(rectangles(screen.get()), "12 11 13 13 0075ffff\n"
-                                                      "16 15 5 5 ffffffff\n"));
+TEST_CASE("a checked checkbox draws a box in the accent color and a check mark, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox" checked></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_checked", frame_text(screen.get())));
+}
+
+TEST_CASE("a disabled checkbox draws Chrome's light gray look") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" disabled></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_disabled", frame_text(screen.get())));
+}
+
+TEST_CASE("a disabled checked checkbox draws a gray box with a light check mark") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" disabled checked></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_disabled_checked", frame_text(screen.get())));
+}
+
+TEST_CASE("a light accent color gets a dark check mark, as in Chrome") {
+    // Chrome draws the check mark dark when the contrast of the accent
+    // color with white is below 3: rgb(148, 148, 148) has 3.03 and
+    // rgb(150, 150, 150) has 2.95.
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body><input id="a" type="checkbox" checked>)"
+                              R"(<input id="b" type="checkbox" checked></body>)",
+                              "body { display: flex } #a { accent-color: #949494 }\n"
+                              "#b { accent-color: #969696 }");
+    REQUIRE(screen.ok());
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 949494ff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 969696ff\n"
+                                                          "4 3b3b3bff\n"
+                                                          "4 3b3b3bff\n"));
+}
+
+TEST_CASE("a checkbox that is not square draws the largest square in its middle, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex } input { width: 30px; height: 13px }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_wide", frame_text(screen.get())));
+}
+
+TEST_CASE("a larger checkbox keeps the radius and the border, and its check mark grows") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" checked></body>)",
+                              "body { display: flex } input { width: 26px; height: 26px }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("checkbox_large", frame_text(screen.get())));
 }
 
 TEST_CASE("a range has the size and the margins of a Chrome range") {
@@ -510,23 +624,95 @@ TEST_CASE("a value outside the float range writes the largest float") {
     CHECK(gamma == std::numeric_limits<float>::max());
 }
 
-TEST_CASE("a range draws a track, a filled part up to its value and a thumb") {
+TEST_CASE("a range draws Chrome's rounded track, the part up to its value and a round thumb") {
     TestHost host;
     const InputFixture screen(
         host,
-        R"(<body><input id="a" type="range">)"
-        R"(<input id="b" type="range" min="50" max="10"></body>)",
+        R"(<body><input type="range" value="0"><input type="range">)"
+        R"(<input type="range" value="100"></body>)",
         "body { display: flex; flex-direction: column; align-items: flex-start }");
     REQUIRE(screen.ok());
 
-    CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
-                                                      "11 17 127 2 efefefff\n"
-                                                      "10 16 64.5 4 0075ffff\n"
-                                                      "70.5 10 8 16 0075ffff\n"
-                                                      "10 36 129 4 b2b2b2ff\n"
-                                                      "11 37 127 2 efefefff\n"
-                                                      "10 36 8 4 0075ffff\n"
-                                                      "14 30 8 16 0075ffff\n"));
+    CHECK(matches_golden("range_values", frame_text(screen.get())));
+}
+
+TEST_CASE("a disabled range draws Chrome's light gray look") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="range" value="30" disabled></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("range_disabled", frame_text(screen.get())));
+}
+
+TEST_CASE("a light accent color gets a dark track with a light border, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="range" value="70"></body>)",
+                              "body { display: flex; accent-color: #f97316 }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("range_light_accent", frame_text(screen.get())));
+}
+
+TEST_CASE("a taller range keeps its track and its thumb in the middle") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="range"></body>)",
+                              "body { display: flex } input { width: 200px; height: 30px }");
+    REQUIRE(screen.ok());
+
+    CHECK(matches_golden("range_tall", frame_text(screen.get())));
+}
+
+TEST_CASE("a pressed checkbox gets Chrome's darker border") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    (void)screen.move(15.0F, 15.0F);
+    (void)screen.press();
+
+    CHECK(matches_golden("checkbox_pressed", frame_text(screen.get())));
+}
+
+TEST_CASE("a pressed checked checkbox gets Chrome's lighter blue") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" checked></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    (void)screen.move(15.0F, 15.0F);
+    (void)screen.press();
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 3793ffff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 ffffffff\n"));
+}
+
+TEST_CASE("a pressed checkbox with a custom accent color keeps its look") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox" checked></body>)",
+                              "body { display: flex; accent-color: #ff0000 }");
+    REQUIRE(screen.ok());
+
+    (void)screen.move(15.0F, 15.0F);
+    (void)screen.press();
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 ff0000ff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 ffffffff\n"));
+}
+
+TEST_CASE("a pressed range gets Chrome's lighter blue, track and border") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="range"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    (void)screen.move(74.5F, 18.0F);
+    (void)screen.press();
+
+    CHECK(matches_golden("range_pressed", frame_text(screen.get())));
 }
 
 TEST_CASE("a range with no data-value keeps the value that the player gives it") {
@@ -537,16 +723,14 @@ TEST_CASE("a range with no data-value keeps the value that the player gives it")
 
     screen.click(74.5F, 18.0F);
 
-    CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
-                                                      "11 17 127 2 efefefff\n"
-                                                      "10 16 64.5 4 0075ffff\n"
-                                                      "70.5 10 8 16 0075ffff\n"));
+    CHECK(rakit::test::same(shapes(screen.get()), "10 14 129 8 efefefff\n"
+                                                  "10 14 64.5 8 0075ffff\n"
+                                                  "66.5 10 16 16 0075ffff\n"));
     CHECK(rkui_element_set_attribute(screen.get(), screen.element("a"), "value", 5, "90", 2) ==
           RKUI_OK);
-    CHECK(rakit::test::same(rectangles(screen.get()), "10 16 129 4 b2b2b2ff\n"
-                                                      "11 17 127 2 efefefff\n"
-                                                      "10 16 64.5 4 0075ffff\n"
-                                                      "70.5 10 8 16 0075ffff\n"));
+    CHECK(rakit::test::same(shapes(screen.get()), "10 14 129 8 efefefff\n"
+                                                  "10 14 64.5 8 0075ffff\n"
+                                                  "66.5 10 16 16 0075ffff\n"));
 }
 
 TEST_CASE("a checkbox toggle gives click, then input, then change, which data-on-EVENT get") {
@@ -994,12 +1178,12 @@ TEST_CASE("accent-color gives the fill color of checkboxes and ranges, and inher
     CHECK(screen.computed("box", "accent-color") == "rgb(255, 0, 0)");
     CHECK(screen.computed("volume", "accent-color") == "auto");
 
-    CHECK(rakit::test::same(rectangles(screen.get()), "12 11 13 13 ff0000ff\n"
-                                                      "16 15 5 5 ffffffff\n"
-                                                      "30 16 129 4 b2b2b2ff\n"
-                                                      "31 17 127 2 efefefff\n"
-                                                      "30 16 8 4 0075ffff\n"
-                                                      "34 10 8 16 0075ffff\n"));
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 ff0000ff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 efefefff\n"
+                                                          "4 0075ffff\n"
+                                                          "4 0075ffff\n"));
 }
 
 TEST_CASE("a text input on a line of text shows its value") {
