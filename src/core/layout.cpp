@@ -439,8 +439,20 @@ class LayoutEngine {
     // Lays out a block-level box in block flow: its size, its edges and its
     // content. The parent gives it its place.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    BlockResult layout_block_level(NodeIndex index, float containing_width,
-                                   float containing_height) noexcept {
+    // The sizes of a block-level box before the layout of its content.
+    struct BlockSizes {
+        float content_width;
+        float vertical_edges;
+        SizeLimits limits;
+        bool has_height;
+        float definite_height;
+    };
+
+    // Sets the edges of a block-level box and gives its sizes. A function of
+    // its own, so that its temporaries are not on the stack of the
+    // recursive layout_block_level() (a debug build keeps them there).
+    BlockSizes block_sizes(NodeIndex index, float containing_width,
+                           float containing_height) noexcept {
         const Style& style = styles_[index];
         LayoutBox& box = boxes_[index];
         box.border = border_of(style);
@@ -451,12 +463,29 @@ class LayoutEngine {
         const SizeLimits limits =
             limits_of(style.min_height, style.max_height, containing_height, vertical_edges, style);
         const bool has_height = is_definite(style.height, containing_height);
-        const float definite_height =
-            has_height ? limits.clamp(specified_content(style.height, containing_height,
-                                                        vertical_edges, style))
-                       : indefinite;
+        return BlockSizes{
+            .content_width = content_width,
+            .vertical_edges = vertical_edges,
+            .limits = limits,
+            .has_height = has_height,
+            .definite_height = has_height
+                                   ? limits.clamp(specified_content(style.height, containing_height,
+                                                                    vertical_edges, style))
+                                   : indefinite,
+        };
+    }
 
-        const ContentResult content = layout_content(index, content_width, definite_height, limits);
+    BlockResult layout_block_level(NodeIndex index, float containing_width,
+                                   float containing_height) noexcept {
+        LayoutBox& box = boxes_[index];
+        const BlockSizes sizes = block_sizes(index, containing_width, containing_height);
+        const float vertical_edges = sizes.vertical_edges;
+        const SizeLimits limits = sizes.limits;
+        const bool has_height = sizes.has_height;
+        const float definite_height = sizes.definite_height;
+
+        const ContentResult content =
+            layout_content(index, sizes.content_width, definite_height, limits);
         const bool root = is_formatting_root(index);
         const bool collapse_top = !root && box.border.top == 0.0F && box.padding.top == 0.0F;
         const bool collapse_bottom =
