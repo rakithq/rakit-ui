@@ -812,6 +812,8 @@ class Context {
     // Gives the focus to the nearest element at or above the element of a
     // press, or takes it away when no element there can get it.
     void focus_on_press(const PointerTarget& press) noexcept;
+    // Notes input from a key or the gamepad, for the focus ring.
+    void note_key_input() noexcept;
 
     // The element with the focus.
     PointerTarget focus_target_;

@@ -2520,8 +2520,17 @@ void Context::slide(float x_position) noexcept {
                        rules.sanitize((rules.min * (1.0 - fraction)) + (rules.max * fraction)));
 }
 
-bool Context::key(std::uint32_t key) noexcept {
+void Context::note_key_input() noexcept {
+    // As in Chrome, input from a key also shows the focus ring of the
+    // element that has the focus now.
     pointer_input_ = false;
+    // The draw list then needs the ring.
+    dirty_ = dirty_ || (!focus_visible_ && has_focus());
+    focus_visible_ = true;
+}
+
+bool Context::key(std::uint32_t key) noexcept {
+    note_key_input();
     if (!has_focus()) {
         return false;
     }
@@ -2582,7 +2591,7 @@ bool Context::key(std::uint32_t key) noexcept {
 }
 
 bool Context::text_input(std::string_view text) noexcept {
-    pointer_input_ = false;
+    note_key_input();
     if (!has_focus()) {
         return false;
     }
@@ -3129,7 +3138,7 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
 }
 
 bool Context::navigate(std::uint32_t direction) noexcept {
-    pointer_input_ = false;
+    note_key_input();
     // Left and right step a focused range, so that a gamepad can change it.
     if ((direction == RKUI_NAV_LEFT || direction == RKUI_NAV_RIGHT) &&
         step_focused_range(direction == RKUI_NAV_RIGHT)) {
@@ -3303,7 +3312,7 @@ NodeIndex Context::next_in_document(std::uint32_t slot, NodeIndex node,
 }
 
 bool Context::accept(bool pressed) noexcept {
-    pointer_input_ = false;
+    note_key_input();
     if (pressed) {
         if (accept_held_) {
             return accept_used_;
@@ -3343,7 +3352,7 @@ void Context::cancel_accept() noexcept {
 }
 
 bool Context::back() noexcept {
-    pointer_input_ = false;
+    note_key_input();
     if (has_focus()) {
         return back_from(focus_target_.slot, focus_target_.node);
     }
@@ -3924,10 +3933,25 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
 namespace {
 
 // The fill color of the look of a control: accent-color, or Chrome's blue
-// for auto.
+// for auto. As Chrome does, an accent color that is not opaque is put over
+// white, so that the look is opaque.
 Color accent_of(const Style& style) noexcept {
     constexpr Color chrome_accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
-    return style.accent_color_auto ? chrome_accent : style.accent_color;
+    if (style.accent_color_auto) {
+        return chrome_accent;
+    }
+    constexpr std::uint8_t full = 255;
+    const Color color = style.accent_color;
+    const auto over_white = [&color](std::uint8_t channel) noexcept {
+        return static_cast<std::uint8_t>(
+            ((unsigned{channel} * color.alpha) + (unsigned{full} * (full - color.alpha))) / full);
+    };
+    return Color{
+        .red = over_white(color.red),
+        .green = over_white(color.green),
+        .blue = over_white(color.blue),
+        .alpha = full,
+    };
 }
 
 // Chrome's accent color of a pressed control, for accent-color: auto.
@@ -3988,18 +4012,24 @@ double linear_channel(std::uint8_t channel) noexcept {
     return base * base * fifth_root(base * base);
 }
 
-// True when Chrome draws the check mark and the track of a control dark:
-// when the contrast of the accent color with white is below 3. That is a
-// relative luminance above 0.3, because (1 + 0.05) / (0.3 + 0.05) = 3.
-bool needs_dark_marks(Color accent) noexcept {
+// The relative luminance of a color, as in CSS Color 4.
+double luminance_of(Color color) noexcept {
     constexpr double red_weight = 0.2126;
     constexpr double green_weight = 0.7152;
     constexpr double blue_weight = 0.0722;
-    constexpr double luminance_limit = 0.3;
-    const double luminance = (red_weight * linear_channel(accent.red)) +
-                             (green_weight * linear_channel(accent.green)) +
-                             (blue_weight * linear_channel(accent.blue));
-    return luminance > luminance_limit;
+    return (red_weight * linear_channel(color.red)) + (green_weight * linear_channel(color.green)) +
+           (blue_weight * linear_channel(color.blue));
+}
+
+// True when the contrast of an accent color with a light background is
+// below 3. Chrome then draws the part of a control on that background dark:
+// the check mark on white, and the track on its light track color. An
+// accent color that is lighter than the background has a contrast below
+// 1.2 with these backgrounds, so the background is the light color here.
+bool low_contrast(Color accent, Color background) noexcept {
+    constexpr double offset = 0.05;
+    constexpr double limit = 3.0;
+    return luminance_of(background) + offset < limit * (luminance_of(accent) + offset);
 }
 
 } // namespace
@@ -4049,7 +4079,7 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
     constexpr Color disabled_mark{.red = 255, .green = 255, .blue = 255, .alpha = 0x99};
     constexpr Color dark_mark{.red = 0x3b, .green = 0x3b, .blue = 0x3b, .alpha = 255};
     Color fill = accent_of(document.styles()[node]);
-    Color mark = needs_dark_marks(fill) ? dark_mark : white_mark;
+    Color mark = low_contrast(fill, white_mark) ? dark_mark : white_mark;
     if (state == LookState::pressed) {
         fill = chrome_pressed_accent;
     } else if (state == LookState::disabled) {
@@ -4241,7 +4271,7 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
         accent = chrome_pressed_accent;
     } else if (state == LookState::disabled) {
         accent = disabled_fill;
-    } else if (needs_dark_marks(accent)) {
+    } else if (low_contrast(accent, track)) {
         track = dark_track;
         frame = dark_frame;
     }

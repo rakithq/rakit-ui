@@ -28,16 +28,20 @@ box, so a `:focus` background does not show on it.
    border the second. The corner is then exact, and no part of the mark is
    painted two times, which shows when the mark is not opaque (disabled).
    The ends are cut along the other segment, about 6 degrees off Chrome's
-   square ends.
+   square ends. The top and right borders of that box have a negative width
+   (minus the size of the square), so that the inner shape goes out of the
+   box on those sides and its soft edge leaves no line there.
    The radius and the border do not change with the size of the box. The
    check mark does.
 3. Range: a track 8 px high with round ends in the middle of the box, filled
    with #efefef, with a border of 1 px of #767676 at alpha 0.5. The part up
    to the center of the thumb has the accent color and the same border. The
    thumb is a circle of 16 px in the accent color.
-4. Accent color: when the contrast of the accent color with white is below
-   3 (a relative luminance above 0.3), the check mark is dark (#3b3b3b), and
-   the track is dark (#3b3b3b) with a border of #858585, as in Chrome.
+4. Accent color: an accent color that is not opaque is put over white, as in
+   Chrome. When the contrast of the accent color with white is below 3, the
+   check mark is dark (#3b3b3b). When its contrast with the light track
+   (#efefef) is below 3, the track is dark (#3b3b3b) with a border of
+   #858585, as in Chrome.
 5. Disabled: Chrome's colors with alpha 0.3 over a light fill. Pressed
    (`:active`): Chrome's lighter blue (#3793ff), a darker border (#8d8d8d)
    and a lighter track (#f5f5f5), only with `accent-color: auto`. Chrome
@@ -53,7 +57,8 @@ box, so a `:focus` background does not show on it.
    `rkui_accept`, `rkui_back`, `rkui_key`, `rkui_text_input`), or before any
    input, as `:focus-visible` in Chrome. A focus move after a pointer press
    shows no ring. A click on a control that has the focus already keeps its
-   ring, as in Chrome. Other elements keep the rule of milestone 1: no
+   ring, and input from a key shows the ring of the control that has the
+   focus, as in Chrome. Other elements keep the rule of milestone 1: no
    built-in focus ring.
 7. The background and the border of the box still paint below the look, so
    an author can change them, the size of the box and `accent-color`.
@@ -66,5 +71,8 @@ box, so a `:focus` background does not show on it.
   paint that background at all. Without `appearance: none`, an author cannot
   remove the look yet.
 - A pressed control with a custom accent color does not change its look.
+- A host with its own ROUNDED_BOX shader must accept negative border widths
+  as the reference shader does: a width of 0 or less paints no border, and
+  the inner shape moves out by that width.
 - Each shape of a look is its own draw command (ADR 0005, decision 4): a
   checked checkbox is 2 commands, a range 3, and a focus ring 2 more.

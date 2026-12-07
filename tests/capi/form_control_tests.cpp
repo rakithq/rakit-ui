@@ -892,6 +892,60 @@ TEST_CASE("a checkbox with a light accent color draws a dark check mark") {
     CHECK(matches_golden("checkbox_dark_mark", frame_text(screen.get())));
 }
 
+TEST_CASE("the track turns dark when the accent color has a contrast below 3 with the track") {
+    // Chrome compares the accent color with the light track (#efefef), not
+    // with white: #8a8a8a keeps the light track and #8b8b8b does not.
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body><input id="a" type="range" value="0">)"
+                              R"(<input id="b" type="range" value="0"></body>)",
+                              "body { display: flex; flex-direction: column; "
+                              "align-items: flex-start } #a { accent-color: #8a8a8a }\n"
+                              "#b { accent-color: #8b8b8b }");
+    REQUIRE(screen.ok());
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 efefefff\n"
+                                                          "4 8a8a8aff\n"
+                                                          "4 8a8a8aff\n"
+                                                          "4 3b3b3bff\n"
+                                                          "4 8b8b8bff\n"
+                                                          "4 8b8b8bff\n"));
+}
+
+TEST_CASE("an accent color that is not opaque is made opaque over white, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<body><input id="a" type="checkbox" checked>)"
+                              R"(<input id="b" type="checkbox" checked></body>)",
+                              "body { display: flex } #a { accent-color: #00000080 }\n"
+                              "#b { accent-color: transparent }");
+    REQUIRE(screen.ok());
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 7f7f7fff\n"
+                                                          "4 00000000\n"
+                                                          "4 ffffffff\n"
+                                                          "4 00000000\n"));
+    CHECK(rakit::test::same(mark_colors(screen.get()), "ffffffff\n"
+                                                       "3b3b3bff\n"));
+}
+
+TEST_CASE("a key press shows the focus ring of a control that got the focus from a click") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    screen.click(15.0F, 15.0F);
+    screen.click(15.0F, 15.0F);
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 ffffffff\n"));
+
+    std::uint32_t used = 0;
+    CHECK(rkui_key(screen.get(), RKUI_KEY_LEFT, &used) == RKUI_OK);
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 ffffffff\n"
+                                                          "4 00000000\n"
+                                                          "4 00000000\n"));
+}
+
 TEST_CASE("a range with no data-value keeps the value that the player gives it") {
     TestHost host;
     const InputFixture screen(host, R"(<body><input id="a" type="range" value="10"></body>)",
