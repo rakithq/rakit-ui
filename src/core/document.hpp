@@ -171,6 +171,8 @@ class Document {
         std::uint32_t background = 0;
         // The image of an img element.
         std::uint32_t content = 0;
+        // The image of -rk-nine-slice.
+        std::uint32_t frame = 0;
     };
     // Keeps the paths of the linked style sheets, in their order. `views`
     // point into `paths`.

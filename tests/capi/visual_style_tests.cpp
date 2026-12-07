@@ -998,3 +998,89 @@ TEST_CASE("an image path loses its ./ parts and name/.. parts, and keeps a .. at
           "warning screen.html:1:85 the image 'images/too_wide.png' is not loaded: it is larger "
           "than 8192 x 8192 px\n");
 }
+
+TEST_CASE("-rk-nine-slice keeps an image and 1 to 4 insets in image px") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const auto value = [&](const std::string& style) {
+        return computed(host, context.get(), R"(<div id="box" style=")" + style + R"("></div>)",
+                        "-rk-nine-slice");
+    };
+
+    CHECK(value("") == "none");
+    CHECK(value("-rk-nine-slice: url(frame.png) 12") == R"(url("frame.png") 12 12 12 12)");
+    CHECK(value("-rk-nine-slice: url('frame.png') 1 2 3") == R"(url("frame.png") 1 2 3 2)");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("-rk-nine-slice is not valid with no insets, more than 4 or a negative one") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const std::string html =
+        R"html(<div id="box" style="-rk-nine-slice: url(a.png)"></div>)html"
+        R"html(<p style="-rk-nine-slice: url(a.png) 1 2 3 4 5"></p>)html"
+        R"html(<p style="-rk-nine-slice: url(a.png) -1"></p>)html"
+        R"html(<p style="-rk-nine-slice: none 1"></p>)html"
+        R"html(<p style="-rk-nine-slice: linear-gradient(red, blue) 1"></p>)html";
+
+    CHECK(computed(host, context.get(), html, "-rk-nine-slice") == "none");
+    const std::string expected = "of '-rk-nine-slice' is not supported: use none, or url() and 1 "
+                                 "to 4 numbers of 0 or more\n";
+    CHECK(host.diagnostics.text() ==
+          "warning style.html:1:38 the value 'url(a.png)' " + expected +
+              "warning style.html:1:82 the value 'url(a.png) 1 2 3 4 5' " + expected +
+              "warning style.html:1:134 the value 'url(a.png) -1' " + expected +
+              "warning style.html:1:179 the value 'none 1' " + expected +
+              "warning style.html:1:217 the value 'linear-gradient(red, blue) 1' " + expected);
+}
+
+TEST_CASE("-rk-nine-slice draws its image over the border box, in place of the border") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The image is 2 x 2 px: an inset of 1 is half of it.
+    load_html(host, context.get(),
+              R"html(<div style="width: 40px; height: 20px; background-color: #fff; border: )html"
+              R"html(4px solid red; -rk-nine-slice: url(images/check.png) 1"></div>)html");
+
+    CHECK(matches_golden("nine_slice", frame_text(context.get())));
+}
+
+TEST_CASE("-rk-nine-slice gives insets in parts of each side of the image, at most all of it") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    host.files.add("images/wide.png", rakit::test::read_browser_file("images/wide.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // An inset of 3 is more than the 2 px of the image. In the 40 x 20 image,
+    // 4 px is 0.2 of the height and 0.1 of the width. A gradient comes
+    // before the frame.
+    load_html(host, context.get(),
+              R"html(<div style="width: 10px; height: 10px; )html"
+              R"html(-rk-nine-slice: url(images/check.png) 3"></div>)html"
+              R"html(<div style="width: 10px; height: 10px; )html"
+              R"html(-rk-nine-slice: url(images/wide.png) 4"></div>)html"
+              R"html(<div style="width: 10px; height: 10px; background-image: linear-gradient()html"
+              R"html(red, blue); -rk-nine-slice: url(images/check.png) 1"></div>)html");
+
+    CHECK(matches_golden("nine_slice_insets", frame_text(context.get())));
+}
+
+TEST_CASE("a nine-slice image stays while a document uses it") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    const std::string html = R"(<div style="-rk-nine-slice: url(images/check.png) 1"></div>)";
+    host.files.add("a.html", html);
+    host.files.add("b.html", html);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const rkui_document first = load_file(context.get(), "a.html");
+    load_file(context.get(), "b.html");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    CHECK(rkui_document_unload(context.get(), first) == RKUI_OK);
+
+    CHECK(host.textures.destroyed() == 0);
+}

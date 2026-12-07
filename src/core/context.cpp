@@ -1996,7 +1996,8 @@ void Context::release_images(const Document* gone) noexcept {
             used = used || std::ranges::any_of(slot.document->node_images(),
                                                [number](const Document::NodeImages& images) {
                                                    return images.background == number ||
-                                                          images.content == number;
+                                                          images.content == number ||
+                                                          images.frame == number;
                                                });
         }
         if (!used) {
@@ -2029,6 +2030,16 @@ std::expected<void, Error> Context::load_images(Document& document) noexcept {
                 return std::unexpected(found.error());
             }
             document.node_images()[node].background = *found;
+        }
+        const NineSlice& slice = styles[node].nine_slice;
+        if (!slice.url.empty()) {
+            const std::expected<std::uint32_t, Error> found =
+                find_image(slice.url, document.source_path(slice.source),
+                           SourcePosition{.line = 0, .column = 0});
+            if (!found) {
+                return std::unexpected(found.error());
+            }
+            document.node_images()[node].frame = *found;
         }
         if (nodes[node].name_or_text != "img") {
             continue;
@@ -3272,9 +3283,11 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box, const
     }
     const bool has_radius =
         std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
+    // A nine-slice image takes the place of the border.
+    const bool has_frame = images.frame != 0;
     bool has_border = false;
     for (std::size_t side = 0; side < side_count; ++side) {
-        has_border = has_border || style.border_width(side) > 0.0F;
+        has_border = has_border || (style.border_width(side) > 0.0F && !has_frame);
     }
     const auto shadows = std::span(style.box_shadows).first(style.box_shadow_count);
     const bool has_inset =
@@ -3284,8 +3297,13 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box, const
         image == ImageType::linear_gradient || image == ImageType::radial_gradient;
     const bool has_image = image == ImageType::url && images.background != 0;
     if (!has_inset && !has_gradient && !has_image) {
-        return has_border ? add_rounded_box(box, style, radii, color, true)
-                          : paint_background_color(box, style, radii, has_radius);
+        const std::expected<void, Error> painted =
+            has_border ? add_rounded_box(box, style, radii, color, true)
+                       : paint_background_color(box, style, radii, has_radius);
+        if (!painted || !has_frame) {
+            return painted;
+        }
+        return add_nine_slice(box, style, images_[images.frame - 1]);
     }
     // The background image and the inset shadows go between the background
     // color and the border, so these are separate commands.
@@ -3310,11 +3328,45 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box, const
         !painted) {
         return painted;
     }
+    if (has_frame) {
+        return add_nine_slice(box, style, images_[images.frame - 1]);
+    }
     if (!has_border) {
         return {};
     }
     return add_rounded_box(box, style, radii, Color{.red = 0, .green = 0, .blue = 0, .alpha = 0},
                            true);
+}
+
+std::expected<void, Error> Context::add_nine_slice(const LayoutBox& box, const Style& style,
+                                                   const ImageFile& image) noexcept {
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    const std::array<float, side_count> sizes = {
+        static_cast<float>(image.height),
+        static_cast<float>(image.width),
+        static_cast<float>(image.height),
+        static_cast<float>(image.width),
+    };
+    for (std::size_t side = 0; side < side_count; ++side) {
+        const float inset = std::span(style.nine_slice.insets)[side];
+        // An inset larger than the image is all of the image.
+        std::span(data.slice)[side] = std::min(inset / std::span(sizes)[side], 1.0F);
+        std::span(data.slice_widths)[side] = inset;
+    }
+    constexpr std::uint8_t opaque = 0xFF;
+    return add_quad(RKUI_MATERIAL_NINE_SLICE, image.texture,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    Color{.red = opaque, .green = opaque, .blue = opaque, .alpha = opaque}, &data);
 }
 
 std::expected<void, Error> Context::paint_background_color(const LayoutBox& box, const Style& style,

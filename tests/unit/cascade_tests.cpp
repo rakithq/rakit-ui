@@ -345,7 +345,7 @@ TEST_CASE("cascade gives a warning for each declaration that it does not support
                                                       "div {\n"
                                                       "  width: 10dpi;\n"
                                                       "  colour: red;\n"
-                                                      "  -rk-nine-slice: 4px;\n"
+                                                      "  -rk-glow: 4px;\n"
                                                       "  height 4px;\n"
                                                       "  background-color: #ff0000;\n"
                                                       "}",
@@ -357,7 +357,7 @@ TEST_CASE("cascade gives a warning for each declaration that it does not support
           "warning a.css 2:10 the value '10dpi' of 'width' is not supported: use auto, or a "
           "length or percentage of 0 or more\n"
           "warning a.css 3:3 the property 'colour' is not supported\n"
-          "warning a.css 4:3 the property '-rk-nine-slice' is not supported\n"
+          "warning a.css 4:3 the property '-rk-glow' is not supported\n"
           "warning a.css 5:3 expected ':' after 'height 4px'\n");
 }
 

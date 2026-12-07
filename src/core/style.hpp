@@ -309,6 +309,18 @@ struct BackgroundSize {
     };
 };
 
+// A -rk-nine-slice value: an image and the insets of its four sides in
+// image px, which are also their sizes on the screen in CSS px.
+struct NineSlice {
+    // Empty for none.
+    std::string_view url;
+    // The style sheet of the url, as Image::source.
+    std::uint32_t source = 0;
+    // Top, right, bottom and left: the order of side_top and the other
+    // indices below.
+    std::array<float, 4> insets{};
+};
+
 enum class TransformKind : std::uint8_t {
     translate,
     scale,
@@ -434,6 +446,7 @@ enum class Property : std::uint8_t {
     background_size,
     background_position,
     background_repeat,
+    rk_nine_slice,
     // Shorthands.
     margin,
     padding,
@@ -453,7 +466,7 @@ enum class Property : std::uint8_t {
     border_radius,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::background_repeat) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::rk_nine_slice) + 1;
 constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
@@ -611,6 +624,7 @@ struct Style {
     };
     // Whether the background image repeats horizontally and vertically.
     std::array<bool, 2> background_repeat{true, true};
+    NineSlice nine_slice{};
     // From 0 to 1.
     float opacity = 1.0F;
     std::array<TransformFunction, max_transform_functions> transforms{};
@@ -1273,6 +1287,19 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::background_repeat:
         writer.append(repeat_name(style.background_repeat));
+        return;
+    case Property::rk_nine_slice:
+        if (style.nine_slice.url.empty()) {
+            writer.append("none");
+            return;
+        }
+        writer.append("url(\"");
+        writer.append(style.nine_slice.url);
+        writer.append("\")");
+        for (const float inset : style.nine_slice.insets) {
+            writer.append(" ");
+            detail::write_number(writer, inset);
+        }
         return;
     default:
         // The length properties are above, and a shorthand has no computed

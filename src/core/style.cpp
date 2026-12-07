@@ -97,6 +97,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "background-size", .property = Property::background_size},
     PropertyInfo{.name = "background-position", .property = Property::background_position},
     PropertyInfo{.name = "background-repeat", .property = Property::background_repeat},
+    PropertyInfo{.name = "-rk-nine-slice", .property = Property::rk_nine_slice},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -2414,6 +2415,44 @@ parse_background_repeat(const Components& parts) noexcept {
     return std::array<bool, 2>{*horizontal, *vertical};
 }
 
+// A -rk-nine-slice value: none, or url() and 1 to 4 numbers of 0 or more, in
+// the order of CSS sides.
+std::expected<void, ValueResult>
+apply_nine_slice(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    std::size_t index = 0;
+    while (index < value.size() && value[index].type == TokenType::whitespace) {
+        ++index;
+    }
+    if (index == value.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    NineSlice slice;
+    if (is_ident(value[index], "none")) {
+        if (index + 1 != value.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        style.nine_slice = slice;
+        return {};
+    }
+    Image image{};
+    const std::expected<void, ValueResult> parsed = parse_image(value, index, context, image);
+    if (!parsed || image.type != ImageType::url) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    slice.url = image.url;
+    Components parts;
+    const std::size_t end = opens_block(value[index].type) ? block_end(value, index) : index + 1;
+    if (!parts.split(value.subspan(end)) || parts.size() == 0) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const std::expected<void, ValueResult> sides = apply_sides(parts, parse_factor, slice.insets);
+    if (!sides) {
+        return sides;
+    }
+    style.nine_slice = slice;
+    return {};
+}
+
 std::expected<void, ValueResult> apply_shorthand(Property property, const Components& parts,
                                                  const ValueContext& context,
                                                  Style& style) noexcept {
@@ -2786,6 +2825,8 @@ std::string_view expected_value(Property property) noexcept {
         return "1 or 2 lengths, percentages or keywords such as left and top";
     case Property::background_repeat:
         return "repeat, no-repeat, repeat-x or repeat-y";
+    case Property::rk_nine_slice:
+        return "none, or url() and 1 to 4 numbers of 0 or more";
     case Property::margin:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
@@ -2829,6 +2870,8 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_background_image(value, context, style);
     case Property::transform:
         return apply_transform(value, context, style);
+    case Property::rk_nine_slice:
+        return apply_nine_slice(value, context, style);
     case Property::border_radius: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -3041,6 +3084,9 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         return;
     case Property::background_repeat:
         target.background_repeat = from.background_repeat;
+        return;
+    case Property::rk_nine_slice:
+        target.nine_slice = from.nine_slice;
         return;
     default:
         return;

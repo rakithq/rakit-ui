@@ -452,6 +452,9 @@ class Context {
     // `images` are the images of the node of the box.
     std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style,
                                                 Document::NodeImages images) noexcept;
+    // Adds a nine-slice command for the -rk-nine-slice image of a box.
+    std::expected<void, Error> add_nine_slice(const LayoutBox& box, const Style& style,
+                                              const ImageFile& image) noexcept;
     // Adds a textured command for the image of an img element: the image
     // fills the content box, with no repeat.
     std::expected<void, Error> add_content_image(const LayoutBox& box, const Style& style,

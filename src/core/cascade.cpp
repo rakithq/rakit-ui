@@ -753,6 +753,7 @@ class Cascader {
         }
         // A url is relative to the file of its declaration.
         applied_style.background_image.source = winner.source;
+        applied_style.nine_slice.source = winner.source;
         copy_value(property, applied_style, style);
         return {};
     }
