@@ -34,7 +34,9 @@ constexpr std::size_t max_nodes = (std::size_t{1} << 20U) - 1;
 // later step, and so many levels are a mistake.
 constexpr std::uint32_t max_nesting = 32;
 
-bool is_ascii_lower(char character) noexcept { return character >= 'a' && character <= 'z'; }
+bool is_ascii_lower(char character) noexcept {
+    return character >= 'a' && character <= 'z';
+}
 
 bool is_template(const Node& node) noexcept {
     return node.kind == NodeKind::element && node.name_or_text == "template";
@@ -98,8 +100,7 @@ class Expander {
         : source_(nodes), source_attributes_(attributes), diagnostics_(diagnostics),
           definitions_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           uses_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT), nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           last_children_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
@@ -272,12 +273,12 @@ class Expander {
         }
         if (definition != nullptr) {
             const auto inner = static_cast<std::uint32_t>(uses_.size());
-            if (const std::expected<void, Error> pushed = uses_.push_back(
-                    Use{.host = index,
-                        .definition = definition->node,
-                        .outer = use,
-                        .depth = nesting(use) + 1,
-                        .first_filled = no_slot});
+            if (const std::expected<void, Error> pushed =
+                    uses_.push_back(Use{.host = index,
+                                        .definition = definition->node,
+                                        .outer = use,
+                                        .depth = nesting(use) + 1,
+                                        .first_filled = no_slot});
                 !pushed) {
                 return pushed;
             }
@@ -306,9 +307,8 @@ class Expander {
     std::expected<NodeIndex, Error> add_node(const Node& node, NodeIndex parent) noexcept {
         const auto index = static_cast<NodeIndex>(nodes_.size());
         const auto first_attribute = static_cast<std::uint32_t>(attributes_.size());
-        if (const std::expected<void, Error> copied =
-                attributes_.append(source_attributes_.subspan(node.first_attribute,
-                                                              node.attribute_count));
+        if (const std::expected<void, Error> copied = attributes_.append(
+                source_attributes_.subspan(node.first_attribute, node.attribute_count));
             !copied) {
             return std::unexpected(copied.error());
         }

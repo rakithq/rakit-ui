@@ -772,10 +772,10 @@ TEST_CASE("html parser gives a warning for a template whose id cannot be the nam
                                      "<template id=\"menu item-a\"></template>");
     CHECK(result.ok);
     std::string expected;
-    for (const std::string_view id : {"1:1 the template id 'menu'", "2:1 the template id 'Menu-Item'",
-                                      "3:1 the template id '1-item'", "4:1 the template id 'menu-Item'",
-                                      "5:1 the template id 'menu:item-a'",
-                                      "6:1 the template id 'menu item-a'"}) {
+    for (const std::string_view id :
+         {"1:1 the template id 'menu'", "2:1 the template id 'Menu-Item'",
+          "3:1 the template id '1-item'", "4:1 the template id 'menu-Item'",
+          "5:1 the template id 'menu:item-a'", "6:1 the template id 'menu item-a'"}) {
         expected += "warning ";
         expected += id;
         expected += " is not a custom tag name: it must start with a lower case letter, have a "
@@ -876,8 +876,8 @@ TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") 
         CHECK(dom->nodes().size() == 1048575);
     }
     CHECK(counting.live_allocations() == 0);
-    const ParseResult result{.ok = true, .error = Error::invalid_argument, .tree = {},
-                             .diagnostics = diagnostics};
+    const ParseResult result{
+        .ok = true, .error = Error::invalid_argument, .tree = {}, .diagnostics = diagnostics};
     CHECK(result.diagnostics.starts_with("warning 1:"));
     CHECK(result.diagnostics.ends_with(" the templates make more than 1048575 nodes: the rest do "
                                        "not show\n"));
@@ -930,8 +930,9 @@ TEST_CASE("html parser expands custom tags in templates and in the content of us
 }
 
 TEST_CASE("html parser keeps the attributes of a custom tag and the places of template nodes") {
-    const ParseResult result = parse("<template id=\"menu-item\">\n<b class=\"label\"></b></template>"
-                                     "<menu-item class=\"wide\" data-on-click=\"play()\"></menu-item>");
+    const ParseResult result =
+        parse("<template id=\"menu-item\">\n<b class=\"label\"></b></template>"
+              "<menu-item class=\"wide\" data-on-click=\"play()\"></menu-item>");
     CHECK(result.ok);
     CHECK(result.tree == "menu-item class=\"wide\" data-on-click=\"play()\"\n"
                          "  \"\\n\"\n"

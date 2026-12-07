@@ -381,8 +381,9 @@ TEST_CASE("computed style rejects a handle of an unloaded document or of no elem
 
 TEST_CASE("a stylesheet link in a template loads no file, as in a browser") {
     TestHost host;
-    host.files.add("menu.html", R"(<template id="menu-panel"><link rel="stylesheet" href="missing.css">)"
-                                R"(<div></div></template><div id="a"></div>)");
+    host.files.add("menu.html",
+                   R"(<template id="menu-panel"><link rel="stylesheet" href="missing.css">)"
+                   R"(<div></div></template><div id="a"></div>)");
     const TestContext context(host);
     REQUIRE(context.ok());
     rkui_document document = 0;
