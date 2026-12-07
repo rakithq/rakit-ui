@@ -1169,3 +1169,30 @@ TEST_CASE("a blurred text shadow under a rotation keeps its blurred coverage ima
     // text: an SDF glyph.
     CHECK(frame_materials(context.get()) == "c!g");
 }
+
+TEST_CASE("a file that is not a PNG file gives no image, with a warning") {
+    TestHost host;
+    host.files.add("images/bad.png", "GIF89a, not a PNG file");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(), R"html(<img src="images/bad.png">)html");
+
+    CHECK(matches_golden("empty", frame_text(context.get())));
+    CHECK(host.textures.created() == 0);
+    CHECK(host.diagnostics.text() == "warning screen.html:1:11 the image 'images/bad.png' is not "
+                                     "loaded: it is not a PNG file that the library can read\n");
+}
+
+TEST_CASE("an image whose texture the host cannot make is not drawn, with no warning") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    host.textures.fail_create(true);
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              R"html(<div style="width: 4px; height: 4px; background-image: )html"
+              R"html(url(images/check.png)"></div>)html");
+
+    CHECK(matches_golden("empty", frame_text(context.get())));
+    CHECK(host.diagnostics.text().empty());
+}

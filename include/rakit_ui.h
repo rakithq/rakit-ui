@@ -348,9 +348,9 @@ typedef struct rkui_context_desc {
      */
     uint32_t index_size;
     /**
-     * @brief The texture interface for the glyph atlas and the images. All
-     * zero: text and images get their place in the layout, but the draw list
-     * has no glyphs and no images.
+     * @brief The texture interface for the glyph atlas. All zero: text gets
+     * its place in the layout, but the draw list has no glyphs.
+     * Images use it too: with all zero, the draw list has no images.
      */
     rkui_texture_interface textures;
 } rkui_context_desc;
