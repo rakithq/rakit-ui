@@ -243,8 +243,10 @@ class Expander {
             // Keep the definitions in the order of their names, for
             // find_definition().
             const std::span<TemplateDefinition> all = definitions_.span();
+            // All iterators come from `all`: MSVC checks that they belong to
+            // one span.
             const auto place = std::ranges::lower_bound(
-                all.first(all.size() - 1), template_id->value, {}, &TemplateDefinition::name);
+                all.begin(), all.end() - 1, template_id->value, {}, &TemplateDefinition::name);
             std::rotate(place, all.end() - 1, all.end());
         }
         return {};
