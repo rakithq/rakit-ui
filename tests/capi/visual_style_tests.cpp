@@ -1119,3 +1119,19 @@ TEST_CASE("opacity on an inline element multiplies the alpha of its background a
         CHECK(vertex.color[3] == 128);
     }
 }
+
+TEST_CASE("an image loads with an allocator that gives only the alignment that it asks for") {
+    TestHost host;
+    // The sanitizer build finds a decoder in memory with too small an
+    // alignment.
+    host.allocator.exact_alignment(true);
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(), R"html(<img src="images/check.png">)html");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+
+    REQUIRE(host.textures.textures().size() == 1);
+    CHECK(host.textures.textures().begin()->second.pixels.size() == 16);
+    CHECK(host.allocator.errors() == 0);
+}

@@ -46,6 +46,10 @@ class CountingAllocator {
 
     // After `count` more successful allocations, each allocation returns null.
     void fail_after(std::size_t count) noexcept;
+    // When true, a block for an alignment below 8 has only that alignment:
+    // for alignment 1, an odd address. By default, each block has an
+    // alignment of 8 or more.
+    void exact_alignment(bool exact) noexcept { exact_alignment_ = exact; }
 
   private:
     static void* allocate(void* user_data, std::size_t size, std::size_t alignment,
@@ -54,6 +58,7 @@ class CountingAllocator {
                            rkui_memory_tag tag) noexcept;
 
     std::size_t live_allocations_ = 0;
+    bool exact_alignment_ = false;
     // Made with its full size here, so that the allocator itself never calls
     // the global operator new. A tag outside it counts as an error.
     std::vector<std::size_t> live_allocations_by_tag_ = std::vector<std::size_t>(16);

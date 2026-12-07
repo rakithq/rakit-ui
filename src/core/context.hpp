@@ -769,7 +769,7 @@ class Context {
     Array<FontFile> font_files_;
     Array<ImageFile> images_;
     // The memory of the image decoder and of the decoded pixels.
-    Array<unsigned char> image_work_;
+    Array<std::max_align_t> image_work_;
     Array<unsigned char> image_pixels_;
     // The glyph atlas, made with the first glyph when the host has a
     // texture interface.

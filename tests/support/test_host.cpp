@@ -33,8 +33,11 @@ bool is_power_of_two(std::size_t value) noexcept {
     return value != 0 && (value & (value - 1)) == 0;
 }
 
+// The header in front of a block. A block with exact alignment can start up
+// to alignof(BlockHeader) - 1 bytes after the end of its header.
 BlockHeader* header_of(void* memory) noexcept {
-    return static_cast<BlockHeader*>(memory) - 1;
+    const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(memory) - sizeof(BlockHeader);
+    return reinterpret_cast<BlockHeader*>(start & ~(std::uintptr_t{alignof(BlockHeader)} - 1));
 }
 
 } // namespace
@@ -76,16 +79,20 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
         }
         --self->allocations_before_failure_;
     }
+    // With exact alignment, a block for a small alignment is at an address
+    // that has only that alignment, as a host allocator can give it.
+    const std::size_t offset =
+        self->exact_alignment_ && alignment < alignof(BlockHeader) ? alignment : 0;
     alignment = std::max(alignment, alignof(BlockHeader));
     // Room for the header in front of the block, plus room to align.
-    const std::size_t total = size + sizeof(BlockHeader) + alignment;
+    const std::size_t total = size + sizeof(BlockHeader) + alignment + offset;
     void* base = std::malloc(total);
     if (base == nullptr) {
         return nullptr;
     }
     const auto first = reinterpret_cast<std::uintptr_t>(base) + sizeof(BlockHeader);
     const std::uintptr_t aligned = (first + (alignment - 1)) & ~(std::uintptr_t{alignment} - 1);
-    void* memory = reinterpret_cast<void*>(aligned);
+    void* memory = reinterpret_cast<void*>(aligned + offset);
     *header_of(memory) = BlockHeader{
         .magic = live_magic,
         .base = base,

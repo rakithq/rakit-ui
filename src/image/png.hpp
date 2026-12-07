@@ -2,6 +2,7 @@
 
 #include "core/array.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -29,10 +30,10 @@ enum class ImageFailure : std::uint8_t {
 // Decodes the PNG file in `bytes` into `pixels`: rows from the top, 4 bytes
 // for each pixel, red, green, blue and alpha with the color premultiplied by
 // alpha (RKUI_TEXTURE_FORMAT_RGBA8). `work` holds the decoder and its work
-// memory. Neither buffer gets smaller, so a second image can use the memory
-// of the first one.
+// memory; its items give the decoder the alignment that it needs. Neither
+// buffer gets smaller, so a second image can use the memory of the first one.
 std::expected<DecodedImage, ImageFailure> decode_png(std::span<const unsigned char> bytes,
-                                                     Array<unsigned char>& work,
+                                                     Array<std::max_align_t>& work,
                                                      Array<unsigned char>& pixels) noexcept;
 
 } // namespace rakit::ui
