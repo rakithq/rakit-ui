@@ -37,6 +37,9 @@ sample (right).*
 
 - HTML: errors give the file, line and column, and the parser continues
   after an error, as a browser does.
+- Templates: define a widget once with `<template id="menu-item">`, use
+  it as `<menu-item>`, and put the content of each use in its `<slot>`
+  elements, with names and fallback content.
 - CSS files with the cascade, specificity, `!important`, custom
   properties and `var()`, and `@media`.
 - Layout: the box model, block flow and flexbox.
