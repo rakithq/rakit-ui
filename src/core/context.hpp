@@ -15,6 +15,7 @@
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
 #include "core/math.hpp"
+#include "core/paint_order.hpp"
 #include "core/models.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
@@ -70,7 +71,9 @@ class Context {
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           edit_text_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          layers_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
     ~Context();
     Context(const Context&) = delete;
@@ -510,19 +513,28 @@ class Context {
     std::expected<void, Error> add_background_image(const LayoutBox& box, const Style& style,
                                                     std::span<const float> radii,
                                                     const ImageFile& image) noexcept;
-    // Paints the children and the lines of a box, in tree order.
-    std::expected<void, Error> paint_children(const Document& document, NodeIndex node) noexcept;
-    // True when the next quad can go in `command` for its clip.
     // Adds the padding box of `box` to the clip of the commands, on the axes
     // that clip.
-    void clip_to(const LayoutBox& box, bool clip_x, bool clip_y) noexcept;
+    void clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept;
+    // True when the next quad can go in `command` for its clip.
     [[nodiscard]] bool same_clip(const rkui_draw_command& command) const noexcept;
-    // Paints a box and its content in tree order: its background, then its
-    // children and its lines.
-    std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
-    // Paints the lines of a run: backgrounds of inline elements, text and
-    // inline-blocks.
+    // Paints the boxes of a document in paint order (see PaintWalk).
+    std::expected<void, Error> paint_document(const Document& document) noexcept;
+    // Paints the decorations of one box: its background, its image and the
+    // look of a form control, or the run of a text node that is a flex item.
+    std::expected<void, Error> paint_own(const Document& document, NodeIndex node) noexcept;
+    // Paints what comes after the content of a box: the caret of a focused
+    // text input.
+    std::expected<void, Error> paint_end(const Document& document, NodeIndex node) noexcept;
+    // Paints the lines of a run: backgrounds of inline elements and text.
+    // The atomic boxes on the lines paint as their own steps.
     std::expected<void, Error> paint_run(const Document& document, std::uint32_t run) noexcept;
+    // Sets the transform, the opacity and the clip of the paint for a layer
+    // from its parents: the layer paints out of tree order.
+    void set_layer_state(const Document& document, NodeIndex node) noexcept;
+    // Makes the work space of the paint walk large enough for `document`.
+    std::expected<void, Error> grow_layers(const Document& document) noexcept;
+    friend class PaintVisitor;
     // Paints the glyphs of a text item with an offset and a color, for the
     // text or for one of its shadows.
     // `blur` is the CSS blur of a text shadow, or 0.
@@ -928,6 +940,8 @@ class Context {
     // The clip rectangle of the quads that the paint adds now.
     bool clipped_ = false;
     rkui_rect clip_{};
+    // The clip of the quads that a scissor cannot give, or RKUI_CLIP_NONE.
+    rkui_command_clip shape_clip_{};
     // The product of the opacity of the box that build_draw_list() paints
     // and of its parents.
     float opacity_ = 1.0F;
@@ -937,8 +951,13 @@ class Context {
     // The transform of the box that build_draw_list() paints: its own CSS
     // transform after the transforms of its parents.
     Affine transform_{};
+    // The work space of the paint walk and the hit tests: one item for each
+    // node of the largest document.
+    Array<PaintLayer> layers_;
     // One for each command.
     Array<rkui_material_data> material_data_;
+    // One for each command.
+    Array<rkui_command_clip> clips_;
     Array<rkui_gradient_stop> gradient_stops_;
 };
 

@@ -719,60 +719,118 @@ bool holds(const LayoutBox& box, Point point) noexcept {
            point.y < static_cast<double>(box.y + box.height);
 }
 
-// The last element in document order in `node` and its children whose box
-// holds `point`, a point in the space of the parent of `node`. Paint draws
-// in document order, so that element is on top. An element with no box has
-// no children with a box, and a transform with no inverse leaves no point
-// in its boxes.
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
-NodeIndex hit_in(const HitTree& tree, NodeIndex node, Point point) noexcept {
-    const Node& element = tree.nodes[node];
-    if (element.kind != NodeKind::element || !tree.boxes[node].displayed) {
-        return no_node;
-    }
-    const std::expected<Point, NoInverse> local = into_box(tree, node, point);
-    if (!local) {
-        return no_node;
-    }
-    NodeIndex found =
-        tree.styles[node].pointer_events != PointerEvents::none && holds(tree.boxes[node], *local)
-            ? node
-            : no_node;
-    for (NodeIndex child = element.first_child; child != no_node;
-         child = tree.nodes[child].next_sibling) {
-        if (const NodeIndex hit = hit_in(tree, child, *local); hit != no_node) {
-            found = hit;
+// Finds the last element in paint order whose box holds a point, with the
+// steps of a PaintWalk: paint draws that element on top. A box out of the
+// clip of a box around it gets no hit, and a transform with no inverse
+// leaves no point in its boxes.
+class HitVisitor {
+  public:
+    struct Saved {
+        bool inside = true;
+    };
+
+    HitVisitor(const Document& document, float x_position, float y_position) noexcept
+        : document_(&document), x_(x_position), y_(y_position) {}
+
+    void box(NodeIndex node) noexcept { check(node); }
+    void run(std::uint32_t run) noexcept {
+        const InlineContent& content = document_->inline_content();
+        for (const InlineItem& item : content.items(content.runs()[run])) {
+            if (item.kind == InlineItemKind::open) {
+                check(item.node);
+            }
         }
     }
-    return found;
-}
+    void end_box(NodeIndex /*node*/) noexcept {}
+    Saved enter_clip(NodeIndex node) noexcept {
+        const Saved saved{.inside = inside_};
+        inside_ = inside_ && in_clip(node);
+        return saved;
+    }
+    Saved enter_layer(NodeIndex node) noexcept {
+        const Saved saved{.inside = inside_};
+        const std::span<const Node> nodes = document_->dom().nodes();
+        const std::span<const Style> styles = document_->styles();
+        // The clips on the chain of containing blocks, as paint uses them.
+        const auto holder_of = [&](NodeIndex index) noexcept {
+            NodeIndex parent = nodes[index].parent;
+            if (styles[index].position == Positioning::absolute) {
+                while (parent != no_node && styles[parent].position == Positioning::static_value) {
+                    parent = nodes[parent].parent;
+                }
+            }
+            return parent;
+        };
+        inside_ = true;
+        for (NodeIndex index = holder_of(node); index != no_node && inside_;
+             index = holder_of(index)) {
+            if (const ClipAxes axes = clip_axes(document_->dom(), index, styles[index]);
+                axes.x || axes.y) {
+                inside_ = in_clip(index);
+            }
+        }
+        return saved;
+    }
+    Saved enter_context(NodeIndex /*node*/) noexcept { return Saved{.inside = inside_}; }
+    void leave(const Saved& saved) noexcept { inside_ = saved.inside; }
+    [[nodiscard]] NodeIndex found() const noexcept { return found_; }
+
+  private:
+    void check(NodeIndex node) noexcept {
+        if (!inside_ || document_->dom().nodes()[node].kind != NodeKind::element ||
+            document_->styles()[node].pointer_events == PointerEvents::none) {
+            return;
+        }
+        const std::expected<Point, NoInverse> local = document_->local_point(node, x_, y_);
+        if (local && holds(document_->boxes()[node], *local)) {
+            found_ = node;
+        }
+    }
+
+    // True when the point is in the padding box of `node` on each axis that
+    // clips.
+    [[nodiscard]] bool in_clip(NodeIndex node) const noexcept {
+        const std::expected<Point, NoInverse> local = document_->local_point(node, x_, y_);
+        if (!local) {
+            return false;
+        }
+        const LayoutBox& box = document_->boxes()[node];
+        const ClipAxes axes = clip_axes(document_->dom(), node, document_->styles()[node]);
+        const auto between = [](double value, float start, float end) noexcept {
+            return value >= static_cast<double>(start) && value < static_cast<double>(end);
+        };
+        return (!axes.x ||
+                between(local->x, box.x + box.border.left, box.x + box.width - box.border.right)) &&
+               (!axes.y ||
+                between(local->y, box.y + box.border.top, box.y + box.height - box.border.bottom));
+    }
+
+    const Document* document_;
+    float x_;
+    float y_;
+    bool inside_ = true;
+    NodeIndex found_ = no_node;
+};
 
 } // namespace
 
-NodeIndex Document::hit_test(float x_position, float y_position,
-                             const Viewport& viewport) const noexcept {
+NodeIndex Document::hit_test(float x_position, float y_position, const Viewport& viewport,
+                             std::span<PaintLayer> layers) const noexcept {
     const std::span<const Node> nodes = tree_.dom.nodes();
-    const HitTree tree{.nodes = nodes, .boxes = boxes_.span(), .styles = styles()};
-    const Point point{
-        .x = static_cast<double>(x_position),
-        .y = static_cast<double>(y_position),
-    };
-    NodeIndex found = no_node;
+    HitVisitor visitor(*this, x_position, y_position);
+    if (layers.size() >= nodes.size()) {
+        PaintWalk<HitVisitor>(tree_.dom, styles(), boxes_.span(), inline_content_, layers, visitor)
+            .run();
+    }
     NodeIndex root = no_node;
     for (NodeIndex node = 0; node < nodes.size(); ++node) {
-        if (nodes[node].parent != no_node) {
-            continue;
-        }
-        if (const NodeIndex hit = hit_in(tree, node, point); hit != no_node) {
-            found = hit;
-        }
-        if (nodes[node].kind == NodeKind::element && boxes_[node].displayed &&
-            nodes[node].name_or_text == "html") {
+        if (nodes[node].parent == no_node && nodes[node].kind == NodeKind::element &&
+            boxes_[node].displayed && nodes[node].name_or_text == "html") {
             root = node;
         }
     }
-    if (found != no_node) {
-        return found;
+    if (visitor.found() != no_node) {
+        return visitor.found();
     }
     const bool in_viewport = x_position >= 0.0F && x_position < viewport.width &&
                              y_position >= 0.0F && y_position < viewport.height;

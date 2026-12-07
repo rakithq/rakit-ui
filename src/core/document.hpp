@@ -14,6 +14,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/paint_order.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"
 #include "core/transitions.hpp"
@@ -259,14 +260,15 @@ class Document {
     [[nodiscard]] bool needs_restyle() const noexcept { return needs_restyle_; }
 
     // The element under a point in viewport coordinates, from the
-    // boxes and styles of the last update: the last element in document
-    // order whose border box holds the point after the element's transform
-    // and the transforms of its parents, because it is drawn last, and that
-    // does not have pointer-events: none. In the viewport
-    // but outside all boxes, it is the html element, as in a browser. Gives
-    // no_node when no element is there.
-    [[nodiscard]] NodeIndex hit_test(float x_position, float y_position,
-                                     const Viewport& viewport) const noexcept;
+    // boxes and styles of the last update: the last element in paint order
+    // (PaintWalk) whose border box holds the point after the element's
+    // transform and the transforms of its parents, because it is drawn last,
+    // that is in the clips around it and that does not have pointer-events:
+    // none. In the viewport but outside all boxes, it is the html element, as
+    // in a browser. Gives no_node when no element is there. `layers` is the
+    // work space of the walk, with one item for each node.
+    [[nodiscard]] NodeIndex hit_test(float x_position, float y_position, const Viewport& viewport,
+                                     std::span<PaintLayer> layers) const noexcept;
     // A point in viewport coordinates in the space of the border box of
     // `node` before its transform and the transforms of its parents, as the
     // last update draws them. A transform with no inverse, such as

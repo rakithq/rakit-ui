@@ -3,6 +3,8 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -215,4 +217,95 @@ TEST_CASE("a focus move to an element out of its scroll panel scrolls the least 
     CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
     // b3 is at 60 to 90: its top comes to the top of the panel.
     CHECK(screen.layout("panel").scroll_y == 60.0F);
+}
+
+TEST_CASE("the pointer does not hit content that a scroll panel clips") {
+    TestHost host;
+    const InputFixture screen(host, list_html,
+                              list_css("hidden") + "\n.item:hover { background-color: #00ff00 }");
+    REQUIRE(screen.ok());
+
+    // The third item is at y 80 to 120, under the panel, which ends at 50.
+    CHECK(screen.move(50.0F, 90.0F) == 0);
+    CHECK(screen.move(50.0F, 45.0F) == 1);
+}
+
+TEST_CASE("an absolute box held outside an overflow box is not in its clip, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="holder"><div id="panel">)"
+                              R"(<div id="badge"></div></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#holder { position: relative; width: 200px; height: 200px }\n"
+                              "#panel { width: 50px; height: 50px; overflow: hidden }\n"
+                              "#badge { position: absolute; left: 100px; top: 100px; "
+                              "width: 20px; height: 20px; background-color: #fd0000 }\n"
+                              "#badge:hover { background-color: #00ff00 }");
+    REQUIRE(screen.ok());
+
+    const std::optional<rkui_draw_command> badge = command_of_color(screen, 0xfd);
+    REQUIRE(badge.has_value());
+    CHECK(badge->use_scissor == 0);
+    CHECK(screen.move(110.0F, 110.0F) == 1);
+    CHECK(screen.computed("badge", "background-color") == "rgb(0, 255, 0)");
+}
+
+namespace {
+
+// The clip of the draw command of the first vertex with the color `red`.
+std::optional<rkui_command_clip> clip_of_color(const InputFixture& screen, std::uint8_t red) {
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    CHECK(rkui_render(screen.get(), &list) == RKUI_OK);
+    for (std::uint32_t index = 0; index < list.command_count; ++index) {
+        const rkui_draw_command& command = list.commands[index];
+        if (command.index_count != 0 && list.vertices[command.vertex_offset].color[0] == red) {
+            return list.clips[index];
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+TEST_CASE("an overflow hidden box with round corners clips its children to its round padding "
+          "box") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="panel"><div id="item"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 50px; border: 3px solid #000; "
+                              "border-radius: 10px; overflow: hidden }\n"
+                              "#item { height: 200px; background-color: #fe0000 }");
+    REQUIRE(screen.ok());
+
+    const std::optional<rkui_command_clip> clip = clip_of_color(screen, 0xfe);
+
+    REQUIRE(clip.has_value());
+    CHECK(clip->kind == RKUI_CLIP_ROUNDED_RECT);
+    CHECK(clip->shape.rect.x == 3.0F);
+    CHECK(clip->shape.rect.y == 3.0F);
+    CHECK(clip->shape.rect.width == 100.0F);
+    CHECK(clip->shape.rect.height == 50.0F);
+    for (const float radius : clip->shape.radii) {
+        CHECK(radius == 7.0F);
+    }
+    const std::array<float, 6> identity = {1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F};
+    for (std::size_t index = 0; index < identity.size(); ++index) {
+        CHECK(clip->to_shape[index] == identity.at(index));
+    }
+}
+
+TEST_CASE("an overflow hidden box with square corners and no turn gives only a scissor") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="panel"><div id="item"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 50px; overflow: hidden }\n"
+                              "#item { height: 200px; background-color: #fe0000 }");
+    REQUIRE(screen.ok());
+
+    const std::optional<rkui_command_clip> clip = clip_of_color(screen, 0xfe);
+
+    REQUIRE(clip.has_value());
+    CHECK(clip->kind == RKUI_CLIP_NONE);
 }

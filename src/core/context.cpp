@@ -2036,6 +2036,10 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
                 return loaded;
             }
             document.layout(viewport_);
+            // Hit tests need the work space of the paint walk.
+            if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
+                return grown;
+            }
         }
     }
     return {};
@@ -2318,7 +2322,7 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
     bool used = false;
     for (std::size_t order = draw_order_.size(); order-- > 0 && !used;) {
         const Document& document = *documents_[draw_order_[order]].document;
-        const NodeIndex node = document.hit_test(x_position, y_position, viewport_);
+        const NodeIndex node = document.hit_test(x_position, y_position, viewport_, layers_.span());
         used = node != no_node && !Dom::is_html_or_body(document.dom().nodes()[node]);
         if (used || target == no_node) {
             target_order = order;
@@ -3614,6 +3618,7 @@ void Context::render(rkui_draw_list& out) noexcept {
     out.commands = commands_.data();
     out.command_count = static_cast<std::uint32_t>(commands_.size());
     out.material_data = material_data_.data();
+    out.clips = clips_.data();
     out.gradient_stops = gradient_stops_.data();
     out.gradient_stop_count = static_cast<std::uint32_t>(gradient_stops_.size());
 }
@@ -3624,6 +3629,7 @@ void Context::clear_draw_list() noexcept {
     indices32_.clear();
     commands_.clear();
     material_data_.clear();
+    clips_.clear();
     gradient_stops_.clear();
 }
 
@@ -3645,7 +3651,6 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     }
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
-        const std::span<const Node> nodes = document.dom().nodes();
         // The background color of the root element, or of the body when the
         // root has none, fills the viewport (CSS Backgrounds 3, section 2.11).
         canvas_node_ = canvas_node(document);
@@ -3667,13 +3672,8 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 return added;
             }
         }
-        for (NodeIndex node = 0; node < nodes.size(); ++node) {
-            if (nodes[node].parent != no_node) {
-                continue;
-            }
-            if (const std::expected<void, Error> painted = paint_box(document, node); !painted) {
-                return painted;
-            }
+        if (const std::expected<void, Error> painted = paint_document(document); !painted) {
+            return painted;
         }
         canvas_node_ = no_node;
     }
@@ -3689,24 +3689,170 @@ Context::paint_canvas_background(const LayoutBox& box, const Style& style,
     return paint_background(box, canvas_style, images);
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
-std::expected<void, Error> Context::paint_box(const Document& document, NodeIndex node) noexcept {
+// Paints the steps of a PaintWalk. The first failure stops the paint.
+class PaintVisitor {
+  public:
+    struct Saved {
+        Affine transform{};
+        float opacity = 1.0F;
+        bool clipped = false;
+        rkui_rect clip{};
+        rkui_command_clip shape_clip{};
+    };
+
+    PaintVisitor(Context& context, const Document& document) noexcept
+        : context_(&context), document_(&document) {}
+
+    void box(NodeIndex node) noexcept {
+        if (result_ && context_->opacity_ > 0.0F) {
+            result_ = context_->paint_own(*document_, node);
+        }
+    }
+    void run(std::uint32_t run) noexcept {
+        if (result_ && context_->opacity_ > 0.0F) {
+            result_ = context_->paint_run(*document_, run);
+        }
+    }
+    void end_box(NodeIndex node) noexcept {
+        if (result_ && context_->opacity_ > 0.0F) {
+            result_ = context_->paint_end(*document_, node);
+        }
+    }
+    Saved enter_clip(NodeIndex node) noexcept {
+        const Saved saved = save();
+        const Style& style = document_->styles()[node];
+        const ClipAxes axes = clip_axes(document_->dom(), node, style);
+        context_->clip_to(document_->boxes()[node], style, axes.x, axes.y);
+        return saved;
+    }
+    Saved enter_layer(NodeIndex node) noexcept {
+        const Saved saved = save();
+        context_->set_layer_state(*document_, node);
+        return saved;
+    }
+    Saved enter_context(NodeIndex node) noexcept {
+        const Saved saved = save();
+        const Style& style = document_->styles()[node];
+        context_->opacity_ *= style.opacity;
+        if (takes_transform(document_->dom().nodes()[node], style)) {
+            context_->transform_ =
+                context_->transform_ * box_transform(document_->boxes()[node], style);
+        }
+        return saved;
+    }
+    void leave(const Saved& saved) noexcept {
+        context_->transform_ = saved.transform;
+        context_->opacity_ = saved.opacity;
+        context_->clipped_ = saved.clipped;
+        context_->clip_ = saved.clip;
+        context_->shape_clip_ = saved.shape_clip;
+    }
+    [[nodiscard]] const std::expected<void, Error>& result() const noexcept { return result_; }
+
+  private:
+    [[nodiscard]] Saved save() const noexcept {
+        return Saved{
+            .transform = context_->transform_,
+            .opacity = context_->opacity_,
+            .clipped = context_->clipped_,
+            .clip = context_->clip_,
+            .shape_clip = context_->shape_clip_,
+        };
+    }
+
+    Context* context_;
+    const Document* document_;
+    std::expected<void, Error> result_;
+};
+
+std::expected<void, Error> Context::paint_document(const Document& document) noexcept {
+    if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
+        return grown;
+    }
+    transform_ = Affine{};
+    opacity_ = 1.0F;
+    clipped_ = false;
+    shape_clip_ = rkui_command_clip{};
+    PaintVisitor visitor(*this, document);
+    PaintWalk<PaintVisitor>(document.dom(), document.styles(), document.boxes(),
+                            document.inline_content(), layers_.span(), visitor)
+        .run();
+    return visitor.result();
+}
+
+std::expected<void, Error> Context::grow_layers(const Document& document) noexcept {
+    const std::size_t count = document.dom().nodes().size();
+    if (layers_.size() >= count) {
+        return {};
+    }
+    if (const std::expected<void, Error> reserved = layers_.reserve(count); !reserved) {
+        return reserved;
+    }
+    while (layers_.size() < count) {
+        layers_.push_back_within_capacity(PaintLayer{.z_index = 0, .node = no_node});
+    }
+    return {};
+}
+
+void Context::set_layer_state(const Document& document, NodeIndex node) noexcept {
+    const std::span<const Node> nodes = document.dom().nodes();
+    const std::span<const Style> styles = document.styles();
+    const std::span<const LayoutBox> boxes = document.boxes();
+    // The transform of the parents, from the top down, as paint applies them
+    // in the flow.
+    const auto transform_of = [&](NodeIndex last) noexcept {
+        std::array<NodeIndex, max_layout_depth> chain{};
+        std::size_t count = 0;
+        for (NodeIndex index = last; index != no_node && count < chain.size();
+             index = nodes[index].parent) {
+            chain.at(count++) = index;
+        }
+        Affine result{};
+        while (count > 0) {
+            const NodeIndex index = chain.at(--count);
+            if (takes_transform(nodes[index], styles[index])) {
+                result = result * box_transform(boxes[index], styles[index]);
+            }
+        }
+        return result;
+    };
+    opacity_ = 1.0F;
+    for (NodeIndex index = nodes[node].parent; index != no_node; index = nodes[index].parent) {
+        opacity_ *= styles[index].opacity;
+    }
+    // The clips of the boxes on the chain of containing blocks: an absolute
+    // box is not in the clip of a box between it and the box that holds it.
+    // The walk goes out, so the first shape clip is the nearest one.
+    clipped_ = false;
+    shape_clip_ = rkui_command_clip{};
+    bool has_shape = false;
+    const auto holder_of = [&](NodeIndex index) noexcept {
+        NodeIndex parent = nodes[index].parent;
+        if (styles[index].position == Positioning::absolute) {
+            while (parent != no_node && styles[parent].position == Positioning::static_value) {
+                parent = nodes[parent].parent;
+            }
+        }
+        return parent;
+    };
+    for (NodeIndex index = holder_of(node); index != no_node; index = holder_of(index)) {
+        if (const ClipAxes axes = clip_axes(document.dom(), index, styles[index]);
+            axes.x || axes.y) {
+            transform_ = transform_of(index);
+            const rkui_command_clip nearer = shape_clip_;
+            clip_to(boxes[index], styles[index], axes.x, axes.y);
+            if (has_shape) {
+                shape_clip_ = nearer;
+            }
+            has_shape = shape_clip_.kind != RKUI_CLIP_NONE;
+        }
+    }
+    transform_ = transform_of(nodes[node].parent);
+}
+
+std::expected<void, Error> Context::paint_own(const Document& document, NodeIndex node) noexcept {
     const LayoutBox& box = document.boxes()[node];
-    if (!box.displayed) {
-        return {};
-    }
-    // Opacity applies to the box and all of its children.
     const Style& style = document.styles()[node];
-    const RestoreValue restore_opacity(opacity_);
-    opacity_ *= style.opacity;
-    if (opacity_ <= 0.0F) {
-        return {};
-    }
-    // A transform applies to the box and all of its children.
-    const RestoreValue restore_transform(transform_);
-    if (takes_transform(document.dom().nodes()[node], style)) {
-        transform_ = transform_ * box_transform(box, style);
-    }
     const Document::NodeImages images = images_of(document, node);
     if (const std::expected<void, Error> painted = node == canvas_node_
                                                        ? paint_canvas_background(box, style, images)
@@ -3716,77 +3862,33 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     }
     if (images.content != 0) {
         if (const std::expected<void, Error> painted =
-                add_content_image(box, document.styles()[node], images_[images.content - 1]);
+                add_content_image(box, style, images_[images.content - 1]);
             !painted) {
             return painted;
         }
     }
-    const InlineContent& content = document.inline_content();
     const std::span<const Node> nodes = document.dom().nodes();
     if (nodes[node].kind == NodeKind::text) {
-        return paint_run(document, content.run_at(node));
+        return paint_run(document, document.inline_content().run_at(node));
     }
-    const ControlType control = control_type(document.dom(), nodes[node]);
-    // A text input clips its text and its caret to its padding box.
-    const bool was_clipped = clipped_;
-    const rkui_rect old_clip = clip_;
-    const auto restore_clip = [&] noexcept {
-        clipped_ = was_clipped;
-        clip_ = old_clip;
-    };
-    // A box with overflow other than visible clips its content to its
-    // padding box, on each axis that does not show the overflow.
-    const OverflowAxes overflow = computed_overflow(style);
-    if (control == ControlType::text || overflow.x != Overflow::visible ||
-        overflow.y != Overflow::visible) {
-        clip_to(box, control == ControlType::text || overflow.x != Overflow::visible,
-                control == ControlType::text || overflow.y != Overflow::visible);
-    }
-    switch (control) {
+    switch (control_type(document.dom(), nodes[node])) {
     case ControlType::checkbox:
         return paint_checkbox(document, node);
     case ControlType::range:
         return paint_range(document, node);
     default:
-        break;
+        return {};
     }
-    std::expected<void, Error> painted = paint_children(document, node);
-    if (painted && control == ControlType::text && focus_target_.node == node &&
-        documents_[focus_target_.slot].document == &document) {
-        painted = paint_caret(document, node);
-    }
-    restore_clip();
-    return painted;
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
-std::expected<void, Error> Context::paint_children(const Document& document,
-                                                   NodeIndex node) noexcept {
-    const InlineContent& content = document.inline_content();
-    const std::span<const Node> nodes = document.dom().nodes();
-    for (NodeIndex child = nodes[node].first_child; child != no_node;
-         child = nodes[child].next_sibling) {
-        if (const std::uint32_t run = content.run_at(child);
-            run != no_run && content.runs()[run].container == node) {
-            if (const std::expected<void, Error> painted = paint_run(document, run); !painted) {
-                return painted;
-            }
-            child = content.runs()[run].last_node;
-            continue;
-        }
-        const Display display = document.styles()[child].display;
-        // A run paints the inline boxes.
-        if (display == Display::inline_level || display == Display::inline_block) {
-            continue;
-        }
-        if (const std::expected<void, Error> painted = paint_box(document, child); !painted) {
-            return painted;
-        }
+std::expected<void, Error> Context::paint_end(const Document& document, NodeIndex node) noexcept {
+    if (control_type(document.dom(), document.dom().nodes()[node]) == ControlType::text &&
+        focus_target_.node == node && documents_[focus_target_.slot].document == &document) {
+        return paint_caret(document, node);
     }
     return {};
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
 std::expected<void, Error> Context::paint_run(const Document& document,
                                               std::uint32_t run_index) noexcept {
     if (run_index == no_run) {
@@ -3824,12 +3926,6 @@ std::expected<void, Error> Context::paint_run(const Document& document,
         case InlineItemKind::close:
             if (open_count > 0) {
                 opacity_ = outer_opacity.at(--open_count);
-            }
-            break;
-        case InlineItemKind::atomic:
-            if (const std::expected<void, Error> painted = paint_box(document, item.node);
-                !painted) {
-                return painted;
             }
             break;
         case InlineItemKind::text:
@@ -4937,7 +5033,41 @@ Color Context::faded(Color color) const noexcept {
     return color;
 }
 
-void Context::clip_to(const LayoutBox& box, bool clip_x, bool clip_y) noexcept {
+void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x,
+                      bool clip_y) noexcept {
+    // The padding box has the radii of the border box less the borders
+    // (CSS Backgrounds 3, section 5.3). Round corners or a turn need the
+    // shape clip; the scissor holds it.
+    if (clip_x && clip_y) {
+        std::array<float, radius_count> radii = used_radii(box, style);
+        const std::array<float, radius_count> borders = {
+            box.border.left,  box.border.top,    box.border.right, box.border.top,
+            box.border.right, box.border.bottom, box.border.left,  box.border.bottom,
+        };
+        bool round = false;
+        for (std::size_t index = 0; index < radii.size(); ++index) {
+            radii.at(index) = std::max(radii.at(index) - borders.at(index), 0.0F);
+            round = round || radii.at(index) > 0.0F;
+        }
+        if (round || !transform_.is_axis_aligned()) {
+            const std::expected<Affine, NoInverse> back = inverse(transform_);
+            const Affine to_shape = back ? *back : Affine{};
+            shape_clip_ = rkui_command_clip{};
+            shape_clip_.kind = RKUI_CLIP_ROUNDED_RECT;
+            shape_clip_.shape.rect = rkui_rect{
+                .x = box.x + box.border.left,
+                .y = box.y + box.border.top,
+                .width = back ? box.width - box.border.left - box.border.right : 0.0F,
+                .height = back ? box.height - box.border.top - box.border.bottom : 0.0F,
+            };
+            std::ranges::copy(radii, std::begin(shape_clip_.shape.radii));
+            const std::array<double, 6> matrix = {to_shape.a, to_shape.b, to_shape.c,
+                                                  to_shape.d, to_shape.e, to_shape.f};
+            for (std::size_t index = 0; index < matrix.size(); ++index) {
+                std::span(shape_clip_.to_shape)[index] = static_cast<float>(matrix.at(index));
+            }
+        }
+    }
     // A side that does not clip is far out of any screen.
     constexpr float far = 1.0e9F;
     const float left = clip_x ? box.x + box.border.left : -far;
@@ -4979,6 +5109,12 @@ void Context::clip_to(const LayoutBox& box, bool clip_x, bool clip_y) noexcept {
 }
 
 bool Context::same_clip(const rkui_draw_command& command) const noexcept {
+    const rkui_command_clip& shape = clips_[static_cast<std::size_t>(&command - commands_.data())];
+    if (shape.kind != shape_clip_.kind ||
+        (shape.kind != RKUI_CLIP_NONE &&
+         std::memcmp(&shape, &shape_clip_, sizeof(rkui_command_clip)) != 0)) {
+        return false;
+    }
     return command.use_scissor == (clipped_ ? 1U : 0U) &&
            (!clipped_ ||
             (command.scissor.x == clip_.x && command.scissor.y == clip_.y &&
@@ -5017,6 +5153,9 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         if (const std::expected<void, Error> pushed =
                 material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
             !pushed) {
+            return pushed;
+        }
+        if (const std::expected<void, Error> pushed = clips_.push_back(shape_clip_); !pushed) {
             return pushed;
         }
     }

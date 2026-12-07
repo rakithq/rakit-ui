@@ -81,6 +81,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "right", .property = Property::right},
     PropertyInfo{.name = "bottom", .property = Property::bottom},
     PropertyInfo{.name = "left", .property = Property::left},
+    PropertyInfo{.name = "z-index", .property = Property::z_index},
     PropertyInfo{.name = "background-color", .property = Property::background_color},
     PropertyInfo{.name = "accent-color", .property = Property::accent_color},
     PropertyInfo{.name = "-rk-nav-up", .property = Property::rk_nav_up},
@@ -527,6 +528,31 @@ std::expected<float, ValueResult> parse_alpha(const Token& token) noexcept {
         return std::unexpected(ValueResult::invalid);
     }
     return static_cast<float>(std::clamp(value, 0.0, 1.0));
+}
+
+// A z-index: auto, or an integer. A value out of the range of int32 takes
+// the nearest value in it, as in Chrome.
+std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style) noexcept {
+    if (is_ident(token, "auto")) {
+        style.z_index_auto = true;
+        style.z_index = 0;
+        return {};
+    }
+    std::string_view digits = token.text;
+    if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
+        digits.remove_prefix(1);
+    }
+    if (token.type != TokenType::number || digits.empty() ||
+        !std::ranges::all_of(digits, [](char character) noexcept {
+            return character >= '0' && character <= '9';
+        })) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    style.z_index_auto = false;
+    style.z_index = static_cast<std::int32_t>(
+        std::clamp(token.number, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                   static_cast<double>(std::numeric_limits<std::int32_t>::max())));
+    return {};
 }
 
 std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
@@ -2959,6 +2985,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_margin(*token, context), *length_slot(property, style));
     case Property::position:
         return use_value(parse_keyword(*token, positioning_words), style.position);
+    case Property::z_index:
+        return parse_z_index(*token, style);
     case Property::padding_top:
     case Property::padding_right:
     case Property::padding_bottom:
@@ -3129,6 +3157,8 @@ std::string_view expected_value(Property property) noexcept {
         return "a length, a percentage or auto";
     case Property::position:
         return "static, relative or absolute";
+    case Property::z_index:
+        return "auto or an integer";
     case Property::padding_top:
     case Property::padding_right:
     case Property::padding_bottom:
@@ -3395,6 +3425,10 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         return;
     case Property::position:
         target.position = from.position;
+        return;
+    case Property::z_index:
+        target.z_index = from.z_index;
+        target.z_index_auto = from.z_index_auto;
         return;
     case Property::border_top_width:
     case Property::border_right_width:

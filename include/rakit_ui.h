@@ -1111,6 +1111,45 @@ typedef struct rkui_material_data {
     uint32_t stop_count;
 } rkui_material_data;
 
+/** @brief The kind of the clip of a draw command, in rkui_command_clip.kind. */
+typedef uint32_t rkui_clip_kind;
+enum {
+    /** @brief No clip other than the scissor rectangle. */
+    RKUI_CLIP_NONE = 0,
+    /**
+     * @brief A rectangle with round corners, which can turn with a
+     * transform: the command draws only inside it.
+     */
+    RKUI_CLIP_ROUNDED_RECT = 1
+};
+
+/**
+ * @brief The clip of a draw command that a scissor rectangle cannot give:
+ * the padding box of an element with overflow other than visible, when it
+ * has round corners or a transform that turns it.
+ *
+ * A reference shader moves the position of the pixel in the draw list
+ * (px, not device px) into the space of `shape` with `to_shape`, and
+ * multiplies the alpha by the coverage of the shape there, as for the shape
+ * of RKUI_MATERIAL_ROUNDED_BOX. The scissor rectangle of the command holds
+ * the clip, so a host that does not read the clips gets square corners. When
+ * clips nest, the command gets the nearest one, and the others only give the
+ * scissor rectangle.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_command_clip {
+    /** @brief RKUI_CLIP_NONE or RKUI_CLIP_ROUNDED_RECT. */
+    rkui_clip_kind kind;
+    /** @brief The clip shape, in its own space. */
+    rkui_rounded_rect shape;
+    /**
+     * @brief The 2D matrix from draw list px to the space of the shape: x' =
+     * m[0] x + m[2] y + m[4] and y' = m[1] x + m[3] y + m[5].
+     */
+    float to_shape[6];
+} rkui_command_clip;
+
 /**
  * @brief The draw list of a frame: flat arrays that a host can copy to GPU
  * buffers with no change.
@@ -1152,6 +1191,11 @@ typedef struct rkui_draw_list {
     const rkui_gradient_stop* gradient_stops;
     /** @brief The number of gradient stops. */
     uint32_t gradient_stop_count;
+    /**
+     * @brief The clips of the commands: command_count items, one for each
+     * command, in the same order. Most are RKUI_CLIP_NONE.
+     */
+    const rkui_command_clip* clips;
 } rkui_draw_list;
 
 /**

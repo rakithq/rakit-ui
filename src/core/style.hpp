@@ -466,6 +466,7 @@ enum class Property : std::uint8_t {
     right,
     bottom,
     left,
+    z_index,
     background_color,
     accent_color,
     rk_nav_up,
@@ -680,6 +681,9 @@ struct Style {
     std::array<Length, side_count> margin{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
     std::array<Length, side_count> padding{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
     Positioning position = Positioning::static_value;
+    // The z-index, when z_index_auto is false.
+    std::int32_t z_index = 0;
+    bool z_index_auto = true;
     // top, right, bottom and left, in the order of the sides.
     std::array<Length, side_count> inset{
         keyword_length(LengthType::auto_value),
@@ -966,6 +970,24 @@ MatrixParts matrix_of(const TransformFunction& function) noexcept;
 double resolve_length(Length length, double size) noexcept;
 
 namespace detail {
+
+template <class Writer> void write_integer(Writer& writer, std::int32_t number) noexcept {
+    constexpr std::int64_t base = 10;
+    std::array<char, 12> digits{};
+    std::size_t count = 0;
+    auto rest = static_cast<std::int64_t>(number);
+    if (rest < 0) {
+        writer.append("-");
+        rest = -rest;
+    }
+    do {
+        digits.at(count++) = static_cast<char>('0' + (rest % base));
+        rest /= base;
+    } while (rest != 0);
+    while (count > 0) {
+        writer.append(std::string_view(&digits.at(--count), 1));
+    }
+}
 
 // Writes a number with six significant digits, as a browser gives it, with
 // a '-' for a negative number. The size of the number is at most
@@ -1558,6 +1580,13 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::position:
         writer.append(keyword_name(style.position));
+        return;
+    case Property::z_index:
+        if (style.z_index_auto) {
+            writer.append("auto");
+        } else {
+            detail::write_integer(writer, style.z_index);
+        }
         return;
     case Property::box_sizing:
         writer.append(keyword_name(style.box_sizing));

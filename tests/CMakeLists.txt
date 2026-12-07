@@ -70,6 +70,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/layout_tests.cpp
         capi/style_tests.cpp
         capi/scroll_tests.cpp
+        capi/stacking_tests.cpp
         capi/template_tests.cpp
         capi/text_tests.cpp
         capi/transform_hit_tests.cpp

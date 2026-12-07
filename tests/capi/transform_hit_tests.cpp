@@ -214,8 +214,8 @@ TEST_CASE("the hit test uses the transform of a transition at its current time")
 
 TEST_CASE("where a transformed element and a sibling overlap, the one drawn last gets the hit") {
     TestHost host;
-    // The library draws in document order, also for transformed elements,
-    // so the later sibling is on top.
+    // A transform makes a stacking context, which paints after the boxes in
+    // the flow, as in Chrome: the transformed element is on top.
     const InputFixture below(host, R"(<div id="first"></div><div id="second"></div>)",
                              "body { margin: 0 }\n"
                              "div { width: 100px; height: 50px }\n"
@@ -223,8 +223,8 @@ TEST_CASE("where a transformed element and a sibling overlap, the one drawn last
                              "div:hover { color: #fff }");
     REQUIRE(below.ok());
     CHECK(below.move(20.0F, 60.0F) == 1);
-    CHECK(below.computed("second", "color") == "rgb(255, 255, 255)");
-    CHECK(below.computed("first", "color") == "rgb(0, 0, 0)");
+    CHECK(below.computed("first", "color") == "rgb(255, 255, 255)");
+    CHECK(below.computed("second", "color") == "rgb(0, 0, 0)");
 
     const InputFixture above(host, R"(<div id="first"></div><div id="second"></div>)",
                              "body { margin: 0 }\n"
