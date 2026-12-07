@@ -809,12 +809,12 @@ class Context {
     // A focus or blur event that waits for the end of the call that caused
     // it, so that the listeners see the state after the call.
     struct PendingEvent {
-        rkui_event_type type;
-        std::uint32_t slot;
+        rkui_event_type type = RKUI_EVENT_CLICK;
+        std::uint32_t slot = 0;
         // The generation of the document slot at the event.
-        std::uint32_t generation;
-        NodeIndex source;
-        std::uint64_t target;
+        std::uint32_t generation = 0;
+        NodeIndex source = no_node;
+        std::uint64_t target = 0;
         // The details of a transition end event.
         Property property = Property::font_size;
         float elapsed = 0.0F;

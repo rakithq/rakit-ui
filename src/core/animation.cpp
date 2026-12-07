@@ -104,12 +104,12 @@ bool is_non_negative(Property property) noexcept {
 constexpr double hundred = 100.0;
 constexpr double max_byte = 255.0;
 
-double mix(double from, double to, double progress) noexcept {
-    return from + ((to - from) * progress);
+double mix(double from, double goal, double progress) noexcept {
+    return from + ((goal - from) * progress);
 }
 
-float mix(float from, float to, double progress) noexcept {
-    return static_cast<float>(mix(static_cast<double>(from), static_cast<double>(to), progress));
+float mix(float from, float goal, double progress) noexcept {
+    return static_cast<float>(mix(static_cast<double>(from), static_cast<double>(goal), progress));
 }
 
 // The px part and the percentage part of a length that is not a keyword.
@@ -149,17 +149,17 @@ Length length_of(double pixel_part, double percent) noexcept {
     };
 }
 
-Length mix_length(Length from, Length to, double progress, bool non_negative) noexcept {
-    if (from.type == LengthType::percent && to.type == LengthType::percent) {
+Length mix_length(Length from, Length goal, double progress, bool non_negative) noexcept {
+    if (from.type == LengthType::percent && goal.type == LengthType::percent) {
         const double value =
-            mix(static_cast<double>(from.value), static_cast<double>(to.value), progress);
+            mix(static_cast<double>(from.value), static_cast<double>(goal.value), progress);
         return Length{
             .value = static_cast<float>(non_negative && value < 0.0 ? 0.0 : value),
             .type = LengthType::percent,
         };
     }
-    const double pixel_part = mix(pixels_part(from), pixels_part(to), progress);
-    const double percent = mix(percent_part(from), percent_part(to), progress);
+    const double pixel_part = mix(pixels_part(from), pixels_part(goal), progress);
+    const double percent = mix(percent_part(from), percent_part(goal), progress);
     if (non_negative && percent == 0.0 && pixel_part < 0.0) {
         return pixels(0.0F);
     }
@@ -168,9 +168,9 @@ Length mix_length(Length from, Length to, double progress, bool non_negative) no
 
 // Mixes two colors with premultiplied alpha, as CSS Color 4 interpolates
 // colors of the legacy sRGB syntax.
-Color mix_color(Color from, Color to, double progress) noexcept {
+Color mix_color(Color from, Color goal, double progress) noexcept {
     const double from_alpha = static_cast<double>(from.alpha) / max_byte;
-    const double to_alpha = static_cast<double>(to.alpha) / max_byte;
+    const double to_alpha = static_cast<double>(goal.alpha) / max_byte;
     const double alpha = std::clamp(mix(from_alpha, to_alpha, progress), 0.0, 1.0);
     if (alpha == 0.0) {
         return Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
@@ -184,9 +184,9 @@ Color mix_color(Color from, Color to, double progress) noexcept {
     };
     constexpr double half = 0.5;
     return Color{
-        .red = channel(from.red, to.red),
-        .green = channel(from.green, to.green),
-        .blue = channel(from.blue, to.blue),
+        .red = channel(from.red, goal.red),
+        .green = channel(from.green, goal.green),
+        .blue = channel(from.blue, goal.blue),
         .alpha = static_cast<std::uint8_t>((alpha * max_byte) + half),
     };
 }
@@ -317,16 +317,16 @@ bool decompose(const Affine& matrix, TransformFunction& function) noexcept {
 // same kind (a missing function is the identity). From the first other
 // kind, the rest of each list becomes one matrix (CSS Transforms 2, section
 // 16).
-bool prepare_transforms(AnimatedValue& from, AnimatedValue& to, float width,
+bool prepare_transforms(AnimatedValue& from, AnimatedValue& goal, float width,
                         float height) noexcept {
-    const std::size_t shorter = std::min(from.count, to.count);
+    const std::size_t shorter = std::min(from.count, goal.count);
     std::size_t common = 0;
-    while (common < shorter && from.transforms.at(common).kind == to.transforms.at(common).kind) {
+    while (common < shorter && from.transforms.at(common).kind == goal.transforms.at(common).kind) {
         ++common;
     }
     if (common == shorter) {
-        AnimatedValue& short_list = from.count < to.count ? from : to;
-        const AnimatedValue& long_list = from.count < to.count ? to : from;
+        AnimatedValue& short_list = from.count < goal.count ? from : goal;
+        const AnimatedValue& long_list = from.count < goal.count ? goal : from;
         for (std::size_t index = short_list.count; index < long_list.count; ++index) {
             short_list.transforms.at(index) = identity_like(long_list.transforms.at(index));
         }
@@ -338,26 +338,30 @@ bool prepare_transforms(AnimatedValue& from, AnimatedValue& to, float width,
     const auto box_width = static_cast<double>(width);
     const auto box_height = static_cast<double>(height);
     if (!decompose(compose(from, common, box_width, box_height), from_matrix) ||
-        !decompose(compose(to, common, box_width, box_height), to_matrix)) {
+        !decompose(compose(goal, common, box_width, box_height), to_matrix)) {
         return false;
     }
     from.transforms.at(common) = from_matrix;
-    to.transforms.at(common) = to_matrix;
+    goal.transforms.at(common) = to_matrix;
     from.count = static_cast<std::uint8_t>(common + 1);
-    to.count = from.count;
+    goal.count = from.count;
     return true;
 }
 
-TransformFunction mix_function(const TransformFunction& from, const TransformFunction& to,
+TransformFunction mix_function(const TransformFunction& from, const TransformFunction& goal,
                                double progress) noexcept {
     TransformFunction result = from;
-    result.offset = {mix_length(from.offset[0], to.offset[0], progress, false),
-                     mix_length(from.offset[1], to.offset[1], progress, false)};
-    result.factor = {mix(from.factor[0], to.factor[0], progress),
-                     mix(from.factor[1], to.factor[1], progress)};
-    result.shear = mix(from.shear, to.shear, progress);
-    double from_angle = static_cast<double>(from.angle);
-    double to_angle = static_cast<double>(to.angle);
+    result.offset = {
+        mix_length(from.offset[0], goal.offset[0], progress, false),
+        mix_length(from.offset[1], goal.offset[1], progress, false),
+    };
+    result.factor = {
+        mix(from.factor[0], goal.factor[0], progress),
+        mix(from.factor[1], goal.factor[1], progress),
+    };
+    result.shear = mix(from.shear, goal.shear, progress);
+    auto from_angle = static_cast<double>(from.angle);
+    auto to_angle = static_cast<double>(goal.angle);
     if (from.kind == TransformKind::matrix) {
         // The parts of two matrices turn the short way around.
         constexpr double half_turn = 180.0;
@@ -374,9 +378,9 @@ TransformFunction mix_function(const TransformFunction& from, const TransformFun
 
 // Shadow lists of other lengths get transparent shadows at the end of the
 // shorter list. Shadows that are inset in one list only cannot mix.
-bool prepare_shadows(AnimatedValue& from, AnimatedValue& to) noexcept {
-    AnimatedValue& short_list = from.count < to.count ? from : to;
-    const AnimatedValue& long_list = from.count < to.count ? to : from;
+bool prepare_shadows(AnimatedValue& from, AnimatedValue& goal) noexcept {
+    AnimatedValue& short_list = from.count < goal.count ? from : goal;
+    const AnimatedValue& long_list = from.count < goal.count ? goal : from;
     for (std::size_t index = short_list.count; index < long_list.count; ++index) {
         short_list.shadows.at(index) = BoxShadow{
             .x = 0.0F,
@@ -389,7 +393,7 @@ bool prepare_shadows(AnimatedValue& from, AnimatedValue& to) noexcept {
     }
     short_list.count = long_list.count;
     for (std::size_t index = 0; index < from.count; ++index) {
-        if (from.shadows.at(index).inset != to.shadows.at(index).inset) {
+        if (from.shadows.at(index).inset != goal.shadows.at(index).inset) {
             return false;
         }
     }
@@ -646,7 +650,7 @@ bool same_animated(Property property, const AnimatedValue& first,
     return true;
 }
 
-bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& to, float width,
+bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& goal, float width,
                            float height) noexcept {
     switch (kind_of(property)) {
     case ValueKind::none:
@@ -656,34 +660,34 @@ bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue
     case ValueKind::border_width:
         return true;
     case ValueKind::accent:
-        return !from.flag && !to.flag;
+        return !from.flag && !goal.flag;
     case ValueKind::length:
         // letter-spacing: normal is 0 (CSS Text 4, section 8.2).
-        for (AnimatedValue* value : {&from, &to}) {
+        for (AnimatedValue* value : {&from, &goal}) {
             if (property == Property::letter_spacing &&
                 value->lengths[0].type == LengthType::normal) {
                 value->lengths[0] = pixels(0.0F);
             }
         }
-        return is_numeric(from.lengths[0]) && is_numeric(to.lengths[0]);
+        return is_numeric(from.lengths[0]) && is_numeric(goal.lengths[0]);
     case ValueKind::line_height:
-        return from.line_height.type == to.line_height.type &&
+        return from.line_height.type == goal.line_height.type &&
                from.line_height.type != LineHeightType::normal;
     case ValueKind::radius:
     case ValueKind::origin:
     case ValueKind::position:
-        return is_numeric(from.lengths[0]) && is_numeric(to.lengths[0]) &&
-               is_numeric(from.lengths[1]) && is_numeric(to.lengths[1]);
+        return is_numeric(from.lengths[0]) && is_numeric(goal.lengths[0]) &&
+               is_numeric(from.lengths[1]) && is_numeric(goal.lengths[1]);
     case ValueKind::transform:
-        return prepare_transforms(from, to, width, height);
+        return prepare_transforms(from, goal, width, height);
     case ValueKind::box_shadow:
     case ValueKind::text_shadow:
-        return prepare_shadows(from, to);
+        return prepare_shadows(from, goal);
     }
     return false;
 }
 
-AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& to,
+AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& goal,
                           double progress) noexcept {
     AnimatedValue value = from;
     switch (kind_of(property)) {
@@ -691,21 +695,21 @@ AnimatedValue interpolate(Property property, const AnimatedValue& from, const An
         break;
     case ValueKind::color:
     case ValueKind::accent:
-        value.color = mix_color(from.color, to.color, progress);
+        value.color = mix_color(from.color, goal.color, progress);
         break;
     case ValueKind::length:
         value.lengths[0] =
-            mix_length(from.lengths[0], to.lengths[0], progress, is_non_negative(property));
+            mix_length(from.lengths[0], goal.lengths[0], progress, is_non_negative(property));
         break;
     case ValueKind::number:
     case ValueKind::border_width: {
-        float number = mix(from.number, to.number, progress);
+        float number = mix(from.number, goal.number, progress);
         number = number < 0.0F ? 0.0F : number;
         value.number = property == Property::opacity && number > 1.0F ? 1.0F : number;
         break;
     }
     case ValueKind::line_height: {
-        const float height = mix(from.line_height.value, to.line_height.value, progress);
+        const float height = mix(from.line_height.value, goal.line_height.value, progress);
         value.line_height.value = height < 0.0F ? 0.0F : height;
         break;
     }
@@ -715,21 +719,21 @@ AnimatedValue interpolate(Property property, const AnimatedValue& from, const An
         const bool non_negative = kind_of(property) == ValueKind::radius;
         for (std::size_t axis = 0; axis < 2; ++axis) {
             value.lengths.at(axis) =
-                mix_length(from.lengths.at(axis), to.lengths.at(axis), progress, non_negative);
+                mix_length(from.lengths.at(axis), goal.lengths.at(axis), progress, non_negative);
         }
         break;
     }
     case ValueKind::transform:
         for (std::size_t index = 0; index < from.count; ++index) {
             value.transforms.at(index) =
-                mix_function(from.transforms.at(index), to.transforms.at(index), progress);
+                mix_function(from.transforms.at(index), goal.transforms.at(index), progress);
         }
         break;
     case ValueKind::box_shadow:
     case ValueKind::text_shadow:
         for (std::size_t index = 0; index < from.count; ++index) {
             const BoxShadow& first = from.shadows.at(index);
-            const BoxShadow& second = to.shadows.at(index);
+            const BoxShadow& second = goal.shadows.at(index);
             const float blur = mix(first.blur, second.blur, progress);
             value.shadows.at(index) = BoxShadow{
                 .x = mix(first.x, second.x, progress),
@@ -737,8 +741,10 @@ AnimatedValue interpolate(Property property, const AnimatedValue& from, const An
                 .blur = blur < 0.0F ? 0.0F : blur,
                 .spread = mix(first.spread, second.spread, progress),
                 .color =
-                    ColorValue{.color = mix_color(first.color.color, second.color.color, progress),
-                               .is_current = false},
+                    ColorValue{
+                        .color = mix_color(first.color.color, second.color.color, progress),
+                        .is_current = false,
+                    },
                 .inset = first.inset,
             };
         }

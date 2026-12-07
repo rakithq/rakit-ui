@@ -6,13 +6,12 @@
 #include "core/easing.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
-#include "core/layout.hpp"
 #include "core/style.hpp"
+#include "rakit_ui.h"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <cstdint>
 #include <expected>
 #include <span>
 #include <utility>
@@ -151,18 +150,20 @@ std::expected<bool, Error> Transitions::change_styles(const StyleChange& change)
     return changed;
 }
 
+bool Transitions::follow_nodes(std::span<const NodeIndex> remap) noexcept {
+    bool removed = false;
+    for (Running& running : running_.span()) {
+        running.node = running.node < remap.size() ? remap[running.node] : no_node;
+        removed = removed || running.node == no_node;
+    }
+    remove_marked();
+    return removed;
+}
+
 std::expected<bool, Error> Transitions::change(const StyleChange& change) noexcept {
-    bool changed = false;
     // The transitions follow their nodes. A node that went away stops its
     // transitions.
-    if (!change.remap.empty()) {
-        for (Running& running : running_.span()) {
-            running.node =
-                running.node < change.remap.size() ? change.remap[running.node] : no_node;
-            changed = changed || running.node == no_node;
-        }
-        remove_marked();
-    }
+    bool changed = !change.remap.empty() && follow_nodes(change.remap);
     const std::span<const Node> nodes = change.dom->nodes();
     for (NodeIndex old_node = 0; old_node < change.before.size(); ++old_node) {
         const NodeIndex node = change.remap.empty() ? old_node : change.remap[old_node];
@@ -170,96 +171,104 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
             nodes[node].kind != NodeKind::element) {
             continue;
         }
-        const Style& before_style = change.before[old_node];
-        const Style& after_style = change.after[node];
-        bool has_running = false;
-        for (const Running& running : running_.span()) {
-            has_running = has_running || running.node == node;
-        }
-        if (!has_running && !has_settings(after_style)) {
+        const bool has_box = node < change.boxes.size();
+        const ElementChange element{
+            .node = node,
+            .before = &change.before[old_node],
+            .after = &change.after[node],
+            .rendered = has_box && change.boxes[node].displayed &&
+                        is_rendered(*change.dom, change.after, node),
+            .width = has_box ? change.boxes[node].width : 0.0F,
+            .height = has_box ? change.boxes[node].height : 0.0F,
+        };
+        const bool has_running = std::ranges::any_of(
+            running_.span(), [node](const Running& running) { return running.node == node; });
+        if (!has_running && !has_settings(*element.after)) {
             continue;
         }
-        const bool rendered = node < change.boxes.size() && change.boxes[node].displayed &&
-                              is_rendered(*change.dom, change.after, node);
-        const float width = node < change.boxes.size() ? change.boxes[node].width : 0.0F;
-        const float height = node < change.boxes.size() ? change.boxes[node].height : 0.0F;
         for (std::size_t number = 0; number < longhand_count; ++number) {
             const auto property = static_cast<Property>(number);
             if (!is_animatable(property)) {
                 continue;
             }
-            const std::size_t index = find(node, property);
-            if (index == running_.size() && !has_settings(after_style)) {
-                continue;
+            const std::expected<bool, Error> property_changed = change_property(element, property);
+            if (!property_changed) {
+                return std::unexpected(property_changed.error());
             }
-            const AnimatedValue before = read_animated(property, before_style);
-            const AnimatedValue after = read_animated(property, after_style);
-            Setting setting{};
-            const bool matched = find_setting(after_style, property, setting);
-            const bool can_start = matched && rendered && combined_duration(setting) > 0.0;
-            double shortening = 1.0;
-            AnimatedValue reversing_start = before;
-            if (index != running_.size()) {
-                Running& running = running_[index];
-                if (matched && rendered && same_animated(property, running.end, after)) {
-                    continue;
-                }
-                // Any other change stops the running transition. A transition
-                // back to its start is shorter by the part it ran (CSS
-                // Transitions 1, section 3, step 4).
-                const bool reverses = same_animated(property, running.reversing_start, after);
-                const double factor =
-                    (eased_progress(running) * running.shortening) + (1.0 - running.shortening);
-                const AnimatedValue old_end = running.end;
-                running.node = no_node;
-                remove_marked();
-                changed = true;
-                if (!can_start || same_animated(property, before, after)) {
-                    continue;
-                }
-                if (reverses) {
-                    shortening = std::clamp(factor < 0.0 ? -factor : factor, 0.0, 1.0);
-                    reversing_start = old_end;
-                }
-            } else if (!can_start || same_animated(property, before, after)) {
-                continue;
-            }
-            AnimatedValue from = before;
-            AnimatedValue to = after;
-            if (!prepare_interpolation(property, from, to, width, height)) {
-                continue;
-            }
-            if (const std::expected<void, Error> reserved = running_.reserve_one_more();
-                !reserved) {
-                return std::unexpected(reserved.error());
-            }
-            Running started{
-                .node = node,
-                .property = property,
-                .from = from,
-                .to = to,
-                .end = after,
-                .reversing_start = reversing_start,
-                .shortening = shortening,
-                .delay = static_cast<double>(setting.delay),
-                .duration = static_cast<double>(setting.duration) * shortening,
-                .elapsed = 0.0,
-                .easing = {},
-                .points = {},
-            };
-            if (setting.delay < 0.0F) {
-                started.delay *= shortening;
-            }
-            started.easing =
-                read_transition_item(
-                    longhand_value(after_style, Property::transition_timing_function),
-                    Property::transition_timing_function, setting.timing_item, &started.points)
-                    .easing;
-            running_.push_back_within_capacity(started);
-            changed = true;
+            changed = changed || *property_changed;
         }
     }
     return changed;
+}
+
+std::expected<bool, Error> Transitions::change_property(const ElementChange& element,
+                                                        Property property) noexcept {
+    const std::size_t index = find(element.node, property);
+    if (index == running_.size() && !has_settings(*element.after)) {
+        return false;
+    }
+    const AnimatedValue before = read_animated(property, *element.before);
+    const AnimatedValue after = read_animated(property, *element.after);
+    Setting setting{};
+    const bool matched = find_setting(*element.after, property, setting);
+    const bool can_start = matched && element.rendered && combined_duration(setting) > 0.0;
+    double shortening = 1.0;
+    AnimatedValue reversing_start = before;
+    bool changed = false;
+    if (index != running_.size()) {
+        Running& running = running_[index];
+        if (matched && element.rendered && same_animated(property, running.end, after)) {
+            return false;
+        }
+        // Any other change stops the running transition. A transition back
+        // to its start is shorter by the part it ran (CSS Transitions 1,
+        // section 3, step 4).
+        const bool reverses = same_animated(property, running.reversing_start, after);
+        const double factor =
+            (eased_progress(running) * running.shortening) + (1.0 - running.shortening);
+        const AnimatedValue old_end = running.end;
+        running.node = no_node;
+        remove_marked();
+        changed = true;
+        if (reverses) {
+            shortening = std::clamp(factor < 0.0 ? -factor : factor, 0.0, 1.0);
+            reversing_start = old_end;
+        }
+    }
+    if (!can_start || same_animated(property, before, after)) {
+        return changed;
+    }
+    AnimatedValue from = before;
+    AnimatedValue goal = after;
+    if (!prepare_interpolation(property, from, goal, element.width, element.height)) {
+        return changed;
+    }
+    if (const std::expected<void, Error> reserved = running_.reserve_one_more(); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    Running started{
+        .node = element.node,
+        .property = property,
+        .from = from,
+        .goal = goal,
+        .end = after,
+        .reversing_start = reversing_start,
+        .shortening = shortening,
+        .delay = static_cast<double>(setting.delay),
+        .duration = static_cast<double>(setting.duration) * shortening,
+        .elapsed = 0.0,
+        .easing = Easing(),
+        .points = LinearPoints(),
+    };
+    if (setting.delay < 0.0F) {
+        started.delay *= shortening;
+    }
+    started.easing = read_transition_item(
+                         longhand_value(*element.after, Property::transition_timing_function),
+                         Property::transition_timing_function, setting.timing_item, &started.points)
+                         .easing;
+    running_.push_back_within_capacity(started);
+    return true;
 }
 
 void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
@@ -308,7 +317,7 @@ Transitions::overrides(const HostAllocator& allocator) const noexcept {
     return list;
 }
 
-double Transitions::eased_progress(const Running& running) const noexcept {
+double Transitions::eased_progress(const Running& running) noexcept {
     const double active = running.elapsed - running.delay;
     if (active < 0.0) {
         return 0.0;
@@ -317,8 +326,8 @@ double Transitions::eased_progress(const Running& running) const noexcept {
     return evaluate_easing(running.easing, running.points.span(), progress);
 }
 
-AnimatedValue Transitions::value_now(const Running& running) const noexcept {
-    return interpolate(running.property, running.from, running.to, eased_progress(running));
+AnimatedValue Transitions::value_now(const Running& running) noexcept {
+    return interpolate(running.property, running.from, running.goal, eased_progress(running));
 }
 
 std::size_t Transitions::find(NodeIndex node, Property property) const noexcept {

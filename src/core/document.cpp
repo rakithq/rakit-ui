@@ -1,5 +1,6 @@
 #include "core/document.hpp"
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/binding.hpp"
 #include "core/cascade.hpp"
@@ -14,6 +15,7 @@
 #include "core/layout.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
+#include "core/transitions.hpp"
 #include "core/utf8.hpp"
 #include "rakit_ui.h"
 
@@ -375,8 +377,11 @@ void Document::take(Presentation presentation, const Viewport& viewport) noexcep
     needs_layout_ = true;
     needs_restyle_ = false;
     // The document has its new styles now. A failure only leaves the
-    // values of the transitions out until the next advance().
-    (void)refresh_shown(viewport);
+    // values of the transitions out until the next advance(), which tries
+    // again and gives the error.
+    if (!refresh_shown(viewport)) {
+        return;
+    }
 }
 
 std::expected<void, Error> Document::change_transitions(std::span<const Style> after,

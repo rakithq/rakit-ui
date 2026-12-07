@@ -44,6 +44,12 @@ constexpr std::array<PositionInfo, 6> positions = {
 
 constexpr float hundred = 100.0F;
 
+// The control points of the keywords (CSS Easing 2, section 3.2).
+constexpr std::array<float, 4> linear_curve = {0.0F, 0.0F, 1.0F, 1.0F};
+constexpr std::array<float, 4> ease_in_curve = {0.42F, 0.0F, 1.0F, 1.0F};
+constexpr std::array<float, 4> ease_out_curve = {0.0F, 0.0F, 0.58F, 1.0F};
+constexpr std::array<float, 4> ease_in_out_curve = {0.42F, 0.0F, 0.58F, 1.0F};
+
 // The timing function of a keyword (CSS Easing 2, sections 2.2 and 3.2).
 Easing keyword_easing(EasingKeyword keyword) noexcept {
     Easing easing;
@@ -53,16 +59,16 @@ Easing keyword_easing(EasingKeyword keyword) noexcept {
     case EasingKeyword::ease:
         break;
     case EasingKeyword::linear:
-        easing.bezier = {0.0F, 0.0F, 1.0F, 1.0F};
+        easing.bezier = linear_curve;
         break;
     case EasingKeyword::ease_in:
-        easing.bezier = {0.42F, 0.0F, 1.0F, 1.0F};
+        easing.bezier = ease_in_curve;
         break;
     case EasingKeyword::ease_out:
-        easing.bezier = {0.0F, 0.0F, 0.58F, 1.0F};
+        easing.bezier = ease_out_curve;
         break;
     case EasingKeyword::ease_in_out:
-        easing.bezier = {0.42F, 0.0F, 0.58F, 1.0F};
+        easing.bezier = ease_in_out_curve;
         break;
     case EasingKeyword::step_start:
         easing.kind = EasingKind::steps;
@@ -250,6 +256,27 @@ void fill_inputs(std::span<LinearPoint> points, std::span<bool> given) noexcept 
     }
 }
 
+// Adds the points of one stop: one point, or one for each input.
+std::expected<void, EasingError> add_linear_stop(const LinearStop& stop, LinearPoints* points,
+                                                 std::span<bool> given,
+                                                 std::size_t& count) noexcept {
+    const std::size_t added = stop.input_count == 0 ? 1 : stop.input_count;
+    if (count + added > max_linear_points) {
+        return std::unexpected(EasingError::too_many_points);
+    }
+    for (std::size_t index = 0; index < added; ++index) {
+        if (points != nullptr) {
+            points->points.at(count) = LinearPoint{
+                .output = stop.output,
+                .input = stop.input_count == 0 ? 0.0F : stop.inputs.at(index),
+            };
+        }
+        given[count] = stop.input_count != 0;
+        ++count;
+    }
+    return {};
+}
+
 std::expected<Easing, EasingError> parse_linear(std::span<const Token> component,
                                                 LinearPoints* points) noexcept {
     std::span<const Token> inside = component.subspan(1);
@@ -277,19 +304,10 @@ std::expected<Easing, EasingError> parse_linear(std::span<const Token> component
             return std::unexpected(stop.error());
         }
         ++arguments;
-        const std::size_t added = stop->input_count == 0 ? 1 : stop->input_count;
-        if (count + added > max_linear_points) {
-            return std::unexpected(EasingError::too_many_points);
-        }
-        for (std::size_t index = 0; index < added; ++index) {
-            if (points != nullptr) {
-                points->points.at(count) = LinearPoint{
-                    .output = stop->output,
-                    .input = stop->input_count == 0 ? 0.0F : stop->inputs.at(index),
-                };
-            }
-            given.at(count) = stop->input_count != 0;
-            ++count;
+        if (const std::expected<void, EasingError> added =
+                add_linear_stop(*stop, points, given, count);
+            !added) {
+            return std::unexpected(added.error());
         }
     }
     if (arguments < 2) {
@@ -312,66 +330,71 @@ double floor_of(double value) noexcept {
     return whole > value ? whole - 1.0 : whole;
 }
 
-// The x or y of a cubic Bézier curve from (0, 0) to (1, 1) at the parameter
-// `t`, with the control values `first` and `second`.
-double bezier_at(double first, double second, double t) noexcept {
-    // The polynomial form: ((a t + b) t + c) t.
-    const double c = 3.0 * first;
-    const double b = (3.0 * (second - first)) - c;
-    const double a = 1.0 - c - b;
-    return ((((a * t) + b) * t) + c) * t;
-}
+// The polynomial form ((cubic p + square) p + linear) p of the x or y of a
+// cubic Bézier curve from (0, 0) to (1, 1), with the control values `first`
+// and `second`.
+struct BezierAxis {
+    double cubic;
+    double square;
+    double linear;
 
-double bezier_slope(double first, double second, double t) noexcept {
-    const double c = 3.0 * first;
-    const double b = (3.0 * (second - first)) - c;
-    const double a = 1.0 - c - b;
-    return (((3.0 * a * t) + (2.0 * b)) * t) + c;
-}
+    static BezierAxis of(double first, double second) noexcept {
+        const double linear = 3.0 * first;
+        const double square = (3.0 * (second - first)) - linear;
+        return BezierAxis{.cubic = 1.0 - linear - square, .square = square, .linear = linear};
+    }
 
-// The y of a cubic-bezier() timing function at x, as Chrome finds it: Newton
-// steps, then bisection when they do not converge.
-double solve_bezier(const std::array<float, 4>& bezier, double x) noexcept {
-    const auto x1 = static_cast<double>(bezier[0]);
-    const auto y1 = static_cast<double>(bezier[1]);
-    const auto x2 = static_cast<double>(bezier[2]);
-    const auto y2 = static_cast<double>(bezier[3]);
-    if (x <= 0.0 || x >= 1.0) {
-        return x <= 0.0 ? 0.0 : 1.0;
+    [[nodiscard]] double at(double parameter) const noexcept {
+        return ((((cubic * parameter) + square) * parameter) + linear) * parameter;
+    }
+    // The derivative: the powers 3 and 2 become factors.
+    [[nodiscard]] double slope(double parameter) const noexcept {
+        constexpr double cubic_power = 3.0;
+        constexpr double square_power = 2.0;
+        return (((cubic_power * cubic * parameter) + (square_power * square)) * parameter) + linear;
+    }
+};
+
+// The y of a cubic-bezier() timing function at `input`, as Chrome finds it:
+// Newton steps, then bisection when they do not converge.
+double solve_bezier(const std::array<float, 4>& bezier, double input) noexcept {
+    const BezierAxis horizontal =
+        BezierAxis::of(static_cast<double>(bezier[0]), static_cast<double>(bezier[2]));
+    const BezierAxis vertical =
+        BezierAxis::of(static_cast<double>(bezier[1]), static_cast<double>(bezier[3]));
+    if (input <= 0.0 || input >= 1.0) {
+        return input <= 0.0 ? 0.0 : 1.0;
     }
     constexpr double epsilon = 1e-7;
     constexpr int newton_steps = 8;
-    double t = x;
+    double parameter = input;
     for (int step = 0; step < newton_steps; ++step) {
-        const double error = bezier_at(x1, x2, t) - x;
+        const double error = horizontal.at(parameter) - input;
         if (error < epsilon && error > -epsilon) {
-            return bezier_at(y1, y2, t);
+            return vertical.at(parameter);
         }
-        const double slope = bezier_slope(x1, x2, t);
+        const double slope = horizontal.slope(parameter);
         constexpr double flat = 1e-6;
         if (slope < flat && slope > -flat) {
             break;
         }
-        t -= error / slope;
+        parameter -= error / slope;
     }
     double low = 0.0;
     double high = 1.0;
-    t = x;
+    parameter = input;
     constexpr int bisection_steps = 64;
     for (int step = 0; step < bisection_steps; ++step) {
-        const double value = bezier_at(x1, x2, t);
-        const double error = value - x;
+        const double value = horizontal.at(parameter);
+        const double error = value - input;
         if (error < epsilon && error > -epsilon) {
             break;
         }
-        if (value < x) {
-            low = t;
-        } else {
-            high = t;
-        }
-        t = (low + high) / 2.0;
+        (value < input ? low : high) = parameter;
+        constexpr double half = 0.5;
+        parameter = (low + high) * half;
     }
-    return bezier_at(y1, y2, t);
+    return vertical.at(parameter);
 }
 
 // The output of steps() (CSS Easing 2, section 3.1), with the before flag

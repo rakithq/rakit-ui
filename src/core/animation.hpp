@@ -4,7 +4,6 @@
 #include "core/style.hpp"
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 
 namespace rakit::ui {
@@ -35,8 +34,8 @@ struct AnimatedValue {
 // The value of a running transition for the cascade: it wins over all
 // declarations of the element.
 struct StyleOverride {
-    NodeIndex node;
-    Property property;
+    NodeIndex node = no_node;
+    Property property = Property::font_size;
     AnimatedValue value;
 };
 
@@ -74,14 +73,14 @@ bool same_animated(Property property, const AnimatedValue& first,
 // matrix after their common start. A percentage in a translate that goes
 // into a matrix is a part of the border box size `width` x `height`. Gives
 // false when the values cannot mix: then the property changes at once.
-bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& to, float width,
+bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& goal, float width,
                            float height) noexcept;
 
 // The value at `progress` between two prepared values: 0 gives `from` and 1
-// gives `to`. A progress out of 0 to 1 (from a cubic-bezier() that goes
+// gives `goal`. A progress out of 0 to 1 (from a cubic-bezier() that goes
 // past its ends) gives a value past the ends, kept in the range of the
 // property.
-AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& to,
+AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& goal,
                           double progress) noexcept;
 
 } // namespace rakit::ui

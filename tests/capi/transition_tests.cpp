@@ -417,15 +417,16 @@ struct EndRecorder {
     static void record(void* user_data, const rkui_event* event) {
         auto* self = static_cast<EndRecorder*>(user_data);
         REQUIRE(event->struct_size >= sizeof(rkui_event));
-        std::array<char, 64> id{};
+        std::array<char, 64> target_id{};
         std::size_t length = 0;
         std::uint32_t found = 0;
-        CHECK(rkui_element_get_attribute(self->screen->get(), event->target, "id", 2, id.data(),
-                                         id.size(), &length, &found) == RKUI_OK);
+        CHECK(rkui_element_get_attribute(self->screen->get(), event->target, "id", 2,
+                                         target_id.data(), target_id.size(), &length,
+                                         &found) == RKUI_OK);
         std::array<char, 32> elapsed{};
         std::snprintf(elapsed.data(), elapsed.size(), "%g",
                       static_cast<double>(event->elapsed_time));
-        self->lines.push_back(std::string(id.data(), length) + " " +
+        self->lines.push_back(std::string(target_id.data(), length) + " " +
                               std::string(event->property_name, event->property_name_length) + " " +
                               elapsed.data());
         self->current = event->current_element;

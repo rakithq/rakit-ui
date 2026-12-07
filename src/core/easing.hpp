@@ -59,12 +59,15 @@ struct LinearPoints {
     }
 };
 
+// The control points of ease, the initial timing function.
+constexpr std::array<float, 4> ease_curve = {0.25F, 0.1F, 0.25F, 1.0F};
+
 // A timing function. linear() keeps its points out of this struct.
 struct Easing {
     EasingKind kind = EasingKind::cubic_bezier;
     EasingKeyword keyword = EasingKeyword::ease;
     // cubic-bezier(): x1, y1, x2 and y2.
-    std::array<float, 4> bezier{0.25F, 0.1F, 0.25F, 1.0F};
+    std::array<float, 4> bezier = ease_curve;
     // steps(): the number of intervals and the step position.
     std::uint32_t steps = 1;
     StepPosition position = StepPosition::end;

@@ -352,13 +352,13 @@ enum class TransformKind : std::uint8_t {
 
 // One function of a transform list.
 struct TransformFunction {
-    TransformKind kind;
+    TransformKind kind = TransformKind::translate;
     // translate: x and y, px or a percentage of the border box.
-    std::array<Length, 2> offset;
+    std::array<Length, 2> offset{pixels(0.0F), pixels(0.0F)};
     // scale: the x and y factors.
-    std::array<float, 2> factor;
+    std::array<float, 2> factor{1.0F, 1.0F};
     // rotate: the angle in degrees, clockwise.
-    float angle;
+    float angle = 0.0F;
     // matrix: the shear factor.
     float shear = 0.0F;
 };
@@ -1210,8 +1210,9 @@ template <class Writer>
 void write_matrix(Writer& writer, const TransformFunction& function) noexcept {
     const MatrixParts matrix = matrix_of(function);
     writer.append("matrix(");
-    const std::array<float, 6> values = {matrix.a, matrix.b, matrix.c,
-                                         matrix.d, matrix.e, matrix.f};
+    const std::array<float, 6> values = {
+        matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f,
+    };
     for (std::size_t index = 0; index < values.size(); ++index) {
         writer.append(index != 0 ? ", " : "");
         write_number(writer, values.at(index));
@@ -1304,6 +1305,15 @@ void write_image(Writer& writer, const Image& image, Color current) noexcept {
         }
     }
     writer.append(")");
+}
+
+// Writes letter-spacing as a browser computes it: 0 is normal.
+template <class Writer> void write_letter_spacing(Writer& writer, Length spacing) noexcept {
+    if (spacing.type == LengthType::pixels && spacing.value == 0.0F) {
+        writer.append("normal");
+        return;
+    }
+    write_length(writer, spacing);
 }
 
 // Writes a time in seconds, as a browser computes it: "0.25s".
@@ -1459,12 +1469,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         }
         return;
     case Property::letter_spacing:
-        // A browser gives 0 as normal.
-        if (style.letter_spacing.type == LengthType::pixels && style.letter_spacing.value == 0.0F) {
-            writer.append("normal");
-            return;
-        }
-        detail::write_length(writer, style.letter_spacing);
+        detail::write_letter_spacing(writer, style.letter_spacing);
         return;
     case Property::text_align:
         writer.append(keyword_name(style.text_align));

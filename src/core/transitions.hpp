@@ -8,9 +8,10 @@
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
+#include "rakit_ui.h"
 
+#include <algorithm>
 #include <cstddef>
-#include <cstdint>
 #include <expected>
 #include <span>
 
@@ -78,12 +79,8 @@ class Transitions {
     // True when a running transition changes a property for which
     // `test` is true.
     template <class Test> [[nodiscard]] bool any_property(Test test) const noexcept {
-        for (const Running& running : running_.span()) {
-            if (test(running.property)) {
-                return true;
-            }
-        }
-        return false;
+        return std::ranges::any_of(
+            running_.span(), [&test](const Running& running) { return test(running.property); });
     }
 
     // The transitions that came to their end since the last call.
@@ -92,29 +89,29 @@ class Transitions {
 
   private:
     struct Running {
-        NodeIndex node;
-        Property property;
+        NodeIndex node = no_node;
+        Property property = Property::font_size;
         // The values to mix, after prepare_interpolation().
         AnimatedValue from;
-        AnimatedValue to;
+        AnimatedValue goal;
         // The end value as the style gives it, to find a changed target.
         AnimatedValue end;
         // The start value that a transition back goes to (CSS Transitions 1,
         // section 3: reversing-adjusted start value).
         AnimatedValue reversing_start;
-        double shortening;
+        double shortening = 1.0;
         // In seconds. The time since the start includes the delay.
-        double delay;
-        double duration;
-        double elapsed;
+        double delay = 0.0;
+        double duration = 0.0;
+        double elapsed = 0.0;
         Easing easing;
         LinearPoints points;
     };
 
     // The output of the timing function at the time now: 0 before the end
     // of the delay.
-    [[nodiscard]] double eased_progress(const Running& running) const noexcept;
-    [[nodiscard]] AnimatedValue value_now(const Running& running) const noexcept;
+    [[nodiscard]] static double eased_progress(const Running& running) noexcept;
+    [[nodiscard]] static AnimatedValue value_now(const Running& running) noexcept;
     // The index in running_ of the transition of `property` of `node`, or
     // running_.size().
     [[nodiscard]] std::size_t find(NodeIndex node, Property property) const noexcept;
@@ -124,6 +121,25 @@ class Transitions {
     // Puts the transitions in node order.
     void sort() noexcept;
     std::expected<bool, Error> change(const StyleChange& change) noexcept;
+    // Moves each transition to the new node of its node. Gives true when a
+    // node went away with its transitions.
+    bool follow_nodes(std::span<const NodeIndex> remap) noexcept;
+    // One element of a style change.
+    struct ElementChange {
+        NodeIndex node;
+        const Style* before;
+        const Style* after;
+        // True when the element has a box before the change and display is
+        // not none after it.
+        bool rendered;
+        // The border box size of the last layout.
+        float width;
+        float height;
+    };
+    // Starts, keeps or stops the transition of one property of an element.
+    // Gives true when a transition starts or stops.
+    std::expected<bool, Error> change_property(const ElementChange& element,
+                                               Property property) noexcept;
 
     HostAllocator allocator_;
     // In node order.

@@ -1,6 +1,7 @@
 #include "core/style.hpp"
 
 #include "core/css_tokenizer.hpp"
+#include "core/easing.hpp"
 #include "core/math.hpp"
 #include "core/source_cursor.hpp"
 
@@ -2570,7 +2571,10 @@ std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token
     }
     if (is_ident(token, "none")) {
         return TransitionTarget{
-            .kind = TransitionTargetKind::none, .property = Property::font_size, .name = {}};
+            .kind = TransitionTargetKind::none,
+            .property = Property::font_size,
+            .name = {},
+        };
     }
     // A <custom-ident> cannot be a CSS-wide keyword or default.
     constexpr std::array<std::string_view, 6> reserved = {
@@ -2583,12 +2587,17 @@ std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token
     }
     const std::expected<Property, ValueResult> property = find_property(token.value);
     if (!property) {
-        return TransitionTarget{.kind = TransitionTargetKind::unknown,
-                                .property = Property::font_size,
-                                .name = token.value};
+        return TransitionTarget{
+            .kind = TransitionTargetKind::unknown,
+            .property = Property::font_size,
+            .name = token.value,
+        };
     }
     return TransitionTarget{
-        .kind = TransitionTargetKind::property, .property = *property, .name = {}};
+        .kind = TransitionTargetKind::property,
+        .property = *property,
+        .name = {},
+    };
 }
 
 std::expected<Easing, ValueResult> parse_timing(std::span<const Token> component,
@@ -2602,6 +2611,20 @@ std::expected<Easing, ValueResult> parse_timing(std::span<const Token> component
 
 // Reads one item of the transition shorthand: a property, a duration, a
 // timing function and a delay, in any order. The first time is the duration.
+// Reads a time of a shorthand item: the first one is the duration, the
+// second the delay. `times` counts the times before.
+std::expected<void, ValueResult> read_item_time(const Token& token, int& times,
+                                                TransitionItem& result) noexcept {
+    const std::expected<float, ValueResult> time =
+        times == 0 ? parse_duration(token) : parse_time(token);
+    if (!time || times == 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    (times == 0 ? result.duration : result.delay) = *time;
+    ++times;
+    return {};
+}
+
 std::expected<TransitionItem, ValueResult> read_shorthand_item(std::span<const Token> item,
                                                                LinearPoints* points) noexcept {
     Components parts;
@@ -2615,13 +2638,11 @@ std::expected<TransitionItem, ValueResult> read_shorthand_item(std::span<const T
     for (std::size_t index = 0; index < parts.size(); ++index) {
         const Token* single = parts.single(index);
         if (single != nullptr && single->type == TokenType::dimension) {
-            const std::expected<float, ValueResult> time =
-                times == 0 ? parse_duration(*single) : parse_time(*single);
-            if (!time || times == 2) {
-                return std::unexpected(ValueResult::invalid);
+            if (const std::expected<void, ValueResult> read =
+                    read_item_time(*single, times, result);
+                !read) {
+                return std::unexpected(read.error());
             }
-            (times == 0 ? result.duration : result.delay) = *time;
-            ++times;
             continue;
         }
         if (!has_easing) {

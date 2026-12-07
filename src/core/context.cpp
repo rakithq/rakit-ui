@@ -23,6 +23,7 @@
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
+#include "core/transitions.hpp"
 #include "core/user_agent_sheet.hpp"
 #include "core/utf8.hpp"
 #include "image/png.hpp"
@@ -1615,15 +1616,17 @@ void Context::add_transition_ends() noexcept {
         Document& document = *documents_[slot].document;
         for (const EndedTransition& ended : document.ended_transitions()) {
             // When the host has no memory, the event is lost.
-            (void)pending_events_.push_back(PendingEvent{
-                .type = RKUI_EVENT_TRANSITION_END,
-                .slot = slot,
-                .generation = documents_[slot].generation,
-                .source = document.source_of(ended.node),
-                .target = element_handle(slot, ended.node),
-                .property = ended.property,
-                .elapsed = ended.elapsed,
-            });
+            if (!pending_events_.push_back(PendingEvent{
+                    .type = RKUI_EVENT_TRANSITION_END,
+                    .slot = slot,
+                    .generation = documents_[slot].generation,
+                    .source = document.source_of(ended.node),
+                    .target = element_handle(slot, ended.node),
+                    .property = ended.property,
+                    .elapsed = ended.elapsed,
+                })) {
+                break;
+            }
         }
         document.clear_ended_transitions();
     }

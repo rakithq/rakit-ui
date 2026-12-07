@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <istream>
+#include <numbers>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -578,7 +580,7 @@ std::string transform_matrix(const std::string& value, double width, double heig
         const ValueParts parts = split_value(inside);
         const auto argument = [&](std::size_t index, double size) {
             const double number = parts.numbers.at(index);
-            return parts.texts.at(index + 1).starts_with("%") ? number * size / 100.0 : number;
+            return parts.texts.at(index + 1).starts_with('%') ? number * size / 100.0 : number;
         };
         Matrix function;
         if (name == "translate") {
@@ -588,20 +590,24 @@ std::string transform_matrix(const std::string& value, double width, double heig
             function.a = parts.numbers.at(0);
             function.d = parts.numbers.at(1);
         } else if (name == "rotate") {
-            const double radians = parts.numbers.at(0) * 3.14159265358979323846 / 180.0;
-            function = Matrix{.a = std::cos(radians),
-                              .b = std::sin(radians),
-                              .c = -std::sin(radians),
-                              .d = std::cos(radians),
-                              .e = 0.0,
-                              .f = 0.0};
+            const double radians = parts.numbers.at(0) * std::numbers::pi / 180.0;
+            function = Matrix{
+                .a = std::cos(radians),
+                .b = std::sin(radians),
+                .c = -std::sin(radians),
+                .d = std::cos(radians),
+                .e = 0.0,
+                .f = 0.0,
+            };
         } else {
-            function = Matrix{.a = parts.numbers.at(0),
-                              .b = parts.numbers.at(1),
-                              .c = parts.numbers.at(2),
-                              .d = parts.numbers.at(3),
-                              .e = parts.numbers.at(4),
-                              .f = parts.numbers.at(5)};
+            function = Matrix{
+                .a = parts.numbers.at(0),
+                .b = parts.numbers.at(1),
+                .c = parts.numbers.at(2),
+                .d = parts.numbers.at(3),
+                .e = parts.numbers.at(4),
+                .f = parts.numbers.at(5),
+            };
         }
         result = multiply(result, function);
         start = close + 1;
@@ -636,7 +642,7 @@ bool same_value(const std::string& actual, const std::string& expected) {
             ++color_channel;
         }
         const bool channel = color_channel >= 0 && color_channel < 3;
-        if (first.texts[index].contains(")")) {
+        if (first.texts[index].contains(')')) {
             color_channel = -1;
         }
         const double tolerance = channel ? 1.0 : 0.05 + (0.002 * std::fabs(second.numbers[index]));
@@ -695,7 +701,7 @@ std::string compare_transitions_with_browser(std::string_view name) {
             }
         }
         if (!same_value(actual, expected)) {
-            differences += line + ": the library gives " + actual + "\n";
+            differences.append(line).append(": the library gives ").append(actual).append("\n");
         }
     }
     return differences;

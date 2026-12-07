@@ -1,5 +1,6 @@
 #include "core/cascade.hpp"
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
@@ -207,7 +208,8 @@ class Cascader {
         }
         style.first_custom = styles_[parent].first_custom;
         style.custom_count = styles_[parent].custom_count;
-        style.from_parent = 0xFFU;
+        // Text has no declarations: it inherits each value.
+        style.from_parent = std::numeric_limits<std::uint8_t>::max();
         style.display =
             styles_[parent].display == Display::flex ? Display::block : Display::inline_level;
     }
@@ -881,8 +883,8 @@ class Cascader {
 
     // Sets the from_parent bits of the inherited properties with no
     // declaration of the element, or with inherit or unset.
-    void mark_from_parent(std::span<const Candidate*> winners, bool has_parent,
-                          Style& style) const noexcept {
+    static void mark_from_parent(std::span<const Candidate*> winners, bool has_parent,
+                                 Style& style) noexcept {
         if (!has_parent) {
             return;
         }

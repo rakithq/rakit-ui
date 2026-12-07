@@ -91,7 +91,7 @@ constexpr double angle_of(double y_value, double x_value) noexcept {
     const double x_size = x_value < 0.0 ? -x_value : x_value;
     const double y_size = y_value < 0.0 ? -y_value : y_value;
     // Also true for NaN.
-    if (!(x_size > 0.0 || y_size > 0.0)) {
+    if (!(x_size > 0.0) && !(y_size > 0.0)) {
         return 0.0;
     }
     const bool steep = y_size > x_size;
@@ -108,7 +108,9 @@ constexpr double angle_of(double y_value, double x_value) noexcept {
         term *= -square;
         sum += term / static_cast<double>((2 * index) + 1);
     }
-    double degrees = 4.0 * sum * degrees_per_radian;
+    // Two halvings: the angle is four times the angle of `small`.
+    constexpr double halvings_factor = 4.0;
+    double degrees = halvings_factor * sum * degrees_per_radian;
     if (steep) {
         degrees = quarter_turn - degrees;
     }

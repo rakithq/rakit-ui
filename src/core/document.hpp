@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/binding.hpp"
 #include "core/cascade.hpp"
