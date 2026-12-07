@@ -34,6 +34,14 @@
       shares the free space of each line between its words.</p>
     <p class="cut">An ellipsis cuts this long line at the edge of the panel</p>
     <p class="fallback">Room 101: the digits come from the fallback font</p>
+    <div class="settings" data-model="game" data-on-change="setting_changed()">
+      <label class="setting"><input type="checkbox" data-value="subtitles"> Subtitles</label>
+      <label class="setting"><input type="checkbox" data-value="vibration"> Vibration</label>
+      <div class="setting"><label for="volume">Volume</label>
+        <input id="volume" type="range" data-value="volume"> {{volume}}</div>
+      <div class="setting"><label for="name">Name</label>
+        <input id="name" data-value="player"></div>
+    </div>
   </div>
 </body>
 </html>

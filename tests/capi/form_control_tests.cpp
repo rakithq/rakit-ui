@@ -992,3 +992,31 @@ TEST_CASE("accent-color gives the fill color of checkboxes and ranges, and inher
                                                       "30 16 8 4 0075ffff\n"
                                                       "34 10 8 16 0075ffff\n"));
 }
+
+TEST_CASE("a text input on a line of text shows its value") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><div>H <input value="H"></div></body>)",
+                              std::string(noto_sans) + "body { display: block; margin: 0 }");
+    REQUIRE(screen.ok());
+
+    // The body text is 16 px: "H " is 15.97 px wide.
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), "1 21"));
+}
+
+TEST_CASE("a text input shows the text of its data-value and of a {{ }} value") {
+    TestHost host;
+    add_font(host);
+    std::array<char, 8> name{"H"};
+    const InputFixture screen(
+        host,
+        R"(<body data-model="game"><input data-value="player">)"
+        R"(<input value="{{player}}{{player}}"></body>)",
+        std::string(noto_sans) + "body { margin: 0 }", [&](rkui_context* context) {
+            bind_text_buffer(context, model(context, "game"), "player", name.data(), name.size());
+        });
+    REQUIRE(screen.ok());
+
+    // The second input starts at 206 px.
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), "5 211 221"));
+}

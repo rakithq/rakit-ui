@@ -1050,13 +1050,24 @@ class Expander {
     std::expected<void, Error> add_value_text(NodeIndex parent, std::uint32_t scope,
                                               SourcePosition position) noexcept {
         std::string_view value;
+        std::size_t value_index = attributes_.size();
         const Node& input = nodes_[parent];
-        for (const Attribute& attribute :
-             attributes_.span().subspan(input.first_attribute, input.attribute_count)) {
-            if (attribute.name == "value") {
-                value = attribute.value;
+        for (std::size_t index = input.first_attribute;
+             index < input.first_attribute + input.attribute_count; ++index) {
+            if (attributes_[index].name == "value") {
+                value = attributes_[index].value;
+                value_index = index;
             }
         }
+        // A value from a binding is in text_ and gets its place after the
+        // expansion: the text takes the same place.
+        const TextFix* bound = nullptr;
+        for (const TextFix& fix : fixes_.span()) {
+            if (fix.target == FixTarget::attribute_value && fix.index == value_index) {
+                bound = &fix;
+            }
+        }
+        const TextFix value_fix = bound != nullptr ? *bound : TextFix{};
         // The node is there also with no value, so that the document can
         // show the text that the player types.
         if (!has_room(position)) {
@@ -1064,6 +1075,8 @@ class Expander {
         }
         const auto text_node = static_cast<NodeIndex>(nodes_.size());
         const auto offset = static_cast<std::uint32_t>(text_.size());
+        // A copy: the push below can move the array.
+        const NodeIndex source = source_of_[parent];
         if (!nodes_.push_back(Node{
                 .kind = NodeKind::text,
                 .name_or_text = {},
@@ -1074,9 +1087,21 @@ class Expander {
                 .attribute_count = 0,
                 .position = position,
             }) ||
-            !last_child_.push_back(no_node) || !source_of_.push_back(source_of_[parent]) ||
-            !scope_of_.push_back(scope) || !copy_.push_back(edit_text_copy) || !append(value) ||
-            !add_fix(FixTarget::text, text_node, offset)) {
+            !last_child_.push_back(no_node) || !source_of_.push_back(source) ||
+            !scope_of_.push_back(scope) || !copy_.push_back(edit_text_copy)) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        const bool fixed = bound != nullptr
+                               ? fixes_
+                                     .push_back(TextFix{
+                                         .target = FixTarget::text,
+                                         .index = text_node,
+                                         .offset = value_fix.offset,
+                                         .size = value_fix.size,
+                                     })
+                                     .has_value()
+                               : append(value) && add_fix(FixTarget::text, text_node, offset);
+        if (!fixed) {
             return std::unexpected(Error::out_of_memory);
         }
         link(text_node, parent);

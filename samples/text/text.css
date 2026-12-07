@@ -33,3 +33,6 @@ p { margin: 0; }
 .wrap { text-align: justify; margin: 8px 0; }
 .cut { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .fallback { font-family: Letters, "Noto Sans"; color: #93c5fd; }
+.settings { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; accent-color: #f97316; }
+.setting input { font-family: inherit; }
+.setting input:focus { background-color: #fdba74; }
