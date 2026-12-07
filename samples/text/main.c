@@ -874,6 +874,14 @@ static void handle_event(rkui_context* context, SDL_Window* window, const SDL_Ev
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
         rkui_pointer_leave(context, NULL);
         break;
+    case SDL_EVENT_MOUSE_WHEEL: {
+        /* SDL gives a positive y for a turn away from the player, which
+         * moves the content down. One notch scrolls 48 px. */
+        const float step = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -48.0f : 48.0f;
+        rkui_pointer_wheel(context, event->wheel.x * step * density,
+                           -event->wheel.y * step * density, NULL);
+        break;
+    }
     default:
         break;
     }
