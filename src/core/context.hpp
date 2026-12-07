@@ -435,11 +435,28 @@ class Context {
     // Adds a solid rectangle.
     std::expected<void, Error> add_solid(float left, float top, float right, float bottom,
                                          Color color) noexcept;
-    // Paints the simple look of a checkbox over its background.
+    // Paints the look of a checkbox over its background, as in Chrome.
     std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
+    // Paints Chrome's check mark of a checkbox in the square `square`.
+    std::expected<void, Error> paint_check_mark(const rkui_rect& square, Color color) noexcept;
+    // Paints Chrome's focus ring around the control `node` when it has the
+    // focus and its focus is visible: a dark ring of 2 px with the outer
+    // radius `radius`, `outset` px out of the box, and a white ring of 1 px
+    // out of it.
+    std::expected<void, Error> paint_focus_ring(const Document& document, NodeIndex node,
+                                                float outset, float radius) noexcept;
+    // Adds a rounded box command with one radius and one border color, for
+    // the looks of the controls.
+    std::expected<void, Error> add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                            float border, Color border_color) noexcept;
+    // The same, with a border width for each side: top, right, bottom,
+    // left.
+    std::expected<void, Error> add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                            std::array<float, side_count> borders,
+                                            Color border_color) noexcept;
     // Paints the caret of the focused text input `node`.
     std::expected<void, Error> paint_caret(const Document& document, NodeIndex node) noexcept;
-    // Paints the simple look of a range over its background.
+    // Paints the look of a range over its background, as in Chrome.
     std::expected<void, Error> paint_range(const Document& document, NodeIndex node) noexcept;
     // Paints the outer or the inset box shadows of a box.
     std::expected<void, Error> paint_box_shadows(const LayoutBox& box, const Style& style,
@@ -800,9 +817,17 @@ class Context {
     // Gives the focus to the nearest element at or above the element of a
     // press, or takes it away when no element there can get it.
     void focus_on_press(const PointerTarget& press) noexcept;
+    // Notes input from a key or the gamepad, for the focus ring.
+    void note_key_input() noexcept;
 
     // The element with the focus.
     PointerTarget focus_target_;
+    // The last input was a pointer press. A focus move after a pointer
+    // press shows no focus ring on a checkbox or a range. A focus move after
+    // a key, the gamepad or no input shows it, as :focus-visible in Chrome.
+    bool pointer_input_ = false;
+    // The focused element shows its focus ring.
+    bool focus_visible_ = false;
     // The handle and the source node of the focused element, for its blur
     // event after the bindings removed it.
     std::uint64_t focus_handle_ = 0;

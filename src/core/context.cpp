@@ -2381,6 +2381,9 @@ bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
 }
 
 bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
+    if (pressed) {
+        pointer_input_ = true;
+    }
     const std::uint32_t bit = 1U << button;
     // As in a browser, each press moves :active to the element under the
     // pointer, each release takes it away, and a press of another button
@@ -2604,7 +2607,17 @@ void Context::slide(float x_position) noexcept {
                        rules.sanitize((rules.min * (1.0 - fraction)) + (rules.max * fraction)));
 }
 
+void Context::note_key_input() noexcept {
+    // As in Chrome, input from a key also shows the focus ring of the
+    // element that has the focus now.
+    pointer_input_ = false;
+    // The draw list then needs the ring.
+    dirty_ = dirty_ || (!focus_visible_ && has_focus());
+    focus_visible_ = true;
+}
+
 bool Context::key(std::uint32_t key) noexcept {
+    note_key_input();
     if (!has_focus()) {
         return false;
     }
@@ -2665,6 +2678,7 @@ bool Context::key(std::uint32_t key) noexcept {
 }
 
 bool Context::text_input(std::string_view text) noexcept {
+    note_key_input();
     if (!has_focus()) {
         return false;
     }
@@ -3193,6 +3207,7 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
         add_pending(RKUI_EVENT_BLUR, focus_target_.slot);
     }
     focus_target_ = target;
+    focus_visible_ = !pointer_input_;
     set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
     focus_handle_ = 0;
     focus_source_ = no_node;
@@ -3210,6 +3225,7 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
 }
 
 bool Context::navigate(std::uint32_t direction) noexcept {
+    note_key_input();
     // Left and right step a focused range, so that a gamepad can change it.
     if ((direction == RKUI_NAV_LEFT || direction == RKUI_NAV_RIGHT) &&
         step_focused_range(direction == RKUI_NAV_RIGHT)) {
@@ -3383,6 +3399,7 @@ NodeIndex Context::next_in_document(std::uint32_t slot, NodeIndex node,
 }
 
 bool Context::accept(bool pressed) noexcept {
+    note_key_input();
     if (pressed) {
         if (accept_held_) {
             return accept_used_;
@@ -3422,6 +3439,7 @@ void Context::cancel_accept() noexcept {
 }
 
 bool Context::back() noexcept {
+    note_key_input();
     if (has_focus()) {
         return back_from(focus_target_.slot, focus_target_.node);
     }
@@ -4002,46 +4020,291 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
 namespace {
 
 // The fill color of the look of a control: accent-color, or Chrome's blue
-// for auto.
+// for auto. As Chrome does, an accent color that is not opaque is put over
+// white, so that the look is opaque.
 Color accent_of(const Style& style) noexcept {
     constexpr Color chrome_accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
-    return style.accent_color_auto ? chrome_accent : style.accent_color;
+    if (style.accent_color_auto) {
+        return chrome_accent;
+    }
+    constexpr std::uint8_t full = 255;
+    const Color color = style.accent_color;
+    const auto over_white = [&color](std::uint8_t channel) noexcept {
+        return static_cast<std::uint8_t>(
+            ((unsigned{channel} * color.alpha) + (unsigned{full} * (full - color.alpha))) / full);
+    };
+    return Color{
+        .red = over_white(color.red),
+        .green = over_white(color.green),
+        .blue = over_white(color.blue),
+        .alpha = full,
+    };
+}
+
+// Chrome's accent color of a pressed control, for accent-color: auto.
+constexpr Color chrome_pressed_accent{.red = 0x37, .green = 0x93, .blue = 0xff, .alpha = 255};
+
+// The states that change the look of a control.
+enum class LookState : std::uint8_t {
+    normal,
+    pressed,
+    disabled,
+};
+constexpr std::size_t look_state_count = 3;
+
+// The look state of a checkbox or a range. Chrome also changes a custom
+// accent color when the control is pressed, but with a formula that the
+// library does not copy. So only a control with accent-color: auto gets the
+// pressed look.
+LookState look_state(const Document& document, NodeIndex node) noexcept {
+    if (document.dom().is_disabled(document.dom().nodes()[node])) {
+        return LookState::disabled;
+    }
+    if ((document.states()[node] & element_state_active) != 0 &&
+        document.styles()[node].accent_color_auto) {
+        return LookState::pressed;
+    }
+    return LookState::normal;
+}
+
+// The fifth root of a value in (0, 1], by Newton's method from above.
+double fifth_root(double value) noexcept {
+    constexpr int max_steps = 64;
+    constexpr double fifth = 5.0;
+    double root = 1.0;
+    for (int step = 0; step < max_steps; ++step) {
+        const double square = root * root;
+        const double next = root - (((square * square * root) - value) / (fifth * square * square));
+        if (!(next < root)) {
+            break;
+        }
+        root = next;
+    }
+    return root;
+}
+
+// The linear light of an sRGB channel, as in CSS Color 4: the core has no
+// pow(), so x^2.4 is x^2 times the fifth root of x^2.
+double linear_channel(std::uint8_t channel) noexcept {
+    constexpr double full = 255.0;
+    constexpr double linear_limit = 0.04045;
+    constexpr double linear_scale = 12.92;
+    constexpr double offset = 0.055;
+    constexpr double scale = 1.055;
+    const double value = static_cast<double>(channel) / full;
+    if (value <= linear_limit) {
+        return value / linear_scale;
+    }
+    const double base = (value + offset) / scale;
+    return base * base * fifth_root(base * base);
+}
+
+// The relative luminance of a color, as in CSS Color 4.
+double luminance_of(Color color) noexcept {
+    constexpr double red_weight = 0.2126;
+    constexpr double green_weight = 0.7152;
+    constexpr double blue_weight = 0.0722;
+    return (red_weight * linear_channel(color.red)) + (green_weight * linear_channel(color.green)) +
+           (blue_weight * linear_channel(color.blue));
+}
+
+// True when the contrast of an accent color with a light background is
+// below 3. Chrome then draws the part of a control on that background dark:
+// the check mark on white, and the track on its light track color. An
+// accent color that is lighter than the background has a contrast below
+// 1.2 with these backgrounds, so the background is the light color here.
+bool low_contrast(Color accent, Color background) noexcept {
+    constexpr double offset = 0.05;
+    constexpr double limit = 3.0;
+    return luminance_of(background) + offset < limit * (luminance_of(accent) + offset);
 }
 
 } // namespace
 
 std::expected<void, Error> Context::paint_checkbox(const Document& document,
                                                    NodeIndex node) noexcept {
-    // The simple look: a frame, or a filled square with a white center when
-    // checked.
-    constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
-    constexpr Color frame{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 255};
-    const Color accent = accent_of(document.styles()[node]);
-    constexpr float line = 1.0F;
-    constexpr float center_inset = 4.0F;
+    // Chrome's look: a white box with a gray border of 1 px, or a filled box
+    // with a check mark when checked. The outer radius is 2.5 px, because
+    // Chrome draws a border of radius 2 px on the middle of the border.
+    // Chrome's dark focus ring goes from 3 px to 1 px out of the box, with
+    // an outer radius of 3 px.
+    constexpr float radius = 2.5F;
+    constexpr float border = 1.0F;
+    constexpr float ring_outset = 3.0F;
+    constexpr float ring_radius = 3.0F;
     const LayoutBox& box = document.boxes()[node];
-    const float right = box.x + box.width;
-    const float bottom = box.y + box.height;
-    if ((document.states()[node] & element_state_checked) != 0) {
-        if (const std::expected<void, Error> added = add_solid(box.x, box.y, right, bottom, accent);
-            !added) {
-            return added;
-        }
-        return add_solid(box.x + center_inset, box.y + center_inset, right - center_inset,
-                         bottom - center_inset, white);
+    const LookState state = look_state(document, node);
+    const auto ring = [&] noexcept {
+        return paint_focus_ring(document, node, ring_outset, ring_radius);
+    };
+    // Chrome draws the largest square in the middle of the box.
+    const float size = std::min(box.width, box.height);
+    const rkui_rect square{
+        .x = box.x + ((box.width - size) / 2.0F),
+        .y = box.y + ((box.height - size) / 2.0F),
+        .width = size,
+        .height = size,
+    };
+    if ((document.states()[node] & element_state_checked) == 0) {
+        // A disabled checkbox has Chrome's gray of alpha 0.3 (0x4d) over a
+        // light fill.
+        constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
+        constexpr Color disabled_white{.red = 0xf5, .green = 0xf5, .blue = 0xf5, .alpha = 0xad};
+        constexpr std::array<Color, look_state_count> frames = {
+            Color{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 255},
+            Color{.red = 0x8d, .green = 0x8d, .blue = 0x8d, .alpha = 255},
+            Color{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 0x4d},
+        };
+        return add_look_box(square, radius, state == LookState::disabled ? disabled_white : white,
+                            border, std::span(frames)[static_cast<std::size_t>(state)])
+            .and_then(ring);
     }
-    const std::expected<void, Error> added =
-        add_solid(box.x, box.y, right, bottom, white)
-            .and_then([&] noexcept { return add_solid(box.x, box.y, right, box.y + line, frame); })
-            .and_then(
-                [&] noexcept { return add_solid(box.x, bottom - line, right, bottom, frame); })
-            .and_then([&] noexcept {
-                return add_solid(box.x, box.y + line, box.x + line, bottom - line, frame);
-            })
-            .and_then([&] noexcept {
-                return add_solid(right - line, box.y + line, right, bottom - line, frame);
-            });
-    return added;
+    // Chrome's disabled check: its gray of alpha 0.3 over the light fill,
+    // and a white check mark of alpha 0.6 (0x99).
+    constexpr Color disabled_fill{.red = 0xc4, .green = 0xc4, .blue = 0xc4, .alpha = 0xc6};
+    constexpr Color white_mark{.red = 255, .green = 255, .blue = 255, .alpha = 255};
+    constexpr Color disabled_mark{.red = 255, .green = 255, .blue = 255, .alpha = 0x99};
+    constexpr Color dark_mark{.red = 0x3b, .green = 0x3b, .blue = 0x3b, .alpha = 255};
+    Color fill = accent_of(document.styles()[node]);
+    Color mark = low_contrast(fill, white_mark) ? dark_mark : white_mark;
+    if (state == LookState::pressed) {
+        fill = chrome_pressed_accent;
+    } else if (state == LookState::disabled) {
+        fill = disabled_fill;
+        mark = disabled_mark;
+    }
+    if (const std::expected<void, Error> added = add_look_box(square, radius, fill, 0.0F, fill);
+        !added) {
+        return added;
+    }
+    return paint_check_mark(square, mark).and_then(ring);
+}
+
+std::expected<void, Error> Context::paint_focus_ring(const Document& document, NodeIndex node,
+                                                     float outset, float radius) noexcept {
+    if ((document.states()[node] & element_state_focus) == 0 || !focus_visible_) {
+        return {};
+    }
+    const LayoutBox& box = document.boxes()[node];
+    constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
+    constexpr Color dark{.red = 0x10, .green = 0x10, .blue = 0x10, .alpha = 255};
+    constexpr float white_line = 1.0F;
+    constexpr float dark_line = 2.0F;
+    const auto ring = [&box](float out) noexcept {
+        return rkui_rect{
+            .x = box.x - out,
+            .y = box.y - out,
+            .width = box.width + (both_sides * out),
+            .height = box.height + (both_sides * out),
+        };
+    };
+    return add_look_box(ring(outset + white_line), radius + white_line, clear, white_line, white)
+        .and_then(
+            [&] noexcept { return add_look_box(ring(outset), radius, clear, dark_line, dark); });
+}
+
+std::expected<void, Error> Context::paint_check_mark(const rkui_rect& square,
+                                                     Color color) noexcept {
+    // Chrome strokes the path (0.2, 0.5), (0.4, 0.7), (0.8, 0.2) of the box.
+    // The stroke is 0.16 of the box wide. One box makes the same shape: its
+    // local x axis goes along the second segment of the path and its y axis
+    // along the first. Its left border is then the first segment and its
+    // bottom border the second. The corner is exact, and no part of the
+    // mark is painted two times, which shows when the mark is not opaque.
+    // The ends are cut along the other segment, about 6 degrees off the
+    // square ends of Chrome.
+    constexpr double start_x = 0.2;
+    constexpr double start_y = 0.5;
+    constexpr double corner_x = 0.4;
+    constexpr double corner_y = 0.7;
+    constexpr double end_x = 0.8;
+    constexpr double end_y = 0.2;
+    constexpr double stroke_part = 0.16;
+    const auto size = static_cast<double>(square.width);
+    const double first_x = (corner_x - start_x) * size;
+    const double first_y = (corner_y - start_y) * size;
+    const double second_x = (end_x - corner_x) * size;
+    const double second_y = (end_y - corner_y) * size;
+    const double first_length = square_root((first_x * first_x) + (first_y * first_y));
+    const double second_length = square_root((second_x * second_x) + (second_y * second_y));
+    if (!(first_length > 0.0) || !(second_length > 0.0)) {
+        return {};
+    }
+    // The unit directions of the two segments. A stroke of width w across
+    // a slanted axis is w / sine wide in the local space, where sine is the
+    // sine of the angle between the segments.
+    const Affine axes{
+        .a = second_x / second_length,
+        .b = second_y / second_length,
+        .c = first_x / first_length,
+        .d = first_y / first_length,
+    };
+    const double sine = (axes.a * axes.d) - (axes.b * axes.c);
+    const double border = (stroke_part * size) / sine;
+    const double half = border / static_cast<double>(both_sides);
+    // The local origin is the outer corner of the box, so that the middles
+    // of the borders meet at the corner of the path.
+    const double corner_left = static_cast<double>(square.x) + (corner_x * size);
+    const double corner_top = static_cast<double>(square.y) + (corner_y * size);
+    const RestoreValue restore_transform(transform_);
+    transform_ = transform_ *
+                 translation(corner_left - (half * axes.a) - (first_length * axes.c),
+                             corner_top - (half * axes.b) - (first_length * axes.d)) *
+                 axes;
+    // The top and right sides get a negative width: the inner shape then
+    // goes out of the box there. With a width of 0, the soft edges of the
+    // inner and the outer shape are at the same place and leave a thin edge
+    // of the mark color along those sides. The soft edge is 1 px of the
+    // screen, which is more than 1 px of the box under a small scale, so the
+    // inner shape goes out by the size of the box.
+    constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    const float out_of_box = -square.width;
+    const auto width = static_cast<float>(border);
+    return add_look_box(
+        rkui_rect{
+            .x = 0.0F,
+            .y = 0.0F,
+            .width = static_cast<float>(second_length + half),
+            .height = static_cast<float>(first_length + half),
+        },
+        0.0F, clear, std::array<float, side_count>{out_of_box, out_of_box, width, width}, color);
+}
+
+std::expected<void, Error> Context::add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                                 float border, Color border_color) noexcept {
+    return add_look_box(rect, radius, fill,
+                        std::array<float, side_count>{border, border, border, border},
+                        border_color);
+}
+
+std::expected<void, Error> Context::add_look_box(const rkui_rect& rect, float radius, Color fill,
+                                                 std::array<float, side_count> borders,
+                                                 Color border_color) noexcept {
+    rkui_material_data data{};
+    data.shape.rect = rect;
+    std::ranges::fill(data.shape.radii, radius);
+    const Color faded_border = faded(border_color);
+    for (std::size_t side = 0; side < side_count; ++side) {
+        std::span(data.border_widths)[side] = std::span(borders)[side];
+        const std::span<std::uint8_t, 4> target(std::span(data.border_colors)[side]);
+        target[0] = faded_border.red;
+        target[1] = faded_border.green;
+        target[2] = faded_border.blue;
+        target[3] = faded_border.alpha;
+    }
+    return add_quad(RKUI_MATERIAL_ROUNDED_BOX, 0,
+                    Quad{
+                        .left = rect.x,
+                        .top = rect.y,
+                        .right = rect.x + rect.width,
+                        .bottom = rect.y + rect.height,
+                        .u0 = rect.x,
+                        .v0 = rect.y,
+                        .u1 = rect.x + rect.width,
+                        .v1 = rect.y + rect.height,
+                    },
+                    fill, &data);
 }
 
 std::expected<void, Error> Context::paint_caret(const Document& document, NodeIndex node) noexcept {
@@ -4061,34 +4324,77 @@ std::expected<void, Error> Context::paint_caret(const Document& document, NodeIn
 }
 
 std::expected<void, Error> Context::paint_range(const Document& document, NodeIndex node) noexcept {
-    // The simple look: a track with a frame, the part up to the value in
-    // the accent color, and a rectangle thumb whose center is at the place
-    // of the center of Chrome's thumb.
-    constexpr Color track_frame{.red = 0xb2, .green = 0xb2, .blue = 0xb2, .alpha = 255};
-    constexpr Color track{.red = 0xef, .green = 0xef, .blue = 0xef, .alpha = 255};
-    const Color accent = accent_of(document.styles()[node]);
-    constexpr float track_height = 4.0F;
+    // Chrome's look: a track 8 px high with round ends and a border of
+    // gray at alpha 0.5, the part of the track up to the center of the
+    // thumb in the accent color, and a round thumb. The value part ends
+    // under the thumb, so its round end does not show.
+    constexpr float track_height = 8.0F;
     constexpr float line = 1.0F;
-    constexpr float half_thumb = 4.0F;
     const LayoutBox& box = document.boxes()[node];
     const Node& element = document.dom().nodes()[node];
+    const LookState state = look_state(document, node);
+    // The track and its border in each look state. A disabled range has
+    // Chrome's colors of alpha 0.3 (0x4d) and a gray thumb.
+    constexpr std::array<Color, look_state_count> tracks = {
+        Color{.red = 0xef, .green = 0xef, .blue = 0xef, .alpha = 255},
+        Color{.red = 0xf5, .green = 0xf5, .blue = 0xf5, .alpha = 255},
+        Color{.red = 0xef, .green = 0xef, .blue = 0xef, .alpha = 0x4d},
+    };
+    constexpr std::array<Color, look_state_count> frames = {
+        Color{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 0x80},
+        Color{.red = 0x8d, .green = 0x8d, .blue = 0x8d, .alpha = 0x80},
+        Color{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 0x4d},
+    };
+    constexpr Color disabled_fill{.red = 0xcb, .green = 0xcb, .blue = 0xcb, .alpha = 255};
+    // With a light accent color, Chrome draws the track dark, with a light
+    // border.
+    constexpr Color dark_track{.red = 0x3b, .green = 0x3b, .blue = 0x3b, .alpha = 255};
+    constexpr Color dark_frame{.red = 0x85, .green = 0x85, .blue = 0x85, .alpha = 255};
+    const auto index = static_cast<std::size_t>(state);
+    Color accent = accent_of(document.styles()[node]);
+    Color track = std::span(tracks)[index];
+    Color frame = std::span(frames)[index];
+    if (state == LookState::pressed) {
+        accent = chrome_pressed_accent;
+    } else if (state == LookState::disabled) {
+        accent = disabled_fill;
+    } else if (low_contrast(accent, track)) {
+        track = dark_track;
+        frame = dark_frame;
+    }
     const RangeRules rules = RangeRules::of(document.dom(), element);
     const double span = rules.max - rules.min;
     const double fraction = span > 0.0 ? (document.range_value(node) - rules.min) / span : 0.0;
     const float center =
         box.x + (range_thumb_width / 2.0F) +
         static_cast<float>(fraction * static_cast<double>(box.width - range_thumb_width));
-    const float right = box.x + box.width;
-    const float top = box.y + ((box.height - track_height) / 2.0F);
-    const float bottom = top + track_height;
-    return add_solid(box.x, top, right, bottom, track_frame)
+    const float middle = box.y + (box.height / 2.0F);
+    const float top = middle - (track_height / 2.0F);
+    const float half_thumb = range_thumb_width / 2.0F;
+    const float track_radius = track_height / 2.0F;
+    return add_look_box(rkui_rect{.x = box.x, .y = top, .width = box.width, .height = track_height},
+                        track_radius, track, line, frame)
         .and_then([&] noexcept {
-            return add_solid(box.x + line, top + line, right - line, bottom - line, track);
+            return add_look_box(
+                rkui_rect{.x = box.x, .y = top, .width = center - box.x, .height = track_height},
+                track_radius, accent, line, frame);
         })
-        .and_then([&] noexcept { return add_solid(box.x, top, center, bottom, accent); })
         .and_then([&] noexcept {
-            return add_solid(center - half_thumb, box.y, center + half_thumb, box.y + box.height,
-                             accent);
+            return add_look_box(
+                rkui_rect{
+                    .x = center - half_thumb,
+                    .y = middle - half_thumb,
+                    .width = range_thumb_width,
+                    .height = range_thumb_width,
+                },
+                half_thumb, accent, 0.0F, accent);
+        })
+        .and_then([&] noexcept {
+            // Chrome's dark ring of a range goes from 1 px out of the box to
+            // 1 px in it, with an outer radius of 4 px.
+            constexpr float ring_outset = 1.0F;
+            constexpr float ring_radius = 4.0F;
+            return paint_focus_ring(document, node, ring_outset, ring_radius);
         });
 }
 
