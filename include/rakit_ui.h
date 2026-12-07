@@ -622,8 +622,8 @@ RKUI_API rkui_result rkui_element_remove_class(rkui_context* context, rkui_eleme
  * value replaces a `{{ }}` binding of the attribute for good. A change of
  * the class attribute replaces the class changes before it. Changes of
  * `style`, `id`, `tabindex` and `disabled` work as in HTML. The binding
- * attributes `data-model`, `data-if`, `data-for`, `data-class-NAME` and
- * `data-on-EVENT` cannot change.
+ * attributes `data-model`, `data-if`, `data-for`, `data-value`,
+ * `data-class-NAME` and `data-on-EVENT` cannot change.
  *
  * @param context The context of the element.
  * @param element The element. It is not in a data-for copy.
@@ -1417,7 +1417,14 @@ enum {
      * only at the next update after rkui_model_mark_dirty. Use it for values
      * that change seldom.
      */
-    RKUI_BINDING_MANUAL = 1
+    RKUI_BINDING_MANUAL = 1,
+    /**
+     * @brief The library can write the value: a form control with
+     * `data-value` that names it writes the new value when the player
+     * changes the control (see rkui_model_bind). Without this flag, the
+     * control shows the value, but the player cannot change it.
+     */
+    RKUI_BINDING_WRITABLE = 2
 };
 
 /** @brief The items of a list, during a call to `bind_item`. */
@@ -1481,6 +1488,11 @@ typedef struct rkui_binding {
  *   value of the item.
  * - `data-class-NAME="expression"` adds the class NAME (in lower case) when
  *   the value is true.
+ * - `data-value="name"` on an input element shows the value with the name
+ *   in the control: a checkbox is checked when the value is true. When the
+ *   player changes the control, the library writes the new value at once,
+ *   if the binding has RKUI_BINDING_WRITABLE. The name is not a value of a
+ *   data-for item: the library cannot write such a value.
  *
  * In text, write `<` as `&lt;`, as in HTML, for example `{{hp &lt; 10}}`.
  *

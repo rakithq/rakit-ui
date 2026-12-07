@@ -10,6 +10,7 @@
 #include "core/error.hpp"
 #include "core/expression.hpp"
 #include "core/font_face.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
 #include "core/inline_content.hpp"
@@ -1641,6 +1642,11 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
+    // A click toggles a checkbox before the listeners run, so that they see
+    // the new state, as in a browser.
+    if (control_type(document.dom(), nodes[first]) == ControlType::checkbox) {
+        toggle_checkbox(press.slot, first);
+    }
     const NodeIndex from = dispatch_event(RKUI_EVENT_CLICK, press.slot, first, HandlerEvent::click);
     if (from == no_node) {
         return;
@@ -1653,6 +1659,54 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             return;
         }
     }
+}
+
+void Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
+    Document& document = *documents_[slot].document;
+    const std::string_view name = document.plan().control_value_name(document.source_of(node));
+    if (name.empty()) {
+        document.toggle_checked(node);
+        dirty_ = true;
+        return;
+    }
+    const bool checked = (document.states()[node] & element_state_checked) == 0;
+    if (write_control(slot, node, boolean_value(checked))) {
+        document.set_checked(node, checked);
+        dirty_ = true;
+    }
+}
+
+bool Context::write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value) noexcept {
+    Document& document = *documents_[slot].document;
+    const std::string_view name = document.plan().control_value_name(document.source_of(node));
+    const WriteTarget target =
+        find_write_target(document.tree().scopes.span(), document.tree().scope[node], name);
+    MessageBuilder message;
+    message.append("the player cannot change '").append(name);
+    if (target.item) {
+        message.append("': the library cannot write a value of a data-for item");
+    } else {
+        const WriteResult result = models_.write(target.model, name, value);
+        if (result == WriteResult::written) {
+            return true;
+        }
+        if (result != WriteResult::not_writable) {
+            return false;
+        }
+        message.append("' in the model '")
+            .append(target.model)
+            .append("': its binding needs RKUI_BINDING_WRITABLE");
+    }
+    if (!document.control(node).reported_write) {
+        document.control(node).reported_write = true;
+        report(document.path(),
+               Diagnostic{
+                   .severity = Severity::warning,
+                   .position = document.plan().control_value_position(document.source_of(node)),
+                   .message = message.view(),
+               });
+    }
+    return false;
 }
 
 const Context::HostFunction* Context::find_function(std::string_view name) const noexcept {
@@ -2351,6 +2405,9 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (nodes[node].kind == NodeKind::text) {
         return paint_run(document, content.run_at(node));
     }
+    if (control_type(document.dom(), nodes[node]) == ControlType::checkbox) {
+        return paint_checkbox(document, node);
+    }
     for (NodeIndex child = nodes[node].first_child; child != no_node;
          child = nodes[child].next_sibling) {
         if (const std::uint32_t run = content.run_at(child);
@@ -2652,6 +2709,56 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
                         .v0 = static_cast<float>(found->y) / page,
                         .u1 = static_cast<float>(found->x + found->width) / page,
                         .v1 = static_cast<float>(found->y + found->height) / page,
+                    },
+                    color);
+}
+
+std::expected<void, Error> Context::paint_checkbox(const Document& document,
+                                                   NodeIndex node) noexcept {
+    // The simple look: a frame, or a filled square with a white center when
+    // checked.
+    constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
+    constexpr Color frame{.red = 0x76, .green = 0x76, .blue = 0x76, .alpha = 255};
+    constexpr Color accent{.red = 0x00, .green = 0x75, .blue = 0xff, .alpha = 255};
+    constexpr float line = 1.0F;
+    constexpr float center_inset = 4.0F;
+    const LayoutBox& box = document.boxes()[node];
+    const float right = box.x + box.width;
+    const float bottom = box.y + box.height;
+    if ((document.states()[node] & element_state_checked) != 0) {
+        if (const std::expected<void, Error> added = add_solid(box.x, box.y, right, bottom, accent);
+            !added) {
+            return added;
+        }
+        return add_solid(box.x + center_inset, box.y + center_inset, right - center_inset,
+                         bottom - center_inset, white);
+    }
+    const std::expected<void, Error> added =
+        add_solid(box.x, box.y, right, bottom, white)
+            .and_then([&] noexcept { return add_solid(box.x, box.y, right, box.y + line, frame); })
+            .and_then(
+                [&] noexcept { return add_solid(box.x, bottom - line, right, bottom, frame); })
+            .and_then([&] noexcept {
+                return add_solid(box.x, box.y + line, box.x + line, bottom - line, frame);
+            })
+            .and_then([&] noexcept {
+                return add_solid(right - line, box.y + line, right, bottom - line, frame);
+            });
+    return added;
+}
+
+std::expected<void, Error> Context::add_solid(float left, float top, float right, float bottom,
+                                              Color color) noexcept {
+    return add_quad(RKUI_MATERIAL_SOLID, 0,
+                    Quad{
+                        .left = left,
+                        .top = top,
+                        .right = right,
+                        .bottom = bottom,
+                        .u0 = 0.0F,
+                        .v0 = 0.0F,
+                        .u1 = 0.0F,
+                        .v1 = 0.0F,
                     },
                     color);
 }

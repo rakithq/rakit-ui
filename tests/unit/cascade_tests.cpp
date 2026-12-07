@@ -214,6 +214,14 @@ TEST_CASE("cascade matches attribute selectors with and without a value, as in a
     CHECK(cascade.diagnostics().empty());
 }
 
+TEST_CASE("cascade compares an attribute value with the i flag in any ASCII case on both sides") {
+    const Cascade cascade(R"(<input id="a" type="rAnge"><input id="b" type="text">)",
+                          {"[type=\"RANGE\" i] { width: 1px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "auto");
+}
+
 TEST_CASE("cascade gives an attribute selector the specificity of a class") {
     const Cascade cascade(R"(<div id="a" title="x" class="c"></div>)",
                           {"[title] { width: 1px } div { width: 2px }\n"

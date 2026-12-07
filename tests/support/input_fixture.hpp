@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -58,11 +59,18 @@ struct CallRecorder {
 // 800 x 600 px and its first update.
 class InputFixture {
   public:
-    InputFixture(TestHost& host, std::string_view html, std::string_view css) : context_(host) {
+    // `setup` runs before the load, for example to make the models of the
+    // document.
+    InputFixture(TestHost& host, std::string_view html, std::string_view css,
+                 const std::function<void(rkui_context*)>& setup = {})
+        : context_(host) {
         host.files.add("menu.html",
                        R"(<link rel="stylesheet" href="menu.css">)" + std::string(html));
         host.files.add("menu.css", std::string(css));
         REQUIRE(context_.ok());
+        if (setup) {
+            setup(context_.get());
+        }
         REQUIRE(rkui_document_load(context_.get(), "menu.html", 9, &document_) == RKUI_OK);
         rkui_viewport viewport{};
         viewport.struct_size = sizeof(rkui_viewport);
@@ -102,6 +110,14 @@ class InputFixture {
         CHECK(rkui_document_find_element_by_id(get(), document_, element_id.data(),
                                                element_id.size(), &found) == RKUI_OK);
         return found;
+    }
+
+    // The box of the element with the id `element_id` from the last update.
+    [[nodiscard]] rkui_element_layout layout(std::string_view element_id) const {
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(rkui_element_layout);
+        CHECK(rkui_element_get_layout(get(), element(element_id), &layout) == RKUI_OK);
+        return layout;
     }
 
     // Registers `name` with a recorder.

@@ -118,6 +118,15 @@ class Model {
     Array<Binding> bindings_;
 };
 
+// How a write of a form control to a host value ended.
+enum class WriteResult : std::uint8_t {
+    written,
+    // The model or the value is not bound.
+    not_found,
+    // The binding does not have RKUI_BINDING_WRITABLE.
+    not_writable,
+};
+
 // The data models of a context.
 class ModelStore {
   public:
@@ -150,6 +159,11 @@ class ModelStore {
     // at each update, before the documents read the values. `warn` gets a
     // message for a text that is not valid UTF-8.
     std::expected<void, Error> read(const WarningSink& warn) noexcept;
+
+    // Writes `value` to the host value with the name `name` in the model
+    // `model`, so that the next update reads it.
+    WriteResult write(std::string_view model, std::string_view name,
+                      const rkui_value& value) noexcept;
 
     // Changes each time a model, a binding or a value changes.
     [[nodiscard]] std::uint64_t version() const noexcept { return version_; }

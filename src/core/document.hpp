@@ -9,6 +9,7 @@
 #include "core/dom_edits.hpp"
 #include "core/error.hpp"
 #include "core/font_face.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
@@ -80,16 +81,17 @@ class Document {
     Document(Dom source, BindingPlan plan, BoundTree tree, StyleSheetList sheet_list,
              Array<StyleSheetInput> sheets, InlineStyles inline_styles, ComputedStyles computed,
              InlineContent inline_content, Array<GlyphPlace> places, Array<LayoutBox> boxes,
-             Array<LayoutScratch> scratch, Array<std::uint8_t> states,
+             Array<LayoutScratch> scratch, Array<std::uint8_t> states, Array<ControlState> controls,
              Array<NodeIndex> bound_of_source, const HostAllocator& allocator) noexcept
         : source_(std::move(source)), plan_(std::move(plan)), tree_(std::move(tree)),
           sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
           inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
-          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
+          controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
+          remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          allocator_(allocator) {}
 
     // The bound tree: the tree that the document shows.
     [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
@@ -187,6 +189,9 @@ class Document {
                styles()[node].display != Display::none;
     }
 
+    // The state of a form control of the bound tree.
+    [[nodiscard]] ControlState& control(NodeIndex node) noexcept { return controls_[node]; }
+
     // The state bits of each node of the bound tree, for the pseudo-classes.
     [[nodiscard]] std::span<const std::uint8_t> states() const noexcept { return states_.span(); }
 
@@ -216,6 +221,12 @@ class Document {
     // Gives :active to `node` only, for a press of the accept key, as a
     // browser does for Space. It stays with the :active of the pointer.
     bool set_key_active(NodeIndex node) noexcept;
+    // Checks a checkbox that is not checked, and takes the check from one
+    // that is. Its checked attribute does not give its check any more.
+    void toggle_checked(NodeIndex node) noexcept;
+    // Gives or takes :checked of a checkbox until the next bind, which
+    // gives it from the checked attribute.
+    void set_checked(NodeIndex node, bool checked) noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old
@@ -245,6 +256,7 @@ class Document {
     struct NodeChange {
         Array<NodeIndex> remap;
         Array<std::uint8_t> states;
+        Array<ControlState> controls;
         Array<LayoutBox> boxes;
         Array<LayoutScratch> scratch;
         NodeIndex hover;
@@ -285,6 +297,8 @@ class Document {
     Array<LayoutScratch> scratch_;
     // The state bits of each node, for the pseudo-classes.
     Array<std::uint8_t> states_;
+    // The state of each node that is a form control.
+    Array<ControlState> controls_;
     Array<NodeIndex> bound_of_source_;
     // For each node of the tree before the last bind: its node now.
     Array<NodeIndex> remap_;

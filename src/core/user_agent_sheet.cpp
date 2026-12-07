@@ -19,6 +19,9 @@ std::string_view user_agent_sheet() noexcept {
            // 0x4d is the alpha 0.3.
            "button:disabled { color: #1010104d; background-color: #efefef4d; "
            "border-color: #7676764d }\n"
+           // Chrome draws a checkbox with its own look at this size.
+           "input[type=checkbox i] { width: 13px; height: 13px; margin: 3px 3px 3px 4px; "
+           "box-sizing: border-box }\n"
            "b, strong { font-weight: bolder }\n"
            "i, em { font-style: italic }\n"
            "body { margin: 8px }\n"

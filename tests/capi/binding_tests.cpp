@@ -338,7 +338,7 @@ TEST_CASE("model bind and mark_dirty reject arguments that are not valid") {
           RKUI_ERROR_INVALID_ARGUMENT);
     binding.type = RKUI_BINDING_LIST + 1;
     CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_ARGUMENT);
-    binding = binding_of(RKUI_BINDING_INT32, &value, 2);
+    binding = binding_of(RKUI_BINDING_INT32, &value, 4);
     CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_ARGUMENT);
     binding = binding_of(RKUI_BINDING_INT32, nullptr);
     CHECK(rkui_model_bind(context.get(), menu, "x", 1, &binding) == RKUI_ERROR_INVALID_ARGUMENT);

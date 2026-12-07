@@ -374,6 +374,11 @@ class Context {
     std::expected<void, Error> add_quad(rkui_material material, std::uint64_t texture,
                                         const Quad& quad, Color color) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
+    // Adds a solid rectangle.
+    std::expected<void, Error> add_solid(float left, float top, float right, float bottom,
+                                         Color color) noexcept;
+    // Paints the simple look of a checkbox over its background.
+    std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
@@ -440,6 +445,13 @@ class Context {
     // primary button at `press` and its release at `release` click: the
     // nearest element that holds both, or a parent of it.
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
+    // Toggles the checkbox `node` of the document in `slot`, or writes the
+    // other check to the host value of its data-value.
+    void toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept;
+    // Writes a new value of the control `node` of the document in `slot` to
+    // the host value of its data-value. Gives false, with one warning for
+    // each control, when the library cannot write it.
+    bool write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value) noexcept;
     // Calls the data-on-click or data-on-back function of `node` in the
     // document in `slot`.
     // Reports an error when no function has its name, or when an argument

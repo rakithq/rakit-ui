@@ -539,6 +539,28 @@ std::expected<void, Error> ModelStore::mark_dirty(std::uint64_t handle, std::uin
     return {};
 }
 
+WriteResult ModelStore::write(std::string_view model, std::string_view name,
+                              const rkui_value& value) noexcept {
+    Model* found = nullptr;
+    for (const Slot& slot : slots_.span()) {
+        if (slot.model != nullptr && slot.model->name() == model) {
+            found = slot.model;
+        }
+    }
+    Binding* binding = found == nullptr ? nullptr : found->find(name);
+    if (binding == nullptr || binding->list != nullptr) {
+        return WriteResult::not_found;
+    }
+    if ((binding->host.flags & RKUI_BINDING_WRITABLE) == 0) {
+        return WriteResult::not_writable;
+    }
+    // The C API takes a pointer to const, but the host gave the flag.
+    void* data = const_cast<void*>(binding->host.data);
+    *static_cast<unsigned char*>(data) = value.boolean != 0 ? 1 : 0;
+    binding->dirty = true;
+    return WriteResult::written;
+}
+
 std::expected<void, Error> ModelStore::read(const WarningSink& warn) noexcept {
     for (const Slot& slot : slots_.span()) {
         if (slot.model == nullptr) {

@@ -132,7 +132,7 @@ std::expected<rkui_binding, Error> read_binding(const rkui_binding& from_host,
     }
     const bool is_list = binding->type == RKUI_BINDING_LIST;
     if (binding->type > RKUI_BINDING_LIST || (is_list && !list_allowed) ||
-        (binding->flags & ~std::uint32_t{RKUI_BINDING_MANUAL}) != 0 ||
+        (binding->flags & ~std::uint32_t{RKUI_BINDING_MANUAL | RKUI_BINDING_WRITABLE}) != 0 ||
         (!is_list && binding->data == nullptr) ||
         (is_list && (binding->list.count == nullptr || binding->list.bind_item == nullptr))) {
         return std::unexpected(Error::invalid_argument);

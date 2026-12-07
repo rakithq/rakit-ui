@@ -23,6 +23,8 @@ namespace rakit::ui {
 constexpr std::uint8_t element_state_hover = 1U;
 constexpr std::uint8_t element_state_active = 2U;
 constexpr std::uint8_t element_state_focus = 4U;
+// A checkbox that is checked.
+constexpr std::uint8_t element_state_checked = 8U;
 
 // A custom property of an element, such as "--accent: #f80", with each
 // var() in its value already replaced.

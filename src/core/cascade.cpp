@@ -938,7 +938,9 @@ bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
         case AttributeMatch::equals:
             return attribute.value == simple.value;
         case AttributeMatch::equals_ignoring_case:
-            return equals_ignoring_ascii_case(attribute.value, simple.value);
+            return std::ranges::equal(attribute.value, simple.value, [](char left, char right) {
+                return to_ascii_lower(left) == to_ascii_lower(right);
+            });
         }
     }
     return false;
@@ -962,6 +964,8 @@ bool SelectorMatcher::matches_pseudo_class(PseudoClass pseudo_class,
         return dom_->is_enabled(node(index));
     case PseudoClass::focus:
         return has_state(index, element_state_focus);
+    case PseudoClass::checked:
+        return has_state(index, element_state_checked);
     }
     std::unreachable();
 }
