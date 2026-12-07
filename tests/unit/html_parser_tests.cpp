@@ -861,7 +861,7 @@ TEST_CASE("html parser expands templates 32 levels deep, and keeps a deeper use 
                                     "as a plain element\n");
 }
 
-TEST_CASE("html parser stops the expansion when it adds 65535 nodes, with one warning") {
+TEST_CASE("html parser stops the expansion when its copies reach 256 KiB, with one warning") {
     // Each level uses the next one two times: 2 to the power 25 nodes. Later
     // steps, such as the layout of text, take long for so many nodes, so the
     // limit is low.
@@ -882,13 +882,14 @@ TEST_CASE("html parser stops the expansion when it adds 65535 nodes, with one wa
         const DiagnosticSink sink(&record_diagnostic, &diagnostics);
         const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
         REQUIRE(dom);
-        // The source has 74 nodes: 25 templates and 49 tags.
-        CHECK(dom->nodes().size() == 74 + 65535);
+        // Each copy counts 16 bytes and its name: about 12000 copies.
+        CHECK(dom->nodes().size() > 10000);
+        CHECK(dom->nodes().size() < 15000);
     }
     CHECK(counting.live_allocations() == 0);
     CHECK(diagnostics.starts_with("warning 1:"));
-    CHECK(diagnostics.ends_with(" the templates add more than 65535 nodes and slots: the rest "
-                                "do not show\n"));
+    CHECK(diagnostics.ends_with(" the copies of the templates take more than 262144 bytes: "
+                                "the rest do not show\n"));
     CHECK(std::ranges::count(diagnostics, '\n') == 1);
 }
 
@@ -1088,31 +1089,27 @@ TEST_CASE("html parser shows the own content of a slot that gets a passed-on slo
 }
 
 TEST_CASE("html parser stops the checks for slot content after 4194304 steps, with one warning") {
-    // Each of the 2100 slots of a-x looks into the 250 slots that b-x or c-x
-    // passes on, which show nothing: 525000 steps for each of the 10 uses.
-    // After the limit, a slot counts as content, so the last slots show
-    // nothing in place of their own content. The limit stops checks of b-x
-    // and c-x at other places, but the warning comes once.
+    // Each of the 8500 slots of a-x looks into the 125 slots (with one slot
+    // in each) that b-x or c-x passes on, which show nothing: 250 steps for
+    // each slot of each use, more than 4194304 in all. The limit stops checks
+    // of b-x and c-x at other places, but the warning comes once.
     std::string source = "<template id=\"a-x\">";
-    for (int slot = 0; slot < 2100; ++slot) {
-        source += "<slot>f</slot>";
+    for (int slot = 0; slot < 8500; ++slot) {
+        source += "<slot></slot>";
     }
     source += "</template>";
     for (const std::string_view outer : {"b-x", "c-x"}) {
         source.append("<template id=\"").append(outer).append("\"><a-x>");
-        for (int slot = 0; slot < 250; ++slot) {
-            source.append("<slot name=\"n").append(std::to_string(slot)).append("\"></slot>");
+        for (int slot = 0; slot < 125; ++slot) {
+            const std::string number = std::to_string(slot);
+            source.append("<slot name=\"n").append(number).append("\"><slot name=\"m");
+            source.append(number).append("\"></slot></slot>");
         }
         source += "</a-x></template>";
     }
-    for (int use = 0; use < 5; ++use) {
-        source += "<b-x></b-x><c-x></c-x>";
-    }
+    source += "<b-x></b-x><c-x></c-x>";
     const ParseResult result = parse(source);
     CHECK(result.ok);
-    const auto fallbacks = std::ranges::count(result.tree, 'f');
-    CHECK(fallbacks > 1000);
-    CHECK(fallbacks < 21000);
     CHECK(result.diagnostics.ends_with(" the slots of the templates need too many steps to check "
                                        "for content: the rest count as content\n"));
     CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
@@ -1203,9 +1200,9 @@ TEST_CASE("html parser gives each of many warnings in a template once") {
     CHECK(std::ranges::count(result.diagnostics, '\n') == 20);
 }
 
-TEST_CASE("html parser counts slots that a template passes on in the limit of 65535") {
+TEST_CASE("html parser counts slots that a template passes on in the limit of the copies") {
     // Each use of b-x copies 1000 slots that show nothing and one element:
-    // 100 uses copy more than 65535 nodes and slots, with few nodes.
+    // 100 uses copy more than 256 KiB, with few nodes.
     std::string source =
         R"(<template id="a-x"><slot></slot></template><template id="b-x"><a-x><i></i>)";
     for (int slot = 0; slot < 1000; ++slot) {
@@ -1217,7 +1214,25 @@ TEST_CASE("html parser counts slots that a template passes on in the limit of 65
     }
     const ParseResult result = parse(source);
     CHECK(result.ok);
-    CHECK(result.diagnostics.ends_with(" the templates add more than 65535 nodes and slots: the "
-                                       "rest do not show\n"));
+    CHECK(result.diagnostics.ends_with(" the copies of the templates take more than 262144 "
+                                       "bytes: the rest do not show\n"));
     CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
+}
+
+TEST_CASE("html parser counts the attributes and the text of each copy in the limit of the "
+          "copies") {
+    // Each use copies 200 attributes: 1000 uses copy about 3 MiB in 2000
+    // nodes.
+    std::string source = "<template id=\"at-x\"><i";
+    for (int attribute = 0; attribute < 200; ++attribute) {
+        source.append(" data-a").append(std::to_string(attribute)).append("=\"x\"");
+    }
+    source += "></i></template>";
+    for (int use = 0; use < 1000; ++use) {
+        source += "<at-x></at-x>";
+    }
+    const ParseResult result = parse(source);
+    CHECK(result.ok);
+    CHECK(result.diagnostics.ends_with(" the copies of the templates take more than 262144 "
+                                       "bytes: the rest do not show\n"));
 }

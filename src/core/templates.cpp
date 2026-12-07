@@ -32,11 +32,17 @@ constexpr std::uint32_t max_content_steps = std::uint32_t{1} << 22U;
 // The most slots that the check for content of one slot looks into.
 constexpr std::uint32_t max_content_checks = 256;
 
-// The most nodes and slots that the expansion adds to the nodes of the file.
-// Each level of templates can double the nodes, so a few levels could make
-// more nodes than the memory holds, and later steps (such as the layout of
-// text) take long for many nodes.
-constexpr std::size_t max_added_nodes = 65535;
+// The most bytes that the copies of the expansion take more than the nodes of
+// the file (see copy_size()). Each level of templates can double the nodes,
+// so a few levels could make more nodes, attributes and text than the memory
+// holds, and later steps (such as the bindings and the layout of text) take
+// long for many of them.
+constexpr std::size_t max_added_copy_size = std::size_t{1} << 18U;
+
+// The size that each node and attribute counts in copy_size(), in addition
+// to its text.
+constexpr std::size_t node_copy_size = 16;
+constexpr std::size_t attribute_copy_size = 8;
 
 // The most uses of templates in each other. A deep tree costs a lot in each
 // later step, and so many levels are a mistake.
@@ -137,7 +143,8 @@ class Expander {
           slot_entries_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator),
           frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT), nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          last_children_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+          last_children_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          in_template_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
     std::expected<Dom, Error> run(Array<char> text) noexcept {
         if (const std::expected<void, Error> found = find_definitions(); !found) {
@@ -160,6 +167,20 @@ class Expander {
 
   private:
     std::expected<void, Error> find_definitions() noexcept {
+        // Parents come before their children, so one pass finds the nodes in
+        // templates.
+        if (const std::expected<void, Error> reserved = in_template_.reserve(source_.size());
+            !reserved) {
+            return reserved;
+        }
+        for (const Node& node : source_) {
+            const NodeIndex parent = node.parent;
+            in_template_.push_back_within_capacity(
+                parent != no_node && (is_template(source_[parent]) || in_template_[parent] != 0)
+                    ? 1
+                    : 0);
+            max_copy_size_ += copy_size(node);
+        }
         for (NodeIndex index = 0; index < source_.size(); ++index) {
             const Node& node = source_[index];
             if (is_link(node) && is_in_template(index)) {
@@ -262,16 +283,17 @@ class Expander {
         }
         // A slot adds no node, but it can copy many children that add none
         // either, so it counts in the limit too.
-        if (copies_ == source_.size() + max_added_nodes) {
+        const std::size_t size = copy_size(node);
+        if (copied_ + size > max_copy_size_) {
             MessageBuilder message;
-            message.append("the templates add more than ");
-            write_decimal(message, max_added_nodes, 0, 0);
-            message.append(" nodes and slots: the rest do not show");
+            message.append("the copies of the templates take more than ");
+            write_decimal(message, max_added_copy_size, 0, 0);
+            message.append(" bytes: the rest do not show");
             diagnostics_.report(Severity::warning, node.position, message.view());
             frames_.clear();
             return {};
         }
-        ++copies_;
+        copied_ += size;
         if (is_slot(node)) {
             warn_slot_attributes(node);
         }
@@ -477,6 +499,17 @@ class Expander {
         return {};
     }
 
+    // The size of a copy of `node`, for the limit of the copies: a fixed
+    // part, its name or text, and its attributes.
+    [[nodiscard]] std::size_t copy_size(const Node& node) const noexcept {
+        std::size_t size = node_copy_size + node.name_or_text.size();
+        for (const Attribute& attribute :
+             source_attributes_.subspan(node.first_attribute, node.attribute_count)) {
+            size += attribute_copy_size + attribute.name.size() + attribute.value.size();
+        }
+        return size;
+    }
+
     // Lists the children that are slots of each group from `first_group`.
     // The checks for content look only at them, so that many other children
     // do not make each check long.
@@ -639,13 +672,7 @@ class Expander {
     }
 
     [[nodiscard]] bool is_in_template(NodeIndex index) const noexcept {
-        for (NodeIndex parent = source_[index].parent; parent != no_node;
-             parent = source_[parent].parent) {
-            if (is_template(source_[parent])) {
-                return true;
-            }
-        }
-        return false;
+        return in_template_[index] != 0;
     }
 
     [[nodiscard]] NodeIndex first_root() const noexcept { return source_.empty() ? no_node : 0; }
@@ -689,8 +716,12 @@ class Expander {
     // The last child of each new node so far, at the index of the node.
     Array<NodeIndex> last_children_;
     NodeIndex last_root_ = no_node;
-    // The nodes and slots that the expansion copied.
-    std::size_t copies_ = 0;
+    // The copy size of the nodes and slots that the expansion copied, and
+    // its limit.
+    std::size_t copied_ = 0;
+    std::size_t max_copy_size_ = max_added_copy_size;
+    // For each node of the source: 1 when it is in a template.
+    Array<std::uint8_t> in_template_;
     // The slots and children that the checks for content can still look at.
     std::uint32_t steps_left_ = max_content_steps;
     bool reported_steps_ = false;

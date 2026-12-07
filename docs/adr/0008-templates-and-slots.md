@@ -43,10 +43,11 @@ tree, and they must not get special cases for widgets.
    use.
 7. Limits, each with a warning: a template that uses itself (also through
    other templates) leaves the inner use plain; templates nest at most 32
-   levels deep; the expansion adds at most 65535 nodes and slots to the
-   nodes of the file, because later steps (such as the layout of text) take
-   long for many more nodes, and a slot can copy many children that add no
-   node. The expansion uses a stack of its own, not recursion,
+   levels deep; the copies of the expansion take at most 256 KiB more than
+   the nodes of the file (each node and slot counts 16 bytes, its name or
+   text, and 8 bytes and the text of each attribute), because later steps
+   (such as the bindings and the layout of text) take long for much more,
+   and a slot can copy many children that add no node. The expansion uses a stack of its own, not recursion,
    because the debug stack of Windows with the address sanitizer is 1 MB.
    The check for content of a slot that passes on slots looks into at most
    256 of them, and all checks of one file look at most at 4194304 slots
@@ -63,7 +64,8 @@ tree, and they must not get special cases for widgets.
 ## Consequences
 
 - Each use is a full copy, so a document with many uses has more nodes
-  than its file. The node limit stops a template that grows too fast.
+  than its file. The limit of the copies stops a template that grows too
+  fast; a page that needs more copies must write some of its content out.
 - A browser shows a custom tag as a plain inline element and does not use
   the template. The browser fixtures expand templates with a small script
   in `scripts/record-browser-boxes.sh` before the measure, with the same
