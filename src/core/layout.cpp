@@ -745,7 +745,17 @@ class LayoutEngine {
         const NodeIndex parent = nodes_[index].parent;
         return parent == no_node || styles_[parent].display == Display::flex ||
                styles_[index].display == Display::flex ||
-               styles_[index].display == Display::inline_block;
+               styles_[index].display == Display::inline_block || is_scroll_container(index) ||
+               is_absolute(index);
+    }
+
+    // True for a box whose overflow is hidden, scroll or auto on an axis: it
+    // clips its content and can scroll it. clip clips but does not scroll.
+    [[nodiscard]] bool is_scroll_container(NodeIndex index) const noexcept {
+        const OverflowAxes overflow = computed_overflow(styles_[index]);
+        return nodes_[index].kind == NodeKind::element &&
+               ((overflow.x != Overflow::visible && overflow.x != Overflow::clip) ||
+                (overflow.y != Overflow::visible && overflow.y != Overflow::clip));
     }
 
     // Sets the width and the horizontal margins of a block in block flow
@@ -2213,9 +2223,10 @@ class LayoutEngine {
             flex.row ? limits_of(style.min_width, style.max_width, basis_reference, edges, style)
                      : limits_of(style.min_height, style.max_height, basis_reference, edges, style);
         const Length min_property = flex.row ? style.min_width : style.min_height;
-        if (min_property.is_auto()) {
+        if (min_property.is_auto() && !is_scroll_container(item)) {
             // The automatic minimum size: the min-content size, but not more
             // than a main size that the item has (CSS Flexbox 1, section 4.5).
+            // A scroll container has none: its minimum is 0.
             float minimum =
                 flex.row ? intrinsic_width(item, false) : content_height_at(item, scratch.cross);
             if (is_definite(main_property, basis_reference)) {

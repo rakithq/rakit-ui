@@ -234,3 +234,8 @@ TEST_CASE("relative position moves text and absolute position takes text out of 
           "Chrome") {
     CHECK(matches_browser_text("position_text"));
 }
+
+TEST_CASE("overflow boxes hold the margins of their children and shrink as flex items, as in "
+          "Chrome") {
+    CHECK(matches_browser("overflow_layout"));
+}
