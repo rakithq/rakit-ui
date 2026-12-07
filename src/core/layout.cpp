@@ -313,8 +313,13 @@ class LayoutEngine {
         if (style.height.type != LengthType::pixels) {
             return size.width;
         }
+        // With border-box sizing, the height holds the vertical border and
+        // padding. A percentage of padding needs the containing width, which
+        // is not known here: it counts as 0.
         const float edges = style.box_sizing == BoxSizing::border_box
-                                ? style.border_width(side_top) + style.border_width(side_bottom)
+                                ? style.border_width(side_top) + style.border_width(side_bottom) +
+                                      resolve(style.padding[side_top], 0.0F) +
+                                      resolve(style.padding[side_bottom], 0.0F)
                                 : 0.0F;
         return std::max(style.height.value - edges, 0.0F) * size.width / size.height;
     }

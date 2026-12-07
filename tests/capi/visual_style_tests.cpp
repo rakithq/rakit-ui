@@ -1135,3 +1135,19 @@ TEST_CASE("an image loads with an allocator that gives only the alignment that i
     CHECK(host.textures.textures().begin()->second.pixels.size() == 16);
     CHECK(host.allocator.errors() == 0);
 }
+
+TEST_CASE("an img with border-box sizing keeps its aspect ratio in its content box") {
+    TestHost host;
+    host.files.add("ui/images/wide.png", rakit::test::read_browser_file("images/wide.png"));
+    host.files.add("ui/menu.html", R"html(<img id="box" src="images/wide.png" style="height: )html"
+                                   R"html(20px; padding: 5px; box-sizing: border-box">)html");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context.get(), "ui/menu.html", 12, &document) == RKUI_OK);
+
+    // The content box is 10px high, so 20px wide, and the padding adds 10px.
+    const rkui_rect box = border_box(context.get(), document, "box");
+    CHECK(box.width == 30.0F);
+    CHECK(box.height == 20.0F);
+}
