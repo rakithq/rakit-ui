@@ -1114,12 +1114,17 @@ void Context::dispatch_pending() noexcept {
         }
         dispatch(event.type, event.slot, event.source, event.target);
         // The change of a text input at a blur runs its data-on-change too.
+        // The handle finds the input also in a data-for copy.
         const Document* now = documents_[event.slot].document;
         if (event.type != RKUI_EVENT_CHANGE || now == nullptr ||
             documents_[event.slot].generation != event.generation) {
             continue;
         }
-        for (NodeIndex node = now->bound_of_source(event.source); node != no_node;
+        const std::expected<ElementRef, Error> input = find_element(event.target);
+        if (!input || input->document != now) {
+            continue;
+        }
+        for (NodeIndex node = input->node; node != no_node;
              node = now->dom().nodes()[node].parent) {
             if (const BindingPlan::HandlerCall* call = now->find_call(node, HandlerEvent::change);
                 call != nullptr) {
@@ -1738,10 +1743,11 @@ Context::PointerTarget Context::activate(const PointerTarget& target) noexcept {
     const PointerTarget clicked = track_event(RKUI_EVENT_CLICK, HandlerEvent::click, target);
     if (toggled && clicked.node != no_node) {
         const PointerTarget changed = track_event(RKUI_EVENT_INPUT, HandlerEvent::input, clicked);
-        if (changed.node != no_node) {
-            send_event(RKUI_EVENT_CHANGE, HandlerEvent::change, changed.slot, changed.node);
-        }
-        return changed;
+        // The listeners can unload the document or change its nodes: the
+        // caller gets the element after them.
+        return changed.node != no_node
+                   ? track_event(RKUI_EVENT_CHANGE, HandlerEvent::change, changed)
+                   : changed;
     }
     return clicked;
 }
@@ -1814,6 +1820,12 @@ void Context::slide(float x_position) noexcept {
     }
     const Document& document = *documents_[slide_target_.slot].document;
     const NodeIndex node = slide_target_.node;
+    // A range that got disabled stops the move, and gives change for the
+    // value so far, as in Chrome.
+    if (document.dom().is_disabled(document.dom().nodes()[node])) {
+        end_slide();
+        return;
+    }
     const LayoutBox& box = document.boxes()[node];
     const float track = box.width - range_thumb_width;
     const float offset = x_position - box.x - (range_thumb_width / 2.0F);
@@ -2027,12 +2039,25 @@ bool Context::write_control(std::uint32_t slot, NodeIndex node, const rkui_value
         if (result == WriteResult::written) {
             return true;
         }
-        if (result != WriteResult::not_writable) {
+        if (result == WriteResult::not_found) {
             return false;
         }
-        message.append("' in the model '")
-            .append(target.model)
-            .append("': its binding needs RKUI_BINDING_WRITABLE");
+        message.append("' in the model '").append(target.model).append("': ");
+        if (result == WriteResult::not_writable) {
+            message.append("its binding needs RKUI_BINDING_WRITABLE");
+        } else {
+            switch (control_type(document.dom(), document.dom().nodes()[node])) {
+            case ControlType::checkbox:
+                message.append("a checkbox needs a boolean or number binding");
+                break;
+            case ControlType::range:
+                message.append("a range needs a number binding");
+                break;
+            default:
+                message.append("a text input needs a text binding");
+                break;
+            }
+        }
     }
     if (!document.control(node).reported_write) {
         document.control(node).reported_write = true;

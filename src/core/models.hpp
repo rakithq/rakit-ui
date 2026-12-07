@@ -125,6 +125,9 @@ enum class WriteResult : std::uint8_t {
     not_found,
     // The binding does not have RKUI_BINDING_WRITABLE.
     not_writable,
+    // A text for a binding that is not a string, or a number or a boolean
+    // for a string binding.
+    wrong_type,
 };
 
 // The data models of a context.

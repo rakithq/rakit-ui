@@ -10,6 +10,7 @@
 #include "rakit_ui.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -89,6 +90,40 @@ double floor_number(double value) noexcept {
     }
     const auto truncated = static_cast<double>(static_cast<std::int64_t>(value));
     return truncated > value ? truncated - 1.0 : truncated;
+}
+
+// The number of digits after the point in the shortest text of `value`,
+// or -1 for a text with an exponent.
+int decimal_places(double value) noexcept {
+    std::array<char, max_number_text> text{};
+    const std::string_view written(text.data(), double_to_text(value, text));
+    if (written.find('e') != std::string_view::npos) {
+        return -1;
+    }
+    const std::size_t point = written.find('.');
+    return point == std::string_view::npos ? 0 : static_cast<int>(written.size() - point - 1);
+}
+
+// `value` rounded to `places` digits after the point, so that steps such as
+// 0.1 give the decimal values, as the decimal arithmetic of a browser does.
+// With places below 0 or above 15, the value stays.
+double round_to_places(double value, int places) noexcept {
+    constexpr int max_places = 15;
+    if (places < 0 || places > max_places) {
+        return value;
+    }
+    constexpr double ten = 10.0;
+    constexpr double half = 0.5;
+    double scale = 1.0;
+    for (int place = 0; place < places; ++place) {
+        scale *= ten;
+    }
+    // A large value has no fraction to round, and its scaled value can be
+    // too large for a double.
+    constexpr double no_fraction = 4503599627370496.0;
+    const double scaled = value * scale;
+    const bool small = scaled > -no_fraction && scaled < no_fraction;
+    return small ? floor_number(scaled + half) / scale : value;
 }
 
 // The number of an attribute, or `fallback`.
@@ -180,7 +215,7 @@ double RangeRules::sanitize(double value) const noexcept {
     if (stepped > max) {
         stepped -= step;
     }
-    return stepped;
+    return round_to_places(stepped, std::max(decimal_places(step), decimal_places(min)));
 }
 
 double RangeRules::default_value(const Dom& dom, const Node& node) const noexcept {
@@ -227,7 +262,8 @@ std::expected<void, Error> ControlTexts::set(NodeIndex node, std::string_view te
             found = &entry;
         }
     }
-    if (found == nullptr) {
+    const bool is_new = found == nullptr;
+    if (is_new) {
         if (const std::expected<void, Error> added = slots_.push_back(Entry{
                 .node = node,
                 .data = nullptr,
@@ -246,7 +282,8 @@ std::expected<void, Error> ControlTexts::set(NodeIndex node, std::string_view te
         const std::expected<char*, Error> data =
             allocator_.allocate_array<char>(capacity, RKUI_MEMORY_TAG_DOCUMENT);
         if (!data) {
-            if (found->capacity == 0) {
+            // A new entry is the last one: it goes again.
+            if (is_new) {
                 slots_.truncate(slots_.size() - 1);
             }
             return std::unexpected(data.error());

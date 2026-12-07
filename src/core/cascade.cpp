@@ -932,7 +932,12 @@ bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
         if (!equals_ignoring_ascii_case(simple.name, attribute.name)) {
             continue;
         }
-        switch (simple.attribute_match) {
+        // HTML compares the value of type in any case, as for [type=x i].
+        const AttributeMatch match =
+            simple.attribute_match == AttributeMatch::equals && attribute.name == "type"
+                ? AttributeMatch::equals_ignoring_case
+                : simple.attribute_match;
+        switch (match) {
         case AttributeMatch::exists:
             return true;
         case AttributeMatch::equals:

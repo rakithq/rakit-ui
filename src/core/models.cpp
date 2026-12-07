@@ -571,6 +571,9 @@ WriteResult ModelStore::write(std::string_view model, std::string_view name,
     if ((binding->host.flags & RKUI_BINDING_WRITABLE) == 0) {
         return WriteResult::not_writable;
     }
+    if ((binding->host.type == RKUI_BINDING_STRING) != (value.type == RKUI_VALUE_STRING)) {
+        return WriteResult::wrong_type;
+    }
     // The C API takes a pointer to const, but the host gave
     // RKUI_BINDING_WRITABLE.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-const-cast): see above.

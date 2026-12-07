@@ -201,16 +201,20 @@ TEST_CASE("cascade matches a class only when the class list has the full name") 
 
 TEST_CASE("cascade matches attribute selectors with and without a value, as in a browser") {
     const Cascade cascade(R"(<input id="a" type="checkbox"><input id="b" type="Range">)"
-                          R"(<div id="c" title=""></div><div id="d"></div>)",
+                          R"(<div id="c" title=""></div><div id="d"></div>)"
+                          R"(<div id="e" lang="Range"></div>)",
                           {
                               "[TITLE] { width: 1px } input[type=checkbox] { height: 2px }\n"
-                              "[ type = \"range\" i ] { height: 3px } [type=range] { width: 4px }",
+                              "[ lang = \"range\" i ] { height: 3px } [lang=range] { width: 4px }\n"
+                              "[type=range] { width: 5px }",
                           });
 
     CHECK(cascade.value("a", "height") == "2px");
     CHECK(cascade.value("a", "width") == "auto");
-    CHECK(cascade.value("b", "height") == "3px");
-    CHECK(cascade.value("b", "width") == "auto");
+    // HTML compares the value of type in any case.
+    CHECK(cascade.value("b", "width") == "5px");
+    CHECK(cascade.value("e", "height") == "3px");
+    CHECK(cascade.value("e", "width") == "auto");
     CHECK(cascade.value("c", "width") == "1px");
     CHECK(cascade.value("d", "width") == "auto");
     CHECK(cascade.diagnostics().empty());

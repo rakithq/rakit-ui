@@ -14,6 +14,7 @@
 #include "core/layout.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
+#include "core/utf8.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
@@ -616,9 +617,16 @@ std::string_view Document::input_text(NodeIndex node) const noexcept {
 }
 
 std::uint32_t Document::input_caret(NodeIndex node) const noexcept {
-    const auto size = static_cast<std::uint32_t>(input_text(node).size());
+    const std::string_view text = input_text(node);
+    const auto size = static_cast<std::uint32_t>(text.size());
     const ControlState& control = controls_[node];
-    return control.has_caret ? std::min(control.caret, size) : size;
+    // A new text from the host can be shorter, or have a character where
+    // the caret was: the caret goes to the start of that character.
+    std::uint32_t caret = control.has_caret ? std::min(control.caret, size) : size;
+    while (caret > 0 && caret < size && is_utf8_continuation_byte(text[caret])) {
+        --caret;
+    }
+    return caret;
 }
 
 void Document::set_input_caret(NodeIndex node, std::uint32_t caret) noexcept {
@@ -755,7 +763,9 @@ float Document::caret_x(NodeIndex node) const noexcept {
         return x_position;
     }
     // The caret is at the start of the first glyph at or after it, or at
-    // the end of the last glyph.
+    // the end of the last glyph. Glyph places are from the box of their
+    // container.
+    const float container_x = boxes_[inline_content_.runs()[run].container].x;
     for (const InlineItem& item : inline_content_.items(inline_content_.runs()[run])) {
         if (item.kind != InlineItemKind::text || item.node != text) {
             continue;
@@ -765,9 +775,9 @@ float Document::caret_x(NodeIndex node) const noexcept {
             places_.span().subspan(item.first_glyph, glyphs.size());
         for (std::size_t index = 0; index < glyphs.size(); ++index) {
             if (glyphs[index].cluster >= caret) {
-                return places[index].x;
+                return container_x + places[index].x;
             }
-            x_position = places[index].x + glyphs[index].advance;
+            x_position = container_x + places[index].x + glyphs[index].advance;
         }
     }
     return x_position;

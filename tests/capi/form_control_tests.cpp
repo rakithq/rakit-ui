@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -1022,4 +1023,325 @@ TEST_CASE("a text input shows the text of its data-value and of a {{ }} value") 
 
     // The second input starts at 206 px.
     CHECK(rakit::test::same(glyph_lefts(screen.get()), "5 211 221"));
+}
+
+TEST_CASE("the caret and the scroll of a text input count the place of the input") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host,
+                              R"(<body><div style="padding-left: 50px">)"
+                              R"(<input id="name" value="HH" size="1"></div></body>)",
+                              std::string(noto_sans) + "body { display: block; margin: 0 }");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    // The content box starts at 54 px, and two H are 19.68 px wide.
+    CHECK(rectangles(screen.get()).ends_with("74 3 1 18 000000ff\n"));
+
+    CHECK(rkui_text_input(screen.get(), "HHHHHHHH", 8, nullptr) == RKUI_OK);
+
+    // The content box ends at 100 px: the text scrolls to keep the caret
+    // there.
+    CHECK(rectangles(screen.get()).ends_with("100 3 1 18 000000ff\n"));
+}
+
+namespace {
+
+// Unloads the document of the event, for a listener that must not crash
+// the call that gave the event.
+struct Unloader {
+    rkui_context* context = nullptr;
+    rkui_document document = 0;
+
+    static void unload(void* user_data, const rkui_event* /*event*/) {
+        const auto* self = static_cast<const Unloader*>(user_data);
+        CHECK(rkui_document_unload(self->context, self->document) == RKUI_OK);
+    }
+};
+
+} // namespace
+
+TEST_CASE("a change listener of a checkbox can unload the document, with a click or accept") {
+    for (const bool with_accept : {false, true}) {
+        TestHost host;
+        const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                                  "body { display: flex }");
+        REQUIRE(screen.ok());
+        Unloader unloader{.context = screen.get(), .document = screen.document()};
+        rkui_listener listener = 0;
+        REQUIRE(rkui_element_add_listener(screen.get(), screen.element("box"), RKUI_EVENT_CHANGE,
+                                          &Unloader::unload, &unloader, &listener) == RKUI_OK);
+        if (with_accept) {
+            REQUIRE(rkui_set_focus(screen.get(), screen.element("box")) == RKUI_OK);
+            CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+            CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+        } else {
+            screen.click(15.0F, 15.0F);
+        }
+        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    }
+}
+
+namespace {
+
+// Hides the first checkbox and updates, in a change listener.
+struct Hider {
+    rkui_context* context = nullptr;
+    bool* show = nullptr;
+
+    static void hide(void* user_data, const rkui_event* /*event*/) {
+        const auto* self = static_cast<const Hider*>(user_data);
+        *self->show = false;
+        CHECK(rkui_update(self->context, 0.0F) == RKUI_OK);
+    }
+};
+
+} // namespace
+
+TEST_CASE("a change listener that removes the checkbox of a label click does not click another") {
+    TestHost host;
+    bool show = true;
+    bool first = false;
+    bool second = false;
+    const InputFixture screen(
+        host,
+        R"(<body data-model="m"><label id="row"><input type="checkbox" data-if="show" )"
+        R"(data-value="first"><span>Text</span><input type="checkbox" data-value="second">)"
+        R"(</label></body>)",
+        "body { display: flex }", [&](rkui_context* context) {
+            const rkui_model made = model(context, "m");
+            bind(context, made, "show", RKUI_BINDING_BOOLEAN, &show);
+            bind(context, made, "first", RKUI_BINDING_BOOLEAN, &first, RKUI_BINDING_WRITABLE);
+            bind(context, made, "second", RKUI_BINDING_BOOLEAN, &second, RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+    Hider hider{.context = screen.get(), .show = &show};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("row"), RKUI_EVENT_CHANGE,
+                                      &Hider::hide, &hider, &listener) == RKUI_OK);
+
+    screen.click(15.0F, 15.0F);
+
+    CHECK(first);
+    CHECK(!second);
+}
+
+TEST_CASE("an edit keeps the text valid UTF-8 when the host gives a new text under the caret") {
+    TestHost host;
+    std::array<char, 16> name{"abc"};
+    const InputFixture screen(
+        host, R"(<body data-model="m"><input id="name" data-value="name"></body>)", "",
+        [&](rkui_context* context) {
+            bind_text_buffer(context, model(context, "m"), "name", name.data(), name.size());
+        });
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_HOME, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_RIGHT, nullptr) == RKUI_OK);
+    std::strcpy(name.data(), "\xc3\xa9x");
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(rkui_text_input(screen.get(), "Z", 1, nullptr) == RKUI_OK);
+
+    CHECK(std::string(name.data()) == "Z\xc3\xa9x");
+}
+
+TEST_CASE("change at blur of a text input in a data-for copy calls data-on-change") {
+    TestHost host;
+    add_font(host);
+    rakit::test::TextList items{.texts = {"one"}};
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="m"><div><input data-for="item in items" )html"
+        R"html(data-on-change="changed(item)"></div><button id="ok">OK</button></body>)html",
+        noto_sans, [&](rkui_context* context) {
+            bind_list(context, model(context, "m"), "items", items.binding());
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("changed", calls);
+    screen.click(20.0F, 20.0F);
+    std::uint32_t used = 0;
+    CHECK(rkui_text_input(screen.get(), "y", 1, &used) == RKUI_OK);
+    CHECK(used == 1);
+    CHECK(rkui_set_focus(screen.get(), screen.element("ok")) == RKUI_OK);
+
+    CHECK(rakit::test::same(joined(calls), "changed('one')"));
+}
+
+TEST_CASE("a range that gets disabled during a drag stops there, as in Chrome") {
+    TestHost host;
+    double volume = 50.0;
+    const InputFixture screen = range_screen(host, volume);
+    REQUIRE(screen.ok());
+    (void)screen.move(60.0F, 18.0F);
+    (void)screen.press();
+    CHECK(volume == 37.0);
+    CHECK(rkui_element_set_attribute(screen.get(), screen.element("volume"), "disabled", 8, "",
+                                     0) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    (void)screen.move(110.0F, 18.0F);
+    (void)screen.release();
+
+    CHECK(volume == 37.0);
+}
+
+TEST_CASE("no memory for a typed text keeps the texts of the other inputs") {
+    TestHost host;
+    {
+        add_font(host);
+        const InputFixture screen(host, R"(<body><input id="a" value="x"><input id="b"></body>)",
+                                  std::string(noto_sans) + "body { margin: 0 }");
+        REQUIRE(screen.ok());
+        REQUIRE(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+        CHECK(rkui_key(screen.get(), RKUI_KEY_BACKSPACE, nullptr) == RKUI_OK);
+        REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
+        CHECK(rkui_text_input(screen.get(), "H", 1, nullptr) == RKUI_OK);
+        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+        REQUIRE(rkui_set_focus(screen.get(), screen.element("a")) == RKUI_OK);
+        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+        host.allocator.fail_after(0);
+        CHECK(rkui_text_input(screen.get(), "q", 1, nullptr) == RKUI_OK);
+        host.allocator.fail_after(std::numeric_limits<std::size_t>::max());
+
+        // The H of b still shows.
+        CHECK(glyph_lefts(screen.get()).size() == 3);
+    }
+    CHECK(host.allocator.live_allocations() == 0);
+}
+
+TEST_CASE("a control does not write a binding of another type, and warns once") {
+    TestHost host;
+    add_font(host);
+    std::array<char, 16> text{"keep me"};
+    std::int32_t volume = 70;
+    const InputFixture screen(
+        host,
+        R"(<body data-model="m"><input id="box" type="checkbox" data-value="text">)"
+        R"(<input id="level" data-value="volume"></body>)",
+        std::string(noto_sans) + "body { margin: 8px }", [&](rkui_context* context) {
+            const rkui_model made = model(context, "m");
+            bind_text_buffer(context, made, "text", text.data(), text.size());
+            bind(context, made, "volume", RKUI_BINDING_INT32, &volume, RKUI_BINDING_WRITABLE);
+        });
+    REQUIRE(screen.ok());
+
+    screen.click(15.0F, 15.0F);
+    screen.click(15.0F, 15.0F);
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("level")) == RKUI_OK);
+    CHECK(rkui_text_input(screen.get(), "5", 1, nullptr) == RKUI_OK);
+
+    CHECK(std::string(text.data()) == "keep me");
+    CHECK(volume == 70);
+    CHECK(rakit::test::same(
+        host.diagnostics.text(),
+        "warning menu.html:1:105 the player cannot change 'text' in the model 'm': a checkbox "
+        "needs a boolean or number binding\n"
+        "warning menu.html:1:141 the player cannot change 'volume' in the model 'm': a text "
+        "input needs a text binding\n"));
+}
+
+TEST_CASE("a range step that passes max goes down one step, and a step of 0 is 1") {
+    TestHost host;
+    double volume = 0.0;
+    const InputFixture screen = range_screen(host, volume, R"(max="10" step="4")");
+    REQUIRE(screen.ok());
+    (void)screen.move(138.0F, 18.0F);
+    (void)screen.press();
+    (void)screen.release();
+    CHECK(volume == 8.0);
+
+    TestHost zero_host;
+    double zero = 5.0;
+    const InputFixture zero_screen = range_screen(zero_host, zero, R"(step="0")");
+    REQUIRE(zero_screen.ok());
+    REQUIRE(rkui_set_focus(zero_screen.get(), zero_screen.element("volume")) == RKUI_OK);
+    CHECK(rkui_navigate(zero_screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+    CHECK(zero == 6.0);
+}
+
+TEST_CASE("a range with max below min has max at min, so a step does not change it") {
+    TestHost host;
+    double volume = 60.0;
+    const InputFixture screen = range_screen(host, volume, R"(min="50" max="10")");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("volume")) == RKUI_OK);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_RIGHT, nullptr) == RKUI_OK);
+
+    CHECK(volume == 60.0);
+}
+
+TEST_CASE("a range step of 0.1 gives the decimal values, as in Chrome") {
+    TestHost host;
+    double volume = 0.4;
+    const InputFixture screen = range_screen(host, volume, R"(max="1" step="0.1")");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("volume")) == RKUI_OK);
+
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_LEFT, nullptr) == RKUI_OK);
+
+    CHECK(volume == 0.3);
+}
+
+TEST_CASE("typed text with tabs and control characters keeps only the printable ones") {
+    TestHost host;
+    std::array<char, 16> name{};
+    const InputFixture screen(
+        host, R"(<body data-model="m"><input id="name" data-value="name"></body>)", "",
+        [&](rkui_context* context) {
+            bind_text_buffer(context, model(context, "m"), "name", name.data(), name.size());
+        });
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    CHECK(rkui_text_input(screen.get(),
+                          "a\tb\x01\x7f"
+                          "c\n",
+                          7, nullptr) == RKUI_OK);
+
+    CHECK(std::string(name.data()) == "abc");
+}
+
+TEST_CASE("a label for an element that is not a form control does not move the focus") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<body><label for="panel">Open</label><div id="panel" tabindex="0">P</div></body>)",
+        "body { display: flex; flex-direction: column; align-items: flex-start }\n"
+        "label, div { display: block; width: 100px; height: 30px }");
+    REQUIRE(screen.ok());
+    screen.click(20.0F, 20.0F);
+    rkui_element focus = 7;
+
+    CHECK(rkui_get_focus(screen.get(), &focus) == RKUI_OK);
+
+    CHECK(focus == 0);
+}
+
+TEST_CASE("typed text in a bound text input still shows after the next update") {
+    TestHost host;
+    add_font(host);
+    std::array<char, 16> name{"H"};
+    const InputFixture screen(
+        host, R"(<body data-model="m"><input id="name" data-value="name"></body>)",
+        std::string(noto_sans) + "body { margin: 0 }", [&](rkui_context* context) {
+            bind_text_buffer(context, model(context, "m"), "name", name.data(), name.size());
+        });
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("name")) == RKUI_OK);
+
+    CHECK(rkui_text_input(screen.get(), "H", 1, nullptr) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), "5 15"));
+}
+
+TEST_CASE("a type attribute selector does not depend on case, as in an HTML document") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                              "input[type=CHECKBOX] { color: #f00 }");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("box", "color") == "rgb(255, 0, 0)");
 }
