@@ -2,10 +2,13 @@
  * Styles: styles.html shows each visual style of the library (borders and
  * radii, shadows, gradients, images, nine-slice frames, opacity, transforms
  * and text shadows), drawn with the SDL3 GPU backend and its reference
- * shaders.
+ * shaders. A tile lifts with CSS transitions when the mouse is over it.
  *
  *   styles                       opens a window; close it to stop
- *   styles --screenshot FILE     draws one frame to FILE (BMP) and stops
+ *   styles --screenshot FILE [X Y SECONDS]
+ *                                draws one frame to FILE (BMP) and stops;
+ *                                with X Y SECONDS, the pointer is at X, Y
+ *                                and the transitions ran for SECONDS
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -112,8 +115,40 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
+/* Where the pointer is for a screenshot, and how long the transitions run
+ * before it. */
+typedef struct hover_shot {
+    int active;
+    float x;
+    float y;
+    float seconds;
+} hover_shot;
+
+/* Moves the pointer for a screenshot and runs the transitions that the hover
+ * starts for the time of the shot, in frames of 1/60 s. */
+static int run_hover(rkui_context* context, const hover_shot* hover) {
+    rkui_viewport viewport;
+    uint32_t used = 0;
+    float left;
+    SDL_memset(&viewport, 0, sizeof(viewport));
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = (float)WINDOW_WIDTH;
+    viewport.height = (float)WINDOW_HEIGHT;
+    if (rkui_set_viewport(context, &viewport) != RKUI_OK || rkui_update(context, 0.0f) != RKUI_OK ||
+        rkui_pointer_move(context, hover->x, hover->y, &used) != RKUI_OK ||
+        rkui_update(context, 0.0f) != RKUI_OK) {
+        return 0;
+    }
+    for (left = hover->seconds; left > 0.0f; left -= 1.0f / 60.0f) {
+        if (rkui_update(context, left < 1.0f / 60.0f ? left : 1.0f / 60.0f) != RKUI_OK) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Draws one frame to an offscreen texture and saves it as a BMP file. */
-static int save_screenshot(SDL_GPUDevice* device, const char* file) {
+static int save_screenshot(SDL_GPUDevice* device, const char* file, const hover_shot* hover) {
     rkui_context* context = NULL;
     rkui_texture_interface textures;
     const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -150,7 +185,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file) {
         goto done;
     }
     context = create_ui(&textures);
-    if (context == NULL) {
+    if (context == NULL || (hover->active && !run_hover(context, hover))) {
         goto done;
     }
     command_buffer = SDL_AcquireGPUCommandBuffer(device);
@@ -230,8 +265,22 @@ static int run_window(SDL_GPUDevice* device) {
         const float delta_time = (float)(ticks - last_ticks) / (float)SDL_NS_PER_SECOND;
         last_ticks = ticks;
         while (SDL_PollEvent(&event)) {
+            uint32_t used = 0;
             if (event.type == SDL_EVENT_QUIT) {
                 running = 0;
+            } else if (event.type == SDL_EVENT_MOUSE_MOTION) {
+                /* The UI is in pixels of the swapchain; the mouse is in
+                 * points of the window. */
+                const float scale = SDL_GetWindowPixelDensity(window);
+                rkui_pointer_move(context, event.motion.x * scale, event.motion.y * scale, &used);
+            } else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
+                rkui_pointer_leave(context, &used);
+            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+                       event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
+                if (event.button.button == SDL_BUTTON_LEFT) {
+                    rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY,
+                                        event.type == SDL_EVENT_MOUSE_BUTTON_DOWN, &used);
+                }
             }
         }
         command_buffer = SDL_AcquireGPUCommandBuffer(device);
@@ -258,12 +307,20 @@ static int run_window(SDL_GPUDevice* device) {
 
 int main(int argc, char** argv) {
     const char* screenshot = NULL;
+    hover_shot hover;
     SDL_GPUDevice* device;
     int ok;
-    if (argc == 3 && strcmp(argv[1], "--screenshot") == 0) {
+    SDL_zero(hover);
+    if ((argc == 3 || argc == 6) && strcmp(argv[1], "--screenshot") == 0) {
         screenshot = argv[2];
+        if (argc == 6) {
+            hover.active = 1;
+            hover.x = (float)SDL_atof(argv[3]);
+            hover.y = (float)SDL_atof(argv[4]);
+            hover.seconds = (float)SDL_atof(argv[5]);
+        }
     } else if (argc != 1) {
-        SDL_Log("usage: %s [--screenshot FILE]", argv[0]);
+        SDL_Log("usage: %s [--screenshot FILE [X Y SECONDS]]", argv[0]);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */
@@ -277,7 +334,7 @@ int main(int argc, char** argv) {
         SDL_Quit();
         return 1;
     }
-    ok = screenshot != NULL ? save_screenshot(device, screenshot) : run_window(device);
+    ok = screenshot != NULL ? save_screenshot(device, screenshot, &hover) : run_window(device);
     SDL_DestroyGPUDevice(device);
     SDL_Quit();
     return ok ? 0 : 1;

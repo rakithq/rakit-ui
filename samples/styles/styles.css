@@ -4,7 +4,12 @@
 html { background-color: #0f172a; }
 body { margin: 0; padding: 16px; font: 14px Noto Sans; color: #e2e8f0; }
 .grid { display: flex; flex-wrap: wrap; gap: 16px; width: 768px; }
-.tile { width: 170px; height: 112px; box-sizing: border-box; padding: 10px; }
+.tile { width: 170px; height: 112px; box-sizing: border-box; padding: 10px;
+        transition: transform 0.3s ease-out, box-shadow 0.3s ease-out, opacity 0.3s; }
+/* Each tile lifts under the mouse. The shadow and the transform of a tile
+ * change smoothly, also from a rotation and a scale. */
+.tile:hover { transform: translateY(-6px) scale(1.04); box-shadow: 0 12px 24px 2px #000000c0;
+              opacity: 1; }
 .label { font-size: 13px; }
 
 .border { background-color: #1e293b; border: 4px solid #3b82f6; border-radius: 16px; }
