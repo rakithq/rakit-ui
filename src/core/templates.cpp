@@ -22,7 +22,7 @@ namespace {
 
 constexpr std::uint32_t no_use = 0xFFFFFFFFU;
 
-// The most nodes that the check for content of one slot looks at.
+// The most slots that the check for content of one slot looks into.
 constexpr std::uint32_t max_content_checks = 256;
 
 // The most nodes that the expansion makes. Each level of templates can
@@ -372,16 +372,13 @@ class Expander {
     // a slot, so that a use on more lines works as one on one line. A slot
     // shows something only when its content or its own children do, so
     // that a slot that passes on an empty slot shows its own children. Each
-    // node takes one of `budget`; after the last one, all counts as content,
-    // so that slots that pass on many slots do not take a long time.
+    // such slot takes one of `budget`; after the last one, a slot counts as
+    // content, so that slots that pass on many slots do not take a long
+    // time.
     // NOLINTNEXTLINE(misc-no-recursion): `budget` limits the depth.
     [[nodiscard]] bool shows_content(NodeIndex first, const std::string_view* slot,
                                      std::uint32_t use, std::uint32_t& budget) const noexcept {
         for (NodeIndex child = first; child != no_node; child = source_[child].next_sibling) {
-            if (budget == 0) {
-                return true;
-            }
-            --budget;
             const Node& node = source_[child];
             if (slot != nullptr && slot_name(node) != *slot) {
                 continue;
@@ -392,9 +389,10 @@ class Expander {
                 }
                 continue;
             }
-            if (!is_slot(node) || use == no_use) {
+            if (!is_slot(node) || use == no_use || budget == 0) {
                 return true;
             }
+            --budget;
             const Use& owner = uses_[use];
             const Attribute* name = find_attribute(node, "name");
             const std::string_view inner = name != nullptr ? name->value : std::string_view();
@@ -470,11 +468,11 @@ bool is_custom_element_name(std::string_view name) noexcept {
     if (name.empty() || !is_ascii_lower(name.front()) || !name.contains('-')) {
         return false;
     }
-    // Code points above ASCII can be in the name too.
+    // HTML also allows code points above ASCII, but the parser reads no
+    // such tag name, so no tag could use the template.
     return std::ranges::all_of(name, [](char character) noexcept {
         return is_ascii_lower(character) || is_ascii_digit(character) || character == '-' ||
-               character == '.' || character == '_' ||
-               static_cast<unsigned char>(character) >= 0x80;
+               character == '.' || character == '_';
     });
 }
 

@@ -116,7 +116,7 @@ const templates = new Map();
 for (const template of document.querySelectorAll('template[id]')) {
   const id = template.id;
   const isName = /^[a-z]/.test(id) && id.includes('-') &&
-    [...id].every(c => /[-.a-z0-9_]/.test(c) || c.codePointAt(0) > 127);
+    [...id].every(c => /[-.a-z0-9_]/.test(c));
   if (isName && !templates.has(id)) {
     templates.set(id, template);
   }

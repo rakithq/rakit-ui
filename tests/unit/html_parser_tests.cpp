@@ -985,3 +985,50 @@ TEST_CASE("html parser gives a warning for a link in a template, and leaves it o
     CHECK(result.diagnostics == "warning 2:1 a link in a template is not used: put it in the "
                                 "head of the document\n");
 }
+
+TEST_CASE("html parser shows the own content of a slot that a template passes on empty") {
+    const ParseResult result =
+        parse("<template id=\"menu-frame\"><div><slot>No items</slot></div></template>"
+              "<template id=\"menu-panel\"><menu-frame><slot>Empty panel</slot></menu-frame>"
+              "</template><menu-panel></menu-panel>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-panel\n"
+                         "  menu-frame\n"
+                         "    div\n"
+                         "      \"Empty panel\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser looks into at most 256 passed-on slots for content, and then counts them "
+          "as content") {
+    // Each level passes on two slots, so a full check would look into 1022
+    // slots. Without the limit, level 9 would show "deep".
+    std::string source;
+    for (int level = 0; level < 9; ++level) {
+        const std::string next = "lvl-" + std::to_string(level + 1);
+        source += "<template id=\"lvl-" + std::to_string(level) + "\"><" + next +
+                  "><slot></slot><slot></slot></" + next + "></template>";
+    }
+    source += "<template id=\"lvl-9\"><slot>deep</slot></template><lvl-0></lvl-0>";
+    const ParseResult result = parse(source);
+    CHECK(result.ok);
+    std::string expected;
+    for (int level = 0; level <= 9; ++level) {
+        expected.append(static_cast<std::size_t>(level) * 2, ' ');
+        expected += "lvl-" + std::to_string(level) + "\n";
+    }
+    CHECK(result.tree == expected);
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser uses a template whose id has a digit, a dot or an underscore") {
+    const ParseResult result = parse("<template id=\"menu.item-2\">a</template>"
+                                     "<template id=\"menu_item-b\">b</template>"
+                                     "<menu.item-2></menu.item-2><menu_item-b></menu_item-b>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu.item-2\n"
+                         "  \"a\"\n"
+                         "menu_item-b\n"
+                         "  \"b\"\n");
+    CHECK(result.diagnostics.empty());
+}

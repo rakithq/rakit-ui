@@ -67,3 +67,21 @@ TEST_CASE("template expansion: a binding error in a template comes once, not onc
                                "error screen.html:1:73 the value 'score' is not bound in the "
                                "model 'hud'\n"));
 }
+
+TEST_CASE("template expansion: each binding error in a template comes once, also with many errors "
+          "and the same message at two places") {
+    TestHost host;
+    BindingFixture screen(host, R"(<template id="hud-line"><b>{{a}}</b><b>{{a}}</b><b>{{b}}</b>
+<b>{{c}}</b><b>{{d}}</b><b>{{e}}</b></template>
+<div data-model="hud"><hud-line></hud-line><hud-line></hud-line><hud-line></hud-line></div>)");
+    REQUIRE(screen.ok());
+    CHECK(screen.model("hud") != 0);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    const auto error = [](const char* place, const char* name) {
+        return std::string("error screen.html:") + place + " the value '" + name +
+               "' is not bound in the model 'hud'\n";
+    };
+    CHECK(same(messages(host), error("1:71", "a") + error("1:83", "a") + error("1:95", "b") +
+                                   error("2:6", "c") + error("2:18", "d") + error("2:30", "e")));
+}
