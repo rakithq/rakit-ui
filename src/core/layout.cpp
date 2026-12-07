@@ -48,21 +48,27 @@ struct SizeLimits {
 // and for a percentage of an indefinite basis. A percentage of a large
 // basis stays inside max_length, as a length does, so that sums of a few
 // sizes stay finite.
-float resolve(Length length, float basis) noexcept {
+float resolve(const Length& length, float basis) noexcept {
     if (length.type == LengthType::pixels) {
         return length.value;
     }
     if (length.type == LengthType::percent && basis >= 0.0F) {
         return std::clamp(basis * length.value / hundred, -max_length, max_length);
     }
+    if (length.type == LengthType::mixed) {
+        // A percentage of an indefinite basis counts as 0.
+        const float part = basis >= 0.0F ? basis * length.percent / hundred : 0.0F;
+        return std::clamp(length.value + part, -max_length, max_length);
+    }
     return 0.0F;
 }
 
 // True when a size has a value in px: a length, or a percentage of a
 // definite basis.
-bool is_definite(Length length, float basis) noexcept {
+bool is_definite(const Length& length, float basis) noexcept {
     return length.type == LengthType::pixels ||
-           (length.type == LengthType::percent && basis >= 0.0F);
+           ((length.type == LengthType::percent || length.type == LengthType::mixed) &&
+            basis >= 0.0F);
 }
 
 // The size of a number with no sign. <cmath> is not one of the headers of
@@ -335,12 +341,17 @@ class LayoutEngine {
 
     // Percentages of paddings and margins are parts of the width of the
     // containing block, also for the top and the bottom.
+    // A mixed length of a transition can resolve below 0: a padding is 0
+    // then, as calc() in a browser.
     [[nodiscard]] static Edges padding_of(const Style& style, float containing_width) noexcept {
+        const auto padding = [&](std::size_t side) noexcept {
+            return std::max(resolve(style.padding.at(side), containing_width), 0.0F);
+        };
         return Edges{
-            .top = resolve(style.padding[side_top], containing_width),
-            .right = resolve(style.padding[side_right], containing_width),
-            .bottom = resolve(style.padding[side_bottom], containing_width),
-            .left = resolve(style.padding[side_left], containing_width),
+            .top = padding(side_top),
+            .right = padding(side_right),
+            .bottom = padding(side_bottom),
+            .left = padding(side_left),
         };
     }
 
@@ -357,8 +368,9 @@ class LayoutEngine {
     // The limits of a content size from min and max sizes, which give a
     // border box size for box-sizing: border-box. A min size of auto is 0
     // here.
-    [[nodiscard]] static SizeLimits limits_of(Length min_size, Length max_size, float basis,
-                                              float edges, const Style& style) noexcept {
+    [[nodiscard]] static SizeLimits limits_of(const Length& min_size, const Length& max_size,
+                                              float basis, float edges,
+                                              const Style& style) noexcept {
         const float to_content = style.box_sizing == BoxSizing::border_box ? edges : 0.0F;
         SizeLimits limits{.min = 0.0F, .max = no_limit};
         if (is_definite(max_size, basis)) {
@@ -371,7 +383,7 @@ class LayoutEngine {
     }
 
     // The content size from a width or height that has a value.
-    [[nodiscard]] static float specified_content(Length size, float basis, float edges,
+    [[nodiscard]] static float specified_content(const Length& size, float basis, float edges,
                                                  const Style& style) noexcept {
         const float value = resolve(size, basis);
         return std::max(style.box_sizing == BoxSizing::border_box ? value - edges : value, 0.0F);
@@ -425,11 +437,20 @@ class LayoutEngine {
         return content;
     }
 
-    // Lays out a block-level box in block flow: its size, its edges and its
-    // content. The parent gives it its place.
-    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    BlockResult layout_block_level(NodeIndex index, float containing_width,
-                                   float containing_height) noexcept {
+    // The sizes of a block-level box before the layout of its content.
+    struct BlockSizes {
+        float content_width;
+        float vertical_edges;
+        SizeLimits limits;
+        bool has_height;
+        float definite_height;
+    };
+
+    // Sets the edges of a block-level box and gives its sizes. A function of
+    // its own, so that its temporaries are not on the stack of the
+    // recursive layout_block_level() (a debug build keeps them there).
+    BlockSizes block_sizes(NodeIndex index, float containing_width,
+                           float containing_height) noexcept {
         const Style& style = styles_[index];
         LayoutBox& box = boxes_[index];
         box.border = border_of(style);
@@ -440,12 +461,32 @@ class LayoutEngine {
         const SizeLimits limits =
             limits_of(style.min_height, style.max_height, containing_height, vertical_edges, style);
         const bool has_height = is_definite(style.height, containing_height);
-        const float definite_height =
-            has_height ? limits.clamp(specified_content(style.height, containing_height,
-                                                        vertical_edges, style))
-                       : indefinite;
+        return BlockSizes{
+            .content_width = content_width,
+            .vertical_edges = vertical_edges,
+            .limits = limits,
+            .has_height = has_height,
+            .definite_height = has_height
+                                   ? limits.clamp(specified_content(style.height, containing_height,
+                                                                    vertical_edges, style))
+                                   : indefinite,
+        };
+    }
 
-        const ContentResult content = layout_content(index, content_width, definite_height, limits);
+    // Lays out a block-level box in block flow: its size, its edges and its
+    // content. The parent gives it its place.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    BlockResult layout_block_level(NodeIndex index, float containing_width,
+                                   float containing_height) noexcept {
+        LayoutBox& box = boxes_[index];
+        const BlockSizes sizes = block_sizes(index, containing_width, containing_height);
+        const float vertical_edges = sizes.vertical_edges;
+        const SizeLimits limits = sizes.limits;
+        const bool has_height = sizes.has_height;
+        const float definite_height = sizes.definite_height;
+
+        const ContentResult content =
+            layout_content(index, sizes.content_width, definite_height, limits);
         const bool root = is_formatting_root(index);
         const bool collapse_top = !root && box.border.top == 0.0F && box.padding.top == 0.0F;
         const bool collapse_bottom =
@@ -1936,8 +1977,9 @@ class LayoutEngine {
     }
 
     // A gap in px: normal is 0 in a flex container.
-    [[nodiscard]] static float gap_of(Length gap, float basis) noexcept {
-        return gap.type == LengthType::normal ? 0.0F : resolve(gap, basis);
+    // A gap is 0 or more, also for a mixed length of a transition.
+    [[nodiscard]] static float gap_of(const Length& gap, float basis) noexcept {
+        return gap.type == LengthType::normal ? 0.0F : std::max(resolve(gap, basis), 0.0F);
     }
 
     // Lays out the content of a flex container (CSS Flexbox 1, section 9).

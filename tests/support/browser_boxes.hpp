@@ -44,6 +44,14 @@ struct ImageScore {
 // can look at it.
 ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id);
 
+// Loads the fixture tests/browser/<name>.html as compare_with_browser() does,
+// then moves the time with rkui_update to each time of <name>.values.txt
+// (scripts/record-browser-transitions.sh) and compares the computed values
+// with the values of Chrome: numbers to 0.05 + 0.2%, color channels to 1. A
+// transform compares as its matrix. Gives an empty text when all match,
+// else one line for each difference.
+std::string compare_transitions_with_browser(std::string_view name);
+
 // The bytes of the file tests/browser/<path>, for example
 // "fonts/NotoSans-Regular.ttf", or an empty text when it cannot be read.
 std::string read_browser_file(std::string_view path);

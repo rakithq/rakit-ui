@@ -1024,7 +1024,7 @@ TEST_CASE("add listener checks its arguments") {
     EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
     rkui_listener listener = 7;
 
-    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_CHANGE + 1,
+    CHECK(rkui_element_add_listener(screen.get(), element, RKUI_EVENT_TRANSITION_END + 1,
                                     &EventRecorder::record, &events,
                                     &listener) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(listener == 0);

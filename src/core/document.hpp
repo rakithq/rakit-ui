@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/binding.hpp"
 #include "core/cascade.hpp"
@@ -14,6 +15,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/style.hpp"
+#include "core/transitions.hpp"
 #include "rakit_ui.h"
 
 #include <cstdint>
@@ -94,7 +96,8 @@ class Document {
           sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
+          replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
+          shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
 
     // The bound tree: the tree that the document shows.
     [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
@@ -213,8 +216,14 @@ class Document {
         return font_faces_.span();
     }
     void set_font_faces(Array<FontFace> faces) noexcept { font_faces_ = std::move(faces); }
+    // The computed styles with no transitions (the after-change styles),
+    // and their custom properties.
     [[nodiscard]] const ComputedStyles& computed() const noexcept { return computed_; }
-    [[nodiscard]] std::span<const Style> styles() const noexcept { return computed_.styles(); }
+    // The styles that the document shows: the computed styles with the
+    // values of the running transitions.
+    [[nodiscard]] std::span<const Style> styles() const noexcept {
+        return shown_.empty() ? computed_.styles() : shown_.span();
+    }
     [[nodiscard]] std::span<const LayoutBox> boxes() const noexcept { return boxes_.span(); }
     [[nodiscard]] const InlineContent& inline_content() const noexcept { return inline_content_; }
     // The place of each glyph of the inline content after the last layout.
@@ -301,6 +310,22 @@ class Document {
     // Computes the box of each element. Needs no memory.
     void layout(const Viewport& viewport) noexcept;
 
+    // Moves the time of the running transitions forward by `seconds`, and
+    // computes the shown styles again. Gives true when the shown styles
+    // changed. Gives Error::out_of_memory when the host has no memory.
+    std::expected<bool, Error> advance(double seconds, const Viewport& viewport) noexcept;
+    // The transitions that came to their end since the last call of
+    // clear_ended_transitions().
+    [[nodiscard]] std::span<const EndedTransition> ended_transitions() const noexcept {
+        return transitions_.ended();
+    }
+    void clear_ended_transitions() noexcept { transitions_.clear_ended(); }
+    // Computes the shown styles again when the last try had no memory.
+    // Gives Error::out_of_memory when the host still has none.
+    std::expected<void, Error> show_transitions(const Viewport& viewport) noexcept {
+        return needs_shown_ ? refresh_shown(viewport) : std::expected<void, Error>();
+    }
+
   private:
     // The computed styles, the inline content and the glyph places of a
     // tree.
@@ -311,9 +336,23 @@ class Document {
     };
     [[nodiscard]] std::expected<Presentation, Error>
     present(const Dom& dom, const InlineStyles& inline_styles, std::span<const std::uint8_t> states,
-            const Viewport& viewport) const noexcept;
-    // Uses a presentation: the document needs a layout.
-    void take(Presentation presentation) noexcept;
+            const Viewport& viewport, std::span<const StyleOverride> overrides = {}) const noexcept;
+    // Uses a presentation: the document needs a layout. The shown styles
+    // get the values of the running transitions.
+    void take(Presentation presentation, const Viewport& viewport) noexcept;
+    // Starts and stops the transitions for new computed styles `after` of
+    // `dom`, before the document takes them. `remap` gives the new node of
+    // each old node; it is empty when the nodes stay. `boxes` are the boxes
+    // of the new nodes from the last layout.
+    std::expected<void, Error> change_transitions(std::span<const Style> after, const Dom& dom,
+                                                  std::span<const NodeIndex> remap,
+                                                  std::span<const LayoutBox> boxes) noexcept;
+    // Computes the shown styles from the computed styles and the running
+    // transitions. On failure, the document shows the computed styles until
+    // the next advance() tries again.
+    std::expected<void, Error> refresh_shown(const Viewport& viewport) noexcept;
+    // Makes the inline content and the glyph places again from `styles`.
+    std::expected<void, Error> rebuild_content(std::span<const Style> styles) noexcept;
 
     // The arrays of a new bound tree with other nodes, and the pointer and
     // focus states on its nodes. With `same_nodes`, the arrays of the
@@ -391,6 +430,18 @@ class Document {
     Array<std::string_view> sheet_path_views_;
     Array<NodeImages> node_images_;
     Array<ReplacedSize> replaced_;
+    Transitions transitions_;
+    // The computed styles with the values of the running transitions, or
+    // empty when no transition runs.
+    Array<Style> shown_;
+    // True when the inline content came from shown styles with transition
+    // values of text properties, such as font-size.
+    bool content_from_shown_ = false;
+    // True when the last shown styles had a transition of a property that
+    // changes the layout.
+    bool layout_animated_ = false;
+    // True when the shown styles are not up to date after a failure.
+    bool needs_shown_ = false;
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;

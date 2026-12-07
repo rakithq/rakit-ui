@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
@@ -54,6 +55,8 @@ class ComputedStyles {
           tokens_(std::move(tokens)) {}
 
     [[nodiscard]] std::span<const Style> styles() const noexcept { return styles_.span(); }
+    // Gives the style array away. The object then has no styles.
+    [[nodiscard]] Array<Style> release_styles() noexcept { return std::move(styles_); }
 
     // The custom property `name` of the node at `index`, or null.
     [[nodiscard]] const CustomProperty* find_custom(NodeIndex index,
@@ -79,10 +82,14 @@ class ComputedStyles {
     // item. A custom property that the node does not have gives an empty
     // value. Gives Error::invalid_argument for a property that the library
     // does not support.
+    // `shown`, when it is not empty, has the styles to read in place of the
+    // computed styles: the styles with the values of running transitions.
     template <class Writer>
     std::expected<void, Error> write_property(NodeIndex index, std::string_view name,
                                               Writer& writer, const LayoutBox* box = nullptr,
-                                              bool flex_item = false) const noexcept {
+                                              bool flex_item = false,
+                                              std::span<const Style> shown = {}) const noexcept {
+        const Style& style = shown.empty() ? styles_[index] : shown[index];
         if (name.starts_with("--")) {
             if (const CustomProperty* property = find_custom(index, name); property != nullptr) {
                 write_tokens(tokens(*property), writer);
@@ -94,15 +101,15 @@ class ComputedStyles {
         if (!property || is_shorthand(*property)) {
             return std::unexpected(Error::invalid_argument);
         }
-        if (box != nullptr && box->displayed && write_used_value(*property, *box, index, writer)) {
+        if (box != nullptr && box->displayed && write_used_value(*property, *box, style, writer)) {
             return {};
         }
         if ((*property == Property::min_width || *property == Property::min_height) &&
-            length_value(*property, styles_[index])->is_auto() && !flex_item) {
+            length_value(*property, style)->is_auto() && !flex_item) {
             detail::write_length(writer, 0.0F);
             return {};
         }
-        write_value(*property, styles_[index], writer);
+        write_value(*property, style, writer);
         return {};
     }
 
@@ -110,9 +117,9 @@ class ComputedStyles {
     // Writes the used value of a size, a margin or a padding, and gives true
     // for these properties.
     template <class Writer>
-    bool write_used_value(Property property, const LayoutBox& box, NodeIndex index,
-                          Writer& writer) const noexcept {
-        const bool border_box = styles_[index].box_sizing == BoxSizing::border_box;
+    static bool write_used_value(Property property, const LayoutBox& box, const Style& style,
+                                 Writer& writer) noexcept {
+        const bool border_box = style.box_sizing == BoxSizing::border_box;
         float value = 0.0F;
         switch (property) {
         case Property::width:
@@ -205,13 +212,17 @@ class SelectorMatcher {
 // warning for each declaration that does not give a value after var()
 // substitution. `reported` keeps one flag for each declaration, so that
 // more than one call with the same array reports each warning once: the
-// first call makes the flags. Null: the call has its own flags. Gives
-// Error::out_of_memory when the host has no memory.
+// first call makes the flags. Null: the call has its own flags.
+// `overrides`, in node order, are the values of running transitions: each
+// one replaces the value of its property after the declarations, so that
+// em and inherited values use it. Gives Error::out_of_memory when the host
+// has no memory.
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
                const ElementStates& states = ElementStates(),
-               Array<std::uint8_t>* reported = nullptr) noexcept;
+               Array<std::uint8_t>* reported = nullptr,
+               std::span<const StyleOverride> overrides = {}) noexcept;
 
 } // namespace rakit::ui

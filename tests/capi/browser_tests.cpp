@@ -208,3 +208,12 @@ TEST_CASE("changes from the DOM functions give the boxes of the same changes in 
 TEST_CASE("checkboxes, ranges and text inputs give the boxes of Chrome") {
     CHECK(matches_browser("inputs"));
 }
+
+TEST_CASE("transitions give the values of Chrome at each time of the updates") {
+    const std::string differences = rakit::test::compare_transitions_with_browser("transitions");
+    if (!differences.empty()) {
+        std::fprintf(stderr, "transitions.html is not the same as in Chrome:\n%s",
+                     differences.c_str());
+    }
+    CHECK(differences.empty());
+}

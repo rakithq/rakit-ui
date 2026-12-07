@@ -1,5 +1,6 @@
 #include "core/cascade.hpp"
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
@@ -148,10 +149,10 @@ class Cascader {
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
-             Array<std::uint8_t>* reported) noexcept
-        : dom_(&dom), inline_styles_(&inline_styles), sheets_(sheets), matcher_(dom, states),
-          inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
-          styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+             Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides) noexcept
+        : dom_(&dom), overrides_(overrides), inline_styles_(&inline_styles), sheets_(sheets),
+          matcher_(dom, states), inline_diagnostics_(inline_diagnostics), viewport_(viewport),
+          allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -182,6 +183,15 @@ class Cascader {
             }
             blockify(index);
         }
+        // The token list does not move any more: point each substituted
+        // transition value at its tokens, also the inherited copies.
+        for (Style& style : styles_.span()) {
+            for (TransitionTokens& value : style.transitions) {
+                if (value.substituted) {
+                    value.data = tokens_.span().subspan(value.first).data();
+                }
+            }
+        }
         return ComputedStyles(std::move(styles_), std::move(custom_properties_),
                               std::move(tokens_));
     }
@@ -203,6 +213,8 @@ class Cascader {
         }
         style.first_custom = styles_[parent].first_custom;
         style.custom_count = styles_[parent].custom_count;
+        // Text has no declarations: it inherits each value.
+        style.from_parent = std::numeric_limits<std::uint8_t>::max();
         style.display =
             styles_[parent].display == Display::flex ? Display::block : Display::inline_level;
     }
@@ -755,6 +767,27 @@ class Cascader {
         applied_style.background_image.source = winner.source;
         applied_style.nine_slice.source = winner.source;
         copy_value(property, applied_style, style);
+        if (declaration.has_var && property >= Property::transition_property &&
+            property <= Property::transition_delay) {
+            return keep_transition_tokens(property, value, style);
+        }
+        return {};
+    }
+
+    // A transition value keeps its tokens. After var() substitution they are
+    // in the scratch list, so the value gets a copy in the token list of the
+    // computed styles. run() points the value at the copy at the end, when
+    // the list does not move any more; until then, no code reads it.
+    std::expected<void, Error>
+    keep_transition_tokens(Property property, std::span<const Token> value, Style& style) noexcept {
+        const auto first = static_cast<std::uint32_t>(tokens_.size());
+        if (const std::expected<void, Error> added = tokens_.append(value); !added) {
+            return added;
+        }
+        TransitionTokens& kept = transition_tokens(style, property);
+        kept.data = nullptr;
+        kept.substituted = true;
+        kept.first = first;
         return {};
     }
 
@@ -825,19 +858,69 @@ class Cascader {
                 // currentcolor in the properties after color is its value.
                 context.color = style.color;
             }
-            if (winners[number] == nullptr) {
-                continue;
+            if (winners[number] != nullptr) {
+                if (const std::expected<void, Error> computed = compute_property(
+                        static_cast<Property>(number), *winners[number], parent, context, style);
+                    !computed) {
+                    return computed;
+                }
             }
-            if (const std::expected<void, Error> computed = compute_property(
-                    static_cast<Property>(number), *winners[number], parent, context, style);
-                !computed) {
-                return computed;
-            }
+            apply_overrides(index, static_cast<Property>(number), style);
         }
+        mark_from_parent(winners, parent != nullptr, style);
         return {};
     }
 
+    // Gives `property` of the element the value of its running transition,
+    // after its declarations.
+    void apply_overrides(NodeIndex index, Property property, Style& style) noexcept {
+        while (next_override_ < overrides_.size() && overrides_[next_override_].node < index) {
+            ++next_override_;
+        }
+        for (std::size_t number = next_override_;
+             number < overrides_.size() && overrides_[number].node == index; ++number) {
+            if (overrides_[number].property == property) {
+                write_animated(property, overrides_[number].value, style, viewport_.pixel_ratio);
+            }
+        }
+    }
+
+    // Sets the from_parent bits of the inherited properties with no
+    // declaration of the element, or with inherit or unset, and the
+    // current_colors bits.
+    static void mark_from_parent(std::span<const Candidate*> winners, bool has_parent,
+                                 Style& style) noexcept {
+        const auto is_current = [&winners](Property property) noexcept {
+            const Candidate* winner = winners[static_cast<std::size_t>(property)];
+            const std::span<const Token> value =
+                winner == nullptr ? std::span<const Token>() : trim_white_space(value_of(*winner));
+            return value.size() == 1 && is_ident(value[0], "currentcolor");
+        };
+        style.current_colors = static_cast<std::uint8_t>(
+            (is_current(Property::background_color) ? current_background : 0U) |
+            (is_current(Property::accent_color) ? current_accent : 0U));
+        if (!has_parent) {
+            return;
+        }
+        for (const Property property :
+             {Property::color, Property::text_shadow, Property::accent_color}) {
+            const Candidate* winner = winners[static_cast<std::size_t>(property)];
+            const CssWideKeyword keyword =
+                winner == nullptr ? CssWideKeyword::inherit : css_wide_keyword(value_of(*winner));
+            // color: currentcolor is the color of the parent.
+            const bool current = property == Property::color && is_current(property);
+            if (keyword == CssWideKeyword::inherit || keyword == CssWideKeyword::unset || current) {
+                style.from_parent =
+                    static_cast<std::uint8_t>(style.from_parent | inherited_bit(property));
+            }
+        }
+    }
+
     const Dom* dom_;
+    // The values of running transitions in node order, and the first one
+    // that the cascade did not use yet.
+    std::span<const StyleOverride> overrides_;
+    std::size_t next_override_ = 0;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
     SelectorMatcher matcher_;
@@ -1038,9 +1121,10 @@ std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
-               const ElementStates& states, Array<std::uint8_t>* reported) noexcept {
+               const ElementStates& states, Array<std::uint8_t>* reported,
+               std::span<const StyleOverride> overrides) noexcept {
     return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
-                    reported)
+                    reported, overrides)
         .run();
 }
 

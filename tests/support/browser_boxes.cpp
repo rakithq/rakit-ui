@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <istream>
+#include <numbers>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -216,12 +218,14 @@ std::string read_browser_file(std::string_view path) {
 
 namespace {
 
-// A fixture loaded into a context, with the viewport of its boxes file.
+// A fixture loaded into a context, with the viewport of its boxes file (or
+// of another file of Chrome data that starts with the viewport).
 class LoadedFixture {
   public:
-    explicit LoadedFixture(std::string_view name) : folder_(RAKIT_UI_BROWSER_DIR), context_(host_) {
+    explicit LoadedFixture(std::string_view name, std::string_view data = ".boxes.txt")
+        : folder_(RAKIT_UI_BROWSER_DIR), context_(host_) {
         const std::optional<std::string> boxes =
-            read_file(folder_ / (std::string(name) + ".boxes.txt"));
+            read_file(folder_ / (std::string(name) + std::string(data)));
         const std::optional<std::string> html = read_file(folder_ / (std::string(name) + ".html"));
         if (!boxes || !html) {
             error_ = "the fixture or its boxes file is missing\n";
@@ -253,7 +257,7 @@ class LoadedFixture {
     [[nodiscard]] rkui_context* context() const noexcept { return context_.get(); }
     [[nodiscard]] rkui_document document() const noexcept { return document_; }
     [[nodiscard]] std::string diagnostics() const { return host_.diagnostics.text(); }
-    // The lines of the boxes file after the viewport.
+    // The lines of the boxes (or data) file after the viewport.
     [[nodiscard]] std::istringstream& boxes() noexcept { return boxes_; }
     [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
     [[nodiscard]] const FakeTextures& textures() const noexcept { return host_.textures; }
@@ -502,6 +506,205 @@ ImageScore compare_image_with_browser(std::string_view name, std::string_view el
         return {.error = std::string(element_id) + ": not in the image\n", .score = 0.0};
     }
     return {.error = {}, .score = mean_difference(image, *chrome, left, top, right, bottom)};
+}
+
+} // namespace rakit::test
+
+namespace rakit::test {
+namespace {
+
+// The parts of a computed value: numbers, and the text between them.
+struct ValueParts {
+    std::vector<double> numbers;
+    std::vector<std::string> texts;
+};
+
+ValueParts split_value(const std::string& value) {
+    ValueParts parts;
+    std::string text;
+    std::size_t index = 0;
+    while (index < value.size()) {
+        const char letter = value[index];
+        const bool starts_number =
+            (letter >= '0' && letter <= '9') ||
+            ((letter == '-' || letter == '.') && index + 1 < value.size() &&
+             ((value[index + 1] >= '0' && value[index + 1] <= '9') || value[index + 1] == '.'));
+        if (!starts_number) {
+            text += letter;
+            ++index;
+            continue;
+        }
+        std::size_t end = 0;
+        parts.numbers.push_back(std::stod(value.substr(index), &end));
+        parts.texts.push_back(text);
+        text.clear();
+        index += end;
+    }
+    parts.texts.push_back(text);
+    return parts;
+}
+
+// A 2D matrix as CSS matrix(a, b, c, d, e, f).
+struct Matrix {
+    double a = 1.0;
+    double b = 0.0;
+    double c = 0.0;
+    double d = 1.0;
+    double e = 0.0;
+    double f = 0.0;
+};
+
+Matrix multiply(const Matrix& first, const Matrix& second) {
+    return Matrix{
+        .a = (first.a * second.a) + (first.c * second.b),
+        .b = (first.b * second.a) + (first.d * second.b),
+        .c = (first.a * second.c) + (first.c * second.d),
+        .d = (first.b * second.c) + (first.d * second.d),
+        .e = (first.a * second.e) + (first.c * second.f) + first.e,
+        .f = (first.b * second.e) + (first.d * second.f) + first.f,
+    };
+}
+
+// The matrix of a computed transform of the library: "none", or functions
+// translate(x, y), scale(x, y), rotate(angle deg) and matrix(...), with the
+// percentages of a translate from the border box `width` x `height`.
+std::string transform_matrix(const std::string& value, double width, double height) {
+    Matrix result;
+    std::size_t start = 0;
+    while ((start = value.find_first_not_of(' ', start)) != std::string::npos &&
+           value.compare(start, 4, "none") != 0) {
+        const std::size_t open = value.find('(', start);
+        const std::size_t close = value.find(')', open);
+        const std::string name = value.substr(start, open - start);
+        const std::string inside = value.substr(open + 1, close - open - 1);
+        const ValueParts parts = split_value(inside);
+        const auto argument = [&](std::size_t index, double size) {
+            const double number = parts.numbers.at(index);
+            return parts.texts.at(index + 1).starts_with('%') ? number * size / 100.0 : number;
+        };
+        Matrix function;
+        if (name == "translate") {
+            function.e = argument(0, width);
+            function.f = argument(1, height);
+        } else if (name == "scale") {
+            function.a = parts.numbers.at(0);
+            function.d = parts.numbers.at(1);
+        } else if (name == "rotate") {
+            const double radians = parts.numbers.at(0) * std::numbers::pi / 180.0;
+            function = Matrix{
+                .a = std::cos(radians),
+                .b = std::sin(radians),
+                .c = -std::sin(radians),
+                .d = std::cos(radians),
+                .e = 0.0,
+                .f = 0.0,
+            };
+        } else {
+            function = Matrix{
+                .a = parts.numbers.at(0),
+                .b = parts.numbers.at(1),
+                .c = parts.numbers.at(2),
+                .d = parts.numbers.at(3),
+                .e = parts.numbers.at(4),
+                .f = parts.numbers.at(5),
+            };
+        }
+        result = multiply(result, function);
+        start = close + 1;
+    }
+    std::array<char, 160> text{};
+    std::snprintf(text.data(), text.size(), "matrix(%g, %g, %g, %g, %g, %g)", result.a, result.b,
+                  result.c, result.d, result.e, result.f);
+    return text.data();
+}
+
+// True when two computed values have the same text between their numbers,
+// and their numbers are near. A 0 has any unit, as calc() gives it.
+bool same_value(const std::string& actual, const std::string& expected) {
+    const ValueParts first = split_value(actual);
+    const ValueParts second = split_value(expected);
+    if (first.numbers.size() != second.numbers.size()) {
+        return false;
+    }
+    for (std::size_t index = 0; index < first.texts.size(); ++index) {
+        const bool zero_before =
+            index > 0 && first.numbers[index - 1] == 0.0 && second.numbers[index - 1] == 0.0;
+        if (first.texts[index] != second.texts[index] && !zero_before) {
+            return false;
+        }
+    }
+    int color_channel = -1;
+    for (std::size_t index = 0; index < first.numbers.size(); ++index) {
+        // The channels of rgb() and rgba(), whose alpha is the fourth.
+        if (first.texts[index].ends_with("rgb(") || first.texts[index].ends_with("rgba(")) {
+            color_channel = 0;
+        } else if (color_channel >= 0) {
+            ++color_channel;
+        }
+        const bool channel = color_channel >= 0 && color_channel < 3;
+        if (first.texts[index].contains(')')) {
+            color_channel = -1;
+        }
+        const double tolerance = channel ? 1.0 : 0.05 + (0.002 * std::fabs(second.numbers[index]));
+        if (std::fabs(first.numbers[index] - second.numbers[index]) > tolerance) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+std::string compare_transitions_with_browser(std::string_view name) {
+    LoadedFixture fixture(name, ".values.txt");
+    if (!fixture.error().empty()) {
+        return fixture.error();
+    }
+    std::string differences = fixture.diagnostics();
+    std::istringstream& lines = fixture.boxes();
+    double now = 0.0;
+    for (std::string line; std::getline(lines >> std::ws, line);) {
+        std::istringstream words(line);
+        double time = 0.0;
+        std::string element_id;
+        std::string property;
+        words >> time >> element_id >> property;
+        std::string expected;
+        std::getline(words >> std::ws, expected);
+        if (time > now) {
+            if (rkui_update(fixture.context(), static_cast<float>(time - now)) != RKUI_OK) {
+                return differences + "an update failed\n";
+            }
+            now = time;
+        }
+        rkui_element element = 0;
+        std::array<char, 512> buffer{};
+        std::size_t length = 0;
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(rkui_element_layout);
+        if (rkui_document_find_element_by_id(fixture.context(), fixture.document(),
+                                             element_id.data(), element_id.size(),
+                                             &element) != RKUI_OK ||
+            rkui_element_get_computed_style(fixture.context(), element, property.data(),
+                                            property.size(), buffer.data(), buffer.size(),
+                                            &length) != RKUI_OK ||
+            rkui_element_get_layout(fixture.context(), element, &layout) != RKUI_OK) {
+            differences += line + ": no value\n";
+            continue;
+        }
+        std::string actual(buffer.data(), length);
+        if (property == "transform") {
+            actual = transform_matrix(actual, static_cast<double>(layout.border_box.width),
+                                      static_cast<double>(layout.border_box.height));
+            if (expected == "none") {
+                expected = "matrix(1, 0, 0, 1, 0, 0)";
+            }
+        }
+        if (!same_value(actual, expected)) {
+            differences.append(line).append(": the library gives ").append(actual).append("\n");
+        }
+    }
+    return differences;
 }
 
 } // namespace rakit::test
