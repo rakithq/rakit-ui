@@ -3575,8 +3575,10 @@ std::expected<void, Error> Context::add_background_image(const LayoutBox& box, c
     rkui_material_data data{};
     data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
     std::ranges::copy(radii, std::begin(data.shape.radii));
-    data.flags = (style.background_repeat[0] ? RKUI_MATERIAL_FLAG_REPEAT_X : 0U) |
-                 (style.background_repeat[1] ? RKUI_MATERIAL_FLAG_REPEAT_Y : 0U);
+    constexpr rkui_material_flags repeat_x = RKUI_MATERIAL_FLAG_REPEAT_X;
+    constexpr rkui_material_flags repeat_y = RKUI_MATERIAL_FLAG_REPEAT_Y;
+    data.flags =
+        (style.background_repeat[0] ? repeat_x : 0U) | (style.background_repeat[1] ? repeat_y : 0U);
     const rkui_rect tile = background_tile(box, style, static_cast<float>(image.width),
                                            static_cast<float>(image.height));
     data.geometry[0] = tile.x;
