@@ -1,4 +1,4 @@
-# 6. Transitions
+# 7. Transitions
 
 Status: accepted (2026-12-07).
 
@@ -43,6 +43,12 @@ author checks the screens in a browser, so the values must follow Chrome.
    rotate, shear, scale) that mix, as Chrome does. A percentage in a
    translate that goes into a matrix uses the border box of the last layout.
    Shadow lists get transparent shadows at the end of the shorter list.
+   A color between currentcolor and another color keeps its part of
+   currentcolor (CSS Color 5, color-mix()), so that it follows a transition
+   of `color` in each frame; currentcolor on both sides has no transition of
+   its own. A value past the end of a cubic-bezier() stays in the range of
+   its property: lengths that cannot be negative, a padding or a gap of a
+   mixed length, opacity from 0 to 1.
 6. The document keeps the computed styles with no transitions (the
    after-change styles) and, while transitions run, the shown styles: a copy
    with the transition values. Color, `text-shadow` and `accent-color` go to
@@ -58,7 +64,11 @@ author checks the screens in a browser, so the values must follow Chrome.
    transition, with the property name and the duration in new last fields of
    `rkui_event`. It goes up to the root as the other events. A transition
    that stops before its end gives no event (no transitionrun,
-   transitionstart or transitioncancel).
+   transitionstart or transitioncancel). With no listener for the event,
+   the library keeps no events. When the host has no memory for an event,
+   the update gives RKUI_ERROR_OUT_OF_MEMORY and the next update gives it;
+   time still moves, because each transition keeps room for its end record
+   from its start.
 
 ## Consequences
 
@@ -66,6 +76,10 @@ author checks the screens in a browser, so the values must follow Chrome.
   a fade-out ends listens for the transition end event.
 - Each running transition keeps its start and end values (about 3 KB). A
   document with transitions keeps one more style array while they run.
+- A style change with transitions costs about 4 times a style change with
+  none (3000 elements with `transition: all`: about 130 ms to start in a
+  release build). The benchmarks of M1-18 measure it.
+- Lengths are 4 bytes larger, for the percentage of a mixed length.
 - `font-size`, `letter-spacing` and `line-height` transitions run the full
   style step each frame, with allocations. The other properties need no
   allocation per frame after the first frame of a transition.
