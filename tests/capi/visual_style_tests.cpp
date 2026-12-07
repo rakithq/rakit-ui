@@ -1196,3 +1196,43 @@ TEST_CASE("an image whose texture the host cannot make is not drawn, with no war
     CHECK(matches_golden("empty", frame_text(context.get())));
     CHECK(host.diagnostics.text().empty());
 }
+
+namespace {
+
+// Loads `html` in a viewport of 200 x 100 px and gives the draw list of one
+// frame as text.
+std::string viewport_frame_text(TestHost& host, rkui_context* context, std::string html) {
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = 200.0F;
+    viewport.height = 100.0F;
+    CHECK(rkui_set_viewport(context, &viewport) == RKUI_OK);
+    load_html(host, context, std::move(html));
+    return frame_text(context);
+}
+
+} // namespace
+
+TEST_CASE("the background color of the root element fills the whole viewport, as in a browser") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(matches_golden("canvas_root",
+                         viewport_frame_text(host, context.get(),
+                                             R"html(<html style="background-color: )html"
+                                             R"html(#102030"><body style="margin: )html"
+                                             R"html(0; height: 20px"></body></html>)html")));
+}
+
+TEST_CASE("with a transparent root, the background color of the body fills the viewport") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(matches_golden("canvas_root",
+                         viewport_frame_text(host, context.get(),
+                                             R"html(<html><body style="margin: 0; )html"
+                                             R"html(height: 20px; background-color: )html"
+                                             R"html(#102030"></body></html>)html")));
+}

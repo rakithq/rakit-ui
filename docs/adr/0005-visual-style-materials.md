@@ -34,7 +34,9 @@ starts with `struct_size`, so it can get new members at its end.
    rectangle; else one ROUNDED_BOX gives the background color and the border.
    Inset shadows and background images go between the background color and
    the border, so then these are separate commands. Border styles other than
-   solid draw as solid, with a warning.
+   solid draw as solid, with a warning. As in a browser, the background color
+   of the html root element, or of its body when the root has none, fills the
+   whole viewport. Background images do not go to the viewport yet.
 6. box-shadow and text-shadow blur: a Gaussian blur of standard deviation
    blur / 2. The SHADOW shader computes it analytically (exact along x, 8
    samples along y). A text shadow with a blur gets a coverage glyph image

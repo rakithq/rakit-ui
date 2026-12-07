@@ -792,6 +792,9 @@ class Context {
     // The product of the opacity of the box that build_draw_list() paints
     // and of its parents.
     float opacity_ = 1.0F;
+    // The element whose background color fills the viewport for the
+    // document that build_draw_list() paints, or no_node.
+    NodeIndex canvas_node_ = no_node;
     // The transform of the box that build_draw_list() paints: its own CSS
     // transform after the transforms of its parents.
     Affine transform_{};

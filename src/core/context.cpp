@@ -329,6 +329,34 @@ rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
     };
 }
 
+// The element whose background color fills the viewport: the html root
+// element, or its body element when the root has a transparent background.
+// no_node when neither has a background color.
+NodeIndex canvas_node(const Document& document) noexcept {
+    const std::span<const Node> nodes = document.dom().nodes();
+    const std::span<const Style> styles = document.styles();
+    NodeIndex root = 0;
+    while (root < nodes.size() &&
+           (nodes[root].parent != no_node || nodes[root].kind != NodeKind::element)) {
+        ++root;
+    }
+    // A browser always has an html root. A document with other top-level
+    // elements has no canvas element.
+    if (root == nodes.size() || nodes[root].name_or_text != "html") {
+        return no_node;
+    }
+    if (styles[root].background_color.alpha != 0) {
+        return root;
+    }
+    for (NodeIndex child = nodes[root].first_child; child != no_node;
+         child = nodes[child].next_sibling) {
+        if (nodes[child].kind == NodeKind::element && nodes[child].name_or_text == "body") {
+            return styles[child].background_color.alpha != 0 ? child : no_node;
+        }
+    }
+    return no_node;
+}
+
 // The images of a node of a document, or none before its first image pass.
 Document::NodeImages images_of(const Document& document, NodeIndex node) noexcept {
     const std::span<const Document::NodeImages> images = document.node_images();
@@ -2911,6 +2939,26 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
         const std::span<const Node> nodes = document.dom().nodes();
+        // The background color of the root element, or of the body when the
+        // root has none, fills the viewport (CSS Backgrounds 3, section 2.11).
+        canvas_node_ = canvas_node(document);
+        if (canvas_node_ != no_node) {
+            const LayoutBox viewport{
+                .displayed = true,
+                .x = 0.0F,
+                .y = 0.0F,
+                .width = viewport_.width,
+                .height = viewport_.height,
+                .margin = {},
+                .border = {},
+                .padding = {},
+            };
+            if (const std::expected<void, Error> added =
+                    add_rectangle(viewport, document.styles()[canvas_node_].background_color);
+                !added) {
+                return added;
+            }
+        }
         for (NodeIndex node = 0; node < nodes.size(); ++node) {
             if (nodes[node].parent != no_node) {
                 continue;
@@ -2919,6 +2967,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 return painted;
             }
         }
+        canvas_node_ = no_node;
     }
     return {};
 }
@@ -2942,8 +2991,14 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
         transform_ = transform_ * box_transform(box, style);
     }
     const Document::NodeImages images = images_of(document, node);
+    // The canvas has the background color of the canvas element already.
+    Style canvas_style;
+    if (node == canvas_node_) {
+        canvas_style = style;
+        canvas_style.background_color = Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    }
     if (const std::expected<void, Error> painted =
-            paint_background(box, document.styles()[node], images);
+            paint_background(box, node == canvas_node_ ? canvas_style : style, images);
         !painted) {
         return painted;
     }
