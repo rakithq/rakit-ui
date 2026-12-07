@@ -65,7 +65,9 @@ class Context {
           vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
-          commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
+          commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -370,10 +372,14 @@ class Context {
         float v1;
     };
     // Adds a quad to the last command when it has the same material and
-    // texture, else to a new command.
+    // texture, else to a new command. A quad with material data always gets
+    // a new command, because each command has one material data.
     std::expected<void, Error> add_quad(rkui_material material, std::uint64_t texture,
-                                        const Quad& quad, Color color) noexcept;
+                                        const Quad& quad, Color color,
+                                        const rkui_material_data* data = nullptr) noexcept;
     std::expected<void, Error> add_rectangle(const LayoutBox& box, Color color) noexcept;
+    // Paints the background and the border of a box.
+    std::expected<void, Error> paint_background(const LayoutBox& box, const Style& style) noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
     std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
@@ -694,6 +700,9 @@ class Context {
     Array<std::uint16_t> indices16_;
     Array<std::uint32_t> indices32_;
     Array<rkui_draw_command> commands_;
+    // One for each command.
+    Array<rkui_material_data> material_data_;
+    Array<rkui_gradient_stop> gradient_stops_;
 };
 
 } // namespace rakit::ui

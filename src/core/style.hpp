@@ -203,6 +203,21 @@ struct TextShadow {
 // The most shadows of a text-shadow list that the library keeps.
 constexpr std::size_t max_text_shadows = 4;
 
+// The radii of one corner of a border: px or a percentage of the width
+// (horizontal) or the height (vertical) of the border box.
+struct CornerRadius {
+    Length horizontal;
+    Length vertical;
+};
+
+// The indices of the four corners in the arrays of a style, as in
+// rkui_rounded_rect.
+constexpr std::size_t corner_top_left = 0;
+constexpr std::size_t corner_top_right = 1;
+constexpr std::size_t corner_bottom_right = 2;
+constexpr std::size_t corner_bottom_left = 3;
+constexpr std::size_t corner_count = 4;
+
 // True when two font family names are the same name: equal in any ASCII
 // case, with one space between the identifiers of a name with no quotes.
 bool same_family_name(const FontFamily& family, std::string_view name) noexcept;
@@ -281,6 +296,10 @@ enum class Property : std::uint8_t {
     rk_nav_down,
     rk_nav_left,
     rk_nav_right,
+    border_top_left_radius,
+    border_top_right_radius,
+    border_bottom_right_radius,
+    border_bottom_left_radius,
     // Shorthands.
     margin,
     padding,
@@ -297,10 +316,12 @@ enum class Property : std::uint8_t {
     gap,
     font,
     overflow,
+    border_radius,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::rk_nav_right) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::overflow) + 1;
+constexpr std::size_t longhand_count =
+    static_cast<std::size_t>(Property::border_bottom_left_radius) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::border_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
 constexpr bool is_shorthand(Property property) noexcept {
@@ -437,6 +458,14 @@ struct Style {
     // The id of the element that gamepad focus moves to in each direction
     // (up, down, left, right), with no '#'. Empty for auto.
     std::array<std::string_view, nav_direction_count> nav{};
+    // Top left, top right, bottom right and bottom left (corner_top_left and
+    // the other indices).
+    std::array<CornerRadius, corner_count> radii{
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+        CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
+    };
     // The custom properties of the element: a range in the custom property
     // list of the computed styles.
     std::uint32_t first_custom = 0;
@@ -466,12 +495,22 @@ enum class ValueResult : std::uint8_t {
     // A text-shadow with a blur. The draw list draws it with no blur yet,
     // with a warning.
     shadow_blur,
+    // A border style that the library draws as solid: dotted, dashed,
+    // double, groove, ridge, inset or outset. The computed value stays, with
+    // a warning.
+    border_style_as_solid,
 };
 
 // True for a result that still applies the value, with a warning.
 constexpr bool keeps_value(ValueResult result) noexcept {
     return result == ValueResult::display_as_block || result == ValueResult::list_too_long ||
-           result == ValueResult::shadow_blur;
+           result == ValueResult::shadow_blur || result == ValueResult::border_style_as_solid;
+}
+
+// True for a border style that the library draws as it is.
+constexpr bool is_drawn_border_style(BorderStyle style) noexcept {
+    return style == BorderStyle::none || style == BorderStyle::hidden ||
+           style == BorderStyle::solid;
 }
 
 // The used overflow of each axis: when one axis is neither visible nor clip,
@@ -852,6 +891,21 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         } else {
             writer.append("#");
             writer.append(target);
+        }
+        return;
+    }
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius: {
+        // A browser gives one length when the two radii are the same.
+        const CornerRadius& radius =
+            std::span(style.radii)[side_of(Property::border_top_left_radius)];
+        detail::write_length(writer, radius.horizontal);
+        if (radius.vertical.type != radius.horizontal.type ||
+            radius.vertical.value != radius.horizontal.value) {
+            writer.append(" ");
+            detail::write_length(writer, radius.vertical);
         }
         return;
     }

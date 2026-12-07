@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -247,10 +248,31 @@ TEST_CASE("render rejects a null context or output and a wrong struct_size") {
     draw_list.struct_size = sizeof(rkui_draw_list);
     CHECK(rkui_render(nullptr, &draw_list) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_render(context.get(), nullptr) == RKUI_ERROR_INVALID_ARGUMENT);
-    draw_list.struct_size = sizeof(rkui_draw_list) - 1;
+    draw_list.struct_size = offsetof(rkui_draw_list, material_data) - 1;
     CHECK(rkui_render(context.get(), &draw_list) == RKUI_ERROR_INVALID_STRUCT_SIZE);
     draw_list.struct_size = sizeof(rkui_draw_list) + 8;
     CHECK(rkui_render(context.get(), &draw_list) == RKUI_ERROR_INVALID_STRUCT_SIZE);
+}
+
+TEST_CASE("render with the struct_size of the first version writes no material data") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(),
+              "<div style=\"width: 100px; height: 50px; background-color: #ff8000\"></div>");
+    REQUIRE(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    // A host of the first version has no place for the material data, so
+    // the bytes after its struct must stay as they are.
+    rkui_draw_list draw_list{};
+    std::memset(&draw_list, 0xEE, sizeof(draw_list));
+    draw_list.struct_size = offsetof(rkui_draw_list, material_data);
+    REQUIRE(rkui_render(context.get(), &draw_list) == RKUI_OK);
+    CHECK(draw_list.command_count == 1);
+    const auto* bytes = reinterpret_cast<const unsigned char*>(&draw_list);
+    for (std::size_t offset = offsetof(rkui_draw_list, material_data);
+         offset < sizeof(rkui_draw_list); ++offset) {
+        CHECK(bytes[offset] == 0xEE);
+    }
 }
 
 TEST_CASE("update reports out of memory, keeps no partial frame, and the next update works") {

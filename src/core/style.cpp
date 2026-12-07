@@ -79,6 +79,16 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "-rk-nav-down", .property = Property::rk_nav_down},
     PropertyInfo{.name = "-rk-nav-left", .property = Property::rk_nav_left},
     PropertyInfo{.name = "-rk-nav-right", .property = Property::rk_nav_right},
+    PropertyInfo{.name = "border-top-left-radius", .property = Property::border_top_left_radius},
+    PropertyInfo{.name = "border-top-right-radius", .property = Property::border_top_right_radius},
+    PropertyInfo{
+        .name = "border-bottom-right-radius",
+        .property = Property::border_bottom_right_radius,
+    },
+    PropertyInfo{
+        .name = "border-bottom-left-radius",
+        .property = Property::border_bottom_left_radius,
+    },
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -94,6 +104,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "gap", .property = Property::gap},
     PropertyInfo{.name = "font", .property = Property::font},
     PropertyInfo{.name = "overflow", .property = Property::overflow},
+    PropertyInfo{.name = "border-radius", .property = Property::border_radius},
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -179,6 +190,12 @@ constexpr std::array<Property, 5> font_longhands = {
     Property::line_height, Property::font_family,
 };
 constexpr std::array<Property, 2> overflow_longhands = {Property::overflow_x, Property::overflow_y};
+constexpr std::array<Property, corner_count> radius_longhands = {
+    Property::border_top_left_radius,
+    Property::border_top_right_radius,
+    Property::border_bottom_right_radius,
+    Property::border_bottom_left_radius,
+};
 
 std::size_t offset_from(Property property, Property first) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(first);
@@ -380,6 +397,12 @@ LengthResult parse_flex_basis(const Token& token, const ValueContext& context) n
         return keyword_length(LengthType::content);
     }
     return parse_size(token, context);
+}
+
+// A radius of a corner: a length or percentage of 0 or more.
+LengthResult parse_radius(const Token& token, const ValueContext& context) noexcept {
+    return parse_length(token, context,
+                        LengthRules{.allow_negative = false, .allow_percent = true});
 }
 
 // A border width: thin, medium, thick, or a length of 0 or more.
@@ -1530,6 +1553,72 @@ std::expected<void, ValueResult> apply_gap(const Components& parts, const ValueC
     return {};
 }
 
+// A border-*-radius longhand: a horizontal radius and an optional vertical
+// radius. With one radius, both are the same.
+std::expected<CornerRadius, ValueResult> parse_corner_radius(const Components& parts,
+                                                             const ValueContext& context) noexcept {
+    const Token* first = parts.single(0);
+    const Token* second = parts.size() == 2 ? parts.single(1) : first;
+    if (first == nullptr || second == nullptr || parts.size() > 2) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const LengthResult horizontal = parse_radius(*first, context);
+    if (!horizontal) {
+        return std::unexpected(horizontal.error());
+    }
+    const LengthResult vertical = parse_radius(*second, context);
+    if (!vertical) {
+        return std::unexpected(vertical.error());
+    }
+    return CornerRadius{.horizontal = *horizontal, .vertical = *vertical};
+}
+
+// The border-radius shorthand: 1 to 4 horizontal radii, then optionally '/'
+// and 1 to 4 vertical radii, each list in the order of the corners from the
+// top left. With no '/', the vertical radii are the same as the horizontal
+// ones.
+std::expected<void, ValueResult> apply_border_radius(std::span<const Token> value,
+                                                     const ValueContext& context,
+                                                     Style& style) noexcept {
+    std::size_t slash = value.size();
+    for (std::size_t index = 0; index < value.size(); ++index) {
+        if (value[index].type == TokenType::delim && value[index].value == "/") {
+            slash = index;
+            break;
+        }
+    }
+    const auto radius = [&](const Token& token) noexcept { return parse_radius(token, context); };
+    Components horizontal_parts;
+    std::array<Length, side_count> horizontal{};
+    if (!horizontal_parts.split(value.first(slash))) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (const std::expected<void, ValueResult> applied =
+            apply_sides(horizontal_parts, radius, horizontal);
+        !applied) {
+        return applied;
+    }
+    std::array<Length, side_count> vertical = horizontal;
+    if (slash != value.size()) {
+        Components vertical_parts;
+        if (!vertical_parts.split(value.subspan(slash + 1))) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (const std::expected<void, ValueResult> applied =
+                apply_sides(vertical_parts, radius, vertical);
+            !applied) {
+            return applied;
+        }
+    }
+    for (std::size_t corner = 0; corner < corner_count; ++corner) {
+        std::span(style.radii)[corner] = CornerRadius{
+            .horizontal = std::span(horizontal)[corner],
+            .vertical = std::span(vertical)[corner],
+        };
+    }
+    return {};
+}
+
 std::expected<void, ValueResult> apply_shorthand(Property property, const Components& parts,
                                                  const ValueContext& context,
                                                  Style& style) noexcept {
@@ -1622,6 +1711,13 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
     case Property::font_style:
         return use_value(parse_font_style(parts), style.font_style);
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius:
+        return use_value(
+            parse_corner_radius(parts, context),
+            std::span(style.radii)[offset_from(property, Property::border_top_left_radius)]);
     default:
         break;
     }
@@ -1760,6 +1856,8 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return font_longhands;
     case Property::overflow:
         return overflow_longhands;
+    case Property::border_radius:
+        return radius_longhands;
     default:
         return std::span(all_longhands).subspan(static_cast<std::size_t>(property), 1);
     }
@@ -1870,6 +1968,13 @@ std::string_view expected_value(Property property) noexcept {
     case Property::rk_nav_left:
     case Property::rk_nav_right:
         return "auto or an id such as #start";
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius:
+        return "1 or 2 lengths or percentages of 0 or more";
+    case Property::border_radius:
+        return "1 to 4 lengths or percentages of 0 or more, and '/' and 1 to 4 more";
     case Property::margin:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
@@ -1896,14 +2001,27 @@ std::string_view expected_value(Property property) noexcept {
     return {};
 }
 
-std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
-                                             const ValueContext& context, Style& style) noexcept {
+namespace {
+
+std::expected<void, ValueResult> apply_any_value(Property property, std::span<const Token> value,
+                                                 const ValueContext& context,
+                                                 Style& style) noexcept {
     // Lists with commas can have more parts than Components holds.
     switch (property) {
     case Property::font_family:
         return apply_font_family(value, style);
     case Property::text_shadow:
         return apply_text_shadow(value, context, style);
+    case Property::border_radius: {
+        // A shorthand sets all of its longhands or none of them.
+        Style result = style;
+        const std::expected<void, ValueResult> applied =
+            apply_border_radius(value, context, result);
+        if (applied) {
+            style = result;
+        }
+        return applied;
+    }
     case Property::font: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -1931,6 +2049,25 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
         return applied;
     }
     style = result;
+    return {};
+}
+
+} // namespace
+
+std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
+                                             const ValueContext& context, Style& style) noexcept {
+    const std::expected<void, ValueResult> applied =
+        apply_any_value(property, value, context, style);
+    if (!applied) {
+        return applied;
+    }
+    for (const Property longhand : longhands_of(property)) {
+        if (longhand >= Property::border_top_style && longhand <= Property::border_left_style &&
+            !is_drawn_border_style(
+                std::span(style.border_style)[offset_from(longhand, Property::border_top_style)])) {
+            return std::unexpected(ValueResult::border_style_as_solid);
+        }
+    }
     return {};
 }
 
@@ -2054,6 +2191,14 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::rk_nav_right:
         nav_target(target, property) = nav_target(from, property);
         return;
+    case Property::border_top_left_radius:
+    case Property::border_top_right_radius:
+    case Property::border_bottom_right_radius:
+    case Property::border_bottom_left_radius: {
+        const std::size_t corner = side_of(Property::border_top_left_radius);
+        std::span(target.radii)[corner] = std::span(from.radii)[corner];
+        return;
+    }
     default:
         return;
     }

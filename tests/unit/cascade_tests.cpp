@@ -770,7 +770,8 @@ TEST_CASE("cascade computes the box model properties in px, as a browser does") 
     CHECK(cascade.value("a", "border-left-style") == "solid");
     CHECK(cascade.value("a", "border-top-width") == "1px");
     CHECK(cascade.value("a", "border-top-style") == "dashed");
-    CHECK(cascade.diagnostics().empty());
+    CHECK(cascade.diagnostics() == "warning a.css 1:284 the border style 'dashed' is not supported "
+                                   "yet: the border is solid\n");
 }
 
 TEST_CASE("cascade gives the initial values of the box model properties") {
@@ -880,7 +881,12 @@ TEST_CASE("cascade expands the border shorthands to the width, style and color o
     CHECK(cascade.value("c", "border-right-style") == "dashed");
     CHECK(cascade.value("c", "border-left-color") == "rgb(102, 51, 153)");
     CHECK(cascade.value("d", "border-top-width") == "0px");
-    CHECK(cascade.diagnostics().empty());
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:71 the border style 'dotted' is not supported yet: the border is solid\n"
+          "warning a.css 1:143 the border style 'dashed' is not supported yet: the border is "
+          "solid\n"
+          "warning a.css 1:163 the border style 'double' is not supported yet: the border is "
+          "solid\n");
 }
 
 TEST_CASE("cascade computes the display and flex longhands") {

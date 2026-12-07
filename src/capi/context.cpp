@@ -72,8 +72,9 @@ bool is_compatible_version(std::uint32_t host_version) noexcept {
 // sizeof(rkui_context_desc).
 constexpr std::size_t context_desc_first_size = offsetof(rkui_context_desc, files);
 
-// The size of rkui_draw_list in the first version.
-constexpr std::size_t draw_list_first_size = sizeof(rkui_draw_list);
+// The size of rkui_draw_list in the first version, which had no material
+// data.
+constexpr std::size_t draw_list_first_size = offsetof(rkui_draw_list, material_data);
 
 // The sizes of rkui_element_layout and rkui_viewport in their first version.
 constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);

@@ -925,6 +925,22 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
             .append(": the library uses only the first ones");
         return;
     }
+    if (result == ValueResult::border_style_as_solid) {
+        constexpr std::array<std::string_view, 7> styles = {
+            "dotted", "dashed", "double", "groove", "ridge", "inset", "outset",
+        };
+        message.append("the border style '");
+        for (const Token& token : value) {
+            if (std::ranges::any_of(styles, [&token](std::string_view style) noexcept {
+                    return is_ident(token, style);
+                })) {
+                message.append(token.value);
+                break;
+            }
+        }
+        message.append("' is not supported yet: the border is solid");
+        return;
+    }
     if (result == ValueResult::shadow_blur) {
         message.append("the blur of 'text-shadow' is not drawn yet: the shadow is sharp");
         return;

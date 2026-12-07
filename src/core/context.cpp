@@ -47,6 +47,44 @@ constexpr float max_bitmap_text_size = 256.0F;
 constexpr float min_glyph_pixel_ratio = 0.25F;
 constexpr float max_glyph_pixel_ratio = 256.0F;
 
+// The number of radii in rkui_rounded_rect.radii: two for each corner.
+constexpr std::size_t radius_count = 2 * corner_count;
+
+// The used radii of the corners of a box in px, in the order of
+// rkui_rounded_rect.radii.
+std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
+    constexpr float hundred = 100.0F;
+    const auto resolve = [](Length length, float size) noexcept {
+        return length.type == LengthType::percent ? length.value * size / hundred : length.value;
+    };
+    std::array<float, radius_count> radii{};
+    const std::span<float> out(radii);
+    for (std::size_t corner = 0; corner < corner_count; ++corner) {
+        const CornerRadius& radius = std::span(style.radii)[corner];
+        out[corner * 2] = resolve(radius.horizontal, box.width);
+        out[(corner * 2) + 1] = resolve(radius.vertical, box.height);
+    }
+    // When the two radii on a side need more than the side, all radii get
+    // smaller by the same factor (CSS Backgrounds 3, section 5.5).
+    const std::array<float, side_count> needed = {
+        out[0] + out[2], // Top: horizontal radii of top left and top right.
+        out[3] + out[5], // Right: vertical radii of top right and bottom right.
+        out[4] + out[6], // Bottom: horizontal radii of bottom right and left.
+        out[7] + out[1], // Left: vertical radii of bottom left and top left.
+    };
+    const std::array<float, side_count> sizes = {box.width, box.height, box.width, box.height};
+    float factor = 1.0F;
+    for (std::size_t side = 0; side < side_count; ++side) {
+        if (std::span(needed)[side] > std::span(sizes)[side]) {
+            factor = std::min(factor, std::span(sizes)[side] / std::span(needed)[side]);
+        }
+    }
+    for (float& radius : radii) {
+        radius *= factor;
+    }
+    return radii;
+}
+
 // The border box of a layout box as a rectangle for spatial navigation.
 NavRect border_rect(const LayoutBox& box) noexcept {
     return {
@@ -2294,6 +2332,9 @@ void Context::render(rkui_draw_list& out) noexcept {
     }
     out.commands = commands_.data();
     out.command_count = static_cast<std::uint32_t>(commands_.size());
+    out.material_data = material_data_.data();
+    out.gradient_stops = gradient_stops_.data();
+    out.gradient_stop_count = static_cast<std::uint32_t>(gradient_stops_.size());
 }
 
 void Context::clear_draw_list() noexcept {
@@ -2301,6 +2342,8 @@ void Context::clear_draw_list() noexcept {
     indices16_.clear();
     indices32_.clear();
     commands_.clear();
+    material_data_.clear();
+    gradient_stops_.clear();
 }
 
 std::expected<void, Error> Context::build_draw_list() noexcept {
@@ -2340,11 +2383,9 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     if (!box.displayed) {
         return {};
     }
-    const Color color = document.styles()[node].background_color;
-    if (box.width > 0.0F && box.height > 0.0F && color.alpha != 0) {
-        if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
-            return added;
-        }
+    if (const std::expected<void, Error> painted = paint_background(box, document.styles()[node]);
+        !painted) {
+        return painted;
     }
     const InlineContent& content = document.inline_content();
     const std::span<const Node> nodes = document.dom().nodes();
@@ -2391,12 +2432,10 @@ std::expected<void, Error> Context::paint_run(const Document& document,
     for (const InlineItem& item : content.items(run)) {
         switch (item.kind) {
         case InlineItemKind::open: {
-            const LayoutBox& box = document.boxes()[item.node];
-            const Color color = document.styles()[item.node].background_color;
-            if (box.width > 0.0F && box.height > 0.0F && color.alpha != 0) {
-                if (const std::expected<void, Error> added = add_rectangle(box, color); !added) {
-                    return added;
-                }
+            if (const std::expected<void, Error> painted =
+                    paint_background(document.boxes()[item.node], document.styles()[item.node]);
+                !painted) {
+                return painted;
             }
             break;
         }
@@ -2656,6 +2695,50 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
                     color);
 }
 
+std::expected<void, Error> Context::paint_background(const LayoutBox& box,
+                                                     const Style& style) noexcept {
+    if (box.width <= 0.0F || box.height <= 0.0F) {
+        return {};
+    }
+    const Color color = style.background_color;
+    const std::array<float, radius_count> radii = used_radii(box, style);
+    bool has_border =
+        std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
+    for (std::size_t side = 0; side < side_count; ++side) {
+        has_border = has_border || style.border_width(side) > 0.0F;
+    }
+    if (!has_border) {
+        return color.alpha != 0 ? add_rectangle(box, color) : std::expected<void, Error>();
+    }
+    rkui_material_data data{};
+    data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
+    std::ranges::copy(radii, std::begin(data.shape.radii));
+    for (std::size_t side = 0; side < side_count; ++side) {
+        std::span(data.border_widths)[side] = style.border_width(side);
+        const ColorValue& value = std::span(style.border_color)[side];
+        const Color border = value.is_current ? style.color : value.color;
+        const std::span<std::uint8_t, 4> target(std::span(data.border_colors)[side]);
+        target[0] = border.red;
+        target[1] = border.green;
+        target[2] = border.blue;
+        target[3] = border.alpha;
+    }
+    // The shader works in the local space of the box, which is the same as
+    // the space of the vertices with no transform.
+    return add_quad(RKUI_MATERIAL_ROUNDED_BOX, 0,
+                    Quad{
+                        .left = box.x,
+                        .top = box.y,
+                        .right = box.x + box.width,
+                        .bottom = box.y + box.height,
+                        .u0 = box.x,
+                        .v0 = box.y,
+                        .u1 = box.x + box.width,
+                        .v1 = box.y + box.height,
+                    },
+                    color, &data);
+}
+
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
     // Solid rectangles do not read the texture coordinates, so they are 0.
     return add_quad(RKUI_MATERIAL_SOLID, 0,
@@ -2673,13 +2756,15 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
 }
 
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
-                                             const Quad& quad, Color color) noexcept {
+                                             const Quad& quad, Color color,
+                                             const rkui_material_data* data) noexcept {
     constexpr std::uint32_t vertices_per_rectangle = 4;
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
-    if (commands_.empty() || commands_[commands_.size() - 1].material != material ||
+    if (data != nullptr || commands_.empty() ||
+        commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
         (host_.index_size == 2 &&
          vertex_count + vertices_per_rectangle - commands_[commands_.size() - 1].vertex_offset >
@@ -2697,6 +2782,11 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         });
         if (!added) {
             return added;
+        }
+        if (const std::expected<void, Error> pushed =
+                material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
+            !pushed) {
+            return pushed;
         }
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];

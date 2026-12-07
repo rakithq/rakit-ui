@@ -69,6 +69,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/style_tests.cpp
         capi/text_tests.cpp
         capi/version_tests.cpp
+        capi/visual_style_tests.cpp
     LIBRARIES rakit_ui_test_host)
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
