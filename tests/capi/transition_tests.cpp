@@ -817,3 +817,66 @@ TEST_CASE("time moves for running transitions also when the host has no memory")
 
     CHECK(screen.computed("play", "background-color") == "rgb(128, 128, 128)");
 }
+
+// The expected values come from Chrome 158.
+TEST_CASE("transition matrices, alpha and inset shadows mix as in a browser") {
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"(<div id="flip"></div><div id="turn"></div><div id="pre"></div><div id="ins"></div>)",
+        "div { width: 100px; height: 10px; transition: all 1s linear }\n"
+        "#flip { transform: rotate(0deg) }\n"
+        "#flip.on { transform: scale(-1, 1) rotate(20deg) }\n"
+        "#turn { transform: rotate(170deg) scale(1) }\n"
+        "#turn.on { transform: scale(1) rotate(-170deg) }\n"
+        "#pre { background-color: #f000 }\n"
+        "#pre.on { background-color: #00f }\n"
+        "#ins { box-shadow: 0px 0px 4px #000 }\n"
+        "#ins.on { box-shadow: inset 0px 0px 4px #000 }");
+    REQUIRE(screen.ok());
+    for (const char* element_id : {"flip", "turn", "pre", "ins"}) {
+        set_class(screen, element_id, "on", true);
+    }
+    step(screen, 0.0F);
+
+    step(screen, 0.5F);
+
+    // A flip goes through a scale of 0; two angles near the half turn go the
+    // short way around.
+    CHECK(screen.computed("flip", "transform") == "matrix(0, 0, 0.173648, 0.984808, 0, 0)");
+    CHECK(screen.computed("turn", "transform") == "matrix(-1, 0, 0, -1, 0, 0)");
+    // Premultiplied alpha: a transparent red adds no red.
+    CHECK(screen.computed("pre", "background-color") == "rgba(0, 0, 255, 0.5)");
+    // An inset shadow and an outer one cannot mix: the value changes at once.
+    CHECK(screen.computed("ins", "box-shadow") == "rgb(0, 0, 0) 0px 0px 4px 0px inset");
+}
+
+TEST_CASE("a transition back with a negative delay makes the delay shorter too, as Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="neg"></div>)",
+                              "#neg { width: 10px; height: 10px; opacity: 1; "
+                              "transition: opacity 1s linear -0.5s }\n"
+                              "#neg.on { opacity: 0 }");
+    REQUIRE(screen.ok());
+    set_class(screen, "neg", "on", true);
+    step(screen, 0.0F);
+    step(screen, 0.25F);
+    CHECK(screen.computed("neg", "opacity") == "0.25");
+
+    // Duration 0.75 s and delay -0.375 s: the reverse starts half way.
+    set_class(screen, "neg", "on", false);
+    step(screen, 0.0F);
+    CHECK(screen.computed("neg", "opacity") == "0.625");
+    step(screen, 0.2F);
+    CHECK(screen.computed("neg", "opacity") == "0.825");
+}
+
+TEST_CASE("a linear() input of a transition below an input before it becomes that input") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div>)",
+                              "#a { transition-timing-function: linear(0, 0.5 80%, 0.3 40%, 1) }");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("a", "transition-timing-function") ==
+          "linear(0 0%, 0.5 80%, 0.3 80%, 1 100%)");
+}
