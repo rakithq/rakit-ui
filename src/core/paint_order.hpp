@@ -77,8 +77,7 @@ template <class Visitor> class PaintWalk {
   public:
     // `layers` has room for one item for each node.
     PaintWalk(const Dom& dom, std::span<const Style> styles, std::span<const LayoutBox> boxes,
-              const InlineContent& content, std::span<PaintLayer> layers,
-              Visitor& visitor) noexcept
+              const InlineContent& content, std::span<PaintLayer> layers, Visitor& visitor) noexcept
         : dom_(dom), nodes_(dom.nodes()), styles_(styles), boxes_(boxes), content_(content),
           layers_(layers), visitor_(visitor) {}
 
@@ -103,8 +102,8 @@ template <class Visitor> class PaintWalk {
   private:
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
     void walk_context(NodeIndex root) noexcept {
-        const auto context = root != no_node ? visitor_.enter_context(root)
-                                             : typename Visitor::Saved{};
+        const auto context =
+            root != no_node ? visitor_.enter_context(root) : typename Visitor::Saved{};
         const std::size_t first = count_;
         if (root != no_node) {
             collect(nodes_[root].first_child);

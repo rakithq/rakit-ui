@@ -798,8 +798,8 @@ RKUI_API rkui_result rkui_element_get_layout(rkui_context* context, rkui_element
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a value that is
  * not finite), RKUI_ERROR_INVALID_HANDLE or RKUI_ERROR_BUSY.
  */
-RKUI_API rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
-                                             float x, float y);
+RKUI_API rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element, float x,
+                                             float y);
 
 /* ------------------------------------------------------------------------
  * Viewport

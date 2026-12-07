@@ -230,8 +230,8 @@ rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureF
                                                   glyph_coverage_frag_spv_size, 1);
     renderer->textured_pipeline =
         create_pipeline(device, color_format, textured_frag_spv, textured_frag_spv_size, 1);
-    renderer->rounded_box_pipeline = create_pipeline(device, color_format, rounded_box_frag_spv,
-                                                     rounded_box_frag_spv_size, 0);
+    renderer->rounded_box_pipeline =
+        create_pipeline(device, color_format, rounded_box_frag_spv, rounded_box_frag_spv_size, 0);
     renderer->shadow_pipeline =
         create_pipeline(device, color_format, shadow_frag_spv, shadow_frag_spv_size, 0);
     renderer->gradient_pipeline =

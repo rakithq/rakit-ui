@@ -230,13 +230,14 @@ class LayoutEngine {
                 continue;
             }
             const NodeIndex parent = node.parent;
-            scratch_[index].positioned_parent = styles_[parent].position != Positioning::static_value
-                                                    ? parent
-                                                    : scratch_[parent].positioned_parent;
+            scratch_[index].positioned_parent =
+                styles_[parent].position != Positioning::static_value
+                    ? parent
+                    : scratch_[parent].positioned_parent;
             if (boxes_[index].displayed && is_absolute(index)) {
                 const NodeIndex holder = scratch_[index].positioned_parent;
-                NodeIndex& first = holder != no_node ? scratch_[holder].first_absolute
-                                                     : viewport_absolute_;
+                NodeIndex& first =
+                    holder != no_node ? scratch_[holder].first_absolute : viewport_absolute_;
                 scratch_[index].next_absolute = first;
                 first = index;
             }
@@ -285,8 +286,8 @@ class LayoutEngine {
         const float free_y = outer.height - vertical(outer.border) - vertical(outer.padding) -
                              box.height - vertical(box.margin);
         const float main_free = row ? free_x : free_y;
-        float main = distribute(main_alignment(style.justify_content, row, reverse), main_free, 1)
-                         .offset;
+        float main =
+            distribute(main_alignment(style.justify_content, row, reverse), main_free, 1).offset;
         if (reverse) {
             main = main_free - main;
         }
@@ -382,10 +383,10 @@ class LayoutEngine {
             content_width = std::min(intrinsic_width(index, true),
                                      std::max(intrinsic_width(index, false), available));
         }
-        content_width = std::max(
-            limits_of(style.min_width, style.max_width, width, horizontal_edges, style)
-                .clamp(content_width),
-            0.0F);
+        content_width =
+            std::max(limits_of(style.min_width, style.max_width, width, horizontal_edges, style)
+                         .clamp(content_width),
+                     0.0F);
         box.width = content_width + horizontal_edges;
         const SizeLimits limits =
             limits_of(style.min_height, style.max_height, height, vertical_edges, style);
@@ -402,11 +403,11 @@ class LayoutEngine {
             content_height = limits.clamp(content_height);
         }
         const ContentResult content = layout_content(index, content_width, content_height, limits);
-        box.height = (content_height >= 0.0F ? content_height
-                                             : limits.clamp(content.content_height)) +
-                     vertical_edges;
-        const auto place = [](const Length& start, const Length& end, float size, float margin_start,
-                              float margin_end, float box_size) noexcept {
+        box.height =
+            (content_height >= 0.0F ? content_height : limits.clamp(content.content_height)) +
+            vertical_edges;
+        const auto place = [](const Length& start, const Length& end, float size,
+                              float margin_start, float margin_end, float box_size) noexcept {
             if (start.is_auto() && !end.is_auto()) {
                 return size - resolve(end, size) - margin_end - box_size;
             }
@@ -422,8 +423,8 @@ class LayoutEngine {
                 (!margin_start.is_auto() && !margin_end.is_auto())) {
                 return;
             }
-            const float free = size - resolve(start, size) - resolve(end, size) - box_size -
-                               used_start - used_end;
+            const float free =
+                size - resolve(start, size) - resolve(end, size) - box_size - used_start - used_end;
             if (margin_start.is_auto() && margin_end.is_auto()) {
                 used_start = std::max(free * half, 0.0F);
                 used_end = free - used_start;
@@ -681,8 +682,8 @@ class LayoutEngine {
             }
             LayoutBox& area = boxes_[owner];
             const float content_height = scratch_[owner].layout_result.content_height;
-            area.scroll.height =
-                std::max(area.scroll.height, area.padding.top + content_height + area.padding.bottom);
+            area.scroll.height = std::max(area.scroll.height,
+                                          area.padding.top + content_height + area.padding.bottom);
             for (const InlineItem& item : content_->items(run)) {
                 if (item.kind != InlineItemKind::text) {
                     continue;
@@ -690,8 +691,8 @@ class LayoutEngine {
                 const std::span<const InlineGlyph> glyphs = content_->glyphs(item);
                 for (std::size_t glyph = 0; glyph < glyphs.size(); ++glyph) {
                     const float right = places_[item.first_glyph + glyph].x + glyphs[glyph].advance;
-                    area.scroll.width = std::max(area.scroll.width,
-                                                 right - area.border.left + area.padding.right);
+                    area.scroll.width =
+                        std::max(area.scroll.width, right - area.border.left + area.padding.right);
                 }
             }
         }
@@ -1188,8 +1189,7 @@ class LayoutEngine {
                 for (; child != last; child = nodes_[child].next_sibling) {
                     if (boxes_[child].displayed && is_absolute(child)) {
                         scratch_[child].static_x = offset_x;
-                        scratch_[child].static_y =
-                            offset_y + (has_lines ? flow.cursor : top);
+                        scratch_[child].static_y = offset_y + (has_lines ? flow.cursor : top);
                     }
                 }
                 continue;
@@ -1199,10 +1199,9 @@ class LayoutEngine {
             }
             if (is_absolute(child)) {
                 scratch_[child].static_x = offset_x;
-                scratch_[child].static_y =
-                    offset_y + (result.has_content || !collapse_top
-                                    ? flow.cursor + flow.pending.size()
-                                    : 0.0F);
+                scratch_[child].static_y = offset_y + (result.has_content || !collapse_top
+                                                           ? flow.cursor + flow.pending.size()
+                                                           : 0.0F);
                 continue;
             }
             place_block_child(child, content_width, content_height, flow, result);

@@ -170,8 +170,8 @@ std::string compare_box(rkui_context* context, rkui_document document,
 // Compares the scroll offset and size of one scroll container with Chrome:
 // `lines` gives the id and the four values. Chrome rounds the scroll size
 // to whole px, so the size can differ by less than 1 px more.
-std::string compare_scroll(rkui_context* context, rkui_document document,
-                           std::istringstream& lines, float tolerance) {
+std::string compare_scroll(rkui_context* context, rkui_document document, std::istringstream& lines,
+                           float tolerance) {
     std::string element_id;
     std::array<double, 4> expected{};
     lines >> element_id >> expected[0] >> expected[1] >> expected[2] >> expected[3];
@@ -192,8 +192,8 @@ std::string compare_scroll(rkui_context* context, rkui_document document,
     }
     std::ostringstream line;
     line << element_id << " scroll: " << layout.scroll_x << ' ' << layout.scroll_y << ' '
-         << layout.scroll_width << ' ' << layout.scroll_height << ", Chrome: " << expected[0]
-         << ' ' << expected[1] << ' ' << expected[2] << ' ' << expected[3] << '\n';
+         << layout.scroll_width << ' ' << layout.scroll_height << ", Chrome: " << expected[0] << ' '
+         << expected[1] << ' ' << expected[2] << ' ' << expected[3] << '\n';
     return line.str();
 }
 

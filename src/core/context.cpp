@@ -3291,14 +3291,12 @@ void Context::scroll_into_view(const PointerTarget& target) noexcept {
         const float y_position = element.y - moved_y;
         const float scroll_x = box.scroll.has_target ? box.scroll.target_x : box.scroll.x;
         const float scroll_y = box.scroll.has_target ? box.scroll.target_y : box.scroll.y;
-        const float x_offset =
-            std::clamp(scroll_x + least(x_position, x_position + element.width, left,
-                                        left + client_width),
-                       0.0F, std::max(box.scroll.width - client_width, 0.0F));
-        const float y_offset =
-            std::clamp(scroll_y + least(y_position, y_position + element.height, top,
-                                        top + client_height),
-                       0.0F, std::max(box.scroll.height - client_height, 0.0F));
+        const float x_offset = std::clamp(
+            scroll_x + least(x_position, x_position + element.width, left, left + client_width),
+            0.0F, std::max(box.scroll.width - client_width, 0.0F));
+        const float y_offset = std::clamp(
+            scroll_y + least(y_position, y_position + element.height, top, top + client_height),
+            0.0F, std::max(box.scroll.height - client_height, 0.0F));
         if (x_offset == scroll_x && y_offset == scroll_y) {
             continue;
         }
@@ -5033,8 +5031,7 @@ Color Context::faded(Color color) const noexcept {
     return color;
 }
 
-void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x,
-                      bool clip_y) noexcept {
+void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept {
     // The padding box has the radii of the border box less the borders
     // (CSS Backgrounds 3, section 5.3). Round corners or a turn need the
     // shape clip; the scissor holds it.

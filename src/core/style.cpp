@@ -543,9 +543,8 @@ std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style)
         digits.remove_prefix(1);
     }
     if (token.type != TokenType::number || digits.empty() ||
-        !std::ranges::all_of(digits, [](char character) noexcept {
-            return character >= '0' && character <= '9';
-        })) {
+        !std::ranges::all_of(
+            digits, [](char character) noexcept { return character >= '0' && character <= '9'; })) {
         return std::unexpected(ValueResult::invalid);
     }
     style.z_index_auto = false;

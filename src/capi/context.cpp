@@ -495,8 +495,8 @@ extern "C" rkui_result rkui_element_get_layout(rkui_context* context, rkui_eleme
     return result;
 }
 
-extern "C" rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
-                                               float x, float y) {
+extern "C" rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element, float x,
+                                               float y) {
     if (context == nullptr || !is_finite(x) || !is_finite(y)) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }

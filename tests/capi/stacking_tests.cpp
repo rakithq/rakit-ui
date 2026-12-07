@@ -45,8 +45,9 @@ constexpr const char* boxes_css = "body { margin: 0 }\n"
 
 TEST_CASE("stacking: a positioned box with a higher z-index paints over a later positioned box") {
     TestHost host;
-    const InputFixture screen(host, R"(<div class="r1 rel" style="z-index: 2"></div>)"
-                                    R"(<div class="r2 rel up" style="z-index: 1"></div>)",
+    const InputFixture screen(host,
+                              R"(<div class="r1 rel" style="z-index: 2"></div>)"
+                              R"(<div class="r2 rel up" style="z-index: 1"></div>)",
                               boxes_css);
     REQUIRE(screen.ok());
 
@@ -90,7 +91,8 @@ TEST_CASE("stacking: a negative z-index paints over the box of its context and u
 TEST_CASE("stacking: a transformed box paints over the next box in the flow, as in Chrome") {
     TestHost host;
     const InputFixture screen(
-        host, R"html(<div class="r1" style="transform: scale(1.1)"></div><div class="r2 up"></div>)html",
+        host,
+        R"html(<div class="r1" style="transform: scale(1.1)"></div><div class="r2 up"></div>)html",
         boxes_css);
     REQUIRE(screen.ok());
 
