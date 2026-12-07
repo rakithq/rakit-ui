@@ -110,3 +110,20 @@ TEST_CASE("stacking: z-index sorts layers only in their stacking context") {
 
     CHECK(paint_order(screen) == "1 2 3");
 }
+
+TEST_CASE("stacking: top and left of a positioned box move with a transition, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="tip" class="r1"></div>)",
+                              std::string(boxes_css) +
+                                  "#tip { position: absolute; top: 0; left: -40px; "
+                                  "transition: top 1s linear, left 1s linear }\n"
+                                  "#tip:hover { top: 20px; left: 0 }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(5.0F, 5.0F) == 1);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(rkui_update(screen.get(), 0.5F) == RKUI_OK);
+
+    CHECK(screen.computed("tip", "top") == "10px");
+    CHECK(screen.computed("tip", "left") == "-20px");
+}
