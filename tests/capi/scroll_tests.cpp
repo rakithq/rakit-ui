@@ -175,3 +175,44 @@ TEST_CASE("after a wheel scroll, the element that comes under a still pointer ge
     CHECK(screen.computed("a", "background-color") == "rgba(0, 0, 0, 0)");
     CHECK(screen.computed("b", "background-color") == "rgb(0, 255, 0)");
 }
+
+namespace {
+
+// A panel of 100 x 50 px at (0, 0) with 4 buttons of 30 px, b1 to b4.
+constexpr const char* menu_html =
+    R"(<div id="panel"><button id="b1"></button><button id="b2"></button>)"
+    R"(<button id="b3"></button><button id="b4"></button></div>)";
+constexpr const char* menu_css = "body { margin: 0 }\n"
+                                 "#panel { width: 100px; height: 50px; overflow: hidden }\n"
+                                 "button { display: block; width: 100px; height: 30px; "
+                                 "padding: 0; border: 0 }";
+
+std::uint32_t navigate(const InputFixture& screen, rkui_nav_direction direction) {
+    std::uint32_t used = 7;
+    CHECK(rkui_navigate(screen.get(), direction, &used) == RKUI_OK);
+    return used;
+}
+
+} // namespace
+
+TEST_CASE("a focus move to an element out of its scroll panel scrolls the least to show it") {
+    TestHost host;
+    const InputFixture screen(host, menu_html, menu_css);
+    REQUIRE(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("b1")) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    // b2 is at 30 to 60: its bottom comes to the bottom of the panel.
+    CHECK(screen.layout("panel").scroll_y == 10.0F);
+
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(screen.layout("panel").scroll_y == 70.0F);
+
+    CHECK(navigate(screen, RKUI_NAV_UP) == 1);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    // b3 is at 60 to 90: its top comes to the top of the panel.
+    CHECK(screen.layout("panel").scroll_y == 60.0F);
+}

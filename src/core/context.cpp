@@ -3239,8 +3239,71 @@ bool Context::navigate(std::uint32_t direction) noexcept {
         return true;
     }
     const bool moved = move_focus_in(direction);
+    if (moved) {
+        scroll_into_view(focus_target_);
+    }
     dispatch_pending();
     return moved;
+}
+
+void Context::scroll_into_view(const PointerTarget& target) noexcept {
+    if (target.slot == no_slot || target.node == no_node) {
+        return;
+    }
+    Document& document = *documents_[target.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    const LayoutBox& element = document.boxes()[target.node];
+    if (!element.displayed) {
+        return;
+    }
+    // The least scroll that shows the whole element, or its top left corner
+    // when it is larger than the panel, from the nearest scroll container
+    // out. A scroll of an inner container moves the element in the outer
+    // ones.
+    float moved_x = 0.0F;
+    float moved_y = 0.0F;
+    const auto least = [](float start, float end, float view_start, float view_end) noexcept {
+        if (start < view_start) {
+            return start - view_start;
+        }
+        if (end > view_end) {
+            return std::min(end - view_end, start - view_start);
+        }
+        return 0.0F;
+    };
+    for (NodeIndex node = nodes[target.node].parent; node != no_node; node = nodes[node].parent) {
+        const LayoutBox& box = document.boxes()[node];
+        const OverflowAxes overflow = computed_overflow(document.styles()[node]);
+        const bool scrolls = (overflow.x != Overflow::visible && overflow.x != Overflow::clip) ||
+                             (overflow.y != Overflow::visible && overflow.y != Overflow::clip);
+        if (!box.displayed || !scrolls) {
+            continue;
+        }
+        const float left = box.x + box.border.left;
+        const float top = box.y + box.border.top;
+        const float client_width = box.width - box.border.left - box.border.right;
+        const float client_height = box.height - box.border.top - box.border.bottom;
+        const float x_position = element.x - moved_x;
+        const float y_position = element.y - moved_y;
+        const float scroll_x = box.scroll.has_target ? box.scroll.target_x : box.scroll.x;
+        const float scroll_y = box.scroll.has_target ? box.scroll.target_y : box.scroll.y;
+        const float x_offset =
+            std::clamp(scroll_x + least(x_position, x_position + element.width, left,
+                                        left + client_width),
+                       0.0F, std::max(box.scroll.width - client_width, 0.0F));
+        const float y_offset =
+            std::clamp(scroll_y + least(y_position, y_position + element.height, top,
+                                        top + client_height),
+                       0.0F, std::max(box.scroll.height - client_height, 0.0F));
+        if (x_offset == scroll_x && y_offset == scroll_y) {
+            continue;
+        }
+        moved_x += x_offset - scroll_x;
+        moved_y += y_offset - scroll_y;
+        document.scroll_to(node, x_offset, y_offset);
+        dirty_ = true;
+        scrolled_ = true;
+    }
 }
 
 bool Context::move_focus_in(std::uint32_t direction) noexcept {
@@ -3508,6 +3571,7 @@ std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
         return std::unexpected(Error::invalid_argument);
     }
     move_focus(PointerTarget{.slot = found->slot, .node = found->node});
+    scroll_into_view(focus_target_);
     dispatch_pending();
     return {};
 }

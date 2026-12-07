@@ -806,6 +806,9 @@ class Context {
     [[nodiscard]] bool has_focus() const noexcept { return focus_target_.slot != no_slot; }
     // Moves the focus to `target`, or takes it away for an empty target.
     // Gives true when it changed.
+    // Scrolls the scroll containers around the element of `target` so that
+    // it shows (the focus moves of keys, gamepads and code).
+    void scroll_into_view(const PointerTarget& target) noexcept;
     bool move_focus(const PointerTarget& target) noexcept;
     // Moves the focus with spatial navigation. Gives true when it moved.
     bool navigate_spatially(NavDirection direction) noexcept;
