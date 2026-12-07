@@ -32,10 +32,10 @@ constexpr std::uint32_t max_content_steps = std::uint32_t{1} << 22U;
 // The most slots that the check for content of one slot looks into.
 constexpr std::uint32_t max_content_checks = 256;
 
-// The most nodes that the expansion adds to the nodes of the file. Each
-// level of templates can double the nodes, so a few levels could make more
-// nodes than the memory holds, and later steps (such as the layout of text)
-// take long for many nodes.
+// The most nodes and slots that the expansion adds to the nodes of the file.
+// Each level of templates can double the nodes, so a few levels could make
+// more nodes than the memory holds, and later steps (such as the layout of
+// text) take long for many nodes.
 constexpr std::size_t max_added_nodes = 65535;
 
 // The most uses of templates in each other. A deep tree costs a lot in each
@@ -260,6 +260,18 @@ class Expander {
         if (is_template(node) || (use != no_use && is_link(node))) {
             return {};
         }
+        // A slot adds no node, but it can copy many children that add none
+        // either, so it counts in the limit too.
+        if (copies_ == source_.size() + max_added_nodes) {
+            MessageBuilder message;
+            message.append("the templates add more than ");
+            write_decimal(message, max_added_nodes, 0, 0);
+            message.append(" nodes and slots: the rest do not show");
+            diagnostics_.report(Severity::warning, node.position, message.view());
+            frames_.clear();
+            return {};
+        }
+        ++copies_;
         if (is_slot(node)) {
             warn_slot_attributes(node);
         }
@@ -291,15 +303,6 @@ class Expander {
                 .assigned = true,
                 .end = found.first_entry + found.entry_count,
             });
-        }
-        if (nodes_.size() == source_.size() + max_added_nodes) {
-            MessageBuilder message;
-            message.append("the templates add more than ");
-            write_decimal(message, max_added_nodes, 0, 0);
-            message.append(" nodes: the rest do not show");
-            diagnostics_.report(Severity::warning, node.position, message.view());
-            frames_.clear();
-            return {};
         }
         const std::expected<NodeIndex, Error> added = add_node(node, parent);
         if (!added) {
@@ -678,6 +681,8 @@ class Expander {
     // The last child of each new node so far, at the index of the node.
     Array<NodeIndex> last_children_;
     NodeIndex last_root_ = no_node;
+    // The nodes and slots that the expansion copied.
+    std::size_t copies_ = 0;
     // The slots and children that the checks for content can still look at.
     std::uint32_t steps_left_ = max_content_steps;
     bool reported_steps_ = false;

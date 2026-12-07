@@ -43,7 +43,7 @@ class KeySet {
             return false;
         }
         const std::size_t mask = slots_.size() - 1;
-        std::size_t place = key & mask;
+        std::size_t place = spread(key) & mask;
         while (slots_[place] != empty) {
             if (slots_[place] == key) {
                 return true;
@@ -57,10 +57,24 @@ class KeySet {
     // The key of no entry: an empty place of the table.
     static constexpr std::uint64_t empty = 0;
 
+    // Mixes all bits of `key` into its low bits (the end of SplitMix64), so
+    // that keys that differ only in their high bits do not all start at the
+    // same place.
+    static std::size_t spread(std::uint64_t key) noexcept {
+        constexpr std::uint64_t first = 0xBF58476D1CE4E5B9U;
+        constexpr std::uint64_t second = 0x94D049BB133111EBU;
+        constexpr unsigned shift_one = 30;
+        constexpr unsigned shift_two = 27;
+        constexpr unsigned shift_three = 31;
+        key = (key ^ (key >> shift_one)) * first;
+        key = (key ^ (key >> shift_two)) * second;
+        return static_cast<std::size_t>(key ^ (key >> shift_three));
+    }
+
     // The place of `key` in the table, or the empty place where it goes.
     std::uint64_t& find(std::uint64_t key) noexcept {
         const std::size_t mask = slots_.size() - 1;
-        std::size_t place = key & mask;
+        std::size_t place = spread(key) & mask;
         while (slots_[place] != key && slots_[place] != empty) {
             place = (place + 1) & mask;
         }

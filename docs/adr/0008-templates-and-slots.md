@@ -43,13 +43,16 @@ tree, and they must not get special cases for widgets.
    use.
 7. Limits, each with a warning: a template that uses itself (also through
    other templates) leaves the inner use plain; templates nest at most 32
-   levels deep; the expansion adds at most 65535 nodes to the nodes of the
-   file, because later steps (such as the layout of text) take long for
-   many more nodes. The expansion uses a stack of its own, not recursion,
+   levels deep; the expansion adds at most 65535 nodes and slots to the
+   nodes of the file, because later steps (such as the layout of text) take
+   long for many more nodes, and a slot can copy many children that add no
+   node. The expansion uses a stack of its own, not recursion,
    because the debug stack of Windows with the address sanitizer is 1 MB.
    The check for content of a slot that passes on slots looks into at most
-   256 of them, and all checks of one file look at most at 4194304 nodes;
-   after that, a slot counts as content.
+   256 of them, and all checks of one file look at most at 4194304 slots
+   and children; after that, a slot counts as content. The children of each
+   custom tag of the file are sorted into groups by slot name once, so a
+   slot looks only at its own children.
 8. A tag with a hyphen and no template is a plain element with a warning,
    as an undefined custom element in a browser. A slot outside a template
    gives a warning and shows its children. An attribute of a slot other
