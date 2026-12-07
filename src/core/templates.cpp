@@ -93,6 +93,10 @@ struct SlotGroup {
     // The children, in their order, at Expander::entries_[first_entry...].
     std::uint32_t first_entry;
     std::uint32_t entry_count;
+    // The children that are slots, which a template passes on, at
+    // Expander::slot_entries_[first_slot...].
+    std::uint32_t first_slot;
+    std::uint32_t slot_count;
     // A child is an element that is not a slot, or text that is not only
     // white space.
     bool has_plain_content;
@@ -129,7 +133,8 @@ class Expander {
           uses_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           host_groups_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           hosts_(allocator, RKUI_MEMORY_TAG_DOCUMENT), groups_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          entries_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator),
+          entries_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          slot_entries_(allocator, RKUI_MEMORY_TAG_DOCUMENT), filled_(allocator),
           frames_(allocator, RKUI_MEMORY_TAG_DOCUMENT), nodes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           attributes_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           last_children_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
@@ -440,6 +445,8 @@ class Expander {
                         .name = name,
                         .first_entry = entry,
                         .entry_count = 0,
+                        .first_slot = 0,
+                        .slot_count = 0,
                         .has_plain_content = false,
                     });
                     !added) {
@@ -451,6 +458,23 @@ class Expander {
             if (!is_slot(child) &&
                 (child.kind == NodeKind::element || !is_white_space_only(child))) {
                 group.has_plain_content = true;
+            }
+        }
+        // The checks for content look only at the slots of a group, so that
+        // many other children do not make each check long.
+        for (std::uint32_t group = first_group; group < groups_.size(); ++group) {
+            groups_[group].first_slot = static_cast<std::uint32_t>(slot_entries_.size());
+            for (std::uint32_t entry = groups_[group].first_entry;
+                 entry < groups_[group].first_entry + groups_[group].entry_count; ++entry) {
+                if (!is_slot(source_[entries_[entry]])) {
+                    continue;
+                }
+                if (const std::expected<void, Error> added =
+                        slot_entries_.push_back(entries_[entry]);
+                    !added) {
+                    return added;
+                }
+                ++groups_[group].slot_count;
             }
         }
         if (const std::expected<void, Error> added = hosts_.push_back(HostGroups{
@@ -528,10 +552,9 @@ class Expander {
         if (children.has_plain_content) {
             return true;
         }
-        for (std::uint32_t entry = children.first_entry;
-             entry < children.first_entry + children.entry_count; ++entry) {
-            const Node& node = source_[entries_[entry]];
-            if (is_slot(node) && slot_shows(node, use, budget)) {
+        for (std::uint32_t entry = children.first_slot;
+             entry < children.first_slot + children.slot_count; ++entry) {
+            if (slot_shows(source_[slot_entries_[entry]], use, budget)) {
                 return true;
             }
         }
@@ -645,6 +668,8 @@ class Expander {
     Array<SlotGroup> groups_;
     // The children of the custom tags, in groups.
     Array<NodeIndex> entries_;
+    // The children of each group that are slots.
+    Array<NodeIndex> slot_entries_;
     // The groups of each use that a slot took.
     KeySet filled_;
     Array<Frame> frames_;
