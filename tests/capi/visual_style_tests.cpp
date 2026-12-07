@@ -1084,3 +1084,13 @@ TEST_CASE("a nine-slice image stays while a document uses it") {
 
     CHECK(host.textures.destroyed() == 0);
 }
+
+TEST_CASE("an img element on a line draws its image, as one box of the line") {
+    TestHost host;
+    host.files.add("images/wide.png", rakit::test::read_browser_file("images/wide.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_html(host, context.get(), R"html(<div><img src="images/wide.png"></div>)html");
+
+    CHECK(matches_golden("image_inline", frame_text(context.get())));
+}

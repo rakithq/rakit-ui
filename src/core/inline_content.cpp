@@ -384,9 +384,12 @@ class InlineBuilder {
             return add_text(index, node.parent);
         }
         const Display display = styles_[index].display;
+        // An img element is a replaced element: on a line, it is one box, as
+        // an inline-block.
+        const bool replaced = node.name_or_text == "img";
         if (display == Display::inline_block || display == Display::block ||
-            display == Display::flex) {
-            if (display != Display::inline_block && !warned_block_) {
+            display == Display::flex || replaced) {
+            if (display != Display::inline_block && !replaced && !warned_block_) {
                 warned_block_ = true;
                 diagnostics_.report(Severity::warning, node.position,
                                     "a block inside an inline element is not supported yet: it "
