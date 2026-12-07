@@ -772,12 +772,16 @@ TEST_CASE("html parser gives a warning for a template whose id cannot be the nam
                                      "<template id=\"menu item-a\"></template>");
     CHECK(result.ok);
     std::string expected;
-    for (const std::string_view id :
-         {"1:1 the template id 'menu'", "2:1 the template id 'Menu-Item'",
-          "3:1 the template id '1-item'", "4:1 the template id 'menu-Item'",
-          "5:1 the template id 'menu:item-a'", "6:1 the template id 'menu item-a'"}) {
+    for (const std::string_view start : {
+             "1:1 the template id 'menu'",
+             "2:1 the template id 'Menu-Item'",
+             "3:1 the template id '1-item'",
+             "4:1 the template id 'menu-Item'",
+             "5:1 the template id 'menu:item-a'",
+             "6:1 the template id 'menu item-a'",
+         }) {
         expected += "warning ";
-        expected += id;
+        expected += start;
         expected += " is not a custom tag name: it must start with a lower case letter, have a "
                     "hyphen, and have only lower case letters, digits, '-', '.' and '_'\n";
     }
@@ -862,8 +866,11 @@ TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") 
     std::string source;
     for (int level = 0; level < 24; ++level) {
         const std::string next = "two-" + std::to_string(level + 1);
-        source += "<template id=\"two-" + std::to_string(level) + "\"><" + next + "></" + next +
-                  "><" + next + "></" + next + "></template>";
+        source.append("<template id=\"two-").append(std::to_string(level)).append("\">");
+        for (int use = 0; use < 2; ++use) {
+            source.append("<").append(next).append("></").append(next).append(">");
+        }
+        source += "</template>";
     }
     source += "<template id=\"two-24\"></template><two-0></two-0>";
     rakit::test::CountingAllocator counting;
@@ -876,12 +883,10 @@ TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") 
         CHECK(dom->nodes().size() == 1048575);
     }
     CHECK(counting.live_allocations() == 0);
-    const ParseResult result{
-        .ok = true, .error = Error::invalid_argument, .tree = {}, .diagnostics = diagnostics};
-    CHECK(result.diagnostics.starts_with("warning 1:"));
-    CHECK(result.diagnostics.ends_with(" the templates make more than 1048575 nodes: the rest do "
-                                       "not show\n"));
-    CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
+    CHECK(diagnostics.starts_with("warning 1:"));
+    CHECK(diagnostics.ends_with(" the templates make more than 1048575 nodes: the rest do not "
+                                "show\n"));
+    CHECK(std::ranges::count(diagnostics, '\n') == 1);
 }
 
 TEST_CASE("html parser uses a template that comes after its first use") {
@@ -1007,8 +1012,9 @@ TEST_CASE("html parser looks into at most 256 passed-on slots for content, and t
     std::string source;
     for (int level = 0; level < 9; ++level) {
         const std::string next = "lvl-" + std::to_string(level + 1);
-        source += "<template id=\"lvl-" + std::to_string(level) + "\"><" + next +
-                  "><slot></slot><slot></slot></" + next + "></template>";
+        source.append("<template id=\"lvl-").append(std::to_string(level)).append("\"><");
+        source.append(next).append("><slot></slot><slot></slot></").append(next);
+        source += "></template>";
     }
     source += "<template id=\"lvl-9\"><slot>deep</slot></template><lvl-0></lvl-0>";
     const ParseResult result = parse(source);

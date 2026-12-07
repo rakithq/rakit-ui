@@ -134,17 +134,17 @@ class Expander {
                                     "a template in a template is not used");
                 continue;
             }
-            const Attribute* id = find_attribute(node, "id");
-            if (id == nullptr) {
+            const Attribute* template_id = find_attribute(node, "id");
+            if (template_id == nullptr) {
                 diagnostics_.report(Severity::warning, node.position,
                                     "the template has no id, so no custom tag can use it");
                 continue;
             }
-            if (!is_custom_element_name(id->value)) {
+            if (!is_custom_element_name(template_id->value)) {
                 diagnostics_.report(Severity::warning, node.position,
                                     MessageBuilder()
                                         .append("the template id '")
-                                        .append(id->value)
+                                        .append(template_id->value)
                                         .append("' is not a custom tag name: it must start with "
                                                 "a lower case letter, have a hyphen, and have "
                                                 "only lower case letters, digits, '-', '.' and "
@@ -152,25 +152,25 @@ class Expander {
                                         .view());
                 continue;
             }
-            if (find_definition(id->value) != nullptr) {
+            if (find_definition(template_id->value) != nullptr) {
                 diagnostics_.report(Severity::warning, node.position,
                                     MessageBuilder()
                                         .append("a template with the id '")
-                                        .append(id->value)
+                                        .append(template_id->value)
                                         .append("' is already set; the first one is used")
                                         .view());
                 continue;
             }
-            if (const std::expected<void, Error> added =
-                    definitions_.push_back(TemplateDefinition{.name = id->value, .node = index});
+            if (const std::expected<void, Error> added = definitions_.push_back(
+                    TemplateDefinition{.name = template_id->value, .node = index});
                 !added) {
                 return added;
             }
             // Keep the definitions in the order of their names, for
             // find_definition().
             const std::span<TemplateDefinition> all = definitions_.span();
-            const auto place = std::ranges::lower_bound(all.first(all.size() - 1), id->value, {},
-                                                        &TemplateDefinition::name);
+            const auto place = std::ranges::lower_bound(
+                all.first(all.size() - 1), template_id->value, {}, &TemplateDefinition::name);
             std::rotate(place, all.end() - 1, all.end());
         }
         return {};
@@ -231,11 +231,13 @@ class Expander {
                 return added;
             }
             owner.first_filled = static_cast<std::uint32_t>(filled_.size() - 1);
-            return frames_.push_back(Frame{.next = source_[owner.host].first_child,
-                                           .parent = parent,
-                                           .use = owner.outer,
-                                           .assigned = true,
-                                           .slot = slot});
+            return frames_.push_back(Frame{
+                .next = source_[owner.host].first_child,
+                .parent = parent,
+                .use = owner.outer,
+                .assigned = true,
+                .slot = slot,
+            });
         }
         if (nodes_.size() == max_nodes) {
             MessageBuilder message;
@@ -273,12 +275,13 @@ class Expander {
         }
         if (definition != nullptr) {
             const auto inner = static_cast<std::uint32_t>(uses_.size());
-            if (const std::expected<void, Error> pushed =
-                    uses_.push_back(Use{.host = index,
-                                        .definition = definition->node,
-                                        .outer = use,
-                                        .depth = nesting(use) + 1,
-                                        .first_filled = no_slot});
+            if (const std::expected<void, Error> pushed = uses_.push_back(Use{
+                    .host = index,
+                    .definition = definition->node,
+                    .outer = use,
+                    .depth = nesting(use) + 1,
+                    .first_filled = no_slot,
+                });
                 !pushed) {
                 return pushed;
             }
@@ -477,14 +480,11 @@ bool is_custom_element_name(std::string_view name) noexcept {
 }
 
 bool needs_template_expansion(std::span<const Node> nodes) noexcept {
-    for (const Node& node : nodes) {
-        if (node.kind == NodeKind::element &&
-            (node.name_or_text == "template" || node.name_or_text == "slot" ||
-             node.name_or_text.contains('-'))) {
-            return true;
-        }
-    }
-    return false;
+    return std::ranges::any_of(nodes, [](const Node& node) noexcept {
+        return node.kind == NodeKind::element &&
+               (node.name_or_text == "template" || node.name_or_text == "slot" ||
+                node.name_or_text.contains('-'));
+    });
 }
 
 std::expected<Dom, Error> expand_templates(std::span<const Node> nodes,

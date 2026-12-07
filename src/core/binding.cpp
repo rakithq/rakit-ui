@@ -73,7 +73,8 @@ class RepeatFilter {
     // FNV-1a of the parts of a diagnostic.
     static std::uint64_t hash(const Diagnostic& diagnostic) noexcept {
         constexpr std::uint64_t prime = 0x100000001B3U;
-        std::uint64_t value = 0xCBF29CE484222325U;
+        constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
+        std::uint64_t value = offset_basis;
         const auto add = [&value](std::uint64_t part) noexcept { value = (value ^ part) * prime; };
         add(static_cast<std::uint64_t>(diagnostic.severity));
         add(diagnostic.position.line);
