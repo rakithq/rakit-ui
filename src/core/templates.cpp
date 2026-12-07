@@ -6,9 +6,11 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/source_cursor.hpp"
+#include "core/text_writer.hpp"
 #include "rakit_ui.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -19,6 +21,15 @@ namespace rakit::ui {
 namespace {
 
 constexpr std::uint32_t no_use = 0xFFFFFFFFU;
+
+// The most nodes that the expansion makes. Each level of templates can
+// double the nodes, so a few levels could make more nodes than the memory
+// holds.
+constexpr std::size_t max_nodes = (std::size_t{1} << 20U) - 1;
+
+// The most uses of templates in each other. A deep tree costs a lot in each
+// later step, and so many levels are a mistake.
+constexpr std::uint32_t max_nesting = 32;
 
 bool is_ascii_lower(char character) noexcept { return character >= 'a' && character <= 'z'; }
 
@@ -42,6 +53,9 @@ struct Use {
     NodeIndex definition;
     // The use whose template holds the host, or no_use.
     std::uint32_t outer;
+    // The number of uses that hold the content of this use, this use
+    // included.
+    std::uint32_t depth;
     // The first of the slots that got the content of the use, or no_slot.
     std::uint32_t first_filled;
 };
@@ -136,6 +150,12 @@ class Expander {
                 !added) {
                 return added;
             }
+            // Keep the definitions in the order of their names, for
+            // find_definition().
+            const std::span<TemplateDefinition> all = definitions_.span();
+            const auto place = std::ranges::lower_bound(all.first(all.size() - 1), id->value, {},
+                                                        &TemplateDefinition::name);
+            std::rotate(place, all.end() - 1, all.end());
         }
         return {};
     }
@@ -201,6 +221,15 @@ class Expander {
                                            .assigned = true,
                                            .slot = slot});
         }
+        if (nodes_.size() == max_nodes) {
+            MessageBuilder message;
+            message.append("the templates make more than ");
+            write_decimal(message, max_nodes, 0, 0);
+            message.append(" nodes: the rest do not show");
+            diagnostics_.report(Severity::warning, node.position, message.view());
+            frames_.clear();
+            return {};
+        }
         const std::expected<NodeIndex, Error> added = add_node(node, parent);
         if (!added) {
             return std::unexpected(added.error());
@@ -208,13 +237,31 @@ class Expander {
         if (node.kind != NodeKind::element) {
             return {};
         }
-        if (const TemplateDefinition* definition = find_definition(node.name_or_text);
-            definition != nullptr) {
+        const TemplateDefinition* definition = find_definition(node.name_or_text);
+        if (definition != nullptr && is_active(definition->node, use)) {
+            diagnostics_.report(Severity::warning, node.position,
+                                MessageBuilder()
+                                    .append("the template '")
+                                    .append(node.name_or_text)
+                                    .append("' uses itself, so this use shows as a plain element")
+                                    .view());
+            return push_frame(node.first_child, *added, use);
+        }
+        if (definition != nullptr && nesting(use) >= max_nesting) {
+            MessageBuilder message;
+            message.append("templates nest more than ");
+            write_decimal(message, max_nesting, 0, 0);
+            message.append(" levels deep, so this use shows as a plain element");
+            diagnostics_.report(Severity::warning, node.position, message.view());
+            return push_frame(node.first_child, *added, use);
+        }
+        if (definition != nullptr) {
             const auto inner = static_cast<std::uint32_t>(uses_.size());
             if (const std::expected<void, Error> pushed = uses_.push_back(
                     Use{.host = index,
                         .definition = definition->node,
                         .outer = use,
+                        .depth = nesting(use) + 1,
                         .first_filled = no_slot});
                 !pushed) {
                 return pushed;
@@ -315,6 +362,21 @@ class Expander {
         return false;
     }
 
+    // The number of uses that hold the nodes of `use`, `use` included.
+    [[nodiscard]] std::uint32_t nesting(std::uint32_t use) const noexcept {
+        return use == no_use ? 0 : uses_[use].depth;
+    }
+
+    // True when the template `definition` makes `use` or a use around it.
+    [[nodiscard]] bool is_active(NodeIndex definition, std::uint32_t use) const noexcept {
+        for (std::uint32_t outer = use; outer != no_use; outer = uses_[outer].outer) {
+            if (uses_[outer].definition == definition) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] bool is_in_template(NodeIndex index) const noexcept {
         for (NodeIndex parent = source_[index].parent; parent != no_node;
              parent = source_[parent].parent) {
@@ -339,12 +401,9 @@ class Expander {
     }
 
     [[nodiscard]] const TemplateDefinition* find_definition(std::string_view name) const noexcept {
-        for (const TemplateDefinition& definition : definitions_.span()) {
-            if (definition.name == name) {
-                return &definition;
-            }
-        }
-        return nullptr;
+        const std::span<const TemplateDefinition> all = definitions_.span();
+        const auto found = std::ranges::lower_bound(all, name, {}, &TemplateDefinition::name);
+        return found != all.end() && found->name == name ? &*found : nullptr;
     }
 
     std::span<const Node> source_;

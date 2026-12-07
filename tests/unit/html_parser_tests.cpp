@@ -7,6 +7,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdio>
@@ -807,4 +808,78 @@ TEST_CASE("html parser gives a warning for a template in a template, and does no
     CHECK(result.diagnostics == "warning 2:3 a template in a template is not used\n"
                                 "warning 2:78 no template has the id 'inner-item', so the custom "
                                 "tag shows as a plain element\n");
+}
+
+TEST_CASE("html parser gives a warning for a template that uses itself, and keeps the inner use "
+          "plain") {
+    const ParseResult result =
+        parse("<template id=\"tree-item\">a<tree-item>b</tree-item></template>\n"
+              "<template id=\"ping-item\"><pong-item></pong-item></template>\n"
+              "<template id=\"pong-item\"><ping-item></ping-item></template>\n"
+              "<tree-item></tree-item><ping-item></ping-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "\"\\n\"\n"
+                         "\"\\n\"\n"
+                         "\"\\n\"\n"
+                         "tree-item\n"
+                         "  \"a\"\n"
+                         "  tree-item\n"
+                         "    \"b\"\n"
+                         "ping-item\n"
+                         "  pong-item\n"
+                         "    ping-item\n");
+    CHECK(result.diagnostics == "warning 1:27 the template 'tree-item' uses itself, so this use "
+                                "shows as a plain element\n"
+                                "warning 3:26 the template 'ping-item' uses itself, so this use "
+                                "shows as a plain element\n");
+}
+
+TEST_CASE("html parser expands templates 32 levels deep, and keeps a deeper use plain") {
+    // level-0 uses level-1, which uses level-2, and so on.
+    std::string source;
+    for (int level = 0; level < 40; ++level) {
+        source += "<template id=\"level-" + std::to_string(level) + "\"><level-" +
+                  std::to_string(level + 1) + "></level-" + std::to_string(level + 1) +
+                  "></template>";
+    }
+    source += "\n<level-0></level-0>";
+    const ParseResult result = parse(source);
+    CHECK(result.ok);
+    std::string expected = "\"\\n\"\n";
+    for (int level = 0; level <= 32; ++level) {
+        expected.append(static_cast<std::size_t>(level) * 2, ' ');
+        expected += "level-" + std::to_string(level) + "\n";
+    }
+    CHECK(result.tree == expected);
+    const std::string column = std::to_string(source.find("<level-32>") + 1);
+    CHECK(result.diagnostics == "warning 1:" + column +
+                                    " templates nest more than 32 levels deep, so this use shows "
+                                    "as a plain element\n");
+}
+
+TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") {
+    // Each level uses the next one two times: 2 to the power 25 nodes.
+    std::string source;
+    for (int level = 0; level < 24; ++level) {
+        const std::string next = "two-" + std::to_string(level + 1);
+        source += "<template id=\"two-" + std::to_string(level) + "\"><" + next + "></" + next +
+                  "><" + next + "></" + next + "></template>";
+    }
+    source += "<template id=\"two-24\"></template><two-0></two-0>";
+    rakit::test::CountingAllocator counting;
+    std::string diagnostics;
+    {
+        const HostAllocator allocator(counting.interface());
+        const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+        const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
+        REQUIRE(dom);
+        CHECK(dom->nodes().size() == 1048575);
+    }
+    CHECK(counting.live_allocations() == 0);
+    const ParseResult result{.ok = true, .error = Error::invalid_argument, .tree = {},
+                             .diagnostics = diagnostics};
+    CHECK(result.diagnostics.starts_with("warning 1:"));
+    CHECK(result.diagnostics.ends_with(" the templates make more than 1048575 nodes: the rest do "
+                                       "not show\n"));
+    CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
 }
