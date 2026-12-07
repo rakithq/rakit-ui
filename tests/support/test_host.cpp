@@ -35,7 +35,7 @@ bool is_power_of_two(std::size_t value) noexcept {
 
 // The header in front of a block. A block with exact alignment can start up
 // to alignof(BlockHeader) - 1 bytes after the end of its header.
-BlockHeader* header_of(void* memory) noexcept {
+BlockHeader* header_of(const void* memory) noexcept {
     const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(memory) - sizeof(BlockHeader);
     return reinterpret_cast<BlockHeader*>(start & ~(std::uintptr_t{alignof(BlockHeader)} - 1));
 }

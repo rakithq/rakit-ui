@@ -658,7 +658,8 @@ enum class ValueResult : std::uint8_t {
     // display: block, with a warning.
     display_as_block,
     // A list with more items than the library keeps: more than
-    // max_font_families, max_text_shadows or max_box_shadows. The style keeps the first
+    // max_font_families, max_text_shadows, max_box_shadows or
+    // max_transform_functions. The style keeps the first
     // items, with a warning.
     list_too_long,
     // A border style that the library draws as solid: dotted, dashed,

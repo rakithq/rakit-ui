@@ -586,7 +586,6 @@ void normalize_path(Array<char>& path) noexcept {
     std::size_t read = 0;
     std::size_t write = 0;
     const std::span<char> text = path.span();
-    // The start of each folder that `write` has written.
     while (read < text.size()) {
         std::size_t end = read;
         while (end < text.size() && text[end] != '/' && text[end] != '\\') {
@@ -1993,12 +1992,13 @@ void Context::release_images(const Document* gone) noexcept {
             if (slot.document == nullptr || slot.document == gone) {
                 continue;
             }
-            used = used || std::ranges::any_of(slot.document->node_images(),
-                                               [number](const Document::NodeImages& images) {
-                                                   return images.background == number ||
-                                                          images.content == number ||
-                                                          images.frame == number;
-                                               });
+            used =
+                used || std::ranges::any_of(slot.document->node_images(),
+                                            [number](const Document::NodeImages& images) noexcept {
+                                                return images.background == number ||
+                                                       images.content == number ||
+                                                       images.frame == number;
+                                            });
         }
         if (!used) {
             if (image.texture != 0) {
