@@ -3215,9 +3215,10 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const auto page = static_cast<float>(atlas_->page_size());
     // A scale or a rotation would make coverage images soft, so text under
     // one gets SDF glyphs. A blurred shadow needs a coverage image, which the
-    // atlas blurs, also for large text.
-    const bool small = device_size <= viewport_.bitmap_text_limit || blur > 0.0F;
-    if (small && device_size <= max_bitmap_text_size && transform_.is_translation()) {
+    // atlas blurs, also for large text and under a transform: it is soft in
+    // any case.
+    const bool small = device_size <= viewport_.bitmap_text_limit && transform_.is_translation();
+    if ((small || blur > 0.0F) && device_size <= max_bitmap_text_size) {
         // A coverage image at the real size, with its origin at one of
         // subpixel_steps places in a px. Its left side is on a whole px.
         constexpr auto steps = static_cast<float>(subpixel_steps);

@@ -1151,3 +1151,21 @@ TEST_CASE("an img with border-box sizing keeps its aspect ratio in its content b
     CHECK(box.width == 30.0F);
     CHECK(box.height == 20.0F);
 }
+
+TEST_CASE("a blurred text shadow under a rotation keeps its blurred coverage image") {
+    TestHost host;
+    host.files.add("fonts/NotoSans-Regular.ttf",
+                   rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf"));
+    host.files.add("text.css",
+                   "@font-face { font-family: Noto Sans; src: url(fonts/NotoSans-Regular.ttf) }");
+    host.files.add("text.html", R"html(<link rel="stylesheet" href="text.css"><p style="font: )html"
+                                R"html(20px Noto Sans; color: #000; transform: rotate(10deg); )html"
+                                R"html(text-shadow: 0 0 4px #ff0000">I</p>)html");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    load_text(context.get());
+
+    // The shadow: a blurred coverage image, turned off the pixel grid. The
+    // text: an SDF glyph.
+    CHECK(frame_materials(context.get()) == "c!g");
+}
