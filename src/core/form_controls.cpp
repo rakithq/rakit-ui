@@ -15,7 +15,6 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
-#include <optional>
 #include <string_view>
 
 namespace rakit::ui {
@@ -34,7 +33,7 @@ ControlType control_type(const Dom& dom, const Node& node) noexcept {
     return ControlType::text;
 }
 
-std::optional<double> parse_html_number(std::string_view text) noexcept {
+std::expected<double, NotNumber> parse_html_number(std::string_view text) noexcept {
     std::size_t index = 0;
     const bool negative = !text.empty() && text[0] == '-';
     if (negative) {
@@ -52,10 +51,10 @@ std::optional<double> parse_html_number(std::string_view text) noexcept {
     if (index < text.size() && text[index] == '.') {
         ++index;
         if (digits() == 0) {
-            return std::nullopt;
+            return std::unexpected(NotNumber::not_valid);
         }
     } else if (whole == 0) {
-        return std::nullopt;
+        return std::unexpected(NotNumber::not_valid);
     }
     if (index < text.size() && (text[index] == 'e' || text[index] == 'E')) {
         ++index;
@@ -63,15 +62,15 @@ std::optional<double> parse_html_number(std::string_view text) noexcept {
             ++index;
         }
         if (digits() == 0) {
-            return std::nullopt;
+            return std::unexpected(NotNumber::not_valid);
         }
     }
     if (index != text.size()) {
-        return std::nullopt;
+        return std::unexpected(NotNumber::not_valid);
     }
     const double value = decimal_to_double(text.substr(start));
     if (value > std::numeric_limits<double>::max()) {
-        return std::nullopt;
+        return std::unexpected(NotNumber::not_valid);
     }
     return negative ? -value : value;
 }
@@ -97,7 +96,7 @@ double floor_number(double value) noexcept {
 int decimal_places(double value) noexcept {
     std::array<char, max_number_text> text{};
     const std::string_view written(text.data(), double_to_text(value, text));
-    if (written.find('e') != std::string_view::npos) {
+    if (written.contains('e')) {
         return -1;
     }
     const std::size_t point = written.find('.');
@@ -195,7 +194,7 @@ RangeRules RangeRules::of(const Dom& dom, const Node& node) noexcept {
     if (const Attribute* step = dom.find_attribute(node, "step"); step != nullptr) {
         if (equals_ignoring_ascii_case(step->value, "any")) {
             rules.step = 0.0;
-        } else if (const std::optional<double> number = parse_html_number(step->value);
+        } else if (const std::expected<double, NotNumber> number = parse_html_number(step->value);
                    number && *number > 0.0) {
             rules.step = *number;
         }

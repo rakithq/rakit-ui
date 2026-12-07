@@ -188,6 +188,8 @@ class ModelStore {
     };
 
     [[nodiscard]] Model* model_of(std::uint64_t handle, std::uint16_t tag) noexcept;
+    // The model with the name `name`, or null.
+    [[nodiscard]] Model* model_named(std::string_view name) const noexcept;
     std::expected<void, Error> read(const Model& model, Binding& binding,
                                     const WarningSink& warn) noexcept;
 

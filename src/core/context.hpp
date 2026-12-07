@@ -387,8 +387,6 @@ class Context {
                                          Color color) noexcept;
     // Paints the simple look of a checkbox over its background.
     std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
-    // Clips the next quads to `rect` too.
-    void clip_to(const rkui_rect& rect) noexcept;
     // Paints the border of a box as solid rectangles.
     std::expected<void, Error> paint_frame(const Document& document, NodeIndex node) noexcept;
     // Paints the caret of the focused text input `node`.

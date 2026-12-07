@@ -2827,12 +2827,14 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
         if (const std::expected<void, Error> framed = paint_frame(document, node); !framed) {
             return framed;
         }
-        clip_to(rkui_rect{
+        // A text input has no element in it, so no clip is on yet.
+        clipped_ = true;
+        clip_ = rkui_rect{
             .x = box.x + box.border.left,
             .y = box.y + box.border.top,
             .width = box.width - box.border.left - box.border.right,
             .height = box.height - box.border.top - box.border.bottom,
-        });
+        };
     }
     switch (control) {
     case ControlType::checkbox:
@@ -2869,24 +2871,6 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     }
     restore_clip();
     return caret;
-}
-
-void Context::clip_to(const rkui_rect& rect) noexcept {
-    if (!clipped_) {
-        clipped_ = true;
-        clip_ = rect;
-        return;
-    }
-    const float left = std::max(clip_.x, rect.x);
-    const float top = std::max(clip_.y, rect.y);
-    const float right = std::min(clip_.x + clip_.width, rect.x + rect.width);
-    const float bottom = std::min(clip_.y + clip_.height, rect.y + rect.height);
-    clip_ = rkui_rect{
-        .x = left,
-        .y = top,
-        .width = std::max(right - left, 0.0F),
-        .height = std::max(bottom - top, 0.0F),
-    };
 }
 
 // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
@@ -3298,6 +3282,7 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
 
 std::expected<void, Error> Context::add_solid(float left, float top, float right, float bottom,
                                               Color color) noexcept {
+    // Solid rectangles do not read the texture coordinates, so they are 0.
     return add_quad(RKUI_MATERIAL_SOLID, 0,
                     Quad{
                         .left = left,
@@ -3313,19 +3298,7 @@ std::expected<void, Error> Context::add_solid(float left, float top, float right
 }
 
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
-    // Solid rectangles do not read the texture coordinates, so they are 0.
-    return add_quad(RKUI_MATERIAL_SOLID, 0,
-                    Quad{
-                        .left = box.x,
-                        .top = box.y,
-                        .right = box.x + box.width,
-                        .bottom = box.y + box.height,
-                        .u0 = 0.0F,
-                        .v0 = 0.0F,
-                        .u1 = 0.0F,
-                        .v1 = 0.0F,
-                    },
-                    color);
+    return add_solid(box.x, box.y, box.x + box.width, box.y + box.height, color);
 }
 
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,

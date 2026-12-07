@@ -387,6 +387,10 @@ Model* ModelStore::model_of(std::uint64_t handle, std::uint16_t tag) noexcept {
 }
 
 const Model* ModelStore::find(std::string_view name) const noexcept {
+    return model_named(name);
+}
+
+Model* ModelStore::model_named(std::string_view name) const noexcept {
     for (const Slot& slot : slots_.span()) {
         if (slot.model != nullptr && slot.model->name() == name) {
             return slot.model;
@@ -558,12 +562,7 @@ void ignore_warning(void* /*user_data*/, std::string_view /*message*/) noexcept 
 
 WriteResult ModelStore::write(std::string_view model, std::string_view name,
                               const rkui_value& value, rkui_value* stored) noexcept {
-    Model* found = nullptr;
-    for (const Slot& slot : slots_.span()) {
-        if (slot.model != nullptr && slot.model->name() == model) {
-            found = slot.model;
-        }
-    }
+    Model* found = model_named(model);
     Binding* binding = found == nullptr ? nullptr : found->find(name);
     if (binding == nullptr || binding->list != nullptr) {
         return WriteResult::not_found;

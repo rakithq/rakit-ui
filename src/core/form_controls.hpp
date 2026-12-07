@@ -11,7 +11,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <optional>
 #include <string_view>
 
 namespace rakit::ui {
@@ -53,9 +52,13 @@ struct RangeRules {
 // thumb moves from half of it to the width of the range minus half of it.
 constexpr float range_thumb_width = 16.0F;
 
-// The number of a valid floating-point number of HTML, such as "-1.5e3",
-// or no value.
-std::optional<double> parse_html_number(std::string_view text) noexcept;
+// Why a text is not a number for parse_html_number().
+enum class NotNumber : std::uint8_t {
+    not_valid,
+};
+
+// The number of a valid floating-point number of HTML, such as "-1.5e3".
+std::expected<double, NotNumber> parse_html_number(std::string_view text) noexcept;
 
 // The intrinsic size of a form control, as in Chrome: 13 x 13 px for a
 // checkbox and 129 x 16 px for a range, with the baseline at the bottom;

@@ -1062,25 +1062,37 @@ struct Unloader {
 
 } // namespace
 
-TEST_CASE("a change listener of a checkbox can unload the document, with a click or accept") {
-    for (const bool with_accept : {false, true}) {
-        TestHost host;
-        const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
-                                  "body { display: flex }");
-        REQUIRE(screen.ok());
-        Unloader unloader{.context = screen.get(), .document = screen.document()};
-        rkui_listener listener = 0;
-        REQUIRE(rkui_element_add_listener(screen.get(), screen.element("box"), RKUI_EVENT_CHANGE,
-                                          &Unloader::unload, &unloader, &listener) == RKUI_OK);
-        if (with_accept) {
-            REQUIRE(rkui_set_focus(screen.get(), screen.element("box")) == RKUI_OK);
-            CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
-            CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
-        } else {
-            screen.click(15.0F, 15.0F);
-        }
-        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+namespace {
+
+// Clicks a checkbox, or toggles it with the accept key, while its change
+// listener unloads the document.
+void unload_in_change(bool with_accept) {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    Unloader unloader{.context = screen.get(), .document = screen.document()};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("box"), RKUI_EVENT_CHANGE,
+                                      &Unloader::unload, &unloader, &listener) == RKUI_OK);
+    if (with_accept) {
+        REQUIRE(rkui_set_focus(screen.get(), screen.element("box")) == RKUI_OK);
+        CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+        CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+    } else {
+        screen.click(15.0F, 15.0F);
     }
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+}
+
+} // namespace
+
+TEST_CASE("a change listener of a checkbox can unload the document at a click") {
+    unload_in_change(false);
+}
+
+TEST_CASE("a change listener of a checkbox can unload the document at the accept key") {
+    unload_in_change(true);
 }
 
 namespace {
