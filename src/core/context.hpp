@@ -437,8 +437,17 @@ class Context {
                                          Color color) noexcept;
     // Paints the look of a checkbox over its background, as in Chrome.
     std::expected<void, Error> paint_checkbox(const Document& document, NodeIndex node) noexcept;
+    // Paints the focus ring of a checkbox.
+    std::expected<void, Error> paint_checkbox_focus(const Document& document,
+                                                    NodeIndex node) noexcept;
     // Paints Chrome's check mark of a checkbox in the square `square`.
     std::expected<void, Error> paint_check_mark(const rkui_rect& square, Color color) noexcept;
+    // Paints Chrome's focus ring around the control `node` when it has the
+    // focus and its focus is visible: a dark ring of 2 px with the outer
+    // radius `radius`, `outset` px out of the box, and a white ring of 1 px
+    // out of it.
+    std::expected<void, Error> paint_focus_ring(const Document& document, NodeIndex node,
+                                                float outset, float radius) noexcept;
     // Adds a rounded box command with one radius and one border color, for
     // the looks of the controls.
     std::expected<void, Error> add_look_box(const rkui_rect& rect, float radius, Color fill,
@@ -808,6 +817,13 @@ class Context {
 
     // The element with the focus.
     PointerTarget focus_target_;
+    // The last input came from a key or the gamepad, or there was no input
+    // yet. As for :focus-visible in Chrome, a focus move then shows the
+    // focus ring of a checkbox or a range, and a focus move after a pointer
+    // press does not.
+    bool key_input_ = true;
+    // The focused element shows its focus ring.
+    bool focus_visible_ = false;
     // The handle and the source node of the focused element, for its blur
     // event after the bindings removed it.
     std::uint64_t focus_handle_ = 0;

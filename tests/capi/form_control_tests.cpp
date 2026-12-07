@@ -715,6 +715,84 @@ TEST_CASE("a pressed range gets Chrome's lighter blue, track and border") {
     CHECK(matches_golden("range_pressed", frame_text(screen.get())));
 }
 
+TEST_CASE("a checkbox that gets the focus from navigation draws Chrome's focus ring") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    std::uint32_t used = 0;
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_NEXT, &used) == RKUI_OK);
+
+    CHECK(matches_golden("checkbox_focus_ring", frame_text(screen.get())));
+}
+
+TEST_CASE("a checkbox that gets the focus from a click draws no focus ring, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+
+    screen.click(15.0F, 15.0F);
+
+    rkui_element focused = 0;
+    CHECK(rkui_get_focus(screen.get(), &focused) == RKUI_OK);
+    CHECK(focused == screen.element("box"));
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 0075ffff\n"
+                                                          "4 ffffffff\n"
+                                                          "4 ffffffff\n"));
+}
+
+TEST_CASE("a range that gets the focus from navigation draws Chrome's focus ring") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input type="range"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    std::uint32_t used = 0;
+    CHECK(rkui_navigate(screen.get(), RKUI_NAV_NEXT, &used) == RKUI_OK);
+
+    CHECK(matches_golden("range_focus_ring", frame_text(screen.get())));
+}
+
+TEST_CASE("host focus shows the focus ring unless the last input was a pointer press") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    const rkui_element box = screen.element("box");
+    constexpr std::string_view with_ring = "4 ffffffff\n4 00000000\n4 00000000\n";
+    constexpr std::string_view without_ring = "4 ffffffff\n";
+
+    CHECK(rkui_set_focus(screen.get(), box) == RKUI_OK);
+    CHECK(rakit::test::same(command_colors(screen.get()), with_ring));
+
+    screen.click(300.0F, 300.0F);
+    CHECK(rkui_set_focus(screen.get(), box) == RKUI_OK);
+    CHECK(rakit::test::same(command_colors(screen.get()), without_ring));
+
+    CHECK(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+    std::uint32_t used = 0;
+    CHECK(rkui_key(screen.get(), RKUI_KEY_LEFT, &used) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), box) == RKUI_OK);
+    CHECK(rakit::test::same(command_colors(screen.get()), with_ring));
+}
+
+TEST_CASE("the accept key counts as key input for the focus ring") {
+    TestHost host;
+    const InputFixture screen(host, R"(<body><input id="box" type="checkbox"></body>)",
+                              "body { display: flex }");
+    REQUIRE(screen.ok());
+    screen.click(300.0F, 300.0F);
+
+    std::uint32_t used = 0;
+    CHECK(rkui_accept(screen.get(), 1, &used) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 0, &used) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), screen.element("box")) == RKUI_OK);
+
+    CHECK(rakit::test::same(command_colors(screen.get()), "4 ffffffff\n"
+                                                          "4 00000000\n"
+                                                          "4 00000000\n"));
+}
+
 TEST_CASE("a range with no data-value keeps the value that the player gives it") {
     TestHost host;
     const InputFixture screen(host, R"(<body><input id="a" type="range" value="10"></body>)",
