@@ -1794,6 +1794,7 @@ std::expected<void, Error> Context::set_scroll(std::uint64_t element, float x_of
     }
     documents_[found->slot].document->scroll_to(found->node, x_offset, y_offset);
     dirty_ = true;
+    scrolled_ = true;
     return {};
 }
 
@@ -2272,9 +2273,11 @@ std::expected<void, Error> Context::update_frame() noexcept {
     if (const std::expected<void, Error> done = style_and_layout(); !done) {
         return fail(done.error());
     }
-    // A binding can move an element under a pointer that did not move, as
-    // in a browser: find the hover again with the new boxes.
-    if (*bound && pointer_inside_) {
+    // A binding or a scroll can move an element under a pointer that did not
+    // move, as in a browser: find the hover again with the new boxes.
+    const bool scrolled = scrolled_;
+    scrolled_ = false;
+    if ((*bound || scrolled) && pointer_inside_) {
         (void)pointer_move(pointer_x_, pointer_y_);
         if (const std::expected<void, Error> done = style_and_layout(); !done) {
             return fail(done.error());
@@ -3123,6 +3126,43 @@ void Context::set_target_state(const PointerTarget& target, bool (Document::*set
     dirty_ = (documents_[target.slot].document->*set)(node) || dirty_;
 }
 
+bool Context::wheel(float x_delta, float y_delta) noexcept {
+    const PointerTarget start = pointer_inside_ ? hover_target_ : focus_target_;
+    if (start.slot == no_slot || (x_delta == 0.0F && y_delta == 0.0F)) {
+        return false;
+    }
+    Document& document = *documents_[start.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    // The nearest scroll container that can still move in the direction of
+    // the deltas takes them (scroll chaining).
+    for (NodeIndex node = start.node; node != no_node; node = nodes[node].parent) {
+        const LayoutBox& box = document.boxes()[node];
+        const OverflowAxes overflow = computed_overflow(document.styles()[node]);
+        // An offset that waits for the next layout counts, so that wheel
+        // events before an update add up.
+        const float scroll_x = box.scroll.has_target ? box.scroll.target_x : box.scroll.x;
+        const float scroll_y = box.scroll.has_target ? box.scroll.target_y : box.scroll.y;
+        const auto moves = [](Overflow axis, float offset, float delta, float room) noexcept {
+            const bool scrolls = axis == Overflow::scroll || axis == Overflow::auto_value;
+            return scrolls && ((delta > 0.0F && offset < room) || (delta < 0.0F && offset > 0.0F));
+        };
+        const float room_x = box.scroll.width - (box.width - box.border.left - box.border.right);
+        const float room_y = box.scroll.height - (box.height - box.border.top - box.border.bottom);
+        const bool moves_x = moves(overflow.x, scroll_x, x_delta, room_x);
+        const bool moves_y = moves(overflow.y, scroll_y, y_delta, room_y);
+        if (!box.displayed || (!moves_x && !moves_y)) {
+            continue;
+        }
+        const float x_offset = moves_x ? std::clamp(scroll_x + x_delta, 0.0F, room_x) : scroll_x;
+        const float y_offset = moves_y ? std::clamp(scroll_y + y_delta, 0.0F, room_y) : scroll_y;
+        document.scroll_to(node, x_offset, y_offset);
+        dirty_ = true;
+        scrolled_ = true;
+        return true;
+    }
+    return false;
+}
+
 bool Context::pointer_leave() noexcept {
     pointer_inside_ = false;
     for (const std::uint32_t index : draw_order_.span()) {
@@ -3630,15 +3670,13 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
         clipped_ = was_clipped;
         clip_ = old_clip;
     };
-    if (control == ControlType::text) {
-        // A text input has no element in it, so no clip is on yet.
-        clipped_ = true;
-        clip_ = rkui_rect{
-            .x = box.x + box.border.left,
-            .y = box.y + box.border.top,
-            .width = box.width - box.border.left - box.border.right,
-            .height = box.height - box.border.top - box.border.bottom,
-        };
+    // A box with overflow other than visible clips its content to its
+    // padding box, on each axis that does not show the overflow.
+    const OverflowAxes overflow = computed_overflow(style);
+    if (control == ControlType::text || overflow.x != Overflow::visible ||
+        overflow.y != Overflow::visible) {
+        clip_to(box, control == ControlType::text || overflow.x != Overflow::visible,
+                control == ControlType::text || overflow.y != Overflow::visible);
     }
     switch (control) {
     case ControlType::checkbox:
@@ -4833,6 +4871,47 @@ Color Context::faded(Color color) const noexcept {
     constexpr float half = 0.5F;
     color.alpha = static_cast<std::uint8_t>((static_cast<float>(color.alpha) * opacity_) + half);
     return color;
+}
+
+void Context::clip_to(const LayoutBox& box, bool clip_x, bool clip_y) noexcept {
+    // A side that does not clip is far out of any screen.
+    constexpr float far = 1.0e9F;
+    const float left = clip_x ? box.x + box.border.left : -far;
+    const float top = clip_y ? box.y + box.border.top : -far;
+    const float right = clip_x ? box.x + box.width - box.border.right : far;
+    const float bottom = clip_y ? box.y + box.height - box.border.bottom : far;
+    // The scissor is the bounding box of the clip after the transform.
+    std::array<double, 4> xs{};
+    std::array<double, 4> ys{};
+    const std::array<std::pair<float, float>, 4> corners = {
+        std::pair{left, top},
+        std::pair{right, top},
+        std::pair{right, bottom},
+        std::pair{left, bottom},
+    };
+    for (std::size_t index = 0; index < corners.size(); ++index) {
+        const auto x_position = static_cast<double>(corners.at(index).first);
+        const auto y_position = static_cast<double>(corners.at(index).second);
+        xs.at(index) = transform_.x_of(x_position, y_position);
+        ys.at(index) = transform_.y_of(x_position, y_position);
+    }
+    auto new_left = static_cast<float>(*std::ranges::min_element(xs));
+    auto new_top = static_cast<float>(*std::ranges::min_element(ys));
+    auto new_right = static_cast<float>(*std::ranges::max_element(xs));
+    auto new_bottom = static_cast<float>(*std::ranges::max_element(ys));
+    if (clipped_) {
+        new_left = std::max(new_left, clip_.x);
+        new_top = std::max(new_top, clip_.y);
+        new_right = std::min(new_right, clip_.x + clip_.width);
+        new_bottom = std::min(new_bottom, clip_.y + clip_.height);
+    }
+    clipped_ = true;
+    clip_ = rkui_rect{
+        .x = new_left,
+        .y = new_top,
+        .width = std::max(new_right - new_left, 0.0F),
+        .height = std::max(new_bottom - new_top, 0.0F),
+    };
 }
 
 bool Context::same_clip(const rkui_draw_command& command) const noexcept {

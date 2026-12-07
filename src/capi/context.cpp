@@ -565,6 +565,19 @@ extern "C" rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_u
     return RKUI_OK;
 }
 
+extern "C" rkui_result rkui_pointer_wheel(rkui_context* context, float x_delta, float y_delta,
+                                          uint32_t* out_used) {
+    set_used(out_used, false);
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    if (context == nullptr || !is_finite(x_delta) || !is_finite(y_delta)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    set_used(out_used, from_handle(context)->wheel(x_delta, y_delta));
+    return RKUI_OK;
+}
+
 extern "C" rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_button_id button,
                                            uint32_t pressed, uint32_t* out_used) {
     set_used(out_used, false);

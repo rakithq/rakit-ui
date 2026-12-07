@@ -177,6 +177,10 @@ class Context {
     // viewport. Gives true when the pointer was over an element that the UI
     // used.
     bool pointer_leave() noexcept;
+    // Scrolls the scroll container under the pointer, or around the focused
+    // element when the pointer is not in the viewport. Gives true when one
+    // scrolled.
+    bool wheel(float x_delta, float y_delta) noexcept;
 
     // Presses or releases the pointer button `button` (0 to 2). Gives true
     // when the UI used the event. A press and a release of button 0 click.
@@ -509,6 +513,9 @@ class Context {
     // Paints the children and the lines of a box, in tree order.
     std::expected<void, Error> paint_children(const Document& document, NodeIndex node) noexcept;
     // True when the next quad can go in `command` for its clip.
+    // Adds the padding box of `box` to the clip of the commands, on the axes
+    // that clip.
+    void clip_to(const LayoutBox& box, bool clip_x, bool clip_y) noexcept;
     [[nodiscard]] bool same_clip(const rkui_draw_command& command) const noexcept;
     // Paints a box and its content in tree order: its background, then its
     // children and its lines.
@@ -872,6 +879,9 @@ class Context {
     bool pointer_used_ = false;
     // The element with :hover that the pointer is over.
     PointerTarget hover_target_;
+    // True when a scroll changed after the last update: the update finds the
+    // hover again.
+    bool scrolled_ = false;
     // The element that the first press of the buttons that are held now
     // started on, and if the UI used that press.
     PointerTarget press_target_;

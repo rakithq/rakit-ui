@@ -1251,6 +1251,29 @@ RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_but
  */
 RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);
 
+/**
+ * @brief Gives the library a turn of the mouse wheel, or a move of a stick or
+ * a touch pad that scrolls.
+ *
+ * The scroll container under the pointer, or the nearest one around it that
+ * can still move in the direction of the deltas, scrolls by the deltas, as in
+ * Chrome. When the pointer is not in the viewport (after rkui_pointer_leave),
+ * the scroll containers around the focused element scroll. Only an axis with
+ * overflow scroll or auto scrolls: overflow hidden clips but does not scroll.
+ * The new offset shows at the next rkui_update.
+ *
+ * @param context The context.
+ * @param x_delta How far the content moves to the left, in CSS px. A
+ * negative value moves it to the right.
+ * @param y_delta How far the content moves up, in CSS px. A host gives a
+ * positive value when the player turns the wheel toward them.
+ * @param out_used Gets 1 when a scroll container scrolled, else 0.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a delta that is
+ * not finite) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_pointer_wheel(rkui_context* context, float x_delta, float y_delta,
+                                        uint32_t* out_used);
+
 /** @brief A direction of keyboard and gamepad navigation. */
 typedef uint32_t rkui_nav_direction;
 enum {
