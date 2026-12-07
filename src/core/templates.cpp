@@ -22,6 +22,9 @@ namespace {
 
 constexpr std::uint32_t no_use = 0xFFFFFFFFU;
 
+// The most nodes that the check for content of one slot looks at.
+constexpr std::uint32_t max_content_checks = 256;
+
 // The most nodes that the expansion makes. Each level of templates can
 // double the nodes, so a few levels could make more nodes than the memory
 // holds.
@@ -206,7 +209,7 @@ class Expander {
             Use& owner = uses_[use];
             const Attribute* name = find_attribute(node, "name");
             const std::string_view slot = name != nullptr ? name->value : std::string_view();
-            if (is_filled(owner, slot) || !has_content(owner.host, slot)) {
+            if (is_filled(owner, slot) || !has_content(owner.host, slot, owner.outer)) {
                 return push_frame(node.first_child, parent, use);
             }
             if (const std::expected<void, Error> added =
@@ -343,19 +346,48 @@ class Expander {
         return slot != nullptr ? slot->value : std::string_view();
     }
 
-    // True when the use `host` has content for the slot `slot`: an element,
-    // or text that is not only white space. White space alone does not hide
-    // the content of a slot, so that a use on more lines works as one on one
-    // line.
-    [[nodiscard]] bool has_content(NodeIndex host, std::string_view slot) const noexcept {
-        for (NodeIndex child = source_[host].first_child; child != no_node;
-             child = source_[child].next_sibling) {
+    // True when the use `host` has content for the slot `slot`. `use` is the
+    // use whose template holds the host.
+    [[nodiscard]] bool has_content(NodeIndex host, std::string_view slot,
+                                   std::uint32_t use) const noexcept {
+        std::uint32_t budget = max_content_checks;
+        return shows_content(source_[host].first_child, &slot, use, budget);
+    }
+
+    // True when the siblings from `first` show something: an element, or
+    // text that is not only white space. With `slot`, only the nodes that
+    // go to that slot count. White space alone does not hide the content of
+    // a slot, so that a use on more lines works as one on one line. A slot
+    // shows something only when its content or its own children do, so
+    // that a slot that passes on an empty slot shows its own children. Each
+    // node takes one of `budget`; after the last one, all counts as content,
+    // so that slots that pass on many slots do not take a long time.
+    // NOLINTNEXTLINE(misc-no-recursion): `budget` limits the depth.
+    [[nodiscard]] bool shows_content(NodeIndex first, const std::string_view* slot,
+                                     std::uint32_t use, std::uint32_t& budget) const noexcept {
+        for (NodeIndex child = first; child != no_node; child = source_[child].next_sibling) {
+            if (budget == 0) {
+                return true;
+            }
+            --budget;
             const Node& node = source_[child];
-            if (slot_name(node) != slot) {
+            if (slot != nullptr && slot_name(node) != *slot) {
                 continue;
             }
-            if (node.kind == NodeKind::element ||
-                node.name_or_text.find_first_not_of(" \t\n\f\r") != std::string_view::npos) {
+            if (node.kind == NodeKind::text) {
+                if (node.name_or_text.find_first_not_of(" \t\n\f\r") != std::string_view::npos) {
+                    return true;
+                }
+                continue;
+            }
+            if (!is_slot(node) || use == no_use) {
+                return true;
+            }
+            const Use& owner = uses_[use];
+            const Attribute* name = find_attribute(node, "name");
+            const std::string_view inner = name != nullptr ? name->value : std::string_view();
+            if (shows_content(source_[owner.host].first_child, &inner, owner.outer, budget) ||
+                shows_content(node.first_child, nullptr, use, budget)) {
                 return true;
             }
         }

@@ -883,3 +883,90 @@ TEST_CASE("html parser stops the expansion at 1048575 nodes, with one warning") 
                                        "not show\n"));
     CHECK(std::ranges::count(result.diagnostics, '\n') == 1);
 }
+
+TEST_CASE("html parser uses a template that comes after its first use") {
+    const ParseResult result =
+        parse("<menu-item></menu-item><template id=\"menu-item\">Play</template>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  \"Play\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser drops the content of a use that no slot takes") {
+    const ParseResult result =
+        parse("<template id=\"menu-item\"><slot name=\"label\"></slot></template>"
+              "<menu-item>loose<b slot=\"icon\">*</b><i slot=\"label\">Play</i></menu-item>"
+              "<template id=\"empty-item\">x</template><empty-item><b>y</b></empty-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item\n"
+                         "  i slot=\"label\"\n"
+                         "    \"Play\"\n"
+                         "empty-item\n"
+                         "  \"x\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser expands custom tags in templates and in the content of uses") {
+    // The slot of menu-panel goes on into the slot of menu-frame, and the
+    // content of the use holds a custom tag too.
+    const ParseResult result =
+        parse("<template id=\"menu-frame\"><div><slot>no items</slot></div></template>"
+              "<template id=\"menu-panel\"><menu-frame><slot></slot></menu-frame></template>"
+              "<template id=\"menu-item\"><b><slot></slot></b></template>"
+              "<menu-panel><menu-item>Play</menu-item></menu-panel><menu-panel></menu-panel>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-panel\n"
+                         "  menu-frame\n"
+                         "    div\n"
+                         "      menu-item\n"
+                         "        b\n"
+                         "          \"Play\"\n"
+                         "menu-panel\n"
+                         "  menu-frame\n"
+                         "    div\n"
+                         "      \"no items\"\n");
+    CHECK(result.diagnostics.empty());
+}
+
+TEST_CASE("html parser keeps the attributes of a custom tag and the places of template nodes") {
+    const ParseResult result = parse("<template id=\"menu-item\">\n<b class=\"label\"></b></template>"
+                                     "<menu-item class=\"wide\" data-on-click=\"play()\"></menu-item>");
+    CHECK(result.ok);
+    CHECK(result.tree == "menu-item class=\"wide\" data-on-click=\"play()\"\n"
+                         "  \"\\n\"\n"
+                         "  b class=\"label\"\n");
+}
+
+TEST_CASE("html parser gives out_of_memory and keeps no memory when the host has no memory for "
+          "the expansion of templates") {
+    const std::string_view source =
+        "<template id=\"menu-item\"><b><slot name=\"label\"></slot><slot></slot></b></template>"
+        "<template id=\"menu-list\"><menu-item><i slot=\"label\">x</i></menu-item></template>"
+        "<menu-list></menu-list><menu-item>Play</menu-item><menu-list></menu-list>";
+    std::size_t failures = 0;
+    bool done = false;
+    for (std::size_t allowed = 0; allowed < 64 && !done; ++allowed) {
+        rakit::test::CountingAllocator counting;
+        counting.fail_after(allowed);
+        std::string diagnostics;
+        {
+            const HostAllocator allocator(counting.interface());
+            const DiagnosticSink sink(&record_diagnostic, &diagnostics);
+            const std::expected<Dom, Error> dom = rakit::ui::parse_html(source, allocator, sink);
+            if (dom) {
+                done = true;
+                CHECK(dom->nodes().size() == 13);
+            } else {
+                CHECK(dom.error() == Error::out_of_memory);
+                ++failures;
+            }
+        }
+        CHECK(counting.live_allocations() == 0);
+        CHECK(counting.errors() == 0);
+        CHECK(diagnostics.empty());
+    }
+    CHECK(done);
+    // The parse needs some allocations, and the expansion more.
+    CHECK(failures >= 10);
+}
