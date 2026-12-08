@@ -33,6 +33,12 @@ rows took 557 ms. Each element also tested each CSS rule.
    in a block container of plain inline content lays out only the lines of
    that container, when the size and the baselines of the container stay
    the same. All other changes lay out the whole document.
+   After such a text change, and when nothing else changed (no input, no
+   scroll, no style change, no running transition), the draw list keeps
+   its other commands: only the commands of the runs of those containers
+   are painted again and put in the place of their old commands. When the
+   new commands could share a command with the commands next to them, or
+   the atlas is full, the draw list is built again.
 4. The CSS rules are indexed by the id, the class and the tag of their last
    compound. An element tests only the rules of its own id, classes and tag,
    and the rules with no such key. A filter of the keys of the ancestors
@@ -54,7 +60,11 @@ height of its container), it falls back to the full step.
   result of a change with the result of a fresh load.
 - The document keeps more state between updates: the styled tree of the
   last cascade, the shaped runs, and the layout input of each container.
+  The context keeps the part of the draw list of each run.
   This costs memory in proportion to the document.
+- Each change from outside the documents (input, scroll, the viewport, the
+  debug overlay) must mark the draw list for a full build. A new kind of
+  change that forgets it gives an old draw list.
 - A new CSS feature must tell which changes it depends on: a selector with
   a new state must mark that state as tested, and a new property must be
   marked as a paint property or a layout property.
