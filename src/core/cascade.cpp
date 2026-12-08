@@ -144,6 +144,69 @@ std::expected<VarCall, SubstitutionFailure> read_var(std::span<const Token> valu
     return call;
 }
 
+// The key of a selector in the rule index of the cascade: the most
+// selective part of its rightmost compound. An element can match the
+// selector only when it has this id, class or element name.
+enum class KeyKind : std::uint8_t {
+    universal,
+    type,
+    id,
+    class_name,
+};
+
+struct RuleKey {
+    KeyKind kind;
+    // The id, class or element name; empty for universal.
+    std::string_view text;
+    std::uint32_t rule;
+    std::uint32_t selector;
+};
+
+// A rule that matched the element, and the specificity of the selector that
+// matched.
+struct RuleMatch {
+    std::uint32_t rule;
+    std::uint32_t specificity;
+};
+
+// Orders keys by kind, then by text. Element names do not depend on ASCII
+// case, so the text of a type key compares in lower case.
+bool key_less(KeyKind kind, std::string_view text, KeyKind other_kind,
+              std::string_view other_text) noexcept {
+    if (kind != other_kind) {
+        return kind < other_kind;
+    }
+    if (kind != KeyKind::type) {
+        return text < other_text;
+    }
+    return std::ranges::lexicographical_compare(
+        text, other_text, [](char left, char right) noexcept {
+            return to_ascii_lower(left) < to_ascii_lower(right);
+        });
+}
+
+RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t rule,
+               std::uint32_t number) noexcept {
+    const Compound& compound = sheet.compounds()[selector.first_compound];
+    RuleKey key{.kind = KeyKind::universal, .text = {}, .rule = rule, .selector = number};
+    for (const SimpleSelector& simple :
+         sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count)) {
+        if (simple.kind == SimpleSelectorKind::id) {
+            // An id is the most selective: no other part can be better.
+            return RuleKey{
+                .kind = KeyKind::id, .text = simple.name, .rule = rule, .selector = number};
+        }
+        if (simple.kind == SimpleSelectorKind::class_name && key.kind != KeyKind::class_name) {
+            key = RuleKey{
+                .kind = KeyKind::class_name, .text = simple.name, .rule = rule, .selector = number};
+        } else if (simple.kind == SimpleSelectorKind::type && key.kind == KeyKind::universal) {
+            key = RuleKey{
+                .kind = KeyKind::type, .text = simple.name, .rule = rule, .selector = number};
+        }
+    }
+    return key;
+}
+
 class Cascader {
   public:
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
@@ -156,6 +219,9 @@ class Cascader {
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          first_keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          matches_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -247,6 +313,9 @@ class Cascader {
             count += static_cast<std::uint32_t>(input.sheet->declarations().size());
         }
         first_declaration_numbers_.push_back_within_capacity(count);
+        if (const std::expected<void, Error> indexed = index_rules(); !indexed) {
+            return indexed;
+        }
         const std::size_t inline_count = inline_styles_->declaration_count();
         // An array of the caller keeps its flags from an earlier call.
         if (flags_->empty()) {
@@ -259,6 +328,117 @@ class Cascader {
             }
         }
         return evaluate_media();
+    }
+
+    // Makes the rule index, so that each element tests only the selectors
+    // that can match it, not all selectors of all sheets.
+    std::expected<void, Error> index_rules() noexcept {
+        std::size_t total = 0;
+        for (const StyleSheetInput& input : sheets_) {
+            total += input.sheet->selectors().size();
+        }
+        if (const std::expected<void, Error> reserved = keys_.reserve(total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = first_keys_.reserve(sheets_.size() + 1);
+            !reserved) {
+            return reserved;
+        }
+        for (const StyleSheetInput& input : sheets_) {
+            const StyleSheet& sheet = *input.sheet;
+            const std::size_t first = keys_.size();
+            first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(first));
+            const std::span<const Rule> rules = sheet.rules();
+            for (std::uint32_t rule = 0; rule < rules.size(); ++rule) {
+                for (std::uint32_t number = rules[rule].first_selector;
+                     number < rules[rule].first_selector + rules[rule].selector_count; ++number) {
+                    keys_.push_back_within_capacity(
+                        key_of(sheet, sheet.selectors()[number], rule, number));
+                }
+            }
+            std::sort(keys_.data() + first, keys_.data() + keys_.size(),
+                      [](const RuleKey& left, const RuleKey& right) noexcept {
+                          return key_less(left.kind, left.text, right.kind, right.text);
+                      });
+        }
+        first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(keys_.size()));
+        return {};
+    }
+
+    // Adds the rules of the sheet `source` whose selectors with the key
+    // (kind, text) match the element at `index` to matches_.
+    std::expected<void, Error> match_key(std::uint32_t source, KeyKind kind, std::string_view text,
+                                         NodeIndex index) noexcept {
+        const StyleSheet& sheet = *sheets_[source].sheet;
+        const std::span<const RuleKey> keys = keys_.span().subspan(
+            first_keys_[source], first_keys_[source + 1] - first_keys_[source]);
+        // The first key that is not less than (kind, text).
+        std::size_t low = 0;
+        std::size_t high = keys.size();
+        while (low < high) {
+            const std::size_t middle = low + ((high - low) / 2);
+            if (key_less(keys[middle].kind, keys[middle].text, kind, text)) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        for (std::size_t number = low;
+             number < keys.size() && !key_less(kind, text, keys[number].kind, keys[number].text);
+             ++number) {
+            const RuleKey& key = keys[number];
+            const Rule& rule = sheet.rules()[key.rule];
+            const Selector& selector = sheet.selectors()[key.selector];
+            if (!media_applies(source, rule) || !matcher_.matches(sheet, selector, index)) {
+                continue;
+            }
+            if (const std::expected<void, Error> added = matches_.push_back(
+                    RuleMatch{.rule = key.rule, .specificity = selector.specificity});
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
+    // Collects the rules of the sheet `source` that match the element at
+    // `index` in matches_, with the specificity of the selector that
+    // matched.
+    std::expected<void, Error> match_rules(std::uint32_t source, NodeIndex index) noexcept {
+        matches_.clear();
+        const Node& element = node(index);
+        if (const std::expected<void, Error> matched =
+                match_key(source, KeyKind::universal, {}, index);
+            !matched) {
+            return matched;
+        }
+        if (const std::expected<void, Error> matched =
+                match_key(source, KeyKind::type, element.name_or_text, index);
+            !matched) {
+            return matched;
+        }
+        if (const Attribute* id = dom_->find_attribute(element, "id"); id != nullptr) {
+            if (const std::expected<void, Error> matched =
+                    match_key(source, KeyKind::id, id->value, index);
+                !matched) {
+                return matched;
+            }
+        }
+        if (const Attribute* classes = dom_->find_attribute(element, "class"); classes != nullptr) {
+            Error failure = Error::out_of_memory;
+            const bool failed = any_word(classes->value, [&](std::string_view word) noexcept {
+                const std::expected<void, Error> matched =
+                    match_key(source, KeyKind::class_name, word, index);
+                if (!matched) {
+                    failure = matched.error();
+                }
+                return !matched;
+            });
+            if (failed) {
+                return std::unexpected(failure);
+            }
+        }
+        return {};
     }
 
     // Evaluates the media query of each sheet and of each @media block once
@@ -297,27 +477,6 @@ class Cascader {
 
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
 
-    // The specificity of the selector list of a rule for an element: the
-    // largest one of the selectors that match. Gives false when no selector
-    // matches.
-    [[nodiscard]] std::expected<std::uint32_t, NoMatch>
-    match_specificity(const StyleSheet& sheet, const Rule& rule, NodeIndex index) const noexcept {
-        bool matched = false;
-        std::uint32_t specificity = 0;
-        for (const Selector& selector :
-             sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
-            if ((!matched || selector.specificity > specificity) &&
-                matcher_.matches(sheet, selector, index)) {
-                matched = true;
-                specificity = selector.specificity;
-            }
-        }
-        if (!matched) {
-            return std::unexpected(NoMatch::no_selector);
-        }
-        return specificity;
-    }
-
     std::expected<void, Error> collect(NodeIndex index) noexcept {
         candidates_.clear();
         constexpr unsigned important_bit = 63;
@@ -333,15 +492,11 @@ class Cascader {
             if (media_results_[first_media_results_[source]] == 0) {
                 continue;
             }
-            for (const Rule& rule : sheet.rules()) {
-                if (!media_applies(source, rule)) {
-                    continue;
-                }
-                const std::expected<std::uint32_t, NoMatch> specificity =
-                    match_specificity(sheet, rule, index);
-                if (!specificity) {
-                    continue;
-                }
+            if (const std::expected<void, Error> matched = match_rules(source, index); !matched) {
+                return matched;
+            }
+            for (const RuleMatch& match : matches_.span()) {
+                const Rule& rule = sheet.rules()[match.rule];
                 for (std::uint32_t number = rule.first_declaration;
                      number < rule.first_declaration + rule.declaration_count; ++number) {
                     const Declaration& declaration = sheet.declarations()[number];
@@ -354,7 +509,7 @@ class Cascader {
                             .key =
                                 (std::uint64_t{declaration.important} << important_bit) |
                                 (std::uint64_t{declaration.important == user_agent} << origin_bit) |
-                                (std::uint64_t{*specificity} << specificity_shift) | order,
+                                (std::uint64_t{match.specificity} << specificity_shift) | order,
                         });
                         !added) {
                         return added;
@@ -932,6 +1087,13 @@ class Cascader {
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
     Array<Candidate> candidates_;
+    // The rule index: the keys of the selectors of each sheet, sorted by
+    // key_less(). The keys of sheet N are from first_keys_[N] to
+    // first_keys_[N + 1].
+    Array<RuleKey> keys_;
+    Array<std::uint32_t> first_keys_;
+    // The rules that match the current element in the current sheet.
+    Array<RuleMatch> matches_;
     Array<CustomWinner> custom_winners_;
     Array<Token> scratch_;
     Array<std::uint32_t> first_declaration_numbers_;
