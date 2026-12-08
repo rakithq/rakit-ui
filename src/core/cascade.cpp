@@ -26,6 +26,33 @@
 namespace rakit::ui {
 namespace {
 
+// The longhands that inherit, in order, so that a copy of the inherited
+// values tests no other longhand.
+constexpr std::size_t inherited_count = [] {
+    std::size_t count = 0;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        count += inherits(static_cast<Property>(number)) ? std::size_t{1} : std::size_t{0};
+    }
+    return count;
+}();
+constexpr std::array<Property, inherited_count> inherited_properties = [] {
+    std::array<Property, inherited_count> properties{};
+    std::size_t count = 0;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        if (inherits(static_cast<Property>(number))) {
+            properties.at(count++) = static_cast<Property>(number);
+        }
+    }
+    return properties;
+}();
+
+// The initial values of all properties: one copy, so that a default style
+// is not made again for each element and each property.
+const Style& initial_style() noexcept {
+    static constexpr Style initial{};
+    return initial;
+}
+
 // A var() can give a value with many tokens, and the value of a variable can
 // hold more var() calls. These limits stop a small file that makes a very
 // large value or a very deep call chain on the stack: the depth of var()
@@ -285,7 +312,7 @@ class Cascader {
             return std::unexpected(tested.error());
         }
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
-            styles_.push_back_within_capacity(Style{});
+            styles_.push_back_within_capacity(initial_style());
             if (const std::expected<void, Error> computed = compute_node(index); !computed) {
                 return std::unexpected(computed.error());
             }
@@ -376,7 +403,7 @@ class Cascader {
             }
             // The children set the bits of their selectors again.
             tested_[index] = 0;
-            styles_[index] = Style{};
+            styles_[index] = initial_style();
             if (const std::expected<void, Error> computed_node = compute_node(index);
                 !computed_node) {
                 put_back();
@@ -407,6 +434,7 @@ class Cascader {
     }
 
     std::expected<void, Error> compute_node(NodeIndex index) noexcept {
+        applied_declaration_ = nullptr;
         if (node(index).kind != NodeKind::element) {
             style_text(index);
             return {};
@@ -439,10 +467,8 @@ class Cascader {
             return;
         }
         Style& style = styles_[index];
-        for (std::size_t number = 0; number < longhand_count; ++number) {
-            if (inherits(static_cast<Property>(number))) {
-                copy_value(static_cast<Property>(number), styles_[parent], style);
-            }
+        for (const Property property : inherited_properties) {
+            copy_value(property, styles_[parent], style);
         }
         style.first_custom = styles_[parent].first_custom;
         style.custom_count = styles_[parent].custom_count;
@@ -585,9 +611,19 @@ class Cascader {
                 high = middle;
             }
         }
-        for (std::size_t number = low;
-             number < keys.size() && !key_less(kind, text, keys[number].kind, keys[number].text);
-             ++number) {
+        // The first key that is greater than (kind, text): many rules can
+        // have the same key, so the loop below compares no text.
+        std::size_t end = low;
+        high = keys.size();
+        while (end < high) {
+            const std::size_t middle = end + ((high - end) / 2);
+            if (key_less(kind, text, keys[middle].kind, keys[middle].text)) {
+                high = middle;
+            } else {
+                end = middle + 1;
+            }
+        }
+        for (std::size_t number = low; number < end; ++number) {
             const RuleKey& key = keys[number];
             const Rule& rule = sheet.rules()[key.rule];
             const Selector& selector = sheet.selectors()[key.selector];
@@ -1062,10 +1098,51 @@ class Cascader {
         return {};
     }
 
+    // True when the declaration of `declared` sets only the longhand
+    // `property`, and its value reads and writes no other value of a style:
+    // a longhand of one token or one simple list. Shorthands and the
+    // longhands with lists of their own write more values.
+    static bool own_field_only(Property declared, Property property) noexcept {
+        if (declared != property || is_shorthand(property)) {
+            return false;
+        }
+        switch (property) {
+        case Property::font_family:
+        case Property::text_shadow:
+        case Property::box_shadow:
+        case Property::background_image:
+        case Property::transform:
+        case Property::rk_nine_slice:
+        case Property::transition_property:
+        case Property::transition_duration:
+        case Property::transition_timing_function:
+        case Property::transition_delay:
+            return false;
+        default:
+            return true;
+        }
+    }
+
+    static bool same_value_context(const ValueContext& first, const ValueContext& second) noexcept {
+        const auto same_color = [](Color one, Color two) noexcept {
+            return one.red == two.red && one.green == two.green && one.blue == two.blue &&
+                   one.alpha == two.alpha;
+        };
+        return first.font_size == second.font_size &&
+               first.root_font_size == second.root_font_size &&
+               first.viewport.width == second.viewport.width &&
+               first.viewport.height == second.viewport.height &&
+               first.viewport.pixel_ratio == second.viewport.pixel_ratio &&
+               same_color(first.parent_color, second.parent_color) &&
+               same_color(first.color, second.color) &&
+               first.parent_font_weight == second.parent_font_weight;
+    }
+
     // Gives the longhand `property` its unset value: the value of the
     // parent for a property that inherits, else the initial value.
     static void copy_unset(Property property, const Style* parent, Style& style) noexcept {
-        copy_value(property, parent == nullptr || !inherits(property) ? Style() : *parent, style);
+        copy_value(property, parent == nullptr || !inherits(property) ? initial_style() : *parent,
+                   style);
     }
 
     // Sets the longhand `property` of `style` from its winning declaration,
@@ -1076,13 +1153,13 @@ class Cascader {
         std::span<const Token> value = value_of(winner);
         switch (css_wide_keyword(value)) {
         case CssWideKeyword::inherit:
-            copy_value(property, parent == nullptr ? Style{} : *parent, style);
+            copy_value(property, parent == nullptr ? initial_style() : *parent, style);
             return {};
         case CssWideKeyword::unset:
             copy_unset(property, parent, style);
             return {};
         case CssWideKeyword::initial:
-            copy_value(property, Style(), style);
+            copy_value(property, initial_style(), style);
             return {};
         case CssWideKeyword::none:
             break;
@@ -1105,10 +1182,25 @@ class Cascader {
             value = trim_white_space(scratch_.span());
         }
         // A shorthand sets all of its longhands in a copy; this longhand
-        // takes its part.
-        Style applied_style = style;
-        const std::expected<void, ValueResult> applied =
-            apply_value(declaration.property, value, context, applied_style);
+        // takes its part. The next longhand of the same shorthand takes its
+        // part from the same copy, when nothing that the value reads
+        // changed: a value with var() or a transition value changes it.
+        if (own_field_only(declaration.property, property)) {
+            // A simple longhand reads and writes only its own value: the
+            // copy needs only that value.
+            copy_value(property, style, applied_style_);
+            applied_result_ = apply_value(property, value, context, applied_style_);
+            applied_declaration_ = nullptr;
+        } else if (declaration.has_var || !overrides_.empty() ||
+                   applied_declaration_ != &declaration ||
+                   !same_value_context(applied_context_, context)) {
+            applied_style_ = style;
+            applied_result_ = apply_value(declaration.property, value, context, applied_style_);
+            applied_declaration_ = declaration.has_var ? nullptr : &declaration;
+            applied_context_ = context;
+        }
+        Style& applied_style = applied_style_;
+        const std::expected<void, ValueResult>& applied = applied_result_;
         if (!applied) {
             // The parser checked each value with no var() and gave its
             // warning.
@@ -1188,9 +1280,9 @@ class Cascader {
         find_winners(winners);
         // An inherited property with no declaration gets the value of the
         // parent. em in font-size is a part of the font size of the parent.
-        for (std::size_t number = 0; number < longhand_count; ++number) {
-            if (parent != nullptr && inherits(static_cast<Property>(number))) {
-                copy_value(static_cast<Property>(number), *parent, style);
+        if (parent != nullptr) {
+            for (const Property property : inherited_properties) {
+                copy_value(property, *parent, style);
             }
         }
         ValueContext context{
@@ -1225,7 +1317,9 @@ class Cascader {
                     return computed;
                 }
             }
-            apply_overrides(index, static_cast<Property>(number), style);
+            if (!overrides_.empty()) {
+                apply_overrides(index, static_cast<Property>(number), style);
+            }
         }
         mark_from_parent(winners, parent != nullptr, style);
         return {};
@@ -1331,6 +1425,13 @@ class Cascader {
     // it.
     float root_font_size_ = initial_font_size;
     bool has_root_ = false;
+    // The last value that compute_property() applied, for the next longhand
+    // of the same declaration (a shorthand gives all of its longhands at
+    // once): the declaration, the value context, and the result.
+    const Declaration* applied_declaration_ = nullptr;
+    ValueContext applied_context_{};
+    Style applied_style_{};
+    std::expected<void, ValueResult> applied_result_;
 };
 
 } // namespace
