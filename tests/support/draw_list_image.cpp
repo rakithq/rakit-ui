@@ -191,14 +191,20 @@ struct Premultiplied {
 // rounded_box.slang gives it: 0 top, 1 right, 2 bottom, 3 left.
 std::size_t border_side(const rkui_material_data& material, float x_position, float y_position) {
     const rkui_rect& rect = material.shape.rect;
-    const std::array<float, 4> distances = {y_position - rect.y, rect.x + rect.width - x_position,
-                                            rect.y + rect.height - y_position, x_position - rect.x};
+    const std::array<float, 4> distances = {
+        y_position - rect.y,
+        rect.x + rect.width - x_position,
+        rect.y + rect.height - y_position,
+        x_position - rect.x,
+    };
+    const std::span<const float, 4> widths(material.border_widths);
     std::size_t side = 0;
     float smallest = 0.0F;
     for (std::size_t index = 0; index < 4; ++index) {
-        const float width = material.border_widths[index];
+        const float width = widths[index];
         // A side with no width gets no pixels.
-        const float part = width <= 0.0F ? 1e9F : distances[index] / std::max(width, 1e-6F);
+        const float part =
+            width <= 0.0F ? 1e9F : std::span(distances)[index] / std::max(width, 1e-6F);
         if (index == 0 || part < smallest) {
             smallest = part;
             side = index;
@@ -218,14 +224,18 @@ Premultiplied rounded_box_color(const rkui_material_data& material,
     // The inner shape: the padding box, with each radius made smaller by
     // the border width on its axis.
     rkui_rounded_rect inner{};
-    inner.rect = rkui_rect{.x = rect.x + widths[3],
-                           .y = rect.y + widths[0],
-                           .width = rect.width - widths[1] - widths[3],
-                           .height = rect.height - widths[0] - widths[2]};
-    const std::array<float, 8> sides = {widths[3], widths[0], widths[1], widths[0],
-                                        widths[1], widths[2], widths[3], widths[2]};
+    inner.rect = rkui_rect{
+        .x = rect.x + widths[3],
+        .y = rect.y + widths[0],
+        .width = rect.width - widths[1] - widths[3],
+        .height = rect.height - widths[0] - widths[2],
+    };
+    const std::array<float, 8> sides = {
+        widths[3], widths[0], widths[1], widths[0], widths[1], widths[2], widths[3], widths[2],
+    };
+    const std::span<float, 8> inner_radii(inner.radii);
     for (std::size_t index = 0; index < 8; ++index) {
-        inner.radii[index] = std::max(radii[index] - sides[index], 0.0F);
+        inner_radii[index] = std::max(radii[index] - std::span(sides)[index], 0.0F);
     }
     const float outer = rounded_rect_coverage(material.shape, u_position, v_position, pixel);
     float inside = 0.0F;
@@ -233,7 +243,7 @@ Premultiplied rounded_box_color(const rkui_material_data& material,
         inside = rounded_rect_coverage(inner, u_position, v_position, pixel);
     }
     const std::span<const std::uint8_t, 4> border(
-        material.border_colors[border_side(material, u_position, v_position)]);
+        std::span(material.border_colors)[border_side(material, u_position, v_position)]);
     // The border covers the part of the pixel in the shape and not in the
     // inner shape, so a side with no width gives no border. The fill covers
     // the rest of the shape: under an opaque border it does not show at the
@@ -243,8 +253,9 @@ Premultiplied rounded_box_color(const rkui_material_data& material,
     const float fill_alpha = static_cast<float>(fill[3]) / color_max * (outer - border_alpha);
     Premultiplied out{};
     for (std::size_t channel = 0; channel < 3; ++channel) {
-        out.color[channel] = (static_cast<float>(border[channel]) / color_max * border_alpha) +
-                             (static_cast<float>(fill[channel]) / color_max * fill_alpha);
+        std::span(out.color)[channel] =
+            (static_cast<float>(border[channel]) / color_max * border_alpha) +
+            (static_cast<float>(std::span(fill)[channel]) / color_max * fill_alpha);
     }
     out.alpha = border_alpha + fill_alpha;
     return out;
@@ -296,8 +307,9 @@ void draw_quad(Target& target, const rkui_draw_command& command, const rkui_comm
                 const Premultiplied box =
                     rounded_box_color(material, quad.color, u_position, v_position, pixel_size);
                 for (std::size_t channel = 0; channel < 3; ++channel) {
-                    pixel[channel] = quantize((box.color[channel] * clipped) +
-                                              (pixel[channel] * (1.0F - (box.alpha * clipped))));
+                    float& value = std::span(pixel)[channel];
+                    value = quantize((std::span(box.color)[channel] * clipped) +
+                                     (value * (1.0F - (box.alpha * clipped))));
                 }
                 continue;
             }
