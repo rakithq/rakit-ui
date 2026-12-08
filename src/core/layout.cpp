@@ -227,14 +227,13 @@ class LayoutEngine {
                 has_kind && depth <= max_layout_depth &&
                 (top_level ||
                  (boxes_[node.parent].displayed && nodes_[node.parent].name_or_text != "template"));
-            if (top_level) {
-                continue;
+            if (!top_level) {
+                const NodeIndex parent = node.parent;
+                scratch_[index].positioned_parent =
+                    holds_absolute_boxes(nodes_[parent], styles_[parent])
+                        ? parent
+                        : scratch_[parent].positioned_parent;
             }
-            const NodeIndex parent = node.parent;
-            scratch_[index].positioned_parent =
-                holds_absolute_boxes(nodes_[parent], styles_[parent])
-                    ? parent
-                    : scratch_[parent].positioned_parent;
             if (boxes_[index].displayed && is_absolute(index)) {
                 const NodeIndex holder = scratch_[index].positioned_parent;
                 NodeIndex& first =
@@ -489,6 +488,12 @@ class LayoutEngine {
         MarginStrut pending;
         for (NodeIndex index = 0; index < nodes_.size(); ++index) {
             if (nodes_[index].parent != no_node || !boxes_[index].displayed) {
+                continue;
+            }
+            // A top-level absolute box is in the viewport, with its static
+            // place in the flow of the top-level boxes.
+            if (is_absolute(index)) {
+                scratch_[index].static_y = cursor + pending.size();
                 continue;
             }
             const BlockResult result = layout_block_level(index, viewport_.width, viewport_.height);

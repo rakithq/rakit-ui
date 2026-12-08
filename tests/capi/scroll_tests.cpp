@@ -423,12 +423,16 @@ TEST_CASE("the pointer does not hit a child in the cut round corner of its overf
 
 TEST_CASE("children of two round panels with other clips get draw commands of their own") {
     TestHost host;
+    // The panels have the same padding box, so the same scissor, but other
+    // radii.
     const InputFixture screen(host,
                               R"(<div class="panel"><div class="item"></div></div>)"
-                              R"(<div class="panel"><div class="item"></div></div>)",
+                              R"(<div class="panel second"><div class="item"></div></div>)",
                               "body { margin: 0 }\n"
                               ".panel { width: 50px; height: 50px; border-radius: 10px; "
                               "overflow: hidden }\n"
+                              ".second { position: absolute; left: 0; top: 0; "
+                              "border-radius: 20px }\n"
                               ".item { height: 50px; background-color: #fe0000 }");
     REQUIRE(screen.ok());
     CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
@@ -436,14 +440,14 @@ TEST_CASE("children of two round panels with other clips get draw commands of th
     list.struct_size = sizeof(list);
     CHECK(rkui_render(screen.get(), &list) == RKUI_OK);
 
-    std::vector<float> clip_tops;
+    std::vector<float> radii;
     for (std::uint32_t index = 0; index < list.command_count; ++index) {
         if (list.clips[index].kind == RKUI_CLIP_ROUNDED_RECT) {
-            clip_tops.push_back(list.clips[index].shape.rect.y);
+            radii.push_back(list.clips[index].shape.radii[0]);
         }
     }
 
-    CHECK((clip_tops == std::vector<float>{0.0F, 50.0F}));
+    CHECK((radii == std::vector<float>{10.0F, 20.0F}));
 }
 
 TEST_CASE("an overflow hidden box that a transform turns gives its children a turned clip") {

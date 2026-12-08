@@ -145,3 +145,18 @@ TEST_CASE("stacking: z-index computes auto or an integer, and other values warn"
     CHECK(screen.computed("d", "z-index") == "auto");
     CHECK(host.diagnostics.text().contains("z-index"));
 }
+
+TEST_CASE("stacking: a top-level absolute box goes to its insets and takes no place in the flow") {
+    TestHost host;
+    // The page has no html or body element: the boxes are top-level.
+    const InputFixture screen(host,
+                              R"(<div id="first" class="r1"></div>)"
+                              R"(<div id="over" class="r2" style="position: absolute; top: 5px; )"
+                              R"(left: 7px"></div><div id="after" class="r3"></div>)",
+                              boxes_css);
+    REQUIRE(screen.ok());
+
+    CHECK(screen.layout("over").border_box.x == 7.0F);
+    CHECK(screen.layout("over").border_box.y == 5.0F);
+    CHECK(screen.layout("after").border_box.y == 50.0F);
+}
