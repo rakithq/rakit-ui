@@ -160,6 +160,10 @@ struct RuleKey {
     std::string_view text;
     std::uint32_t rule;
     std::uint32_t selector;
+    // The ancestor bits (key_bit()) of the keys of the other compounds of the
+    // selector: an element can match only when its ancestors have all of
+    // them.
+    std::uint64_t ancestors;
 };
 
 // A rule that matched the element, and the specificity of the selector that
@@ -185,26 +189,58 @@ bool key_less(KeyKind kind, std::string_view text, KeyKind other_kind,
         });
 }
 
-RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t rule,
-               std::uint32_t number) noexcept {
-    const Compound& compound = sheet.compounds()[selector.first_compound];
-    RuleKey key{.kind = KeyKind::universal, .text = {}, .rule = rule, .selector = number};
+// One of 64 bits for a key, from a hash of its kind and text (element names
+// in lower case). The bits of all ancestors of an element make a small
+// filter: a selector whose other compounds need a key that no ancestor has
+// cannot match, with no walk up the tree.
+std::uint64_t key_bit(KeyKind kind, std::string_view text) noexcept {
+    constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
+    constexpr std::uint64_t prime = 0x100000001B3U;
+    constexpr unsigned bit_mask = 63;
+    std::uint64_t hash = (offset_basis ^ static_cast<std::uint64_t>(kind)) * prime;
+    for (const char character : text) {
+        const char letter = kind == KeyKind::type ? to_ascii_lower(character) : character;
+        hash = (hash ^ static_cast<unsigned char>(letter)) * prime;
+    }
+    constexpr unsigned spread_shift = 32;
+    return std::uint64_t{1} << ((hash ^ (hash >> spread_shift)) & bit_mask);
+}
+
+// The most selective part of a compound: an id, else a class, else an
+// element name, else universal.
+std::pair<KeyKind, std::string_view> compound_key(const StyleSheet& sheet,
+                                                  const Compound& compound) noexcept {
+    std::pair<KeyKind, std::string_view> key{KeyKind::universal, {}};
     for (const SimpleSelector& simple :
          sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count)) {
         if (simple.kind == SimpleSelectorKind::id) {
-            // An id is the most selective: no other part can be better.
-            return RuleKey{
-                .kind = KeyKind::id, .text = simple.name, .rule = rule, .selector = number};
+            return {KeyKind::id, simple.name};
         }
-        if (simple.kind == SimpleSelectorKind::class_name && key.kind != KeyKind::class_name) {
-            key = RuleKey{
-                .kind = KeyKind::class_name, .text = simple.name, .rule = rule, .selector = number};
-        } else if (simple.kind == SimpleSelectorKind::type && key.kind == KeyKind::universal) {
-            key = RuleKey{
-                .kind = KeyKind::type, .text = simple.name, .rule = rule, .selector = number};
+        if (simple.kind == SimpleSelectorKind::class_name && key.first != KeyKind::class_name) {
+            key = {KeyKind::class_name, simple.name};
+        } else if (simple.kind == SimpleSelectorKind::type && key.first == KeyKind::universal) {
+            key = {KeyKind::type, simple.name};
         }
     }
     return key;
+}
+
+RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t rule,
+               std::uint32_t number) noexcept {
+    const std::span<const Compound> compounds =
+        sheet.compounds().subspan(selector.first_compound, selector.compound_count);
+    const auto [kind, text] = compound_key(sheet, compounds[0]);
+    std::uint64_t ancestors = 0;
+    // The other compounds match ancestors, with a child or a descendant
+    // combinator.
+    for (const Compound& compound : compounds.subspan(1)) {
+        const auto [other_kind, other_text] = compound_key(sheet, compound);
+        if (other_kind != KeyKind::universal) {
+            ancestors |= key_bit(other_kind, other_text);
+        }
+    }
+    return RuleKey{
+        .kind = kind, .text = text, .rule = rule, .selector = number, .ancestors = ancestors};
 }
 
 class Cascader {
@@ -222,6 +258,7 @@ class Cascader {
           keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           matches_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          ancestor_bits_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -487,7 +524,41 @@ class Cascader {
                       });
         }
         first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(keys_.size()));
+        return note_ancestors();
+    }
+
+    // The key bits of the ancestors of each node. Parents come first.
+    std::expected<void, Error> note_ancestors() noexcept {
+        const std::span<const Node> nodes = dom_->nodes();
+        if (const std::expected<void, Error> reserved = ancestor_bits_.reserve(nodes.size());
+            !reserved) {
+            return reserved;
+        }
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            const NodeIndex parent = nodes[index].parent;
+            ancestor_bits_.push_back_within_capacity(
+                parent == no_node ? 0 : ancestor_bits_[parent] | own_bits(parent));
+        }
         return {};
+    }
+
+    // The key bits of an element itself: its name, id and classes.
+    [[nodiscard]] std::uint64_t own_bits(NodeIndex index) const noexcept {
+        const Node& element = node(index);
+        if (element.kind != NodeKind::element) {
+            return 0;
+        }
+        std::uint64_t bits = key_bit(KeyKind::type, element.name_or_text);
+        if (const Attribute* id = dom_->find_attribute(element, "id"); id != nullptr) {
+            bits |= key_bit(KeyKind::id, id->value);
+        }
+        if (const Attribute* classes = dom_->find_attribute(element, "class"); classes != nullptr) {
+            (void)any_word(classes->value, [&bits](std::string_view word) noexcept {
+                bits |= key_bit(KeyKind::class_name, word);
+                return false;
+            });
+        }
+        return bits;
     }
 
     // Adds the rules of the sheet `source` whose selectors with the key
@@ -514,7 +585,8 @@ class Cascader {
             const RuleKey& key = keys[number];
             const Rule& rule = sheet.rules()[key.rule];
             const Selector& selector = sheet.selectors()[key.selector];
-            if (!media_applies(source, rule) || !matcher_.matches(sheet, selector, index)) {
+            if ((key.ancestors & ~ancestor_bits_[index]) != 0 || !media_applies(source, rule) ||
+                !matcher_.matches(sheet, selector, index)) {
                 continue;
             }
             if (const std::expected<void, Error> added = matches_.push_back(
@@ -1220,6 +1292,8 @@ class Cascader {
     Array<std::uint32_t> first_keys_;
     // The rules that match the current element in the current sheet.
     Array<RuleMatch> matches_;
+    // For each node, the key bits of all of its ancestors.
+    Array<std::uint64_t> ancestor_bits_;
     Array<CustomWinner> custom_winners_;
     Array<Token> scratch_;
     Array<std::uint32_t> first_declaration_numbers_;

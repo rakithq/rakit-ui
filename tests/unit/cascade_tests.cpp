@@ -1649,3 +1649,16 @@ TEST_CASE("cascade computes rem with the font size of the root also when the roo
     (void)cascade.recompute({"a"});
     CHECK(cascade.value("a", "width") == "40px");
 }
+
+TEST_CASE("cascade matches ancestor compounds by element name in any ASCII case, and by id and "
+          "class") {
+    const Cascade cascade(
+        R"(<div id="panel" class="dark"><section><p id="text">x</p></section></div>)",
+        {"DIV P { width: 10px } #panel p { height: 20px } .dark > section > p { margin-top: 3px }"
+         ".light p { margin-left: 4px }"});
+    REQUIRE(cascade.ok());
+    CHECK(cascade.value("text", "width") == "10px");
+    CHECK(cascade.value("text", "height") == "20px");
+    CHECK(cascade.value("text", "margin-top") == "3px");
+    CHECK(cascade.value("text", "margin-left") == "0px");
+}
