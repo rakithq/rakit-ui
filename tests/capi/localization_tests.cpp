@@ -360,6 +360,30 @@ TEST_CASE("each data-for copy gets the text of its own key") {
     CHECK(same(screen.text("list"), "Slot ASlot B"));
 }
 
+TEST_CASE("data-l10n in a template and in the content of a slot works in each use") {
+    TestHost host;
+    Translations translations;
+    translations.add("en", "row.label", "Volume");
+    translations.add("id", "row.label", "Volume suara");
+    translations.add("en", "row.hint", "Loud");
+    translations.add("id", "row.hint", "Keras");
+    host.localization = translations.interface();
+    BindingFixture screen(host, R"(<template id="setting-row"><p data-l10n="row.label"></p>)"
+                                R"(<slot></slot></template>)"
+                                R"(<setting-row id="a"><b data-l10n="row.hint"></b></setting-row>)"
+                                R"(<setting-row id="b"></setting-row>)");
+    REQUIRE(screen.load());
+    REQUIRE(change_language(screen, "en"));
+    CHECK(same(screen.text("a"), "VolumeLoud"));
+    CHECK(same(screen.text("b"), "Volume"));
+
+    REQUIRE(change_language(screen, "id"));
+
+    CHECK(same(screen.text("a"), "Volume suaraKeras"));
+    CHECK(same(screen.text("b"), "Volume suara"));
+    CHECK(same(messages(host), ""));
+}
+
 TEST_CASE("the text of a lookup that is not valid UTF-8 shows U+FFFD with a warning") {
     TestHost host;
     Translations translations;

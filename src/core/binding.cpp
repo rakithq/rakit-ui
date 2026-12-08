@@ -851,15 +851,15 @@ class Expander {
         fail_at(site, message, site.position);
     }
 
-    void fail_at(BindingPlan::Site& site, std::string_view message,
-                 SourcePosition position) noexcept {
+    void fail_at(BindingPlan::Site& site, std::string_view message, SourcePosition position,
+                 Severity severity = Severity::error) noexcept {
         if (diagnostics_ == nullptr) {
             return;
         }
         site.failed = true;
         if (!site.reported) {
             site.reported = true;
-            diagnostics_->report(Severity::error, position, message);
+            diagnostics_->report(severity, position, message);
         }
     }
 
@@ -1280,15 +1280,8 @@ class Expander {
     }
 
     // Reports a warning of a binding, once until it has no problem again.
-    void warn_once(BindingPlan::Site& site, std::string_view message) noexcept {
-        if (diagnostics_ == nullptr) {
-            return;
-        }
-        site.failed = true;
-        if (!site.reported) {
-            site.reported = true;
-            diagnostics_->report(Severity::warning, site.position, message);
-        }
+    void warn(BindingPlan::Site& site, std::string_view message) noexcept {
+        fail_at(site, message, site.position, Severity::warning);
     }
 
     // Adds the text of the data-l10n key of the element `live` as its only
@@ -1319,19 +1312,19 @@ class Expander {
         if (found) {
             text = found->text;
             if (found->bad_utf8 && site != nullptr) {
-                warn_once(*site, MessageBuilder()
-                                     .append("the text of the localization key '")
-                                     .append(key_text)
-                                     .append("' is not valid UTF-8: each bad byte shows as U+FFFD")
-                                     .view());
+                warn(*site, MessageBuilder()
+                                .append("the text of the localization key '")
+                                .append(key_text)
+                                .append("' is not valid UTF-8: each bad byte shows as U+FFFD")
+                                .view());
             }
         } else if (host_->localize != nullptr && site != nullptr) {
-            warn_once(*site, MessageBuilder()
-                                 .append("the lookup function has no text for the localization "
-                                         "key '")
-                                 .append(key_text)
-                                 .append("': the element shows the key")
-                                 .view());
+            warn(*site, MessageBuilder()
+                            .append("the lookup function has no text for the localization "
+                                    "key '")
+                            .append(key_text)
+                            .append("': the element shows the key")
+                            .view());
         }
         if (!found && key.in_text) {
             // The key is in text_, which the copy can move: make room first,

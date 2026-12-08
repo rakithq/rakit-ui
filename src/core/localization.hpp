@@ -20,7 +20,6 @@ constexpr std::size_t max_language_size = 64;
 // allocates.
 class Localization {
   public:
-    Localization() noexcept = default;
     explicit Localization(const rkui_localization& host) noexcept : host_(host) {}
 
     [[nodiscard]] bool has_lookup() const noexcept { return host_.lookup != nullptr; }
