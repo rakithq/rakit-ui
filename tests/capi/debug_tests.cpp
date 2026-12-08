@@ -1,4 +1,5 @@
 #include "binding_fixture.hpp"
+#include "browser_boxes.hpp"
 #include "draw_list_text.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -9,10 +10,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 using rakit::test::BindingFixture;
 using rakit::test::draw_list_text;
 using rakit::test::matches_golden;
+using rakit::test::read_browser_file;
 using rakit::test::TestContext;
 using rakit::test::TestHost;
 
@@ -118,16 +121,18 @@ constexpr const char* box_html =
     "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; margin: 10px; "
     "padding: 5px; border: 2px solid #000; background-color: #ff8000\"></div></body>";
 
-// Loads `html` as "screen.html" in a viewport of 200 x 100 px.
-void load_screen(TestHost& host, rkui_context* context, const char* html) {
+// Loads `html` as "screen.html" in a viewport of 200 x 100 px, and gives the
+// document.
+rkui_document load_screen(TestHost& host, rkui_context* context, const char* html) {
     host.files.add("screen.html", html);
     rkui_document document = 0;
-    REQUIRE(rkui_document_load(context, "screen.html", 11, &document) == RKUI_OK);
+    CHECK(rkui_document_load(context, "screen.html", 11, &document) == RKUI_OK);
     rkui_viewport viewport{};
     viewport.struct_size = sizeof(rkui_viewport);
     viewport.width = 200.0F;
     viewport.height = 100.0F;
-    REQUIRE(rkui_set_viewport(context, &viewport) == RKUI_OK);
+    CHECK(rkui_set_viewport(context, &viewport) == RKUI_OK);
+    return document;
 }
 
 // Runs one frame and gives its draw list.
@@ -229,14 +234,7 @@ constexpr const char* button_html =
 
 // Loads button_html, runs one frame and gives the focus to the button.
 void focus_button(TestHost& host, rkui_context* context) {
-    host.files.add("screen.html", button_html);
-    rkui_document document = 0;
-    REQUIRE(rkui_document_load(context, "screen.html", 11, &document) == RKUI_OK);
-    rkui_viewport viewport{};
-    viewport.struct_size = sizeof(rkui_viewport);
-    viewport.width = 200.0F;
-    viewport.height = 100.0F;
-    REQUIRE(rkui_set_viewport(context, &viewport) == RKUI_OK);
+    const rkui_document document = load_screen(host, context, button_html);
     (void)frame(context);
     rkui_element button = 0;
     REQUIRE(rkui_document_find_element_by_id(context, document, "play", 4, &button) == RKUI_OK);
@@ -305,7 +303,8 @@ TEST_CASE("the debug overlay outlines only the elements that have a box") {
     rkui_document document = 0;
     REQUIRE(rkui_document_load(context.get(), "screen.html", 11, &document) == RKUI_OK);
     REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
-    (void)frame(context.get());
+    // In a viewport of 0 x 0 px, only the panel has an area: 4 quads.
+    CHECK(frame(context.get()).vertex_count == 4 * 4);
     rkui_element panel = 0;
     REQUIRE(rkui_document_find_element_by_id(context.get(), document, "panel", 5, &panel) ==
             RKUI_OK);
@@ -427,4 +426,93 @@ TEST_CASE("a host function that the library calls cannot change the debug overla
     REQUIRE(screen.update());
 
     CHECK(meddle.result == RKUI_ERROR_BUSY);
+}
+
+TEST_CASE("the debug overlay outlines a flex row of text once, not its text") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    // With a font, the text of the row is a flex item with a size.
+    host.files.add("fonts/NotoSans-Regular.ttf", read_browser_file("fonts/NotoSans-Regular.ttf"));
+    host.files.add("screen.css", "@font-face { font-family: Noto Sans; src: "
+                                 "url(fonts/NotoSans-Regular.ttf) }\n"
+                                 "body { margin: 0 } div { font-family: Noto Sans }");
+    load_screen(host, context.get(),
+                "<link rel=\"stylesheet\" href=\"screen.css\"><div style=\"display: flex; "
+                "width: 60px; height: 20px\">Play</div>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+
+    // The body and the row each have an outline of 4 quads. The glyphs of the
+    // text add one more command, but no outline.
+    const rkui_draw_list draw_list = frame(context.get());
+    std::uint32_t solid_indices = 0;
+    for (std::uint32_t index = 0; index < draw_list.command_count; ++index) {
+        if (draw_list.commands[index].material == RKUI_MATERIAL_SOLID) {
+            solid_indices += draw_list.commands[index].index_count;
+        }
+    }
+    CHECK(solid_indices == 2 * 4 * 6);
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("the debug overlay outline of a thin box stays inside the box") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<body style=\"margin: 0\"><div style=\"width: 40px; height: 0\"></div>"
+                "<div style=\"width: 1px; height: 10px\"></div></body>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_thin", draw_list_text(frame(context.get()))));
+}
+
+namespace {
+
+// Runs an update with the overlay part `part` on, the pointer over the button
+// and the focus on it. With `fail`, each allocation fails after `limit`
+// allocations. Gives the result and the draw list as text.
+std::pair<rkui_result, std::string> overlay_update(TestHost& host, rkui_debug_overlay_flags part,
+                                                   std::size_t limit, bool fail) {
+    TestContext context(host);
+    CHECK(context.ok());
+    focus_button(host, context.get());
+    CHECK(rkui_pointer_move(context.get(), 30.0F, 15.0F, nullptr) == RKUI_OK);
+    CHECK(rkui_set_debug_overlay(context.get(), part) == RKUI_OK);
+    if (fail) {
+        host.allocator.fail_after(limit);
+    }
+    const rkui_result result = rkui_update(context.get(), 0.0F);
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context.get(), &draw_list) == RKUI_OK);
+    return {result, draw_list_text(draw_list)};
+}
+
+// Fails each allocation of the update of `part` in its turn, until the
+// update has enough memory.
+void check_out_of_memory(rkui_debug_overlay_flags part) {
+    TestHost reference_host;
+    const std::string reference = overlay_update(reference_host, part, 0, false).second;
+    for (std::size_t limit = 0;; ++limit) {
+        TestHost host;
+        const auto [result, text] = overlay_update(host, part, limit, true);
+        CHECK(host.allocator.live_allocations() == 0);
+        CHECK(host.allocator.errors() == 0);
+        if (result == RKUI_OK) {
+            // The first update with enough memory gives the full draw list,
+            // and each failure before it gave an error, not a part of it.
+            CHECK(text == reference);
+            return;
+        }
+        CHECK(result == RKUI_ERROR_OUT_OF_MEMORY);
+    }
+}
+
+} // namespace
+
+TEST_CASE("an update with each debug overlay part fails cleanly when the host has no memory") {
+    check_out_of_memory(RKUI_DEBUG_OVERLAY_OUTLINES);
+    check_out_of_memory(RKUI_DEBUG_OVERLAY_TARGET);
+    check_out_of_memory(RKUI_DEBUG_OVERLAY_FOCUS);
 }

@@ -101,13 +101,17 @@ Bounds border_box_of(const LayoutBox& box) noexcept {
     };
 }
 
-// `rect` with each side `width` px in.
+// `rect` with each side `width` px in. The inside does not go past the
+// opposite side, so a box thinner than two lines gets one strip that fills
+// it, inside its edges.
 Bounds inset(const Bounds& rect, float width) noexcept {
+    const float left = std::min(rect.left + width, rect.right);
+    const float top = std::min(rect.top + width, rect.bottom);
     return Bounds{
-        .left = rect.left + width,
-        .top = rect.top + width,
-        .right = rect.right - width,
-        .bottom = rect.bottom - width,
+        .left = left,
+        .top = top,
+        .right = std::max(rect.right - width, left),
+        .bottom = std::max(rect.bottom - width, top),
     };
 }
 
@@ -197,9 +201,7 @@ class DebugOverlay {
     }
 
   private:
-    // A thin outline on the border box of each node of each document. A
-    // node with no box (text, display: none) has a box of zero size, so its
-    // outline adds no quad.
+    // A thin outline on the border box of each element of each document.
     std::expected<void, Error> paint_outlines() noexcept {
         for (const std::uint32_t index : context_->draw_order_.span()) {
             const Document& document = *context_->documents_[index].document;
@@ -207,8 +209,14 @@ class DebugOverlay {
                 return prepared;
             }
             for (NodeIndex node = 0; node < document.boxes().size(); ++node) {
+                // Only the boxes that rkui_element_get_layout gives: a text node
+                // that is a flex item has a size but is not displayed.
+                const LayoutBox& box = document.boxes()[node];
+                if (!box.displayed) {
+                    continue;
+                }
                 use_transform(node);
-                const Bounds border_box = border_box_of(document.boxes()[node]);
+                const Bounds border_box = border_box_of(box);
                 if (const std::expected<void, Error> added =
                         add_ring(border_box, inset(border_box, look.outline_width), look.outline);
                     !added) {
