@@ -1138,7 +1138,7 @@ std::expected<Dom, Error> Context::read_html(std::string_view path,
 
 std::expected<Document*, Error> Context::make_document(Dom dom, std::string_view path,
                                                        const DiagnosticSink& html_diagnostics,
-                                                       std::uint32_t slot) noexcept {
+                                                       std::uint32_t slot, bool reload) noexcept {
     std::expected<DocumentStyles, Error> styles = load_styles(dom, path, html_diagnostics);
     if (!styles) {
         return std::unexpected(styles.error());
@@ -1149,7 +1149,7 @@ std::expected<Document*, Error> Context::make_document(Dom dom, std::string_view
         release_fonts(faces.span());
         return std::unexpected(read.error());
     }
-    BindingCall binding_call{.context = this, .slot = slot};
+    BindingCall binding_call{.context = this, .slot = slot, .next_tree = reload};
     std::expected<Document*, Error> document = std::unexpected(Error::out_of_memory);
     {
         const BusyScope busy(busy_);
@@ -1205,8 +1205,8 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
             return std::unexpected(added.error());
         }
     }
-    const std::expected<Document*, Error> document =
-        make_document(std::move(*dom), path, html_diagnostics, static_cast<std::uint32_t>(index));
+    const std::expected<Document*, Error> document = make_document(
+        std::move(*dom), path, html_diagnostics, static_cast<std::uint32_t>(index), false);
     if (!document) {
         return std::unexpected(document.error());
     }
@@ -1221,7 +1221,7 @@ namespace {
 
 // True when the element `node` of the new tree of a document can get the
 // focus, before its first layout gives it a box.
-bool after_focusable(const Document* document, NodeIndex node) noexcept {
+bool focusable_before_layout(const Document* document, NodeIndex node) noexcept {
     const Dom& dom = document->dom();
     return dom.nodes()[node].kind == NodeKind::element && dom.is_focusable(dom.nodes()[node]);
 }
@@ -1331,7 +1331,7 @@ std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcep
         return std::unexpected(dom.error());
     }
     const std::expected<Document*, Error> document =
-        make_document(std::move(*dom), old->path(), html_diagnostics, index);
+        make_document(std::move(*dom), old->path(), html_diagnostics, index, true);
     if (!document) {
         return std::unexpected(document.error());
     }
@@ -1375,13 +1375,17 @@ std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcep
     forget_tree(index);
     // The update finds the element under the pointer in the new tree.
     reloaded_ = true;
+    if (!focused_here && reload_focus_.slot == index) {
+        // The focus of an earlier reload has no choice in this tree yet.
+        reload_focus_ = ReloadFocus{.slot = index};
+    }
     if (focused_here) {
         reload_focus_ = reload_focus;
         focus_target_ = PointerTarget{};
         focus_handle_ = 0;
         focus_source_ = no_node;
         for (const NodeIndex node : {reload_focus.by_id, reload_focus.by_place}) {
-            if (node != no_node && after_focusable(*document, node)) {
+            if (node != no_node && focusable_before_layout(*document, node)) {
                 set_focus_quietly(PointerTarget{.slot = index, .node = node});
                 break;
             }
@@ -1416,6 +1420,7 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
         destroy_document(slot->document);
     }
     slot->document = nullptr;
+    slot->reload_failed = false;
     ++slot->generation;
     ++slot->element_generation;
     // The next generation would give the same element check values as the
@@ -1469,8 +1474,9 @@ std::expected<void, Error> Context::file_changed(std::string_view path) noexcept
         Document& document = *documents_[index].document;
         const std::span<const std::string_view> sheets = document.sheet_paths();
         std::expected<void, Error> reloaded = {};
-        if (document.path() == path) {
+        if (document.path() == path || documents_[index].reload_failed) {
             reloaded = reload_document(index);
+            documents_[index].reload_failed = !reloaded;
         } else if (std::ranges::find(sheets, path) != sheets.end()) {
             reloaded = reload_style_sheets(document);
         }
@@ -2131,11 +2137,13 @@ std::expected<rkui_value, NotFound> Context::call_for_binding(void* user_data,
         .name_length = name.size(),
         .arguments = arguments.data(),
         .document = make_handle(call->slot, context_tag(&context), slot.generation),
-        .element = element == no_node ? 0
-                                      : make_element_handle(call->slot,
-                                                            element_check(slot.element_generation,
-                                                                          context_tag(&context)),
-                                                            element),
+        .element = element == no_node
+                       ? 0
+                       : make_element_handle(
+                             call->slot,
+                             element_check(slot.element_generation + (call->next_tree ? 1U : 0U),
+                                           context_tag(&context)),
+                             element),
         .result = &result,
     };
     function->function(function->user_data, &data);

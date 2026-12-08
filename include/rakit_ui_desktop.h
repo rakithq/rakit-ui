@@ -94,7 +94,8 @@ RKUI_DESKTOP_API rkui_result rkui_desktop_watch_get_file_interface(rkui_desktop_
  *
  * @param watch The watch.
  * @param context The context that uses the file interface of the watch.
- * @param out_changed Gets the number of changed files, or null.
+ * @param out_changed Gets the number of changed files, or null. On failure,
+ * it gets zero, but a file changed.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, or the first result that
  * is not RKUI_OK from rkui_file_changed.
  */

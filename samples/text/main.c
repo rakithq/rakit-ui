@@ -488,11 +488,11 @@ static void reload_files(rkui_context* context, game_state* game) {
     uint32_t changed = 0;
     size_t length = 0;
     const rkui_result result = rkui_desktop_watch_poll(file_watch, context, &changed);
-    if (changed == 0) {
-        return;
-    }
     if (result != RKUI_OK) {
         SDL_Log("a saved file has an error: the old screen stays");
+        return;
+    }
+    if (changed == 0) {
         return;
     }
     if (html_document == 0) {

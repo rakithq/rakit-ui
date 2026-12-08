@@ -112,7 +112,12 @@ class BindingFixture {
     // The value of an attribute of the element with the id, or "(none)" when
     // the element does not have it.
     [[nodiscard]] std::string attribute(std::string_view element_id, std::string_view name) const {
-        const rkui_element found = element(element_id);
+        return attribute_of(element(element_id), name);
+    }
+
+    // The value of an attribute of an element, or "(none)" when the element
+    // does not have it.
+    [[nodiscard]] std::string attribute_of(rkui_element found, std::string_view name) const {
         std::size_t length = 0;
         std::uint32_t has = 7;
         CHECK(rkui_element_get_attribute(get(), found, name.data(), name.size(), nullptr, 0,

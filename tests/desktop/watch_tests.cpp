@@ -74,6 +74,11 @@ class WatchedScreen {
         (void)folder_.write(name, text);
     }
 
+    // Deletes a file of the folder.
+    void remove(std::u8string_view name) const {
+        std::filesystem::remove(std::filesystem::path(folder_.path()) / name);
+    }
+
     // Writes a file of the folder again and gives it back its old time of
     // change, as a file system that counts in whole seconds can.
     void write_keeping_time(std::u8string_view name, std::string_view text) const {
@@ -115,6 +120,12 @@ class WatchedScreen {
     std::string html_path_;
     std::string css_path_;
 };
+
+// A load function that the watch must clear.
+rkui_result fake_load(void* /*user_data*/, const char* /*path*/, std::size_t /*path_length*/,
+                      const void** /*out_data*/, std::size_t* /*out_size*/) {
+    return RKUI_ERROR_FILE_READ;
+}
 
 constexpr std::string_view box_html =
     R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)";
@@ -163,7 +174,8 @@ TEST_CASE("desktop watch gives the error of a reload and keeps the old screen") 
     screen.write(u8"menu.html", R"(<link rel="stylesheet" href="menu.css"><div id="a">)");
     CHECK(screen.poll() == 0);
     std::this_thread::sleep_for(after_settle);
-    CHECK(screen.poll(RKUI_ERROR_PARSE) == 1);
+    // A failed poll gives no count.
+    CHECK(screen.poll(RKUI_ERROR_PARSE) == 0);
 
     CHECK(screen.width("a") == "10px");
     CHECK(screen.host().diagnostics.text().contains(
@@ -194,7 +206,9 @@ TEST_CASE("desktop watch rejects null arguments") {
     const Watch watch;
     REQUIRE(watch.ok());
     rkui_file_interface files{};
+    files.load = &fake_load;
     CHECK(rkui_desktop_watch_get_file_interface(nullptr, &files) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(files.load == nullptr);
     CHECK(rkui_desktop_watch_get_file_interface(watch.get(), nullptr) ==
           RKUI_ERROR_INVALID_ARGUMENT);
     std::uint32_t changed = 7;
@@ -245,4 +259,22 @@ TEST_CASE("desktop watch finds a change of the size with the same time of change
     CHECK(screen.poll() == 1);
 
     CHECK(screen.width("a") == "1000px");
+}
+
+TEST_CASE("desktop watch reports a deleted file, and the old screen stays") {
+    WatchedScreen screen("watch_deleted", box_html, "#a { width: 10px }");
+    REQUIRE(screen.load() == RKUI_OK);
+    CHECK(screen.poll() == 0);
+
+    screen.remove(u8"menu.css");
+    CHECK(screen.poll() == 0);
+    std::this_thread::sleep_for(after_settle);
+    CHECK(screen.poll(RKUI_ERROR_FILE_READ) == 0);
+
+    CHECK(screen.width("a") == "10px");
+    screen.write(u8"menu.css", "#a { width: 70px }");
+    CHECK(screen.poll() == 0);
+    std::this_thread::sleep_for(after_settle);
+    CHECK(screen.poll() == 1);
+    CHECK(screen.width("a") == "70px");
 }

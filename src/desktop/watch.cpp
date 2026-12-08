@@ -132,6 +132,9 @@ extern "C" void rkui_desktop_watch_destroy(rkui_desktop_watch* watch) {
 // NOLINTNEXTLINE(misc-const-correctness): the file interface changes the watch.
 extern "C" rkui_result rkui_desktop_watch_get_file_interface(rkui_desktop_watch* watch,
                                                              rkui_file_interface* out_files) {
+    if (out_files != nullptr) {
+        *out_files = rkui_file_interface{};
+    }
     if (watch == nullptr || out_files == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -176,6 +179,10 @@ extern "C" rkui_result rkui_desktop_watch_poll(rkui_desktop_watch* watch, rkui_c
         if (first == RKUI_OK) {
             first = result;
         }
+    }
+    // On failure, the count is zero (c-api-rules.md, rule 5.2).
+    if (first != RKUI_OK && out_changed != nullptr) {
+        *out_changed = 0;
     }
     return first;
 }

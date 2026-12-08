@@ -285,6 +285,10 @@ class Context {
         // True when the element generation came round to the check values
         // of the first ones while a document was in the slot.
         bool element_wrapped = false;
+        // True when the last reload of the HTML file of the document failed.
+        // The error can be in a file that the old document does not use, so
+        // each change of a file loads the HTML file again.
+        bool reload_failed = false;
     };
 
     // The bytes of a file from the host file interface, which the context
@@ -346,9 +350,10 @@ class Context {
                                         const DiagnosticSink& html_diagnostics) noexcept;
     // Makes the document of the parsed tree `dom` of the HTML file at
     // `path`, with its style sheets and fonts, for the document slot `slot`.
+    // `reload` is true when the document replaces the one in the slot.
     std::expected<Document*, Error> make_document(Dom dom, std::string_view path,
                                                   const DiagnosticSink& html_diagnostics,
-                                                  std::uint32_t slot) noexcept;
+                                                  std::uint32_t slot, bool reload) noexcept;
     // Loads the HTML file of the document in the slot `index` again and
     // puts the new document in the slot. On failure, the old document stays.
     std::expected<void, Error> reload_document(std::uint32_t index) noexcept;
@@ -812,6 +817,10 @@ class Context {
     struct BindingCall {
         Context* context;
         std::uint32_t slot;
+        // True for the new tree of a reload, which goes into the slot after
+        // the bindings: its element handles are for the next element
+        // generation.
+        bool next_tree = false;
     };
     [[nodiscard]] BindingHost binding_host(BindingCall& call) noexcept;
     static std::expected<rkui_value, NotFound>
@@ -1012,7 +1021,7 @@ class Context {
     // True when a document got a new tree after the last update: the update
     // finds the hover again.
     bool reloaded_ = false;
-    // Takes the listeners and the pointer targets, but the focus, from the
+    // Takes the listeners and the pointer targets, except the focus, from the
     // document in the slot `index`, whose tree goes.
     void forget_tree(std::uint32_t index) noexcept;
     // True when a focus move from keys, a gamepad or code waits for the next

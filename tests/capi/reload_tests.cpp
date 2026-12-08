@@ -21,6 +21,7 @@ using rakit::test::messages;
 using rakit::test::read_browser_file;
 using rakit::test::same;
 using rakit::test::Show;
+using rakit::test::TestContext;
 using rakit::test::TestHost;
 
 namespace {
@@ -747,4 +748,137 @@ TEST_CASE("reload: the host callbacks during a reload get busy from the context"
         CHECK(rkui_update(context, 0.0F) == RKUI_OK);
         CHECK(rkui_context_destroy(context) == RKUI_OK);
     }
+}
+
+TEST_CASE("reload: an HTML file that links a style sheet that does not exist yet loads when "
+          "the style sheet comes") {
+    TestHost host;
+    BindingFixture screen(host, R"(<p id="a">Old</p>)");
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css">)"
+                                  R"(<link rel="stylesheet" href="new.css"><p id="a">New</p>)");
+    REQUIRE(file_changed(screen, "screen.html") == RKUI_ERROR_FILE_READ);
+
+    host.files.add("new.css", "p { width: 30px }");
+    CHECK(file_changed(screen, "new.css") == RKUI_OK);
+    REQUIRE(screen.update());
+
+    CHECK(same(screen.text("a"), "New"));
+}
+
+TEST_CASE("reload: after a failed HTML reload, a fixed style sheet loads the new HTML file") {
+    TestHost host;
+    BindingFixture screen(host, R"(<p id="a">Old</p>)");
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css"><p id="a">New</p>)");
+    host.files.add("screen.css", "\xff");
+    REQUIRE(file_changed(screen, "screen.html") == RKUI_ERROR_PARSE);
+
+    host.files.add("screen.css", "html { display: none }");
+    CHECK(file_changed(screen, "screen.css") == RKUI_OK);
+    REQUIRE(screen.update());
+
+    CHECK(same(screen.text("a"), "New"));
+}
+
+TEST_CASE("reload: two HTML reloads before an update choose the focus in the last tree") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<div><button id="a"></button><button id="b"></button></div>)", menu_css);
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
+    // The first tree has no element that can take the focus before a layout.
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css">)"
+                                R"(<div><p></p><div id="b"></div></div>)");
+    REQUIRE(rkui_file_changed(screen.get(), "menu.html", 9) == RKUI_OK);
+    std::string buttons;
+    for (int button = 0; button < 6; ++button) {
+        buttons += "<button id=\"c" + std::to_string(button) + "\"></button>";
+    }
+
+    CHECK(change_menu(host, screen, buttons) == RKUI_OK);
+
+    CHECK(focus(screen) == screen.element("c0"));
+}
+
+namespace {
+
+// Keeps the element of a host function call in a binding, and what an
+// inspect function gives for it during the call.
+struct ElementDuringCall {
+    rkui_context* context = nullptr;
+    rkui_element element = 0;
+    rkui_result result = RKUI_OK;
+
+    static void call(void* user_data, const rkui_call* call) {
+        auto* self = static_cast<ElementDuringCall*>(user_data);
+        self->element = call->element;
+        std::size_t length = 0;
+        std::uint32_t found = 0;
+        self->result = rkui_element_get_attribute(self->context, call->element, "id", 2, nullptr, 0,
+                                                  &length, &found);
+    }
+};
+
+} // namespace
+
+TEST_CASE("reload: a host function in a binding of the new tree gets a handle of the new tree") {
+    TestHost host;
+    BindingFixture screen(host, R"(<div data-model="m"><p id="old">{{read()}}</p></div>)");
+    (void)screen.model("m");
+    ElementDuringCall during{.context = screen.get()};
+    REQUIRE(rkui_register_function(screen.get(), "read", 4, &ElementDuringCall::call, &during) ==
+            RKUI_OK);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    host.files.add("screen.html",
+                   R"(<link rel="stylesheet" href="screen.css">)"
+                   R"(<div data-model="m"><p>x</p><p id="new">{{read()}}</p></div>)");
+
+    REQUIRE(file_changed(screen, "screen.html") == RKUI_OK);
+
+    // The new tree is not in the document yet during the call.
+    CHECK(during.result == RKUI_ERROR_INVALID_HANDLE);
+    CHECK(same(screen.attribute_of(during.element, "id"), "new"));
+}
+
+TEST_CASE("reload: a failed HTML reload of an unloaded document does not reach the next "
+          "document of its place") {
+    TestHost host;
+    BindingFixture screen(host, R"(<p id="a">Old</p>)");
+    REQUIRE(screen.load());
+    host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css"><p id="a">)");
+    REQUIRE(file_changed(screen, "screen.html") == RKUI_ERROR_PARSE);
+    REQUIRE(rkui_document_unload(screen.get(), screen.document()) == RKUI_OK);
+    host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css"><p id="a">New</p>)");
+    REQUIRE(screen.load());
+    const std::size_t loads = host.files.loads("screen.html");
+
+    CHECK(file_changed(screen, "other.css") == RKUI_OK);
+
+    CHECK(host.files.loads("screen.html") == loads);
+}
+
+TEST_CASE("reload: a place whose element handles came round through reloads is not used "
+          "again after the unload") {
+    TestHost host;
+    host.files.add("screen.html", "<p></p>");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document first = 0;
+    REQUIRE(rkui_document_load(context.get(), "screen.html", 11, &first) == RKUI_OK);
+    // The element generation starts at 1: after 65535 reloads its 16 check
+    // bits are those of the first tree again.
+    for (int reload = 0; reload < 65535; ++reload) {
+        REQUIRE(rkui_file_changed(context.get(), "screen.html", 11) == RKUI_OK);
+    }
+    REQUIRE(rkui_document_unload(context.get(), first) == RKUI_OK);
+
+    rkui_document second = 0;
+    REQUIRE(rkui_document_load(context.get(), "screen.html", 11, &second) == RKUI_OK);
+
+    constexpr rkui_document place_bits = 0xFFFF;
+    CHECK((second & place_bits) != (first & place_bits));
 }
