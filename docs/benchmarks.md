@@ -18,7 +18,12 @@ build/release/benchmarks/rakit_ui_benchmarks
 ```
 
 Each benchmark prints one JSON line with the median, the 99th percentile
-(p99) and the minimum time in milliseconds, and the allocations.
+(p99) and the minimum time in milliseconds, the allocations of the library
+in all timed samples, and the peak of the memory that the library holds
+(`peak_kb`). The time of `parse` includes the load of the two fonts of the
+screen (about 3 ms on the laptop). With fewer than 100 samples, the p99 is
+one of the largest samples, and with 3 samples (`list_load`) it is the
+median.
 
 | Benchmark | What it measures | Target (spec) |
 | --- | --- | --- |
@@ -72,9 +77,19 @@ All libraries show almost the same image. The differences:
 
 - The RmlUi SDL GPU renderer cannot draw gradients and box shadows (they need
   render layers and shaders). The RmlUi menu has the nearest solid colors
-  there and no box shadows, so RmlUi draws a bit less on that screen.
+  there and no box shadows, so RmlUi draws a bit less on that screen. Also
+  on hover, the primary button of RmlUi gets a solid color, where the others
+  keep a gradient.
+- RmlUi draws less in other places too:
+  - its text shadow (a font effect) has no blur, so the menu title shadow is
+    sharp,
+  - its checkboxes have no check mark and its ranges no blue fill (these
+    need images, and the benchmark loads none),
+  - RCSS has no `cubic-bezier`, so its transitions use `quadratic-out`, the
+    RmlUi tween nearest to the CSS default (`ease`).
 - Dear ImGui has no CSS: its screens copy the look in code, with
-  approximately the same boxes and text.
+  approximately the same boxes. Its text is about a quarter smaller: an
+  ImGui font size is the line height, not the em size of CSS.
 
 ### Phases and measurements
 
@@ -98,8 +113,9 @@ Before each phase, 120 frames warm up. For each frame the benchmark records:
 
 It reports the median and the 99th percentile of each. Memory is the
 resident memory of the process: before the load, after the idle phase
-(steady state) and its peak. The tables show the steady state minus the
-memory before the load.
+(steady state), at the end, and its peak (read after each frame, and on
+Windows also from the system). The tables show the steady state and the
+peak, each minus the memory before the load.
 
 ### Rules for a fair test
 
@@ -127,11 +143,15 @@ Chrome and CEF are different, and the results must be read with this:
 - The Chrome CPU time is the CPU time of its renderer process (all threads)
   in a phase, divided by the frames: a mean, not a median, and no p99. The
   GPU process is not in it.
-- Chrome memory is the resident memory of all its processes.
+- Chrome memory is the proportional resident memory (PSS) of all its
+  processes: each shared page counts once, divided between the processes
+  that use it. Its peak is the largest of the readings, not a true peak.
 - CEF: each update sends one begin frame and waits for its paint, and the
   draw copies the paint into a GPU texture. A 1 px element changes each frame,
   so that each begin frame gives a paint. CEF runs transitions on its own
   clock, and paints with software compositing (see the results).
+- CEF memory is the memory of the main process only: the CEF renderer and
+  GPU processes are not in it, so the CEF memory is too low.
 
 ### How to run it
 
@@ -152,6 +172,12 @@ One program runs one screen: for example
 `benchmarks/comparison/chrome_runner.py --screen list` runs headless Chrome
 (`--window` shows a window).
 
+`run_all.py` exits with 1 when a run failed: its summary then has fewer
+runs for that library and screen. `--libraries` and `--screens` choose
+what runs (on Windows, use `cef` and not `chrome`), and `--frames` and
+`--warmup` set the frames of each phase. `run_all.py --summarize
+bench-results/raw.jsonl` makes the summary again from stored runs.
+
 ## Results
 
 Each cell with two numbers is "median / p99". Chrome gives no CPU p99 (see
@@ -166,24 +192,29 @@ CEF 156.0.34 (Chromium 156.0.8078.129, minimal distribution), Dear ImGui
 1.93.1. 3 runs, 1,000 frames for each phase. 2026-12-08. A remote desktop
 program ran during the runs.
 
-| Screen | Library | Load ms | Memory MB | Idle CPU ms | Animate CPU ms | Scroll CPU ms | Idle frame ms | Animate frame ms | Scroll frame ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| menu | rakit | 26.4 | 26.9 | 0.085 / 0.134 | 0.180 / 1.275 | 0.077 / 0.147 | 0.83 / 1.07 | 0.85 / 1.70 | 0.84 / 1.20 |
-| menu | rmlui | 19.9 | 22.4 | 0.137 / 0.237 | 0.173 / 0.547 | 0.119 / 0.201 | 0.84 / 1.16 | 0.84 / 1.25 | 0.83 / 1.08 |
-| menu | cef | 223.2 | 80.9 | 2.444 / 3.217 | 2.579 / 3.149 | 1.867 / 7.561 | 2.64 / 3.41 | 2.77 / 3.40 | 2.29 / 7.99 |
-| menu | imgui | 6.4 | 21.9 | 0.074 / 0.149 | 0.075 / 0.132 | 0.075 / 0.175 | 0.83 / 1.13 | 0.81 / 1.08 | 0.81 / 1.19 |
-| settings | rakit | 24.7 | 28.0 | 0.202 / 0.275 | 0.629 / 4.434 | 1.310 / 3.432 | 0.82 / 1.10 | 0.86 / 4.80 | 1.54 / 3.64 |
-| settings | rmlui | 37.5 | 24.9 | 0.453 / 0.993 | 0.627 / 1.272 | 0.653 / 1.500 | 0.85 / 1.37 | 0.85 / 1.57 | 0.88 / 1.73 |
-| settings | cef | 225.1 | 52.7 | 2.812 / 3.198 | 2.994 / 3.809 | 3.255 / 3.562 | 2.99 / 3.39 | 3.17 / 5.90 | 3.56 / 3.89 |
-| settings | imgui | 6.0 | 22.0 | 0.113 / 0.191 | 0.113 / 0.222 | 0.117 / 0.496 | 0.79 / 1.15 | 0.81 / 1.68 | 0.81 / 1.38 |
-| list | rakit | 2099.3 | 86.2 | 0.093 / 0.249 | 14.231 / 869.326 | 39.154 / 942.024 | 0.72 / 1.87 | 14.45 / 873.19 | 42.49 / 944.75 |
-| list | rmlui | 174.3 | 66.8 | 12.452 / 13.504 | 12.256 / 14.387 | 12.998 / 15.466 | 12.61 / 13.69 | 12.43 / 15.85 | 14.94 / 17.65 |
-| list | cef | 1282.9 | 113.6 | 3.717 / 4.422 | 3.777 / 1000.082 | 3.089 / 3.685 | 3.89 / 4.60 | 4.95 / 1000.30 | 3.41 / 4.00 |
-| list | imgui | 8.7 | 22.1 | 3.003 / 3.382 | 3.007 / 3.402 | 3.005 / 3.391 | 3.11 / 3.52 | 3.11 / 3.51 | 3.11 / 4.10 |
-| nested | rakit | 62.6 | 35.4 | 0.093 / 0.186 | 2.888 / 24.605 | 4.947 / 25.993 | 0.82 / 1.28 | 3.04 / 25.18 | 5.28 / 26.37 |
-| nested | rmlui | 41.9 | 27.1 | 1.249 / 1.535 | 1.263 / 1.615 | 1.237 / 1.906 | 1.38 / 1.74 | 1.39 / 1.84 | 1.44 / 2.15 |
-| nested | cef | 1219.6 | 56.1 | 2.264 / 2.961 | 4.233 / 5.775 | 4.461 / 9.950 | 2.48 / 3.17 | 4.43 / 6.05 | 4.77 / 10.26 |
-| nested | imgui | 6.0 | 22.0 | 0.339 / 0.584 | 0.336 / 0.610 | 0.344 / 0.785 | 0.83 / 1.13 | 0.80 / 1.10 | 0.82 / 1.57 |
+In these runs, the Rakit UI load time includes the creation of its GPU
+renderer (about 3 ms), which the runner now does before the load timer, as
+the other runners do. The Windows memory includes the memory of the GPU
+driver in the process, so it is larger than on the laptop.
+
+| Screen | Library | Load ms | Memory MB | Peak MB | Idle CPU ms | Animate CPU ms | Scroll CPU ms | Idle frame ms | Animate frame ms | Scroll frame ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| menu | rakit | 26.4 | 26.9 | 27.9 | 0.085 / 0.134 | 0.180 / 1.275 | 0.077 / 0.147 | 0.83 / 1.07 | 0.85 / 1.70 | 0.84 / 1.20 |
+| menu | rmlui | 19.9 | 22.4 | 24.0 | 0.137 / 0.237 | 0.173 / 0.547 | 0.119 / 0.201 | 0.84 / 1.16 | 0.84 / 1.25 | 0.83 / 1.08 |
+| menu | cef | 223.2 | 80.9 | 91.6 | 2.444 / 3.217 | 2.579 / 3.149 | 1.867 / 7.561 | 2.64 / 3.41 | 2.77 / 3.40 | 2.29 / 7.99 |
+| menu | imgui | 6.4 | 21.9 | 23.2 | 0.074 / 0.149 | 0.075 / 0.132 | 0.075 / 0.175 | 0.83 / 1.13 | 0.81 / 1.08 | 0.81 / 1.19 |
+| settings | rakit | 24.7 | 28.0 | 30.0 | 0.202 / 0.275 | 0.629 / 4.434 | 1.310 / 3.432 | 0.82 / 1.10 | 0.86 / 4.80 | 1.54 / 3.64 |
+| settings | rmlui | 37.5 | 24.9 | 26.4 | 0.453 / 0.993 | 0.627 / 1.272 | 0.653 / 1.500 | 0.85 / 1.37 | 0.85 / 1.57 | 0.88 / 1.73 |
+| settings | cef | 225.1 | 52.7 | 90.1 | 2.812 / 3.198 | 2.994 / 3.809 | 3.255 / 3.562 | 2.99 / 3.39 | 3.17 / 5.90 | 3.56 / 3.89 |
+| settings | imgui | 6.0 | 22.0 | 23.3 | 0.113 / 0.191 | 0.113 / 0.222 | 0.117 / 0.496 | 0.79 / 1.15 | 0.81 / 1.68 | 0.81 / 1.38 |
+| list | rakit | 2099.3 | 86.2 | 173.8 | 0.093 / 0.249 | 14.231 / 869.326 | 39.154 / 942.024 | 0.72 / 1.87 | 14.45 / 873.19 | 42.49 / 944.75 |
+| list | rmlui | 174.3 | 66.8 | 68.9 | 12.452 / 13.504 | 12.256 / 14.387 | 12.998 / 15.466 | 12.61 / 13.69 | 12.43 / 15.85 | 14.94 / 17.65 |
+| list | cef | 1282.9 | 113.6 | 121.4 | 3.717 / 4.422 | 3.777 / 1000.082 | 3.089 / 3.685 | 3.89 / 4.60 | 4.95 / 1000.30 | 3.41 / 4.00 |
+| list | imgui | 8.7 | 22.1 | 22.8 | 3.003 / 3.382 | 3.007 / 3.402 | 3.005 / 3.391 | 3.11 / 3.52 | 3.11 / 3.51 | 3.11 / 4.10 |
+| nested | rakit | 62.6 | 35.4 | 49.0 | 0.093 / 0.186 | 2.888 / 24.605 | 4.947 / 25.993 | 0.82 / 1.28 | 3.04 / 25.18 | 5.28 / 26.37 |
+| nested | rmlui | 41.9 | 27.1 | 28.5 | 1.249 / 1.535 | 1.263 / 1.615 | 1.237 / 1.906 | 1.38 / 1.74 | 1.39 / 1.84 | 1.44 / 2.15 |
+| nested | cef | 1219.6 | 56.1 | 121.5 | 2.264 / 2.961 | 4.233 / 5.775 | 4.461 / 9.950 | 2.48 / 3.17 | 4.43 / 6.05 | 4.77 / 10.26 |
+| nested | imgui | 6.0 | 22.0 | 23.4 | 0.339 / 0.584 | 0.336 / 0.610 | 0.344 / 0.785 | 0.83 / 1.13 | 0.80 / 1.10 | 0.82 / 1.57 |
 
 ![Library CPU time per frame on the Windows PC, median, log scale](images/benchmarks-cpu-windows.png)
 
@@ -198,40 +229,45 @@ that did not come in time.
 
 Intel Core Ultra 5 225U with its integrated GPU (Intel Graphics, Arrow Lake),
 Mesa 26.2.7, Vulkan, Manjaro Linux (kernel 7.1.9), 16 GB. Rakit UI at commit
-1cb5d00 (develop), RmlUi 6.3, Chromium 158.0.8127.36 headless
-with the GPU (ANGLE on Vulkan), Dear ImGui 1.93.1. 3 runs, 1,000 frames for
-each phase. 2026-12-08.
+9b0e20c (develop 1cb5d00 with the round-edge fix, before the speed work),
+RmlUi 6.3, Chromium 158.0.8127.36 headless with the GPU (ANGLE on Vulkan),
+Dear ImGui 1.93.1. 3 runs, 1,000 frames for each phase. 2026-12-08.
 
-| Screen | Library | Load ms | Memory MB | Idle CPU ms | Animate CPU ms | Scroll CPU ms | Idle frame ms | Animate frame ms | Scroll frame ms |
-| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| menu | rakit | 39.4 | 6.4 | 0.129 / 0.338 | 0.205 / 1.082 | 0.105 / 0.262 | 1.15 / 16.99 | 1.21 / 11.44 | 1.10 / 9.15 |
-| menu | rmlui | 27.1 | 4.7 | 0.151 / 0.375 | 0.201 / 0.421 | 0.119 / 0.294 | 0.62 / 16.92 | 0.66 / 12.52 | 0.61 / 10.28 |
-| menu | chrome | 61.6 | 134.7 | 0.461 / n/a | 1.069 / n/a | 1.127 / n/a | 17.40 / 17.80 | 0.70 / 17.00 | 17.40 / 17.80 |
-| menu | imgui | 8.2 | 1.9 | 0.039 / 0.152 | 0.058 / 0.150 | 0.039 / 0.118 | 0.64 / 16.96 | 0.67 / 12.58 | 0.64 / 10.14 |
-| settings | rakit | 41.7 | 7.5 | 0.426 / 0.798 | 0.734 / 3.145 | 1.658 / 4.024 | 0.93 / 17.74 | 0.95 / 11.83 | 2.96 / 9.03 |
-| settings | rmlui | 42.0 | 6.1 | 0.503 / 1.048 | 0.517 / 1.002 | 0.552 / 0.991 | 0.88 / 33.21 | 0.90 / 11.74 | 1.00 / 9.38 |
-| settings | chrome | 81.2 | 133.8 | 0.407 / n/a | 0.891 / n/a | 0.419 / n/a | 17.40 / 17.70 | 0.60 / 17.40 | 0.20 / 0.80 |
-| settings | imgui | 7.3 | 1.9 | 0.074 / 0.231 | 0.092 / 0.205 | 0.048 / 0.188 | 0.45 / 17.39 | 0.62 / 13.36 | 0.57 / 10.64 |
-| list | rakit | 2146.8 | 69.5 | 0.072 / 0.192 | 15.655 / 533.714 | 42.395 / 575.966 | 0.94 / 15.63 | 16.42 / 536.90 | 45.87 / 579.27 |
-| list | rmlui | 161.8 | 46.1 | 9.642 / 14.375 | 9.574 / 12.654 | 10.106 / 12.975 | 10.37 / 23.01 | 10.25 / 21.27 | 12.69 / 15.96 |
-| list | chrome | 316.9 | 167.5 | 0.480 / n/a | 1.112 / n/a | 0.638 / n/a | 17.40 / 17.70 | 0.70 / 17.40 | 0.20 / 2.70 |
-| list | imgui | 8.6 | 1.9 | 1.357 / 2.135 | 1.355 / 2.088 | 1.350 / 2.053 | 1.78 / 31.82 | 1.64 / 9.92 | 1.50 / 7.96 |
-| nested | rakit | 80.9 | 18.2 | 0.171 / 0.361 | 3.108 / 20.961 | 4.452 / 26.559 | 1.00 / 17.54 | 3.68 / 22.01 | 5.31 / 27.45 |
-| nested | rmlui | 40.4 | 8.7 | 0.968 / 1.749 | 0.973 / 1.580 | 0.991 / 1.417 | 1.44 / 17.03 | 1.36 / 10.17 | 1.45 / 8.45 |
-| nested | chrome | 105.9 | 136.5 | 0.397 / n/a | 1.174 / n/a | 0.623 / n/a | 17.40 / 17.70 | 0.90 / 17.40 | 0.30 / 2.50 |
-| nested | imgui | 6.8 | 2.0 | 0.182 / 0.349 | 0.248 / 0.354 | 0.169 / 0.336 | 0.63 / 16.96 | 0.66 / 12.66 | 0.62 / 10.12 |
+The full frame times of the laptop are not stable: the same program gives
+an animate frame median of 1.5 ms in one run and 16.5 ms in another, on
+Wayland and on X11, although the present mode is immediate. Use the CPU
+columns of the laptop, and the frame columns of the Windows PC.
+
+| Screen | Library | Load ms | Memory MB | Peak MB | Idle CPU ms | Animate CPU ms | Scroll CPU ms | Idle frame ms | Animate frame ms | Scroll frame ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| menu | rakit | 35.8 | 5.6 | 6.0 | 0.116 / 0.277 | 0.191 / 0.812 | 0.114 / 0.271 | 1.20 / 31.05 | 1.15 / 11.04 | 1.08 / 8.93 |
+| menu | rmlui | 28.2 | 4.5 | 4.5 | 0.130 / 0.367 | 0.157 / 0.367 | 0.125 / 0.323 | 0.56 / 16.85 | 0.60 / 12.40 | 0.56 / 10.47 |
+| menu | chrome | 65.0 | 24.1 | 24.1 | 0.355 / n/a | 1.020 / n/a | 1.157 / n/a | 17.40 / 17.60 | 0.70 / 17.00 | 17.40 / 17.80 |
+| menu | imgui | 9.2 | 1.9 | 2.5 | 0.038 / 0.134 | 0.037 / 0.121 | 0.041 / 0.124 | 0.61 / 16.89 | 0.65 / 12.59 | 0.63 / 10.41 |
+| settings | rakit | 37.5 | 6.8 | 8.2 | 0.408 / 0.750 | 0.740 / 3.083 | 1.662 / 4.418 | 0.82 / 16.82 | 0.92 / 11.48 | 2.98 / 9.11 |
+| settings | rmlui | 38.3 | 5.8 | 6.0 | 0.502 / 0.936 | 0.519 / 1.008 | 0.558 / 0.978 | 0.88 / 16.90 | 0.90 / 11.61 | 0.99 / 9.48 |
+| settings | chrome | 73.8 | 24.2 | 48.1 | 0.418 / n/a | 0.896 / n/a | 0.407 / n/a | 17.40 / 17.70 | 0.60 / 17.40 | 0.20 / 0.90 |
+| settings | imgui | 8.2 | 1.9 | 2.5 | 0.055 / 0.161 | 0.101 / 0.207 | 0.050 / 0.167 | 0.42 / 16.75 | 0.58 / 12.74 | 0.53 / 10.35 |
+| list | rakit | 2163.1 | 68.1 | 140.9 | 0.080 / 0.187 | 15.892 / 537.834 | 46.201 / 578.464 | 0.91 / 16.63 | 16.61 / 541.24 | 49.37 / 582.07 |
+| list | rmlui | 164.4 | 46.1 | 46.5 | 9.340 / 11.546 | 9.283 / 12.580 | 9.858 / 14.133 | 10.01 / 17.67 | 9.97 / 15.48 | 12.44 / 18.13 |
+| list | chrome | 262.0 | 56.7 | 76.6 | 0.416 / n/a | 1.167 / n/a | 0.652 / n/a | 17.30 / 17.70 | 0.80 / 17.40 | 0.20 / 2.90 |
+| list | imgui | 8.5 | 1.9 | 2.4 | 1.370 / 2.103 | 1.350 / 2.066 | 1.342 / 2.058 | 2.25 / 17.51 | 1.61 / 10.03 | 1.60 / 7.75 |
+| nested | rakit | 76.6 | 17.9 | 23.0 | 0.170 / 0.362 | 3.109 / 20.962 | 4.188 / 27.503 | 0.99 / 16.83 | 3.63 / 22.29 | 4.92 / 28.28 |
+| nested | rmlui | 39.3 | 8.6 | 8.7 | 0.946 / 1.601 | 0.956 / 1.507 | 0.983 / 1.640 | 1.40 / 16.96 | 1.35 / 10.43 | 1.49 / 8.58 |
+| nested | chrome | 97.3 | 28.0 | 43.2 | 0.397 / n/a | 1.182 / n/a | 0.682 / n/a | 17.40 / 17.70 | 0.90 / 17.40 | 0.30 / 3.00 |
+| nested | imgui | 7.4 | 2.0 | 2.6 | 0.179 / 0.358 | 0.173 / 0.333 | 0.173 / 0.331 | 0.63 / 16.74 | 0.63 / 12.22 | 0.62 / 10.19 |
 
 C API benchmarks on the same laptop (release build, no GPU):
 
 | Benchmark | Median ms | p99 ms | Allocations | Target |
 | --- | ---: | ---: | ---: | --- |
-| `update_changed` | 5.61 | 7.34 | | less than 0.5 ms: not met |
+| `update_changed` | 6.04 | 7.93 | 598 in each update | less than 0.5 ms: not met |
 | `update_unchanged` | 0.002 | 0.002 | 0 in 2,000 updates | close to 0 ms, no allocation: met |
-| `parse` (51,349 bytes) | 14.4 | 14.8 | | less than 5 ms: not met |
-| `list_load` | 1203 | | | |
-| `list_change` | 557 | 583 | | |
-| `list_hover` | 552 | 577 | | |
-| `list_read` | 11.7 | 12.6 | | |
+| `parse` (51,349 bytes) | 14.4 | 14.5 | 783 in each load | less than 5 ms: not met |
+| `list_load` | 1198 | | 16,796 in each load | |
+| `list_change` | 555 | 593 | 8,171 in each update | |
+| `list_hover` | 533 | 568 | 8,047 in each update | |
+| `list_read` | 11.7 | 13.4 | 0 | |
 
 ## Slow spots
 
@@ -240,20 +276,20 @@ What the results show, slowest first, and the next step for each:
 1. **A change in a large document does all the work again.** A change of
    one bound value, a hover or a scroll rebinds the whole tree, computes all
    styles again, shapes all text again with HarfBuzz, lays out all boxes and
-   makes the whole draw list. One change in the 2,000-row list takes 557 ms,
-   and the 1,000-element screen takes 5.6 ms. Next: rebind only the changed
+   makes the whole draw list. One change in the 2,000-row list takes 555 ms,
+   and the 1,000-element screen takes 6.0 ms. Next: rebind only the changed
    subtrees, compute styles only for elements whose state or classes changed
    (and their children), keep the shaped text of nodes whose text and style
    did not change, and make a frame that only scrolls or animates skip the
    cascade.
-2. **Load time of large documents.** The 2,000-row list loads in 2.1 s
-   (RmlUi 0.16 s, Chrome 0.32 s), and a 50 KB screen in 14 ms. About a third
+2. **Load time of large documents.** The 2,000-row list loads in 2.2 s
+   (RmlUi 0.16 s, Chrome 0.26 s), and a 50 KB screen in 14 ms. About a third
    of the time is in memory allocation and copies. Each element tests every
    CSS rule (no rule index by id, class and tag), and the first frame after a
    load computes all styles a second time. Next: index the rules, remove the
    second style pass, and cut the allocations per node.
-3. **Nested scroll panels.** Scroll and hover in the nested screen take 3 to
-   4.5 ms (RmlUi and Chrome about 1 ms): each scroll step restyles and lays
+3. **Nested scroll panels.** Scroll and hover in the nested screen take 3.1
+   to 4.2 ms (RmlUi and Chrome about 1 ms): each scroll step restyles and lays
    out the whole document (slow spot 1).
 4. **List bindings read each item at each update.** A list binding that is
    not manual reads all items at each update, also when no document uses it:
@@ -265,5 +301,6 @@ What the results show, slowest first, and the next step for each:
    step in the expansion and the restyle of the copies.
 
 Where Rakit UI is already good: a frame with no change costs almost nothing
-(0.002 ms, no allocation), so an idle screen with a large list costs 0.07 ms
-where RmlUi takes 9.6 ms; and memory stays far below a browser.
+(0.002 ms, no allocation), so an idle screen with a large list costs 0.08 ms
+where RmlUi takes 9.3 ms; and memory stays below a browser, except for the
+peak of the 2,000-row list (141 MB, Chrome 77 MB).
