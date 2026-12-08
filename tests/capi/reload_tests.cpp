@@ -728,6 +728,10 @@ TEST_CASE("reload: the host callbacks during a reload get busy from the context"
         REQUIRE(rkui_context_create(&desc, &context) == RKUI_OK);
         reentry.context = context;
         REQUIRE(rkui_document_load(context, "screen.html", 11, &reentry.document) == RKUI_OK);
+        // A second document of the same files: the reload of the first one
+        // must not end the busy state of the call.
+        rkui_document second = 0;
+        REQUIRE(rkui_document_load(context, "screen.html", 11, &second) == RKUI_OK);
         host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css"><p id="a">New)");
         host.files.add("screen.css", "p { width: 20px; colour: red }");
 
