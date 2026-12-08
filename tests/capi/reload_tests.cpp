@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using rakit::test::bind_text;
 using rakit::test::BindingFixture;
@@ -623,4 +624,122 @@ TEST_CASE("reload: an element handle of an unloaded document finds nothing in th
     std::size_t length = 0;
     CHECK(rkui_element_get_text(screen.get(), old, nullptr, 0, &length) ==
           RKUI_ERROR_INVALID_HANDLE);
+}
+
+TEST_CASE("reload: an unload after a reload of the focused document gives the next document "
+          "of its place no focus") {
+    TestHost host;
+    std::string many = R"(<link rel="stylesheet" href="menu.css">)";
+    for (int span = 0; span < 50; ++span) {
+        many += "<span>x</span>";
+    }
+    many += R"(<button id="far"></button>)";
+    host.files.add("many.html", many);
+    host.files.add("few.html",
+                   R"(<link rel="stylesheet" href="menu.css"><button id="a"></button>)");
+    const InputFixture screen(host, "<p></p>", menu_css);
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_document_unload(screen.get(), screen.document()) == RKUI_OK);
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(screen.get(), "many.html", 9, &document) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    rkui_element far = 0;
+    REQUIRE(rkui_document_find_element_by_id(screen.get(), document, "far", 3, &far) == RKUI_OK);
+    REQUIRE(rkui_set_focus(screen.get(), far) == RKUI_OK);
+
+    REQUIRE(rkui_file_changed(screen.get(), "many.html", 9) == RKUI_OK);
+    REQUIRE(rkui_document_unload(screen.get(), document) == RKUI_OK);
+    REQUIRE(rkui_document_load(screen.get(), "few.html", 8, &document) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(focus(screen) == 0);
+}
+
+TEST_CASE("reload: a focus change from the host after a reload stays") {
+    TestHost host;
+    const InputFixture screen(host, R"(<button id="a"></button><button id="b"></button>)",
+                              menu_css);
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
+    host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><button id="a"></button>)"
+                                R"(<button id="b" style="display: none"></button>)");
+    REQUIRE(rkui_file_changed(screen.get(), "menu.html", 9) == RKUI_OK);
+
+    REQUIRE(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(focus(screen) == 0);
+}
+
+namespace {
+
+// A host whose diagnostic callback and file interface call the context
+// during a reload, and keep the results.
+struct Reentry {
+    TestHost* host = nullptr;
+    rkui_context* context = nullptr;
+    rkui_document document = 0;
+    std::vector<rkui_result> results;
+    bool armed = false;
+
+    void call() {
+        if (!armed) {
+            return;
+        }
+        results.push_back(rkui_file_changed(context, "screen.html", 11));
+        results.push_back(rkui_document_unload(context, document));
+    }
+
+    static void report(void* user_data, const rkui_diagnostic* /*diagnostic*/) {
+        static_cast<Reentry*>(user_data)->call();
+    }
+
+    static rkui_result load(void* user_data, const char* path, std::size_t path_length,
+                            const void** out_data, std::size_t* out_size) {
+        auto* self = static_cast<Reentry*>(user_data);
+        self->call();
+        const rkui_file_interface files = self->host->files.interface();
+        return files.load(files.user_data, path, path_length, out_data, out_size);
+    }
+
+    static void release(void* user_data, const void* data, std::size_t size) {
+        const rkui_file_interface files = static_cast<Reentry*>(user_data)->host->files.interface();
+        files.release(files.user_data, data, size);
+    }
+};
+
+} // namespace
+
+TEST_CASE("reload: the host callbacks during a reload get busy from the context") {
+    for (const std::string_view path :
+         {std::string_view("screen.html"), std::string_view("screen.css")}) {
+        TestHost host;
+        Reentry reentry;
+        reentry.host = &host;
+        host.files.add("screen.html",
+                       R"(<link rel="stylesheet" href="screen.css"><p id="a">Old</p>)");
+        host.files.add("screen.css", "p { width: 10px }");
+        rkui_context_desc desc = host.context_desc();
+        desc.diagnostics =
+            rkui_diagnostic_callback{.user_data = &reentry, .report = &Reentry::report};
+        desc.files = rkui_file_interface{
+            .user_data = &reentry, .load = &Reentry::load, .release = &Reentry::release};
+        rkui_context* context = nullptr;
+        REQUIRE(rkui_context_create(&desc, &context) == RKUI_OK);
+        reentry.context = context;
+        REQUIRE(rkui_document_load(context, "screen.html", 11, &reentry.document) == RKUI_OK);
+        host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css"><p id="a">New)");
+        host.files.add("screen.css", "p { width: 20px; colour: red }");
+
+        reentry.armed = true;
+        CHECK(rkui_file_changed(context, path.data(), path.size()) != RKUI_ERROR_BUSY);
+        reentry.armed = false;
+
+        CHECK(!reentry.results.empty());
+        for (const rkui_result result : reentry.results) {
+            CHECK(result == RKUI_ERROR_BUSY);
+        }
+        CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+        CHECK(rkui_context_destroy(context) == RKUI_OK);
+    }
 }

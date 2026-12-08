@@ -121,6 +121,8 @@ typedef struct game_state {
     rkui_context* context;
     rkui_element status;
     rkui_element chosen;
+    /* The body, whose handle stops after a new text.html. */
+    rkui_element body;
 } game_state;
 
 static void reset_game(game_state* game) {
@@ -436,17 +438,17 @@ static void log_focus(void* user_data, const rkui_event* event) {
 /* Finds the status text and the level buttons, and adds the listeners. */
 static int listen_to_document(rkui_context* context, rkui_document document, game_state* game) {
     rkui_element levels = 0;
-    rkui_element body = 0;
     rkui_listener listener = 0;
     game->context = context;
     return rkui_document_find_element_by_id(context, document, "status", 6, &game->status) ==
                RKUI_OK &&
            rkui_document_query_selector(context, document, ".levels", 7, &levels) == RKUI_OK &&
-           rkui_document_query_selector(context, document, "body", 4, &body) == RKUI_OK &&
+           rkui_document_query_selector(context, document, "body", 4, &game->body) == RKUI_OK &&
+           levels != 0 && game->body != 0 &&
            rkui_element_add_listener(context, levels, RKUI_EVENT_CLICK, choose_level, game,
                                      &listener) == RKUI_OK &&
-           rkui_element_add_listener(context, body, RKUI_EVENT_FOCUS, log_focus, game, &listener) ==
-               RKUI_OK;
+           rkui_element_add_listener(context, game->body, RKUI_EVENT_FOCUS, log_focus, game,
+                                     &listener) == RKUI_OK;
 }
 
 /* The files of the UI: the watch that finds saved files, the path of
@@ -499,8 +501,7 @@ static void reload_files(rkui_context* context, game_state* game) {
         }
         return;
     }
-    if (rkui_element_get_text(context, game->status, NULL, 0, &length) ==
-        RKUI_ERROR_INVALID_HANDLE) {
+    if (rkui_element_get_text(context, game->body, NULL, 0, &length) == RKUI_ERROR_INVALID_HANDLE) {
         game->chosen = 0;
         if (!listen_to_document(context, html_document, game)) {
             SDL_Log("cannot add the listeners");

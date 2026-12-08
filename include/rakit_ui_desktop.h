@@ -47,7 +47,7 @@ RKUI_DESKTOP_API rkui_result rkui_desktop_get_file_interface(rkui_file_interface
  * Its file interface reads files as the default desktop file interface does,
  * and records the time and size of each file that it gives. A poll finds the
  * recorded files that changed and tells the context with rkui_file_changed.
- * One thread uses a watch at a time.
+ * Use one watch for each context. One thread uses a watch at a time.
  */
 typedef struct rkui_desktop_watch rkui_desktop_watch;
 

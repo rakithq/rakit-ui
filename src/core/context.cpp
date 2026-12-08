@@ -1150,11 +1150,13 @@ std::expected<Document*, Error> Context::make_document(Dom dom, std::string_view
         return std::unexpected(read.error());
     }
     BindingCall binding_call{.context = this, .slot = slot};
+    // A reload stays busy after the document is made.
+    const bool was_busy = busy_;
     busy_ = true;
     const std::expected<Document*, Error> document = Document::create(
         std::move(dom), std::move(sheets.list), styles->inputs.span(), faces.span(), viewport_,
         allocator_, html_diagnostics, binding_host(binding_call));
-    busy_ = false;
+    busy_ = was_busy;
     if (!document) {
         release_fonts(faces.span());
         return std::unexpected(document.error());
@@ -1426,6 +1428,9 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (focus_target_.slot == index) {
         focus_target_ = PointerTarget{};
     }
+    if (reload_focus_.slot == index) {
+        reload_focus_ = ReloadFocus{};
+    }
     dirty_ = true;
     return {};
 }
@@ -1456,6 +1461,9 @@ void Context::forget_tree(std::uint32_t index) noexcept {
 }
 
 std::expected<void, Error> Context::file_changed(std::string_view path) noexcept {
+    // The host callbacks of a reload (diagnostics, files, bindings) must not
+    // change or unload a document that the reload replaces.
+    busy_ = true;
     std::expected<void, Error> first = {};
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
@@ -1470,6 +1478,7 @@ std::expected<void, Error> Context::file_changed(std::string_view path) noexcept
             first = reloaded;
         }
     }
+    busy_ = false;
     return first;
 }
 
@@ -3488,6 +3497,8 @@ bool Context::can_navigate_to(std::uint32_t slot, NodeIndex node) const noexcept
 }
 
 bool Context::move_focus(const PointerTarget& target) noexcept {
+    // A focus change after a reload wins over the choice of the reload.
+    reload_focus_ = ReloadFocus{};
     if (target.slot == focus_target_.slot && target.node == focus_target_.node) {
         return false;
     }
