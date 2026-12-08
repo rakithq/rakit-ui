@@ -106,7 +106,8 @@ class Document {
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
           shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
-          shape_cache_(allocator), allocator_(allocator) {
+          relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT), shape_cache_(allocator),
+          allocator_(allocator) {
         // The styles of a new document are from these states. Without
         // memory, the first restyle computes all styles.
         if (!styled_states_.append(states_.span())) {
@@ -498,6 +499,19 @@ class Document {
     // A bind that changed only the text of text nodes: the styles stay, and
     // only the inline content is made again.
     std::expected<void, Error> bind_text(BoundTree tree, const Viewport& viewport) noexcept;
+    // Notes the containers of the changed text for a layout of only their
+    // lines, and gives the glyphs of the other runs of `content` their
+    // places of the last layout. Gives false when the runs do not match.
+    bool note_relayout(const Dom& dom, std::span<const std::uint8_t> changed,
+                       const InlineContent& content, std::span<GlyphPlace> places) noexcept;
+    // Adds the containers of the changed text nodes to relayout_, and marks
+    // them in `dirty` (one byte for each node). Gives false when a text has
+    // no such container.
+    bool note_relayout_containers(const Dom& dom, std::span<const std::uint8_t> changed,
+                                  Array<std::uint8_t>& dirty) noexcept;
+    void copy_run_places(const InlineContent& old_content, const InlineRun& old_run,
+                         const InlineContent& content, const InlineRun& run,
+                         std::span<GlyphPlace> places) const noexcept;
 
     // The parsed tree. The plan and the bound tree point into it.
     Dom source_;
@@ -556,6 +570,9 @@ class Document {
     // trees have the same attributes, so the styles stay the same. Empty
     // when they point into tree_.
     BoundTree styled_tree_;
+    // The containers whose lines the next layout makes again, or empty for a
+    // full layout.
+    Array<NodeIndex> relayout_;
     // The shaped text of the last builds of the inline content. A cache only:
     // present() and the other const steps can fill it.
     mutable ShapeCache shape_cache_;

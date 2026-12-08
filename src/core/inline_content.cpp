@@ -198,17 +198,7 @@ class InlineBuilder {
             if (changed_[index] == 0) {
                 continue;
             }
-            // The container of the run of the text: the nearest block or
-            // inline-block, or the text itself when it is a flex item.
-            NodeIndex container = index;
-            while (container != no_node &&
-                   !(nodes[container].kind == NodeKind::element &&
-                     (styles_[container].display == Display::block ||
-                      styles_[container].display == Display::inline_block)) &&
-                   !(nodes[container].kind == NodeKind::text &&
-                     styles_[container].display == Display::block)) {
-                container = nodes[container].parent;
-            }
+            const NodeIndex container = run_container(*dom_, styles_, index);
             if (container != no_node) {
                 dirty_[container] = 1;
             }
@@ -888,6 +878,21 @@ class InlineBuilder {
     bool warned_default_font_ = false;
     bool warned_block_ = false;
 };
+
+NodeIndex run_container(const Dom& dom, std::span<const Style> styles, NodeIndex text) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    NodeIndex container = text;
+    while (container != no_node) {
+        const Display display = styles[container].display;
+        const bool element = nodes[container].kind == NodeKind::element;
+        if ((element && (display == Display::block || display == Display::inline_block)) ||
+            (!element && display == Display::block)) {
+            return container;
+        }
+        container = nodes[container].parent;
+    }
+    return no_node;
+}
 
 std::expected<InlineContent, Error>
 InlineContent::build(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,

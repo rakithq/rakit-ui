@@ -991,6 +991,13 @@ std::expected<void, Error> Document::bind_text(BoundTree tree, const Viewport& v
     if (!places) {
         return std::unexpected(places.error());
     }
+    // When the boxes are up to date, the next layout can lay out only the
+    // lines of the containers with changed text.
+    relayout_.clear();
+    if (previous != nullptr && !needs_layout_ && !layout_animated_ &&
+        !note_relayout(tree.dom, changed.span(), *content, places->span())) {
+        relayout_.clear();
+    }
     // The styles and the style attributes point into the attributes of the
     // tree of the last cascade: keep that tree.
     if (styled_tree_.dom.nodes().empty()) {
@@ -1004,7 +1011,83 @@ std::expected<void, Error> Document::bind_text(BoundTree tree, const Viewport& v
     follow_host_texts();
     // The shown styles and their inline content follow the new text.
     show_after_change(viewport);
+    if (content_from_shown_) {
+        // The shown styles gave other inline content.
+        relayout_.clear();
+    }
     return {};
+}
+
+bool Document::note_relayout_containers(const Dom& dom, std::span<const std::uint8_t> changed,
+                                        Array<std::uint8_t>& dirty) noexcept {
+    const std::span<const Style> styles = computed_.styles();
+    if (!dirty.reserve(changed.size())) {
+        return false;
+    }
+    for (std::size_t index = 0; index < changed.size(); ++index) {
+        dirty.push_back_within_capacity(0);
+    }
+    for (NodeIndex index = 0; index < changed.size(); ++index) {
+        if (changed[index] == 0) {
+            continue;
+        }
+        const NodeIndex container = run_container(dom, styles, index);
+        if (container == no_node) {
+            return false;
+        }
+        if (dirty[container] == 0 && !relayout_.push_back(container)) {
+            return false;
+        }
+        dirty[container] = 1;
+    }
+    return true;
+}
+
+bool Document::note_relayout(const Dom& dom, std::span<const std::uint8_t> changed,
+                             const InlineContent& content, std::span<GlyphPlace> places) noexcept {
+    Array<std::uint8_t> dirty(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!note_relayout_containers(dom, changed, dirty)) {
+        return false;
+    }
+    // The other runs are copies: their glyphs keep the places of the last
+    // layout, which the copies of their items find at other indices.
+    const std::span<const InlineRun> old_runs = inline_content_.runs();
+    const std::span<const InlineRun> new_runs = content.runs();
+    std::size_t old_run = 0;
+    std::size_t new_run = 0;
+    while (old_run < old_runs.size() || new_run < new_runs.size()) {
+        const bool old_dirty = old_run < old_runs.size() && dirty[old_runs[old_run].container] != 0;
+        const bool new_dirty = new_run < new_runs.size() && dirty[new_runs[new_run].container] != 0;
+        if (old_dirty || new_dirty) {
+            old_run += old_dirty ? 1 : 0;
+            new_run += new_dirty ? 1 : 0;
+            continue;
+        }
+        if (old_run == old_runs.size() || new_run == new_runs.size() ||
+            old_runs[old_run].container != new_runs[new_run].container) {
+            return false;
+        }
+        copy_run_places(inline_content_, old_runs[old_run], content, new_runs[new_run], places);
+        ++old_run;
+        ++new_run;
+    }
+    return true;
+}
+
+void Document::copy_run_places(const InlineContent& old_content, const InlineRun& old_run,
+                               const InlineContent& content, const InlineRun& run,
+                               std::span<GlyphPlace> places) const noexcept {
+    const std::span<const InlineItem> old_items = old_content.items(old_run);
+    const std::span<const InlineItem> items = content.items(run);
+    for (std::size_t number = 0; number < items.size() && number < old_items.size(); ++number) {
+        for (std::uint32_t glyph = 0; glyph < items[number].glyph_count; ++glyph) {
+            places[items[number].first_glyph + glyph] =
+                places_[old_items[number].first_glyph + glyph];
+        }
+    }
+    for (std::uint32_t glyph = 0; glyph < run.ellipsis_glyph_count; ++glyph) {
+        places[run.first_ellipsis_glyph + glyph] = places_[old_run.first_ellipsis_glyph + glyph];
+    }
 }
 
 std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
@@ -1410,8 +1493,15 @@ void Document::layout(const Viewport& viewport) noexcept {
     const std::span<const ReplacedSize> replaced = replaced_.size() == tree_.dom.nodes().size()
                                                        ? replaced_.span()
                                                        : std::span<const ReplacedSize>();
-    compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
-                   scratch_.span(), places_.span(), replaced);
+    // After a change of only text, only the lines of its containers when
+    // that moves no other box.
+    if (relayout_.empty() ||
+        !relayout_lines(tree_.dom.nodes(), styles(), inline_content_, viewport, boxes_.span(),
+                        scratch_.span(), places_.span(), replaced, relayout_.span())) {
+        compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
+                       scratch_.span(), places_.span(), replaced);
+    }
+    relayout_.clear();
     scroll_inputs();
     needs_layout_ = false;
 }

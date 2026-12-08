@@ -129,6 +129,12 @@ struct InlineRun {
 
 constexpr std::uint32_t no_run = std::numeric_limits<std::uint32_t>::max();
 
+// The node whose run holds the text node `text`: its nearest block or
+// inline-block parent, or the text itself when it is a flex item. no_node
+// when there is none.
+[[nodiscard]] NodeIndex run_container(const Dom& dom, std::span<const Style> styles,
+                                      NodeIndex text) noexcept;
+
 class InlineContent {
   public:
     // Builds the inline content of a document. Reports a warning when text

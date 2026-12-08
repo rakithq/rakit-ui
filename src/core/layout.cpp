@@ -193,6 +193,19 @@ class LayoutEngine {
         : nodes_(nodes), styles_(styles), content_(content), viewport_(viewport), boxes_(boxes),
           scratch_(scratch), places_(places), replaced_(replaced) {}
 
+    // Lays out again only the lines of `containers` after a change of only
+    // the text of their runs, when that cannot move another box (see
+    // relayout_lines()). Gives false when it cannot.
+    bool relayout(std::span<const NodeIndex> containers) noexcept {
+        // All are checked before the first one changes.
+        return std::ranges::all_of(
+                   containers,
+                   [this](NodeIndex container) noexcept { return can_relayout(container); }) &&
+               std::ranges::all_of(containers, [this](NodeIndex container) noexcept {
+                   return relayout_container(container);
+               });
+    }
+
     void run() noexcept {
         mark_boxes();
         layout_top_level();
@@ -203,6 +216,106 @@ class LayoutEngine {
     }
 
   private:
+    // True when the lines of `container` can change with no change of its
+    // size or of another box: it is a block in block flow up to the top,
+    // with no scroll container around or in it, and its children are only
+    // text and inline elements that are not relative.
+    [[nodiscard]] bool can_relayout(NodeIndex container) const noexcept {
+        if (container >= nodes_.size() || nodes_[container].kind != NodeKind::element ||
+            !boxes_[container].displayed || !scratch_[container].has_layout ||
+            scratch_[container].scroll_owner != no_node || is_scroll_container(container)) {
+            return false;
+        }
+        for (NodeIndex node = container; node != no_node; node = nodes_[node].parent) {
+            const Style& style = styles_[node];
+            if (style.display != Display::block || is_absolute(node) ||
+                (node != container && is_scroll_container(node))) {
+                return false;
+            }
+        }
+        for (NodeIndex child = nodes_[container].first_child; child != no_node;
+             child = nodes_[child].next_sibling) {
+            if (nodes_[child].kind == NodeKind::element && boxes_[child].displayed &&
+                !is_plain_inline(child)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // True for an inline element whose children are all text or such
+    // elements, and that is not relative: its boxes are only line parts.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    [[nodiscard]] bool is_plain_inline(NodeIndex index) const noexcept {
+        if (styles_[index].display != Display::inline_level ||
+            styles_[index].position != Positioning::static_value || is_replaced(index)) {
+            return false;
+        }
+        for (NodeIndex child = nodes_[index].first_child; child != no_node;
+             child = nodes_[child].next_sibling) {
+            if (nodes_[child].kind == NodeKind::element && boxes_[child].displayed &&
+                !is_plain_inline(child)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // relayout() for one container: the same input as its last layout. Gives
+    // false when the content got another size.
+    bool relayout_container(NodeIndex container) noexcept {
+        const ContentInput input = scratch_[container].layout_input;
+        const ContentResult before = scratch_[container].layout_result;
+        // The children start as in mark_boxes(); the node after the
+        // subtree has a smaller depth.
+        const std::uint32_t depth = scratch_[container].depth;
+        NodeIndex end = container + 1;
+        for (; end < nodes_.size() && scratch_[end].depth > depth; ++end) {
+            const ScrollArea scroll = boxes_[end].scroll;
+            const bool displayed = boxes_[end].displayed;
+            const LayoutScratch old = scratch_[end];
+            scratch_[end] = LayoutScratch{};
+            scratch_[end].depth = old.depth;
+            scratch_[end].positioned_parent = old.positioned_parent;
+            scratch_[end].scroll_owner = old.scroll_owner;
+            scratch_[end].in_overflow = old.in_overflow;
+            scratch_[end].scroll_shift_x = old.scroll_shift_x;
+            scratch_[end].scroll_shift_y = old.scroll_shift_y;
+            boxes_[end] = LayoutBox{};
+            boxes_[end].displayed = displayed;
+            boxes_[end].scroll = scroll;
+        }
+        LayoutScratch& scratch = scratch_[container];
+        scratch.has_layout = false;
+        scratch.measure_count = 0;
+        scratch.next_measure = 0;
+        scratch.max_content_width = -1.0F;
+        scratch.min_content_width = -1.0F;
+        const ContentResult after =
+            layout_content(container, input.content_width, input.content_height,
+                           SizeLimits{.min = input.min_height, .max = input.max_height});
+        if (after.content_height != before.content_height ||
+            after.first_baseline != before.first_baseline ||
+            after.last_baseline != before.last_baseline ||
+            after.has_content != before.has_content || after.top.size() != before.top.size() ||
+            after.bottom.size() != before.bottom.size()) {
+            return false;
+        }
+        // The line parts are relative to the container, which has its
+        // place in viewport coordinates, scroll included.
+        for (NodeIndex index = container + 1; index < end; ++index) {
+            if (!boxes_[index].displayed) {
+                continue;
+            }
+            const NodeIndex parent = offset_parent(index);
+            if (parent != no_node) {
+                boxes_[index].x += boxes_[parent].x;
+                boxes_[index].y += boxes_[parent].y;
+            }
+        }
+        return true;
+    }
+
     // Gives each element with a box `displayed`, and zero values to the
     // other nodes. A parent comes before its children in the nodes.
     void mark_boxes() noexcept {
@@ -2940,6 +3053,15 @@ void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
                     std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
                     std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced) noexcept {
     LayoutEngine(nodes, styles, content, viewport, boxes, scratch, places, replaced).run();
+}
+
+bool relayout_lines(std::span<const Node> nodes, std::span<const Style> styles,
+                    const InlineContent& content, const Viewport& viewport,
+                    std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
+                    std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced,
+                    std::span<const NodeIndex> containers) noexcept {
+    return LayoutEngine(nodes, styles, &content, viewport, boxes, scratch, places, replaced)
+        .relayout(containers);
 }
 
 } // namespace rakit::ui
