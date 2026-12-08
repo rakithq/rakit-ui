@@ -160,3 +160,26 @@ TEST_CASE("stacking: a top-level absolute box goes to its insets and takes no pl
     CHECK(screen.layout("over").border_box.y == 5.0F);
     CHECK(screen.layout("after").border_box.y == 50.0F);
 }
+
+TEST_CASE("stacking: z-index has no effect on a box that is not positioned or a flex item") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"html(<div class="r1" style="transform: scale(1); )html"
+                              R"html(z-index: 5"></div><div class="r2 rel up"></div>)html",
+                              boxes_css);
+    REQUIRE(screen.ok());
+
+    // Both are layers with z-index 0 in tree order, as in Chrome.
+    CHECK(paint_order(screen) == "1 2");
+}
+
+TEST_CASE("stacking: a top-level absolute box with no insets stays at its place in the flow") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div class="r1"></div>)"
+                              R"(<div id="over" class="r2" style="position: absolute"></div>)",
+                              boxes_css);
+    REQUIRE(screen.ok());
+
+    CHECK(screen.layout("over").border_box.y == 50.0F);
+}

@@ -808,54 +808,49 @@ class HitVisitor {
 
 } // namespace
 
+void Document::find_hit_points(float x_position, float y_position,
+                               std::span<HitPoint> points) const noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    const HitTree tree{.nodes = nodes, .boxes = boxes_.span(), .styles = styles()};
+    const HitPoint top{
+        .local = Point{.x = static_cast<double>(x_position), .y = static_cast<double>(y_position)},
+        .valid = true,
+        .content_inside = true,
+        .holder = no_node,
+        .holder_self = no_node,
+    };
+    // A parent comes before its children: each node takes the point and the
+    // clips from its parent and from the box that holds it.
+    for (NodeIndex node = 0; node < nodes.size(); ++node) {
+        const NodeIndex parent = nodes[node].parent;
+        const Style& style = styles()[node];
+        HitPoint& point = points[node];
+        const HitPoint& outer = parent != no_node ? points[parent] : top;
+        const Holders holders = holders_of(nodes[node], style, node, outer.holder_self);
+        point.holder = holders.holder;
+        point.holder_self = holders.holder_self;
+        const std::expected<Point, NoInverse> local =
+            outer.valid ? into_box(tree, node, outer.local) : std::unexpected(NoInverse{});
+        point.valid = local.has_value();
+        point.local = local.value_or(Point{});
+        point.content_inside = point.holder == no_node || points[point.holder].content_inside;
+        if (const ClipAxes axes = nodes[node].kind == NodeKind::element && boxes_[node].displayed
+                                      ? clip_axes(tree_.dom, node, style)
+                                      : ClipAxes{.x = false, .y = false};
+            axes.x || axes.y) {
+            point.content_inside = point.content_inside && point.valid &&
+                                   in_padding_box(boxes_[node], style, axes, point.local);
+        }
+    }
+}
+
 NodeIndex Document::hit_test(float x_position, float y_position, const Viewport& viewport,
                              std::span<PaintLayer> layers,
                              std::span<HitPoint> points) const noexcept {
     const std::span<const Node> nodes = tree_.dom.nodes();
-    const HitTree tree{.nodes = nodes, .boxes = boxes_.span(), .styles = styles()};
     NodeIndex found = no_node;
     if (layers.size() >= nodes.size() && points.size() >= nodes.size()) {
-        // A parent comes before its children: each node takes the point and
-        // the clips from its parent and from the box that holds it.
-        for (NodeIndex node = 0; node < nodes.size(); ++node) {
-            const NodeIndex parent = nodes[node].parent;
-            const Style& style = styles()[node];
-            HitPoint& point = points[node];
-            const HitPoint outer = parent != no_node
-                                       ? points[parent]
-                                       : HitPoint{
-                                             .local =
-                                                 Point{
-                                                     .x = static_cast<double>(x_position),
-                                                     .y = static_cast<double>(y_position),
-                                                 },
-                                             .valid = true,
-                                             .content_inside = true,
-                                             .holder = no_node,
-                                             .holder_self = no_node,
-                                         };
-            const bool element = nodes[node].kind == NodeKind::element;
-            point.holder =
-                element && style.position == Positioning::absolute ? outer.holder_self : parent;
-            point.holder_self =
-                element && holds_absolute_boxes(nodes[node], style) ? node : outer.holder_self;
-            point.valid = false;
-            if (outer.valid) {
-                if (const std::expected<Point, NoInverse> local = into_box(tree, node, outer.local);
-                    local) {
-                    point.local = *local;
-                    point.valid = true;
-                }
-            }
-            point.content_inside = point.holder == no_node || points[point.holder].content_inside;
-            if (const ClipAxes axes = element && boxes_[node].displayed
-                                          ? clip_axes(tree_.dom, node, style)
-                                          : ClipAxes{.x = false, .y = false};
-                axes.x || axes.y) {
-                point.content_inside = point.content_inside && point.valid &&
-                                       in_padding_box(boxes_[node], style, axes, point.local);
-            }
-        }
+        find_hit_points(x_position, y_position, points);
         HitVisitor visitor(*this, points);
         PaintWalk<HitVisitor>(tree_.dom, styles(), boxes_.span(), inline_content_, layers, visitor)
             .run();

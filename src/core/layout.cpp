@@ -215,8 +215,8 @@ class LayoutEngine {
             // The scroll offset stays from the last layout.
             const ScrollArea scroll = boxes_[index].scroll;
             boxes_[index] = LayoutBox{};
-            boxes_[index].scroll.x = scroll.has_target ? scroll.target_x : scroll.x;
-            boxes_[index].scroll.y = scroll.has_target ? scroll.target_y : scroll.y;
+            boxes_[index].scroll.x = scroll.next_x();
+            boxes_[index].scroll.y = scroll.next_y();
             // The content of a template has no box, as in a browser, also
             // when the template itself has one.
             // A text node has a box when it is a flex item with text.
@@ -251,16 +251,17 @@ class LayoutEngine {
                styles_[index].position == Positioning::absolute;
     }
 
-    struct StaticPlace {
-        float x;
-        float y;
+    // A place or a move in px.
+    struct Offset {
+        float x = 0.0F;
+        float y = 0.0F;
     };
 
     // The static place of an absolute box in the border box of its holder:
     // the boxes between its parent and the holder are in the flow, so their
     // places add up.
-    [[nodiscard]] StaticPlace static_place_of(NodeIndex index) const noexcept {
-        StaticPlace result{.x = scratch_[index].static_x, .y = scratch_[index].static_y};
+    [[nodiscard]] Offset static_place_of(NodeIndex index) const noexcept {
+        Offset result{.x = scratch_[index].static_x, .y = scratch_[index].static_y};
         const NodeIndex holder = scratch_[index].positioned_parent;
         for (NodeIndex node = nodes_[index].parent; node != holder && node != no_node;) {
             result.x += boxes_[node].x;
@@ -274,8 +275,7 @@ class LayoutEngine {
     // The static place of an absolute box in a flex container, in its border
     // box: the place of the box as the only item
     // of the container (CSS Flexbox 1, section 4.1).
-    [[nodiscard]] StaticPlace flex_static_offset(NodeIndex container,
-                                                 NodeIndex index) const noexcept {
+    [[nodiscard]] Offset flex_static_offset(NodeIndex container, NodeIndex index) const noexcept {
         const Style& style = styles_[container];
         const LayoutBox& outer = boxes_[container];
         const LayoutBox& box = boxes_[index];
@@ -311,8 +311,8 @@ class LayoutEngine {
         }
         const float left = outer.border.left + outer.padding.left;
         const float top = outer.border.top + outer.padding.top;
-        return row ? StaticPlace{.x = left + main, .y = top + cross}
-                   : StaticPlace{.x = left + cross, .y = top + main};
+        return row ? Offset{.x = left + main, .y = top + cross}
+                   : Offset{.x = left + cross, .y = top + main};
     }
 
     // Absolute boxes come after the flow, when the size of each holder is
@@ -386,10 +386,10 @@ class LayoutEngine {
         share_free_space(style.inset[side_top], style.inset[side_bottom], style.margin[side_top],
                          style.margin[side_bottom], height, box.height, box.margin.top,
                          box.margin.bottom);
-        StaticPlace static_place = static_place_of(index);
+        Offset static_place = static_place_of(index);
         if (const NodeIndex parent = nodes_[index].parent;
             parent != no_node && styles_[parent].display == Display::flex) {
-            const StaticPlace offset = flex_static_offset(parent, index);
+            const Offset offset = flex_static_offset(parent, index);
             static_place.x += offset.x;
             static_place.y += offset.y;
         }
@@ -532,11 +532,6 @@ class LayoutEngine {
             boxes_[index].y += boxes_[parent].y;
         }
     }
-
-    struct Offset {
-        float x = 0.0F;
-        float y = 0.0F;
-    };
 
     // The glyphs and boxes on a line are relative to the container of the
     // run, not to the inline box around them: they move with each relative
@@ -764,7 +759,7 @@ class LayoutEngine {
     }
 
     // The offset of a relative box from its insets, in the content box of
-    // `holder`, the box that holds it in the flow.
+    // `parent`, the box that holds it in the flow.
     [[nodiscard]] Offset relative_offset(NodeIndex index, NodeIndex parent) const noexcept {
         const Style& style = styles_[index];
         float width = viewport_.width;
@@ -926,13 +921,8 @@ class LayoutEngine {
                is_absolute(index);
     }
 
-    // True for a box whose overflow is hidden, scroll or auto on an axis: it
-    // clips its content and can scroll it. clip clips but does not scroll.
     [[nodiscard]] bool is_scroll_container(NodeIndex index) const noexcept {
-        const OverflowAxes overflow = computed_overflow(styles_[index]);
-        return nodes_[index].kind == NodeKind::element &&
-               ((overflow.x != Overflow::visible && overflow.x != Overflow::clip) ||
-                (overflow.y != Overflow::visible && overflow.y != Overflow::clip));
+        return ui::is_scroll_container(nodes_[index], styles_[index]);
     }
 
     // Sets the width and the horizontal margins of a block in block flow

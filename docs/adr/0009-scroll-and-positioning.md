@@ -46,7 +46,12 @@ Chrome.
 4. Focus: a focus move from `rkui_navigate` or `rkui_set_focus` scrolls each
    scroll container around the element, from the nearest out, by the least
    amount that shows the whole element (its top left corner when it is
-   larger). Chrome's `focus()` centers an element that is out of view and
+   larger). The scroll comes at the next update, after the layout of the
+   focus style, so that an element that grows with `:focus` shows whole; a
+   wheel or `rkui_element_set_scroll` after the focus move wins over it.
+   Spatial navigation takes a candidate out of the viewport when a scroll
+   container around it is in the viewport, so that a gamepad reaches the
+   next row of a panel at the edge of the screen. Chrome's `focus()` centers an element that is out of view and
    does not move one that shows in part; a gamepad list needs the next item
    to show whole, so the library differs here. A focus from a pointer press
    does not scroll.
@@ -54,14 +59,16 @@ Chrome.
    box or a box that makes a stacking context (a positioned box or a flex
    item with a z-index, opacity under 1, a transform). Each stacking context
    paints its own box, its layers with a negative z-index, its flow, its
-   layers with z-index auto or 0 in tree order, then the positive ones. An
-   inline box that is not atomic is never a layer: it paints in its line.
+   layers with z-index auto or 0 in tree order, then the positive ones.
+   `z-index` sorts only a positioned box or a flex item. An inline box that
+   is not atomic is never a layer: it paints in its line.
    One walk (`PaintWalk`, src/core/paint_order.hpp) gives the order to
    paint and to hit tests, so that the pointer always gets the box that is
    drawn on top. A transformed box now paints over a later sibling in the
    flow, as in Chrome (M1-20 kept document order).
 6. Clips: a scroll container and `overflow: clip` clip their content to the
-   padding box, on each axis that does not show the overflow. An absolute
+   padding box, on each axis that does not show the overflow. Overflow has
+   no effect on an inline box that is not atomic, as in Chrome. An absolute
    box is in the clip of a box only when that box is on its chain of
    containing blocks. The scissor gets the bounding box of the clip after
    the transforms. When the padding box has round corners (the border radii
@@ -84,3 +91,7 @@ Chrome.
   page with many layers deep in the tree costs more paint time (the
   benchmarks ticket measures it).
 - A scroll offset change runs the layout again.
+- Spatial navigation does not give positioned boxes the priority of their
+  own paint layers, as Chrome does.
+- A relative inline box that goes over more than one line holds absolute
+  boxes in the bounding box of its parts, not in its first and last parts.

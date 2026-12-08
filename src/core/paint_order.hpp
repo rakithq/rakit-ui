@@ -31,6 +31,26 @@ namespace rakit::ui {
     return parent;
 }
 
+// The boxes that hold a node: the box that holds it in the flow (its
+// containing block), and the box that holds the absolute boxes in it (itself
+// or a parent).
+struct Holders {
+    NodeIndex holder = no_node;
+    NodeIndex holder_self = no_node;
+};
+
+// The holders of `index` from the holder_self of its parent. A pass in node
+// order finds them for all nodes, as containing_parent() does for one.
+[[nodiscard]] inline Holders holders_of(const Node& node, const Style& style, NodeIndex index,
+                                        NodeIndex parent_holder_self) noexcept {
+    const bool element = node.kind == NodeKind::element;
+    return Holders{
+        .holder =
+            element && style.position == Positioning::absolute ? parent_holder_self : node.parent,
+        .holder_self = element && holds_absolute_boxes(node, style) ? index : parent_holder_self,
+    };
+}
+
 // The state of one node for a hit test: the point in the space of its box,
 // and whether the point is in the clips of its content.
 struct HitPoint {
@@ -53,6 +73,16 @@ struct PaintLayer {
     NodeIndex node;
 };
 
+// The z-index of a box that it applies to: a positioned box or a flex item
+// (CSS 2, section 9.9.1, and CSS Flexbox 1, section 4.3). 0 for auto and for
+// another box.
+[[nodiscard]] inline std::int32_t used_z_index(const Style& style, const Style* parent) noexcept {
+    const bool flex_item = parent != nullptr && parent->display == Display::flex;
+    return !style.z_index_auto && (style.position != Positioning::static_value || flex_item)
+               ? style.z_index
+               : 0;
+}
+
 // True when a box with this style makes a stacking context: a positioned box
 // or a flex item with a z-index, a box with opacity under 1 or with a
 // transform (CSS 2, Appendix E, and the specs of those properties).
@@ -61,13 +91,6 @@ struct PaintLayer {
     const bool flex_item = parent != nullptr && parent->display == Display::flex;
     return (!style.z_index_auto && (style.position != Positioning::static_value || flex_item)) ||
            style.opacity < 1.0F || takes_transform(node, style);
-}
-
-// True for a box that clips its content to its padding box: overflow other
-// than visible on an axis.
-[[nodiscard]] inline bool clips_content(const Style& style) noexcept {
-    const OverflowAxes overflow = computed_overflow(style);
-    return overflow.x != Overflow::visible || overflow.y != Overflow::visible;
 }
 
 // The axes on which a box clips its content: a text input clips its text on
@@ -81,6 +104,9 @@ struct ClipAxes {
                                         const Style& style) noexcept {
     if (control_type(dom, dom.nodes()[node]) == ControlType::text) {
         return ClipAxes{.x = true, .y = true};
+    }
+    if (!takes_overflow(dom.nodes()[node], style)) {
+        return ClipAxes{.x = false, .y = false};
     }
     const OverflowAxes overflow = computed_overflow(style);
     return ClipAxes{.x = overflow.x != Overflow::visible, .y = overflow.y != Overflow::visible};
@@ -195,9 +221,10 @@ template <class Visitor> class PaintWalk {
             return;
         }
         if (is_layer(node) && count_ < layers_.size()) {
-            const Style& style = styles_[node];
+            const NodeIndex parent = nodes_[node].parent;
             layers_[count_++] = PaintLayer{
-                .z_index = style.z_index_auto ? 0 : style.z_index,
+                .z_index =
+                    used_z_index(styles_[node], parent != no_node ? &styles_[parent] : nullptr),
                 .node = node,
             };
             if (makes_context(node)) {

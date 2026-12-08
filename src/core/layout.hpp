@@ -34,6 +34,10 @@ struct ScrollArea {
     float target_x = 0.0F;
     float target_y = 0.0F;
     bool has_target = false;
+
+    // The offset that the next layout takes.
+    [[nodiscard]] float next_x() const noexcept { return has_target ? target_x : x; }
+    [[nodiscard]] float next_y() const noexcept { return has_target ? target_y : y; }
 };
 
 // The box of a node after layout.
@@ -120,8 +124,8 @@ struct LayoutScratch {
     // The node whose border box the box of this node is relative to: the
     // container of its run for a box on a line, else no_node for the parent.
     NodeIndex offset_node = no_node;
-    // The nearest parent with a position other than static, which holds
-    // the absolute boxes in it, or no_node for the viewport.
+    // The nearest parent that holds the absolute boxes in it (a positioned
+    // or transformed box), or no_node for the viewport.
     NodeIndex positioned_parent = no_node;
     // The first absolute box that this box holds, and the next absolute box
     // that the same box holds: a list for each holder.

@@ -549,6 +549,8 @@ class Context {
     // Finds for each node of `document` the state that set_layer_state()
     // gives a layer, so that a layer needs no walk over its parents.
     std::expected<void, Error> prepare_layer_states(const Document& document) noexcept;
+    // prepare_layer_states() for one node, after its parents.
+    void add_layer_state(const Document& document, NodeIndex node) noexcept;
     // Makes the work space of the paint walk large enough for `document`.
     std::expected<void, Error> grow_layers(const Document& document) noexcept;
     friend class PaintVisitor;
@@ -833,11 +835,14 @@ class Context {
     }
     // True when the focus is on an element of a loaded document.
     [[nodiscard]] bool has_focus() const noexcept { return focus_target_.slot != no_slot; }
-    // Moves the focus to `target`, or takes it away for an empty target.
-    // Gives true when it changed.
     // Scrolls the scroll containers around the element of `target` so that
     // it shows (the focus moves of keys, gamepads and code).
     void scroll_into_view(const PointerTarget& target) noexcept;
+    // Makes the next update scroll the focused element into view, after the
+    // layout of its focus style.
+    void show_focus_at_update() noexcept;
+    // Moves the focus to `target`, or takes it away for an empty target.
+    // Gives true when it changed.
     bool move_focus(const PointerTarget& target) noexcept;
     // Moves the focus with spatial navigation. Gives true when it moved.
     bool navigate_spatially(NavDirection direction) noexcept;
@@ -914,6 +919,9 @@ class Context {
     // True when a scroll changed after the last update: the update finds the
     // hover again.
     bool scrolled_ = false;
+    // True when a focus move from keys, a gamepad or code waits for the next
+    // update to scroll the focused element into view.
+    bool show_focus_ = false;
     // The element that the first press of the buttons that are held now
     // started on, and if the UI used that press.
     PointerTarget press_target_;

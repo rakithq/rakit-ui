@@ -25,6 +25,25 @@ namespace rakit::ui {
     return style.position != Positioning::static_value || takes_transform(node, style);
 }
 
+// True for a box that overflow applies to: an element that is not an inline
+// box with no atomic content (CSS Overflow 3, section 3: block containers
+// and replaced boxes).
+[[nodiscard]] inline bool takes_overflow(const Node& node, const Style& style) noexcept {
+    return node.kind == NodeKind::element &&
+           (style.display != Display::inline_level || is_replaced(node));
+}
+
+// True for a scroll container: a box that overflow applies to, with
+// overflow hidden, scroll or auto on an axis. It clips its content and can
+// scroll it; overflow: clip clips but does not scroll.
+[[nodiscard]] inline bool is_scroll_container(const Node& node, const Style& style) noexcept {
+    const OverflowAxes overflow = computed_overflow(style);
+    const auto scrolls = [](Overflow value) noexcept {
+        return value != Overflow::visible && value != Overflow::clip;
+    };
+    return takes_overflow(node, style) && (scrolls(overflow.x) || scrolls(overflow.y));
+}
+
 // The number of radii in rkui_rounded_rect.radii: two for each corner.
 constexpr std::size_t radius_count = 2 * corner_count;
 

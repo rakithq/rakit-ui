@@ -267,6 +267,9 @@ class Document {
     // none. In the viewport but outside all boxes, it is the html element, as
     // in a browser. Gives no_node when no element is there. `layers` and
     // `points` are the work space of the walk, with one item for each node.
+    // Finds the HitPoint of each node for a point, for hit_test().
+    void find_hit_points(float x_position, float y_position,
+                         std::span<HitPoint> points) const noexcept;
     [[nodiscard]] NodeIndex hit_test(float x_position, float y_position, const Viewport& viewport,
                                      std::span<PaintLayer> layers,
                                      std::span<HitPoint> points) const noexcept;

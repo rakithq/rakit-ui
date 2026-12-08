@@ -8,6 +8,8 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -465,7 +467,7 @@ TEST_CASE("an overflow hidden box that a transform turns gives its children a tu
     CHECK(clip->kind == RKUI_CLIP_ROUNDED_RECT);
     // rotate(30deg) around the center (50, 50) puts the top left corner of
     // the box at this draw list point; the matrix takes it back to (0, 0).
-    const double angle = 30.0 * 3.14159265358979 / 180.0;
+    const double angle = 30.0 * std::numbers::pi / 180.0;
     const auto corner_x =
         static_cast<float>(50.0 - (50.0 * std::cos(angle)) + (50.0 * std::sin(angle)));
     const auto corner_y =
@@ -494,4 +496,112 @@ TEST_CASE("an absolute box in a transformed overflow box is in its clip, as in C
     CHECK(badge->use_scissor == 1);
     CHECK(badge->scissor.x == 10.0F);
     CHECK(badge->scissor.width == 100.0F);
+}
+
+TEST_CASE("overflow hidden on an inline span does not clip or hide its line, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div><span style="overflow: hidden">x)"
+                              R"(<button id="press" style="display: inline-block; height: 60px; )"
+                              R"(width: 40px; background-color: #fe0000"></button></span></div>)",
+                              "body { margin: 0 }\n#press:hover { color: #00ff00 }");
+    REQUIRE(screen.ok());
+
+    const std::optional<rkui_draw_command> press = command_of_color(screen, 0xfe);
+    REQUIRE(press.has_value());
+    CHECK(press->use_scissor == 0);
+    const rkui_element_layout box = screen.layout("press");
+    CHECK(screen.move(box.border_box.x + 20.0F, box.border_box.y + 30.0F) == 1);
+    CHECK(screen.computed("press", "color") == "rgb(0, 255, 0)");
+}
+
+TEST_CASE("a gamepad move down reaches the next row of a panel at the bottom of the viewport") {
+    TestHost host;
+    // The viewport is 600 px high. The panel is at 300 to 600, so b4 at 600
+    // to 700 is out of the viewport until the panel scrolls.
+    const InputFixture screen(
+        host,
+        R"(<div id="panel"><button id="b1"></button><button id="b2">)"
+        R"(</button><button id="b3"></button><button id="b4"></button></div>)",
+        "body { margin: 0 }\n"
+        "#panel { margin-top: 300px; width: 100px; height: 300px; "
+        "overflow: hidden }\n"
+        "button { display: block; width: 100px; height: 100px; "
+        "padding: 0; border: 0 }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("b3")) == RKUI_OK);
+
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.layout("panel").scroll_y == 100.0F);
+}
+
+TEST_CASE("a focus style that makes the element taller still shows all of it after the focus") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="panel"><button id="b1"></button><button id="b2">)"
+                              R"(</button><button id="b3"></button><button id="b4"></button>)"
+                              R"(<button id="b5"></button></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 100px; overflow: hidden }\n"
+                              "button { display: block; width: 100px; height: 30px; "
+                              "padding: 0; border: 0 }\n"
+                              "button:focus { height: 60px }");
+    REQUIRE(screen.ok());
+
+    CHECK(rkui_set_focus(screen.get(), screen.element("b3")) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    // b3 is at 60 to 120 with its focus style: the panel shows 20 to 120.
+    CHECK(screen.layout("panel").scroll_y == 20.0F);
+    CHECK(screen.layout("b3").border_box.y == 40.0F);
+}
+
+TEST_CASE("wheel and set scroll reject a null context, values that are not finite and bad "
+          "handles") {
+    TestHost host;
+    const InputFixture screen(host, list_html, list_css("auto"));
+    REQUIRE(screen.ok());
+    (void)screen.move(50.0F, 25.0F);
+    const float not_a_number = std::numeric_limits<float>::quiet_NaN();
+    const float infinite = std::numeric_limits<float>::infinity();
+    std::uint32_t used = 7;
+
+    CHECK(rkui_pointer_wheel(nullptr, 0.0F, 10.0F, &used) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(used == 0);
+    used = 7;
+    CHECK(rkui_pointer_wheel(screen.get(), not_a_number, 10.0F, &used) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(used == 0);
+    CHECK(rkui_pointer_wheel(screen.get(), 0.0F, infinite, &used) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_pointer_wheel(screen.get(), 0.0F, 10.0F, nullptr) == RKUI_OK);
+    const rkui_element panel = screen.element("panel");
+    CHECK(rkui_element_set_scroll(nullptr, panel, 0.0F, 1.0F) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_element_set_scroll(screen.get(), panel, 0.0F, not_a_number) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_element_set_scroll(screen.get(), panel, -infinite, 0.0F) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_element_set_scroll(screen.get(), panel ^ (std::uint64_t{1} << 63U), 0.0F, 1.0F) ==
+          RKUI_ERROR_INVALID_HANDLE);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    // Only the valid wheel scrolled.
+    CHECK(screen.layout("panel").scroll_y == 10.0F);
+}
+
+TEST_CASE("a wheel to the side scrolls a wide panel to the left") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="panel"><div id="wide"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 50px; overflow-x: auto }\n"
+                              "#wide { width: 300px; height: 20px }");
+    REQUIRE(screen.ok());
+    (void)screen.move(50.0F, 25.0F);
+
+    CHECK(wheel(screen, 500.0F, 0.0F) == 1);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.layout("panel").scroll_x == 200.0F);
+    CHECK(screen.layout("wide").border_box.x == -200.0F);
 }

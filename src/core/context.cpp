@@ -1766,6 +1766,7 @@ std::expected<void, Error> Context::set_scroll(std::uint64_t element, float x_of
     documents_[found->slot].document->scroll_to(found->node, x_offset, y_offset);
     dirty_ = true;
     scrolled_ = true;
+    show_focus_ = false;
     return {};
 }
 
@@ -2247,6 +2248,15 @@ std::expected<void, Error> Context::update_frame() noexcept {
     };
     if (const std::expected<void, Error> done = style_and_layout(); !done) {
         return fail(done.error());
+    }
+    // A focus move scrolls with the boxes of the focus style, as Chrome lays
+    // out before focus() scrolls.
+    if (show_focus_) {
+        show_focus_ = false;
+        scroll_into_view(focus_target_);
+        if (const std::expected<void, Error> done = style_and_layout(); !done) {
+            return fail(done.error());
+        }
     }
     // A binding or a scroll can move an element under a pointer that did not
     // move, as in a browser: find the hover again with the new boxes.
@@ -3119,8 +3129,8 @@ bool Context::wheel(float x_delta, float y_delta) noexcept {
         const OverflowAxes overflow = computed_overflow(document.styles()[node]);
         // An offset that waits for the next layout counts, so that wheel
         // events before an update add up.
-        const float scroll_x = box.scroll.has_target ? box.scroll.target_x : box.scroll.x;
-        const float scroll_y = box.scroll.has_target ? box.scroll.target_y : box.scroll.y;
+        const float scroll_x = box.scroll.next_x();
+        const float scroll_y = box.scroll.next_y();
         const auto moves = [](Overflow axis, float offset, float delta, float room) noexcept {
             const bool scrolls = axis == Overflow::scroll || axis == Overflow::auto_value;
             return scrolls && ((delta > 0.0F && offset < room) || (delta < 0.0F && offset > 0.0F));
@@ -3137,6 +3147,8 @@ bool Context::wheel(float x_delta, float y_delta) noexcept {
         document.scroll_to(node, x_offset, y_offset);
         dirty_ = true;
         scrolled_ = true;
+        // A scroll after a focus move wins over the scroll of the focus.
+        show_focus_ = false;
         return true;
     }
     return false;
@@ -3219,10 +3231,15 @@ bool Context::navigate(std::uint32_t direction) noexcept {
     }
     const bool moved = move_focus_in(direction);
     if (moved) {
-        scroll_into_view(focus_target_);
+        show_focus_at_update();
     }
     dispatch_pending();
     return moved;
+}
+
+void Context::show_focus_at_update() noexcept {
+    show_focus_ = true;
+    dirty_ = true;
 }
 
 void Context::scroll_into_view(const PointerTarget& target) noexcept {
@@ -3253,10 +3270,7 @@ void Context::scroll_into_view(const PointerTarget& target) noexcept {
     for (NodeIndex node = containing_parent(nodes, document.styles(), target.node); node != no_node;
          node = containing_parent(nodes, document.styles(), node)) {
         const LayoutBox& box = document.boxes()[node];
-        const OverflowAxes overflow = computed_overflow(document.styles()[node]);
-        const bool scrolls = (overflow.x != Overflow::visible && overflow.x != Overflow::clip) ||
-                             (overflow.y != Overflow::visible && overflow.y != Overflow::clip);
-        if (!box.displayed || !scrolls) {
+        if (!box.displayed || !is_scroll_container(nodes[node], document.styles()[node])) {
             continue;
         }
         const float left = box.x + box.border.left;
@@ -3265,8 +3279,8 @@ void Context::scroll_into_view(const PointerTarget& target) noexcept {
         const float client_height = box.height - box.border.top - box.border.bottom;
         // An offset that waits for the next layout moves the element too:
         // the boxes are from the last layout.
-        const float scroll_x = box.scroll.has_target ? box.scroll.target_x : box.scroll.x;
-        const float scroll_y = box.scroll.has_target ? box.scroll.target_y : box.scroll.y;
+        const float scroll_x = box.scroll.next_x();
+        const float scroll_y = box.scroll.next_y();
         const float x_position = element.x - moved_x - (scroll_x - box.scroll.x);
         const float y_position = element.y - moved_y - (scroll_y - box.scroll.y);
         const float x_offset = std::clamp(
@@ -3350,7 +3364,17 @@ NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
         if (Dom::is_html_or_body(nodes[index]) || !can_navigate_to(slot, index)) {
             continue;
         }
-        picker.consider(index, border_rect(document.boxes()[index]));
+        // A scroll container can scroll a candidate into view: the outermost
+        // one around it is its reach.
+        NodeIndex reach = index;
+        for (NodeIndex outer = containing_parent(nodes, document.styles(), index); outer != no_node;
+             outer = containing_parent(nodes, document.styles(), outer)) {
+            if (is_scroll_container(nodes[outer], document.styles()[outer])) {
+                reach = outer;
+            }
+        }
+        picker.consider(index, border_rect(document.boxes()[index]),
+                        border_rect(document.boxes()[reach]));
     }
     return picker.best() == no_candidate ? no_node : static_cast<NodeIndex>(picker.best());
 }
@@ -3551,7 +3575,7 @@ std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
         return std::unexpected(Error::invalid_argument);
     }
     move_focus(PointerTarget{.slot = found->slot, .node = found->node});
-    scroll_into_view(focus_target_);
+    show_focus_at_update();
     dispatch_pending();
     return {};
 }
@@ -3790,24 +3814,53 @@ void Context::set_layer_state(const Document& document, NodeIndex node) noexcept
     shape_clip_ = state.shape;
 }
 
-std::expected<void, Error> Context::prepare_layer_states(const Document& document) noexcept {
+void Context::add_layer_state(const Document& document, NodeIndex node) noexcept {
     const std::span<const Node> nodes = document.dom().nodes();
-    const std::span<const Style> styles = document.styles();
-    const std::span<const LayoutBox> boxes = document.boxes();
-    const std::size_t count = nodes.size();
-    for (const auto& reserved : {node_transforms_.reserve(count), node_clips_.reserve(count),
-                                 transforms_.reserve(count + 1), clip_states_.reserve(count + 1)}) {
-        if (!reserved) {
-            return reserved;
-        }
+    const LayoutBox& box = document.boxes()[node];
+    const Style& style = document.styles()[node];
+    const NodeIndex parent = nodes[node].parent;
+    const bool displayed = box.displayed && nodes[node].kind == NodeKind::element;
+    std::uint32_t transform = parent != no_node ? node_transforms_[parent] : 0;
+    if (displayed && takes_transform(nodes[node], style)) {
+        transforms_.push_back_within_capacity(transforms_[transform] * box_transform(box, style));
+        transform = static_cast<std::uint32_t>(transforms_.size() - 1);
     }
-    for (const auto& reserved : {node_holders_.reserve(count), holder_selves_.reserve(count)}) {
-        if (!reserved) {
-            return reserved;
-        }
+    node_transforms_.push_back_within_capacity(transform);
+    node_opacities_.push_back_within_capacity((parent != no_node ? node_opacities_[parent] : 1.0F) *
+                                              style.opacity);
+    const Holders holders =
+        holders_of(nodes[node], style, node, parent != no_node ? holder_selves_[parent] : no_node);
+    node_holders_.push_back_within_capacity(holders.holder);
+    holder_selves_.push_back_within_capacity(holders.holder_self);
+    std::uint32_t clip = holders.holder != no_node ? node_clips_[holders.holder] : 0;
+    if (const ClipAxes axes =
+            displayed ? clip_axes(document.dom(), node, style) : ClipAxes{.x = false, .y = false};
+        axes.x || axes.y) {
+        const ClipState outer = clip_states_[clip];
+        transform_ = transforms_[transform];
+        clipped_ = outer.clipped;
+        clip_ = outer.clip;
+        shape_clip_ = outer.shape;
+        clip_to(box, style, axes.x, axes.y);
+        clip_states_.push_back_within_capacity(
+            ClipState{.clipped = clipped_, .clip = clip_, .shape = shape_clip_});
+        clip = static_cast<std::uint32_t>(clip_states_.size() - 1);
     }
-    if (const std::expected<void, Error> reserved = node_opacities_.reserve(count); !reserved) {
-        return reserved;
+    node_clips_.push_back_within_capacity(clip);
+}
+
+std::expected<void, Error> Context::prepare_layer_states(const Document& document) noexcept {
+    const std::size_t count = document.dom().nodes().size();
+    const std::array<std::expected<void, Error>, 7> reserved = {
+        node_transforms_.reserve(count), node_clips_.reserve(count),
+        transforms_.reserve(count + 1),  clip_states_.reserve(count + 1),
+        node_holders_.reserve(count),    holder_selves_.reserve(count),
+        node_opacities_.reserve(count),
+    };
+    for (const std::expected<void, Error>& result : reserved) {
+        if (!result) {
+            return result;
+        }
     }
     node_transforms_.clear();
     node_clips_.clear();
@@ -3823,43 +3876,7 @@ std::expected<void, Error> Context::prepare_layer_states(const Document& documen
     // the box that holds it, and the clip of its content on the chain of
     // containing blocks.
     for (NodeIndex node = 0; node < count; ++node) {
-        const NodeIndex parent = nodes[node].parent;
-        const Style& style = styles[node];
-        const bool displayed = boxes[node].displayed && nodes[node].kind == NodeKind::element;
-        std::uint32_t transform = parent != no_node ? node_transforms_[parent] : 0;
-        if (displayed && takes_transform(nodes[node], style)) {
-            transforms_.push_back_within_capacity(transforms_[transform] *
-                                                  box_transform(boxes[node], style));
-            transform = static_cast<std::uint32_t>(transforms_.size() - 1);
-        }
-        node_transforms_.push_back_within_capacity(transform);
-        node_opacities_.push_back_within_capacity(
-            (parent != no_node ? node_opacities_[parent] : 1.0F) * style.opacity);
-        const NodeIndex outer_holder = parent != no_node ? holder_selves_[parent] : no_node;
-        const NodeIndex holder =
-            style.position == Positioning::absolute && nodes[node].kind == NodeKind::element
-                ? outer_holder
-                : parent;
-        node_holders_.push_back_within_capacity(holder);
-        holder_selves_.push_back_within_capacity(nodes[node].kind == NodeKind::element &&
-                                                         holds_absolute_boxes(nodes[node], style)
-                                                     ? node
-                                                     : outer_holder);
-        std::uint32_t clip = holder != no_node ? node_clips_[holder] : 0;
-        if (const ClipAxes axes = displayed ? clip_axes(document.dom(), node, style)
-                                            : ClipAxes{.x = false, .y = false};
-            axes.x || axes.y) {
-            const ClipState outer = clip_states_[clip];
-            transform_ = transforms_[transform];
-            clipped_ = outer.clipped;
-            clip_ = outer.clip;
-            shape_clip_ = outer.shape;
-            clip_to(boxes[node], style, axes.x, axes.y);
-            clip_states_.push_back_within_capacity(
-                ClipState{.clipped = clipped_, .clip = clip_, .shape = shape_clip_});
-            clip = static_cast<std::uint32_t>(clip_states_.size() - 1);
-        }
-        node_clips_.push_back_within_capacity(clip);
+        add_layer_state(document, node);
     }
     return {};
 }
