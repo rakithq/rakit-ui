@@ -96,15 +96,20 @@ class Document {
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
           inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
-          remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
+          styled_states_(allocator, RKUI_MEMORY_TAG_DOCUMENT), controls_(std::move(controls)),
+          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
+          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
           sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
           shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
-          shape_cache_(allocator), allocator_(allocator) {}
+          shape_cache_(allocator), allocator_(allocator) {
+        // The styles of a new document are from these states. Without
+        // memory, the first restyle computes all styles.
+        (void)styled_states_.append(states_.span());
+    }
 
     // The bound tree: the tree that the document shows.
     [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
@@ -352,10 +357,12 @@ class Document {
                                                     Array<FontFace>& faces,
                                                     const Viewport& viewport) noexcept;
 
-    // Computes the styles again for a new viewport, with no diagnostics:
-    // the load gave them. Gives Error::out_of_memory, and keeps the old
-    // styles, when the host has no memory.
-    std::expected<void, Error> restyle(const Viewport& viewport) noexcept;
+    // Computes the styles again, with no diagnostics: the load gave them.
+    // With `all`, computes all styles (for a new viewport). Else computes
+    // only the styles that the changed states of elements change, or all
+    // when it cannot know them. Gives Error::out_of_memory, and keeps the
+    // old styles, when the host has no memory.
+    std::expected<void, Error> restyle(const Viewport& viewport, bool all = false) noexcept;
 
     // Computes the box of each element. Needs no memory.
     void layout(const Viewport& viewport) noexcept;
@@ -403,6 +410,13 @@ class Document {
     std::expected<void, Error> refresh_shown(const Viewport& viewport) noexcept;
     // Makes the inline content and the glyph places again from `styles`.
     std::expected<void, Error> rebuild_content(std::span<const Style> styles) noexcept;
+    // Computes again only the styles of the elements whose states changed
+    // after the last cascade and that a selector tests, and of their
+    // children. Gives false when it cannot, so that the caller computes all
+    // styles again.
+    std::expected<bool, Error> restyle_changed(const Viewport& viewport) noexcept;
+    // Notes the states of the last cascade, for restyle_changed().
+    void note_styled_states() noexcept;
 
     // The arrays of a new bound tree with other nodes, and the pointer and
     // focus states on its nodes. With `same_nodes`, the arrays of the
@@ -478,6 +492,8 @@ class Document {
     Array<LayoutScratch> scratch_;
     // The state bits of each node, for the pseudo-classes.
     Array<std::uint8_t> states_;
+    // The state bits of the last cascade, or empty when it is not known.
+    Array<std::uint8_t> styled_states_;
     // The state of each node that is a form control.
     Array<ControlState> controls_;
     Array<NodeIndex> bound_of_source_;

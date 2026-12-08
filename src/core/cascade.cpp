@@ -214,8 +214,8 @@ class Cascader {
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
              Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides) noexcept
         : dom_(&dom), overrides_(overrides), inline_styles_(&inline_styles), sheets_(sheets),
-          matcher_(dom, states), inline_diagnostics_(inline_diagnostics), viewport_(viewport),
-          allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          states_(states), matcher_(dom, states), inline_diagnostics_(inline_diagnostics),
+          viewport_(viewport), allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -228,6 +228,7 @@ class Cascader {
           reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
@@ -238,19 +239,146 @@ class Cascader {
         if (const std::expected<void, Error> reserved = styles_.reserve(nodes.size()); !reserved) {
             return std::unexpected(reserved.error());
         }
+        if (const std::expected<void, Error> tested = test_states(nodes.size()); !tested) {
+            return std::unexpected(tested.error());
+        }
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             styles_.push_back_within_capacity(Style{});
-            if (nodes[index].kind != NodeKind::element) {
-                style_text(index);
-                continue;
-            }
-            if (const std::expected<void, Error> computed = compute(index); !computed) {
+            if (const std::expected<void, Error> computed = compute_node(index); !computed) {
                 return std::unexpected(computed.error());
             }
-            blockify(index);
         }
-        // The token list does not move any more: point each substituted
-        // transition value at its tokens, also the inherited copies.
+        point_transitions();
+        const std::size_t custom_count = custom_properties_.size();
+        const std::size_t token_count = tokens_.size();
+        return ComputedStyles(ComputedStyles::Parts{
+            .styles = std::move(styles_),
+            .custom_properties = std::move(custom_properties_),
+            .tokens = std::move(tokens_),
+            .tested = std::move(tested_),
+            .full_custom_count = custom_count,
+            .full_token_count = token_count,
+        });
+    }
+
+    // Computes the styles of the subtrees of `roots` again in `computed`
+    // (see recompute_styles()).
+    std::expected<void, Error> recompute(ComputedStyles& computed,
+                                         std::span<const std::uint8_t> roots,
+                                         Array<NodeIndex>& changed) noexcept {
+        ComputedStyles::Parts parts = computed.release_parts();
+        // The old entries of the custom properties stay: when they are more
+        // than the live ones, a full cascade frees them.
+        constexpr std::size_t slack = 4096;
+        if (parts.custom_properties.size() > (2 * parts.full_custom_count) + slack ||
+            parts.tokens.size() > (2 * parts.full_token_count) + slack) {
+            computed = ComputedStyles(std::move(parts));
+            return std::unexpected(Error::invalid_argument);
+        }
+        const std::size_t full_custom_count = parts.full_custom_count;
+        const std::size_t full_token_count = parts.full_token_count;
+        styles_ = std::move(parts.styles);
+        custom_properties_ = std::move(parts.custom_properties);
+        tokens_ = std::move(parts.tokens);
+        tested_ = std::move(parts.tested);
+        const auto put_back = [&]() noexcept {
+            computed = ComputedStyles(ComputedStyles::Parts{
+                .styles = std::move(styles_),
+                .custom_properties = std::move(custom_properties_),
+                .tokens = std::move(tokens_),
+                .tested = std::move(tested_),
+                .full_custom_count = full_custom_count,
+                .full_token_count = full_token_count,
+            });
+        };
+        const std::span<const Node> nodes = dom_->nodes();
+        Array<std::uint8_t> again(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        if (const std::expected<void, Error> prepared = prepare(); !prepared) {
+            put_back();
+            return prepared;
+        }
+        if (const std::expected<void, Error> reserved = again.reserve(nodes.size()); !reserved) {
+            put_back();
+            return reserved;
+        }
+        // A node is computed again when it or a parent is a root. Parents
+        // come before their children.
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            const NodeIndex parent = nodes[index].parent;
+            again.push_back_within_capacity(
+                roots[index] != 0 || (parent != no_node && again[parent] != 0) ? 1 : 0);
+        }
+        // rem uses the font size of the root element: an old one when it
+        // stays.
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            if (nodes[index].parent == no_node && nodes[index].kind == NodeKind::element) {
+                if (again[index] == 0) {
+                    has_root_ = true;
+                    root_font_size_ = styles_[index].font_size;
+                }
+                break;
+            }
+        }
+        matcher_ = SelectorMatcher(*dom_, ElementStates{
+                                              .bits = states_.bits,
+                                              .all = states_.all,
+                                              .tested = tested_.span(),
+                                          });
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            if (again[index] == 0) {
+                continue;
+            }
+            if (const std::expected<void, Error> added = changed.push_back(index); !added) {
+                put_back();
+                return added;
+            }
+            // The children set the bits of their selectors again.
+            tested_[index] = 0;
+            styles_[index] = Style{};
+            if (const std::expected<void, Error> computed_node = compute_node(index);
+                !computed_node) {
+                put_back();
+                return computed_node;
+            }
+        }
+        point_transitions();
+        put_back();
+        return {};
+    }
+
+  private:
+    // Makes the array of tested states, all zero, and gives it to the
+    // matcher.
+    std::expected<void, Error> test_states(std::size_t count) noexcept {
+        if (const std::expected<void, Error> reserved = tested_.reserve(count); !reserved) {
+            return reserved;
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            tested_.push_back_within_capacity(0);
+        }
+        matcher_ = SelectorMatcher(*dom_, ElementStates{
+                                              .bits = states_.bits,
+                                              .all = states_.all,
+                                              .tested = tested_.span(),
+                                          });
+        return {};
+    }
+
+    std::expected<void, Error> compute_node(NodeIndex index) noexcept {
+        if (node(index).kind != NodeKind::element) {
+            style_text(index);
+            return {};
+        }
+        if (const std::expected<void, Error> computed = compute(index); !computed) {
+            return computed;
+        }
+        blockify(index);
+        return {};
+    }
+
+    // The token list does not move any more: points each substituted
+    // transition value at its tokens, also the inherited copies.
+    void point_transitions() noexcept {
         for (Style& style : styles_.span()) {
             for (TransitionTokens& value : style.transitions) {
                 if (value.substituted) {
@@ -258,11 +386,8 @@ class Cascader {
                 }
             }
         }
-        return ComputedStyles(std::move(styles_), std::move(custom_properties_),
-                              std::move(tokens_));
     }
 
-  private:
     // A text node gets the inherited values of its parent, as the anonymous
     // box of a browser does. Text in a flex container is a flex item, a
     // block; other text is inline.
@@ -1079,6 +1204,7 @@ class Cascader {
     std::size_t next_override_ = 0;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
+    ElementStates states_;
     SelectorMatcher matcher_;
     DiagnosticSink inline_diagnostics_;
     Viewport viewport_;
@@ -1102,6 +1228,8 @@ class Cascader {
     Array<std::uint32_t> first_media_results_;
     // 1 when the viewport matches a sheet or an @media block, else 0.
     Array<std::uint8_t> media_results_;
+    // For each node, the states that a selector tested on it.
+    Array<std::uint8_t> tested_;
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.
@@ -1201,6 +1329,9 @@ bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
 }
 
 bool SelectorMatcher::has_state(NodeIndex index, std::uint8_t state) const noexcept {
+    if (!states_.tested.empty()) {
+        states_.tested[index] = static_cast<std::uint8_t>(states_.tested[index] | state);
+    }
     return (states_.all & state) != 0 ||
            (!states_.bits.empty() && (states_.bits[index] & state) != 0);
 }
@@ -1289,6 +1420,16 @@ compute_styles(const Dom& dom, const InlineStyles& inline_styles,
     return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
                     reported, overrides)
         .run();
+}
+
+std::expected<void, Error>
+recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
+                 std::span<const StyleSheetInput> sheets, const Viewport& viewport,
+                 const HostAllocator& allocator, const ElementStates& states,
+                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed) noexcept {
+    return Cascader(dom, inline_styles, sheets, DiagnosticSink::none(), viewport, allocator, states,
+                    nullptr, {})
+        .recompute(computed, roots, changed);
 }
 
 } // namespace rakit::ui

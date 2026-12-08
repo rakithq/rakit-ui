@@ -55,6 +55,10 @@ class Transitions {
         const Dom* dom;
         // The boxes of the last layout, of the new nodes.
         std::span<const LayoutBox> boxes;
+        // When not empty, only the styles of these nodes changed, in node
+        // order: `before` has one style for each of them, in the same order,
+        // and the nodes stay the same (`remap` is empty).
+        std::span<const NodeIndex> nodes;
     };
 
     // Starts, changes and stops the transitions after a style change (CSS
@@ -142,8 +146,11 @@ class Transitions {
         float width;
         float height;
     };
-    static ElementChange element_change(const StyleChange& change, NodeIndex old_node,
+    static ElementChange element_change(const StyleChange& change, const Style& before,
                                         NodeIndex node) noexcept;
+    // Starts, keeps or stops the transitions of all animatable properties of
+    // one element. Gives true when a transition starts or stops.
+    std::expected<bool, Error> change_element(const ElementChange& element) noexcept;
     // Writes the values of the transitions of one element into its style.
     static void apply_node(std::span<const Running> transitions, Style& style,
                            float pixel_ratio) noexcept;

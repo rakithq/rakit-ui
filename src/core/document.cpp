@@ -27,6 +27,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -270,6 +271,24 @@ bool same_attributes(const BoundTree& left, const BoundTree& right) noexcept {
     return true;
 }
 
+// True when two styles of a node give the same layout: they can differ
+// only in properties that change the look of the boxes, such as colors,
+// opacity, shadows and transforms.
+bool same_layout(const Style& before, const Style& after) noexcept {
+    Style looks = after;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        const auto property = static_cast<Property>(number);
+        if (is_animatable(property) && !changes_layout(property)) {
+            copy_value(property, before, looks);
+        }
+    }
+    // The settings of the transitions point into the tokens of each cascade.
+    looks.transitions = before.transitions;
+    // Two styles with the same values can still differ in the bytes between
+    // fields: then this gives false, and the caller only lays out again.
+    return std::memcmp(&looks, &before, sizeof(Style)) == 0;
+}
+
 // Computes the styles of `dom` with `sheets` and the states `states`, and
 // reports the warnings of the cascade to the sink of each sheet, and the
 // warnings of the style attributes to `inline_diagnostics`. The
@@ -437,6 +456,7 @@ void Document::take(Presentation presentation, const Viewport& viewport) noexcep
     content_from_shown_ = false;
     needs_layout_ = true;
     needs_restyle_ = false;
+    note_styled_states();
     // The document has its new styles now. A failure only leaves the
     // values of the transitions out until the next advance(), which tries
     // again and gives the error.
@@ -591,7 +611,16 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     return {};
 }
 
-std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
+std::expected<void, Error> Document::restyle(const Viewport& viewport, bool all) noexcept {
+    if (!all) {
+        const std::expected<bool, Error> changed = restyle_changed(viewport);
+        if (!changed) {
+            return std::unexpected(changed.error());
+        }
+        if (*changed) {
+            return {};
+        }
+    }
     std::expected<Presentation, Error> presentation =
         present(tree_.dom, inline_styles_, states_.span(), viewport);
     if (!presentation) {
@@ -604,6 +633,107 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept 
     }
     take(std::move(*presentation), viewport);
     return {};
+}
+
+void Document::note_styled_states() noexcept {
+    styled_states_.clear();
+    // Without memory, the next restyle computes all styles.
+    (void)styled_states_.append(states_.span());
+}
+
+std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    const std::span<const std::uint8_t> tested = computed_.tested_states();
+    if (tested.size() != nodes.size() || styled_states_.size() != nodes.size()) {
+        return false;
+    }
+    Array<std::uint8_t> roots(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<std::uint8_t> again(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!roots.reserve(nodes.size()) || !again.reserve(nodes.size())) {
+        return false;
+    }
+    std::size_t count = 0;
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        const unsigned moved = static_cast<unsigned>(states_[index] ^ styled_states_[index]);
+        const bool root = (moved & tested[index]) != 0;
+        const NodeIndex parent = nodes[index].parent;
+        const bool computed = root || (parent != no_node && again[parent] != 0);
+        roots.push_back_within_capacity(root ? 1 : 0);
+        again.push_back_within_capacity(computed ? 1 : 0);
+        count += computed ? 1 : 0;
+    }
+    if (count == 0) {
+        // No style changes. A restyle without them is for new text, for
+        // example the text of an input.
+        if (const std::expected<void, Error> rebuilt = rebuild_content(computed_.styles());
+            !rebuilt) {
+            return std::unexpected(rebuilt.error());
+        }
+        note_styled_states();
+        needs_restyle_ = false;
+        (void)refresh_shown(viewport);
+        return true;
+    }
+    // The shown styles before the change, for the transitions, and the
+    // computed ones, to put back after a failure: a failed update must leave
+    // the old styles, so that the next one starts the transitions.
+    Array<Style> before(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<Style> old(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<NodeIndex> targets(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<NodeIndex> changed(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!before.reserve(count) || !old.reserve(count) || !targets.reserve(count) ||
+        !changed.reserve(count)) {
+        return false;
+    }
+    const std::span<const Style> shown = styles();
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (again[index] != 0) {
+            before.push_back_within_capacity(shown[index]);
+            old.push_back_within_capacity(computed_.styles()[index]);
+            targets.push_back_within_capacity(index);
+        }
+    }
+    const auto put_back = [&]() noexcept {
+        ComputedStyles::Parts parts = computed_.release_parts();
+        for (std::size_t number = 0; number < targets.size(); ++number) {
+            parts.styles[targets[number]] = old[number];
+        }
+        computed_ = ComputedStyles(std::move(parts));
+    };
+    if (!recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport,
+                          allocator_, ElementStates{.bits = states_.span()}, roots.span(),
+                          changed)) {
+        // The full cascade makes all styles again.
+        put_back();
+        return false;
+    }
+    const std::expected<bool, Error> transitions =
+        transitions_.change_styles(Transitions::StyleChange{
+            .before = before.span(),
+            .after = computed_.styles(),
+            .remap = {},
+            .dom = &tree_.dom,
+            .boxes = boxes_.span(),
+            .nodes = targets.span(),
+        });
+    if (!transitions) {
+        put_back();
+        return std::unexpected(transitions.error());
+    }
+    bool layout = false;
+    const std::span<const Style> after = computed_.styles();
+    for (std::size_t number = 0; number < targets.size() && !layout; ++number) {
+        layout = !same_layout(old[number], after[targets[number]]);
+    }
+    if (layout) {
+        if (const std::expected<void, Error> rebuilt = rebuild_content(after); !rebuilt) {
+            return std::unexpected(rebuilt.error());
+        }
+    }
+    note_styled_states();
+    needs_restyle_ = false;
+    (void)refresh_shown(viewport);
+    return true;
 }
 
 namespace {

@@ -2306,7 +2306,7 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
         // memory, the next update computes all styles again.
         for (const std::uint32_t index : draw_order_.span()) {
             if (const std::expected<void, Error> restyled =
-                    documents_[index].document->restyle(viewport_);
+                    documents_[index].document->restyle(viewport_, true);
                 !restyled) {
                 return restyled;
             }

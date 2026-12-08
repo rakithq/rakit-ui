@@ -49,14 +49,47 @@ struct StyleSheetInput {
 // same index.
 class ComputedStyles {
   public:
-    ComputedStyles(Array<Style> styles, Array<CustomProperty> custom_properties,
-                   Array<Token> tokens) noexcept
-        : styles_(std::move(styles)), custom_properties_(std::move(custom_properties)),
-          tokens_(std::move(tokens)) {}
+    // All arrays of the computed styles, for recompute_styles().
+    struct Parts {
+        Array<Style> styles;
+        Array<CustomProperty> custom_properties;
+        Array<Token> tokens;
+        Array<std::uint8_t> tested;
+        // The sizes of the custom properties and of the tokens after the
+        // last full cascade: recompute_styles() adds entries, and does not
+        // remove the old ones.
+        std::size_t full_custom_count;
+        std::size_t full_token_count;
+    };
+
+    explicit ComputedStyles(Parts parts) noexcept
+        : styles_(std::move(parts.styles)), custom_properties_(std::move(parts.custom_properties)),
+          tokens_(std::move(parts.tokens)), tested_(std::move(parts.tested)),
+          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count) {}
+
+    // Gives all arrays away. The object then has no styles.
+    [[nodiscard]] Parts release_parts() noexcept {
+        return Parts{
+            .styles = std::move(styles_),
+            .custom_properties = std::move(custom_properties_),
+            .tokens = std::move(tokens_),
+            .tested = std::move(tested_),
+            .full_custom_count = full_custom_count_,
+            .full_token_count = full_token_count_,
+        };
+    }
 
     [[nodiscard]] std::span<const Style> styles() const noexcept { return styles_.span(); }
     // Gives the style array away. The object then has no styles.
     [[nodiscard]] Array<Style> release_styles() noexcept { return std::move(styles_); }
+
+    // For each node, the state bits that a selector tested on it (see
+    // ElementStates::tested): a change of a state bit of a node changes
+    // styles only when the bit is here. Empty when the cascade did not keep
+    // them.
+    [[nodiscard]] std::span<const std::uint8_t> tested_states() const noexcept {
+        return tested_.span();
+    }
 
     // The custom property `name` of the node at `index`, or null.
     [[nodiscard]] const CustomProperty* find_custom(NodeIndex index,
@@ -166,6 +199,9 @@ class ComputedStyles {
     Array<Style> styles_;
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
+    Array<std::uint8_t> tested_;
+    std::size_t full_custom_count_ = 0;
+    std::size_t full_token_count_ = 0;
 };
 
 // The states of the elements for the cascade.
@@ -176,6 +212,10 @@ struct ElementStates {
     // State bits that each element gets, so that the rules with :hover or
     // :active can apply and give their warnings.
     std::uint8_t all = 0;
+    // When not empty, one byte for each node: the matcher adds the bit of
+    // each state that a selector tests on the node. A change of the other
+    // states of the node cannot change a style.
+    std::span<std::uint8_t> tested;
 };
 
 // Matches the selectors of a style sheet with the elements of a DOM and
@@ -224,5 +264,21 @@ compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                const ElementStates& states = ElementStates(),
                Array<std::uint8_t>* reported = nullptr,
                std::span<const StyleOverride> overrides = {}) noexcept;
+
+// Computes the styles of the nodes in the subtree of each node with a byte
+// that is not 0 in `roots` again, in `computed`, with the same sheets and
+// style attributes as before, and the states `states` now. The other nodes
+// keep their styles. Appends each node that it computed again to `changed`,
+// in node order. `computed` must be from compute_styles() with tested
+// states, for the same nodes. Gives Error::out_of_memory when the host has
+// no memory: then `computed` can have a part of the new styles, and the
+// caller must compute all styles again. Gives Error::invalid_argument when
+// the custom properties of the old styles take too much room: then
+// `computed` is unchanged, and the caller computes all styles again.
+std::expected<void, Error>
+recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
+                 std::span<const StyleSheetInput> sheets, const Viewport& viewport,
+                 const HostAllocator& allocator, const ElementStates& states,
+                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed) noexcept;
 
 } // namespace rakit::ui
