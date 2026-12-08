@@ -16,6 +16,8 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
+
+#include <ctime>
 #endif
 
 namespace {
@@ -183,10 +185,15 @@ FileStamp stamp_file(std::string_view path) noexcept {
         return {};
     }
     constexpr std::int64_t nanoseconds_per_second = 1000000000;
+#ifdef __APPLE__
+    const timespec& changed = status.st_mtimespec;
+#else
+    const timespec& changed = status.st_mtim;
+#endif
     return FileStamp{
         .exists = true,
-        .time = (static_cast<std::int64_t>(status.st_mtim.tv_sec) * nanoseconds_per_second) +
-                static_cast<std::int64_t>(status.st_mtim.tv_nsec),
+        .time = (static_cast<std::int64_t>(changed.tv_sec) * nanoseconds_per_second) +
+                static_cast<std::int64_t>(changed.tv_nsec),
         .size = static_cast<std::uint64_t>(status.st_size),
     };
 #endif

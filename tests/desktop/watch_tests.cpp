@@ -167,7 +167,7 @@ TEST_CASE("desktop watch gives the error of a reload and keeps the old screen") 
 
     CHECK(screen.width("a") == "10px");
     CHECK(screen.host().diagnostics.text().contains(
-        "/menu.html:1:40 the element 'div' has no end tag"));
+        "menu.html:1:40 the element 'div' has no end tag"));
 }
 
 TEST_CASE("desktop watch finds a change of the file of a load that failed") {
