@@ -60,8 +60,11 @@ fi
 
 jobs=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
 # Each header in src/ is checked on its own too, so that it gets the checks of
-# src/ even when only test code includes it.
-if ! git ls-files -z '*.cpp' 'src/*.hpp' | xargs -0 -n 4 -P "$jobs" clang-tidy -p "$build" --quiet; then
+# src/ even when only test code includes it. The benchmarks are tools for
+# development that the coding conventions do not cover, and the comparison
+# programs need the headers of other libraries.
+if ! git ls-files -z '*.cpp' 'src/*.hpp' ':!:benchmarks/' |
+    xargs -0 -n 4 -P "$jobs" clang-tidy -p "$build" --quiet; then
     echo "run-clang-tidy: clang-tidy found problems" >&2
     exit 1
 fi
