@@ -61,6 +61,14 @@ std::size_t CountingAllocator::live_allocations(rkui_memory_tag tag) const noexc
     return tag < live_allocations_by_tag_.size() ? live_allocations_by_tag_[tag] : 0;
 }
 
+std::size_t CountingAllocator::live_bytes(rkui_memory_tag tag) const noexcept {
+    return tag < live_bytes_by_tag_.size() ? live_bytes_by_tag_[tag] : 0;
+}
+
+std::size_t CountingAllocator::peak_bytes(rkui_memory_tag tag) const noexcept {
+    return tag < peak_bytes_by_tag_.size() ? peak_bytes_by_tag_[tag] : 0;
+}
+
 void CountingAllocator::fail_after(std::size_t count) noexcept {
     fail_enabled_ = true;
     allocations_before_failure_ = count;
@@ -107,6 +115,9 @@ void* CountingAllocator::allocate(void* user_data, std::size_t size, std::size_t
     ++self->live_allocations_;
     ++self->live_allocations_by_tag_[tag];
     self->live_bytes_ += size;
+    self->live_bytes_by_tag_[tag] += size;
+    self->peak_bytes_by_tag_[tag] =
+        std::max(self->peak_bytes_by_tag_[tag], self->live_bytes_by_tag_[tag]);
     ++self->total_allocations_;
     return memory;
 }
@@ -129,6 +140,7 @@ void CountingAllocator::deallocate(void* user_data, void* memory, std::size_t si
     --self->live_allocations_;
     --self->live_allocations_by_tag_[tag];
     self->live_bytes_ -= size;
+    self->live_bytes_by_tag_[tag] -= size;
     std::free(header->base);
 }
 
