@@ -102,6 +102,10 @@ class Context {
     // Unloads a document. Gives Error::invalid_handle for a handle that is
     // not a loaded document of this context.
     std::expected<void, Error> unload_document(std::uint64_t handle) noexcept;
+    // Loads again each document that uses the file at `path`: its HTML file
+    // or a linked style sheet. A document that cannot load keeps its old
+    // tree and styles. Gives the error of the first such document.
+    std::expected<void, Error> file_changed(std::string_view path) noexcept;
 
     // Gives the handle of the first element (in document order) of a
     // document with the id `element_id`, or zero when no element has it. Gives
@@ -312,6 +316,26 @@ class Context {
         Array<FileDiagnostics> diagnostics;
         Array<StyleSheetInput> inputs;
     };
+
+    // The style sheets and fonts of a document, for its load or a reload.
+    struct DocumentStyles {
+        LoadedSheets sheets;
+        // The user agent sheet, then the sheets of `sheets`.
+        Array<StyleSheetInput> inputs;
+        Array<FontFace> faces;
+    };
+    // Loads the style sheets that the links of `dom` name and their fonts.
+    // Reports each error and warning. Gives Error::file_read, Error::parse
+    // or Error::out_of_memory after the first problem.
+    std::expected<DocumentStyles, Error> load_styles(const Dom& dom, std::string_view html_path,
+                                                     const DiagnosticSink& html_diagnostics) noexcept;
+    // The paths of the sheets of `sheets`, which point into sheets.paths.
+    [[nodiscard]] std::expected<Array<std::string_view>, Error>
+    sheet_path_views(const LoadedSheets& sheets) const noexcept;
+    // Loads the style sheets of a loaded document again and gives the
+    // document the new styles. On failure, the document keeps its old
+    // styles.
+    std::expected<void, Error> reload_style_sheets(Document& document) noexcept;
 
     // Loads one style sheet at `path` and adds it to `sheets`. Reports an
     // error at `link_position` in the document when the file interface

@@ -49,6 +49,9 @@ class StyleSheetList {
     void add(StyleSheet* sheet) noexcept {
         sheets_.push_back_within_capacity(Entry{.sheet = sheet});
     }
+    // Gives the sheets of this list to `other`, and the sheets of `other`
+    // to this list. Both lists must have the same allocator.
+    void swap(StyleSheetList& other) noexcept { std::swap(sheets_, other.sheets_); }
 
   private:
     // A struct, so that the array copies a plain object and not a pointer to
@@ -192,6 +195,10 @@ class Document {
         sheet_paths_ = std::move(paths);
         sheet_path_views_ = std::move(views);
     }
+    // The paths of the linked style sheets, in their order.
+    [[nodiscard]] std::span<const std::string_view> sheet_paths() const noexcept {
+        return sheet_path_views_.span();
+    }
     // The path of the file of a style sheet input (Candidate::source): the
     // linked sheet, or the HTML file for the style attribute. Empty for the
     // built-in sheet.
@@ -330,6 +337,18 @@ class Document {
     // The x of the caret of a text input, from the glyph places of the last
     // layout.
     [[nodiscard]] float caret_x(NodeIndex node) const noexcept;
+
+    // Uses new style sheets: computes the styles of the tree with `sheets`
+    // (the user agent sheet first, then the sheets of `list`) and the fonts
+    // of `faces`, and reports the warnings of the cascade to the sink of
+    // each sheet. Properties with a transition animate to their new values.
+    // On success, `list` and `faces` get the old sheets and faces, for the
+    // caller to release. On failure, the document keeps its old styles, and
+    // `list` and `faces` stay.
+    std::expected<void, Error> replace_style_sheets(StyleSheetList& list,
+                                                    std::span<const StyleSheetInput> sheets,
+                                                    Array<FontFace>& faces,
+                                                    const Viewport& viewport) noexcept;
 
     // Computes the styles again for a new viewport, with no diagnostics:
     // the load gave them. Gives Error::out_of_memory, and keeps the old

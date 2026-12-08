@@ -75,6 +75,8 @@ class MemoryFiles {
   public:
     // Adds or replaces the file at `path`.
     void add(std::string path, std::string text);
+    // Removes the file at `path`, so that a load of it fails.
+    void remove(std::string_view path);
 
     // The C API view of these files.
     rkui_file_interface interface() noexcept;

@@ -244,6 +244,59 @@ bool same_content(const BoundTree& left, const BoundTree& right) noexcept {
     return true;
 }
 
+// Computes the styles of `dom` with `sheets` and the states `states`, and
+// reports the warnings of the cascade to the sink of each sheet, and the
+// warnings of the style attributes to `inline_diagnostics`. The
+// warning flags are shared by more cascades: the later ones give states to
+// each element, so that the rules with :hover, :active and :focus give
+// their warnings too.
+std::expected<ComputedStyles, Error> checked_styles(const Dom& dom,
+                                                    const InlineStyles& inline_styles,
+                                                    std::span<const StyleSheetInput> sheets,
+                                                    const DiagnosticSink& inline_diagnostics,
+                                                    const Viewport& viewport,
+                                                    const HostAllocator& allocator,
+                                                    std::span<const std::uint8_t> states) noexcept {
+    Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
+                       ElementStates{.bits = states, .all = 0}, &reported);
+    if (!computed) {
+        return std::unexpected(computed.error());
+    }
+    // A rule for one state can override a rule for another state, so each
+    // combination of the states that the sheets use gets a cascade.
+    const unsigned used = used_states(sheets);
+    for (unsigned combination = used; combination != 0; combination = (combination - 1) & used) {
+        if (const std::expected<ComputedStyles, Error> checked = compute_styles(
+                dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
+                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(combination)},
+                &reported);
+            !checked) {
+            return std::unexpected(checked.error());
+        }
+    }
+    return computed;
+}
+
+// Copies of `sheets` with sinks that drop all diagnostics.
+std::expected<Array<StyleSheetInput>, Error> quiet(std::span<const StyleSheetInput> sheets,
+                                                   const HostAllocator& allocator) noexcept {
+    Array<StyleSheetInput> quiet_sheets(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = quiet_sheets.reserve(sheets.size());
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (const StyleSheetInput& input : sheets) {
+        quiet_sheets.push_back_within_capacity(StyleSheetInput{
+            .sheet = input.sheet,
+            .diagnostics = DiagnosticSink::none(),
+            .user_agent = input.user_agent,
+        });
+    }
+    return quiet_sheets;
+}
+
 } // namespace
 
 std::expected<Document*, Error>
@@ -276,39 +329,14 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     for (const Node& node : dom.nodes()) {
         states.push_back_within_capacity(initial_states(dom, node));
     }
-    // The warning flags are shared by more cascades: the later ones give
-    // states to each element, so that the rules with :hover, :active and
-    // :focus give their warnings at the load too.
-    Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator,
-                       ElementStates{.bits = states.span(), .all = 0}, &reported);
+        checked_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span());
     if (!computed) {
         return std::unexpected(computed.error());
     }
-    // A rule for one state can override a rule for another state, so each
-    // combination of the states that the sheets use gets a cascade.
-    const unsigned used = used_states(sheets);
-    for (unsigned combination = used; combination != 0; combination = (combination - 1) & used) {
-        if (const std::expected<ComputedStyles, Error> checked = compute_styles(
-                dom, *inline_styles, sheets, diagnostics, viewport, allocator,
-                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(combination)},
-                &reported);
-            !checked) {
-            return std::unexpected(checked.error());
-        }
-    }
-    Array<StyleSheetInput> quiet_sheets(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    if (const std::expected<void, Error> reserved = quiet_sheets.reserve(sheets.size());
-        !reserved) {
-        return std::unexpected(reserved.error());
-    }
-    for (const StyleSheetInput& input : sheets) {
-        quiet_sheets.push_back_within_capacity(StyleSheetInput{
-            .sheet = input.sheet,
-            .diagnostics = DiagnosticSink::none(),
-            .user_agent = input.user_agent,
-        });
+    std::expected<Array<StyleSheetInput>, Error> quiet_sheets = quiet(sheets, allocator);
+    if (!quiet_sheets) {
+        return std::unexpected(quiet_sheets.error());
     }
     Array<LayoutBox> boxes(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     if (const std::expected<void, Error> reserved = boxes.reserve(count); !reserved) {
@@ -343,7 +371,7 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     }
     return allocator.create<Document>(RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan),
                                       std::move(*tree), std::move(sheet_list),
-                                      std::move(quiet_sheets), std::move(*inline_styles),
+                                      std::move(*quiet_sheets), std::move(*inline_styles),
                                       std::move(*computed), std::move(*content), std::move(*places),
                                       std::move(boxes), std::move(scratch), std::move(states),
                                       std::move(*controls), std::move(*bound_of_source), allocator);
@@ -491,6 +519,47 @@ std::expected<bool, Error> Document::advance(double seconds, const Viewport& vie
         return std::unexpected(refreshed.error());
     }
     return true;
+}
+
+std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
+                                                          std::span<const StyleSheetInput> sheets,
+                                                          Array<FontFace>& faces,
+                                                          const Viewport& viewport) noexcept {
+    // The style attributes gave their warnings at the load.
+    std::expected<ComputedStyles, Error> computed =
+        checked_styles(tree_.dom, inline_styles_, sheets, DiagnosticSink::none(), viewport,
+                       allocator_, states_.span());
+    if (!computed) {
+        return std::unexpected(computed.error());
+    }
+    std::expected<Array<StyleSheetInput>, Error> quiet_sheets = quiet(sheets, allocator_);
+    if (!quiet_sheets) {
+        return std::unexpected(quiet_sheets.error());
+    }
+    std::expected<InlineContent, Error> content = InlineContent::build(
+        tree_.dom, computed->styles(), faces.span(), allocator_, DiagnosticSink::none());
+    if (!content) {
+        return std::unexpected(content.error());
+    }
+    std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator_);
+    if (!places) {
+        return std::unexpected(places.error());
+    }
+    if (const std::expected<void, Error> changed =
+            change_transitions(computed->styles(), tree_.dom, {}, boxes_.span());
+        !changed) {
+        return changed;
+    }
+    // The shown styles of the transitions come from the new sheets and
+    // fonts. The old sheets stay in `list` until the caller releases them.
+    sheet_list_.swap(list);
+    sheets_ = std::move(*quiet_sheets);
+    std::swap(font_faces_, faces);
+    take(Presentation{.computed = std::move(*computed),
+                      .content = std::move(*content),
+                      .places = std::move(*places)},
+         viewport);
+    return {};
 }
 
 std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {

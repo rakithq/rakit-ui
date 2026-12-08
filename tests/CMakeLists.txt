@@ -69,6 +69,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/input_tests.cpp
         capi/layout_tests.cpp
         capi/localization_tests.cpp
+        capi/reload_tests.cpp
         capi/style_tests.cpp
         capi/scroll_tests.cpp
         capi/stacking_tests.cpp

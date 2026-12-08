@@ -490,6 +490,39 @@ RKUI_API rkui_result rkui_document_load(rkui_context* context, const char* path,
  */
 RKUI_API rkui_result rkui_document_unload(rkui_context* context, rkui_document document);
 
+/**
+ * @brief Tells the context that a file changed, so that the documents that
+ * use it load it again (hot reload).
+ *
+ * The library compares `path` with the path of the HTML file of each
+ * document, as the host gave it to rkui_document_load, and with the path of
+ * each style sheet that the document links (relative to the folder of the
+ * HTML file). The bytes must be the same. A path that no document uses does
+ * nothing. Images and fonts do not load again.
+ *
+ * A changed style sheet gives the document new styles, and keeps its tree,
+ * its element handles, its listeners and the changes from code. A changed
+ * HTML file gives the document a new tree, with the same document handle:
+ * the bindings use the models of the context again, and the focus goes to
+ * the element with the same id, else to the element at the same place in
+ * the tree with the same tag name, else to the first element that can have
+ * focus. Scroll positions follow the same rule. The old element handles give
+ * RKUI_ERROR_INVALID_HANDLE, and the listeners and the changes from code go
+ * with the old tree.
+ *
+ * The documents load during this call, and show at the next rkui_update.
+ * The diagnostic callback gets each warning and each error. A document with
+ * an error keeps its old tree and styles.
+ *
+ * @param context The context.
+ * @param path The path of the file (UTF-8).
+ * @param path_length The length of `path` in bytes.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT, RKUI_ERROR_BUSY, or the
+ * result of the first document that could not load again:
+ * RKUI_ERROR_FILE_READ, RKUI_ERROR_PARSE or RKUI_ERROR_OUT_OF_MEMORY.
+ */
+RKUI_API rkui_result rkui_file_changed(rkui_context* context, const char* path, size_t path_length);
+
 /* ------------------------------------------------------------------------
  * Elements
  * ------------------------------------------------------------------------ */

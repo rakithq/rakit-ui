@@ -1062,6 +1062,58 @@ std::expected<void, Error> Context::load_style_sheets(const Dom& dom, std::strin
     return first_failure;
 }
 
+std::expected<Context::DocumentStyles, Error>
+Context::load_styles(const Dom& dom, std::string_view html_path,
+                     const DiagnosticSink& html_diagnostics) noexcept {
+    LoadedSheets sheets{
+        .list = StyleSheetList(allocator_),
+        .paths = Array<char>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+        .diagnostics = Array<FileDiagnostics>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+        .inputs = Array<StyleSheetInput>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+    };
+    if (const std::expected<void, Error> loaded =
+            load_style_sheets(dom, html_path, html_diagnostics, sheets);
+        !loaded) {
+        return std::unexpected(loaded.error());
+    }
+    // The user agent sheet comes first.
+    Array<StyleSheetInput> inputs(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = inputs.reserve(sheets.inputs.size() + 1);
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    inputs.push_back_within_capacity(StyleSheetInput{
+        .sheet = user_agent_sheet_,
+        .diagnostics = DiagnosticSink::none(),
+        .user_agent = true,
+    });
+    for (const StyleSheetInput& input : sheets.inputs.span()) {
+        inputs.push_back_within_capacity(input);
+    }
+    std::expected<Array<FontFace>, Error> faces = load_fonts(sheets);
+    if (!faces) {
+        return std::unexpected(faces.error());
+    }
+    return DocumentStyles{
+        .sheets = std::move(sheets),
+        .inputs = std::move(inputs),
+        .faces = std::move(*faces),
+    };
+}
+
+std::expected<Array<std::string_view>, Error>
+Context::sheet_path_views(const LoadedSheets& sheets) const noexcept {
+    Array<std::string_view> views(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = views.reserve(sheets.diagnostics.size());
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (const FileDiagnostics& sheet : sheets.diagnostics.span()) {
+        views.push_back_within_capacity(sheet.path);
+    }
+    return views;
+}
+
 std::expected<std::uint64_t, Error> Context::load_document(std::string_view path) noexcept {
     const std::expected<FileData, FileFailure> file = read_file(path);
     if (!file) {
@@ -1086,40 +1138,17 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(dom.error());
     }
 
-    LoadedSheets sheets{
-        .list = StyleSheetList(allocator_),
-        .paths = Array<char>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
-        .diagnostics = Array<FileDiagnostics>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
-        .inputs = Array<StyleSheetInput>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
-    };
-    if (const std::expected<void, Error> loaded =
-            load_style_sheets(*dom, path, html_diagnostics, sheets);
-        !loaded) {
-        return std::unexpected(loaded.error());
+    std::expected<DocumentStyles, Error> styles = load_styles(*dom, path, html_diagnostics);
+    if (!styles) {
+        return std::unexpected(styles.error());
     }
-    // The user agent sheet comes first.
-    Array<StyleSheetInput> inputs(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
-    if (const std::expected<void, Error> reserved = inputs.reserve(sheets.inputs.size() + 1);
-        !reserved) {
-        return std::unexpected(reserved.error());
-    }
-    inputs.push_back_within_capacity(StyleSheetInput{
-        .sheet = user_agent_sheet_,
-        .diagnostics = DiagnosticSink::none(),
-        .user_agent = true,
-    });
-    for (const StyleSheetInput& input : sheets.inputs.span()) {
-        inputs.push_back_within_capacity(input);
-    }
-    std::expected<Array<FontFace>, Error> faces = load_fonts(sheets);
-    if (!faces) {
-        return std::unexpected(faces.error());
-    }
+    LoadedSheets& sheets = styles->sheets;
+    Array<FontFace>& faces = styles->faces;
     // Get the memory for the draw order and the slot first, so that no step
     // after the document can fail. The bindings need the slot for the
     // handles of their host function calls.
     if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
-        release_fonts(faces->span());
+        release_fonts(faces.span());
         return std::unexpected(reserved.error());
     }
     // Look for a free place only when there is one: each loaded document is
@@ -1130,46 +1159,43 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         ++index;
     }
     if (index == max_documents) {
-        release_fonts(faces->span());
+        release_fonts(faces.span());
         return std::unexpected(Error::out_of_memory);
     }
     if (index == documents_.size()) {
         const std::expected<void, Error> added = documents_.push_back(
             DocumentSlot{.document = nullptr, .generation = 1, .retired = false});
         if (!added) {
-            release_fonts(faces->span());
+            release_fonts(faces.span());
             return std::unexpected(added.error());
         }
     }
     if (const std::expected<void, Error> read = read_models(); !read) {
-        release_fonts(faces->span());
+        release_fonts(faces.span());
         return std::unexpected(read.error());
     }
     BindingCall binding_call{.context = this, .slot = static_cast<std::uint32_t>(index)};
     busy_ = true;
     const std::expected<Document*, Error> document =
-        Document::create(std::move(*dom), std::move(sheets.list), inputs.span(), faces->span(),
+        Document::create(std::move(*dom), std::move(sheets.list), styles->inputs.span(),
+                         faces.span(),
                          viewport_, allocator_, html_diagnostics, binding_host(binding_call));
     busy_ = false;
     if (!document) {
-        release_fonts(faces->span());
+        release_fonts(faces.span());
         return std::unexpected(document.error());
     }
-    (*document)->set_font_faces(std::move(*faces));
+    (*document)->set_font_faces(std::move(faces));
     if (const std::expected<void, Error> named = (*document)->set_path(path); !named) {
         destroy_document(*document);
         return std::unexpected(named.error());
     }
-    Array<std::string_view> sheet_paths(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
-    if (const std::expected<void, Error> reserved = sheet_paths.reserve(sheets.diagnostics.size());
-        !reserved) {
+    std::expected<Array<std::string_view>, Error> sheet_paths = sheet_path_views(sheets);
+    if (!sheet_paths) {
         destroy_document(*document);
-        return std::unexpected(reserved.error());
+        return std::unexpected(sheet_paths.error());
     }
-    for (const FileDiagnostics& sheet : sheets.diagnostics.span()) {
-        sheet_paths.push_back_within_capacity(sheet.path);
-    }
-    (*document)->set_sheet_paths(std::move(sheets.paths), std::move(sheet_paths));
+    (*document)->set_sheet_paths(std::move(sheets.paths), std::move(*sheet_paths));
     DocumentSlot& slot = documents_[index];
     slot.document = *document;
     draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
@@ -1227,6 +1253,48 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (slide_target_.slot == index) {
         slide_target_ = PointerTarget{};
     }
+    dirty_ = true;
+    return {};
+}
+
+std::expected<void, Error> Context::file_changed(std::string_view path) noexcept {
+    std::expected<void, Error> first = {};
+    for (const std::uint32_t index : draw_order_.span()) {
+        Document& document = *documents_[index].document;
+        const std::span<const std::string_view> sheets = document.sheet_paths();
+        if (std::ranges::find(sheets, path) == sheets.end()) {
+            continue;
+        }
+        if (const std::expected<void, Error> reloaded = reload_style_sheets(document);
+            !reloaded && first) {
+            first = reloaded;
+        }
+    }
+    return first;
+}
+
+std::expected<void, Error> Context::reload_style_sheets(Document& document) noexcept {
+    FileDiagnostics file_diagnostics{.context = this, .path = document.path()};
+    const DiagnosticSink html_diagnostics(&FileDiagnostics::report, &file_diagnostics);
+    std::expected<DocumentStyles, Error> styles =
+        load_styles(document.source(), document.path(), html_diagnostics);
+    if (!styles) {
+        return std::unexpected(styles.error());
+    }
+    std::expected<Array<std::string_view>, Error> sheet_paths = sheet_path_views(styles->sheets);
+    if (!sheet_paths) {
+        release_fonts(styles->faces.span());
+        return std::unexpected(sheet_paths.error());
+    }
+    if (const std::expected<void, Error> replaced = document.replace_style_sheets(
+            styles->sheets.list, styles->inputs.span(), styles->faces, viewport_);
+        !replaced) {
+        release_fonts(styles->faces.span());
+        return replaced;
+    }
+    // The old faces and sheets came back: they go now.
+    release_fonts(styles->faces.span());
+    document.set_sheet_paths(std::move(styles->sheets.paths), std::move(*sheet_paths));
     dirty_ = true;
     return {};
 }
