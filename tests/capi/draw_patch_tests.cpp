@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <string>
 #include <string_view>
+#include <utility>
 
 using rakit::test::read_browser_file;
 using rakit::test::TestContext;
@@ -297,5 +298,66 @@ TEST_CASE("a hover change that runs out of memory at each allocation keeps its h
         if (row.failed == RKUI_OK) {
             break;
         }
+    }
+}
+
+TEST_CASE("a text that painted nothing between two boxes that share a command gives the draw "
+          "list of a full build") {
+    // The second slot puts its quads in the command of the first one: the
+    // run between them has no command of its own to replace.
+    for (const auto& [css, nothing] : {
+             std::pair{".line { height: 24px; white-space: pre }", " "},
+             std::pair{".line { height: 24px }", "\xc2\xa0"},
+         }) {
+        Screen screen(R"(<div class="slot"></div><p class="line">{{second}}</p>)"
+                      R"(<div class="slot"></div>)",
+                      css);
+        REQUIRE(screen.ok);
+        Screen::set_text(screen.second, nothing);
+        screen.check_update();
+        Screen::set_text(screen.second, "Iron again");
+        screen.check_update();
+    }
+}
+
+TEST_CASE("text changes in a row keep the memory of the shaped text in a limit") {
+    Screen screen(two_slots);
+    REQUIRE(screen.ok);
+    std::array<char, 32> value{};
+    const auto change = [&](int number) {
+        std::snprintf(value.data(), value.size(), "Gold %d", number);
+        Screen::set_text(screen.first, value.data());
+        REQUIRE(rkui_update(screen.context.get(), 0.0F) == RKUI_OK);
+    };
+    for (int number = 0; number < 3000; ++number) {
+        change(number);
+    }
+    const std::size_t after_some = screen.host.allocator.live_bytes(RKUI_MEMORY_TAG_TEXT);
+    for (int number = 3000; number < 12000; ++number) {
+        change(number);
+    }
+    // Each new text is a new entry of the cache: the memory must stop
+    // growing, not grow with the number of changes.
+    CHECK(screen.host.allocator.live_bytes(RKUI_MEMORY_TAG_TEXT) <= after_some * 2);
+}
+
+TEST_CASE("hovers that restyle children or change sizes give the draw list of a full build") {
+    // The restyle of only the elements with a changed state, and the boxes
+    // that a change of only looks keeps, must give what a full build gives.
+    for (const char* css : {
+             ".box:hover .slot { color: #f80; background-color: #456 }",
+             ".slot:hover { padding-left: 20px; height: 40px }",
+             ".box:hover { opacity: 0.5 } .box:hover p { font-weight: bold }",
+         }) {
+        Screen screen(R"(<div class="box"><p class="slot">{{first}}</p>)"
+                      R"(<p class="slot">{{second}}</p></div><p class="slot">Tail</p>)",
+                      css);
+        REQUIRE(screen.ok);
+        for (const float y_position : {15.0F, 50.0F, 290.0F, 15.0F}) {
+            REQUIRE(rkui_pointer_move(screen.context.get(), 20.0F, y_position, nullptr) == RKUI_OK);
+            screen.check_update(2.0F);
+        }
+        Screen::set_text(screen.first, "Gold 7");
+        screen.check_update();
     }
 }
