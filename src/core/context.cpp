@@ -3110,8 +3110,11 @@ bool Context::wheel(float x_delta, float y_delta) noexcept {
     Document& document = *documents_[start.slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     // The nearest scroll container that can still move in the direction of
-    // the deltas takes them (scroll chaining).
-    for (NodeIndex node = start.node; node != no_node; node = nodes[node].parent) {
+    // the deltas takes them (scroll chaining), on the chain of containing
+    // blocks.
+    const std::span<const Style> styles = document.styles();
+    for (NodeIndex node = start.node; node != no_node;
+         node = containing_parent(nodes, styles, node)) {
         const LayoutBox& box = document.boxes()[node];
         const OverflowAxes overflow = computed_overflow(document.styles()[node]);
         // An offset that waits for the next layout counts, so that wheel
@@ -3247,7 +3250,8 @@ void Context::scroll_into_view(const PointerTarget& target) noexcept {
         }
         return 0.0F;
     };
-    for (NodeIndex node = nodes[target.node].parent; node != no_node; node = nodes[node].parent) {
+    for (NodeIndex node = containing_parent(nodes, document.styles(), target.node); node != no_node;
+         node = containing_parent(nodes, document.styles(), node)) {
         const LayoutBox& box = document.boxes()[node];
         const OverflowAxes overflow = computed_overflow(document.styles()[node]);
         const bool scrolls = (overflow.x != Overflow::visible && overflow.x != Overflow::clip) ||
@@ -3259,21 +3263,23 @@ void Context::scroll_into_view(const PointerTarget& target) noexcept {
         const float top = box.y + box.border.top;
         const float client_width = box.width - box.border.left - box.border.right;
         const float client_height = box.height - box.border.top - box.border.bottom;
-        const float x_position = element.x - moved_x;
-        const float y_position = element.y - moved_y;
+        // An offset that waits for the next layout moves the element too:
+        // the boxes are from the last layout.
         const float scroll_x = box.scroll.has_target ? box.scroll.target_x : box.scroll.x;
         const float scroll_y = box.scroll.has_target ? box.scroll.target_y : box.scroll.y;
+        const float x_position = element.x - moved_x - (scroll_x - box.scroll.x);
+        const float y_position = element.y - moved_y - (scroll_y - box.scroll.y);
         const float x_offset = std::clamp(
             scroll_x + least(x_position, x_position + element.width, left, left + client_width),
             0.0F, std::max(box.scroll.width - client_width, 0.0F));
         const float y_offset = std::clamp(
             scroll_y + least(y_position, y_position + element.height, top, top + client_height),
             0.0F, std::max(box.scroll.height - client_height, 0.0F));
+        moved_x += x_offset - box.scroll.x;
+        moved_y += y_offset - box.scroll.y;
         if (x_offset == scroll_x && y_offset == scroll_y) {
             continue;
         }
-        moved_x += x_offset - scroll_x;
-        moved_y += y_offset - scroll_y;
         document.scroll_to(node, x_offset, y_offset);
         dirty_ = true;
         scrolled_ = true;

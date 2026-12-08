@@ -1,5 +1,5 @@
 viewport 800 513
-body 8 10 784 1174
+body 8 10 784 1278
 frame 18 10 216 116
 top-left 32 20 20 10
 frame-2 18 136 216 116
@@ -38,3 +38,9 @@ inset-short 27 970 198 98
 limited 21 965 50 120
 turned-holder 8 1088 216 96
 turned-abs 194 1160 20 10
+flex-reverse 8 1184 206 56
+reverse-abs 191 1207 20 10
+run-frame 18 1250 216 38
+run-abs 26 1280 20 10
+#text 26 1258 79.4375 22
+#text 105.4375 1258 34.890625 22

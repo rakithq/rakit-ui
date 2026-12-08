@@ -6,10 +6,12 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using rakit::test::InputFixture;
 using rakit::test::TestHost;
@@ -329,4 +331,163 @@ TEST_CASE("pixels of a child in the round corner of its overflow hidden parent s
     CHECK(image.pixels[0] == 255);
     CHECK(image.pixels[(20 * 40) + 20] == 0);
     CHECK(image.pixels[(20 * 40) + 0] < 128);
+}
+
+namespace {
+
+// A scroll panel of 100 x 100 px in a positioned holder, with a tall child
+// and an absolute box that the holder holds, outside the panel.
+constexpr const char* escape_html = R"(<div id="holder"><div id="panel"><div id="tall"></div>)"
+                                    R"(<div id="esc" tabindex="0"></div></div></div>)";
+constexpr const char* escape_css =
+    "body { margin: 0 }\n"
+    "#holder { position: relative; width: 400px; height: 400px }\n"
+    "#panel { width: 100px; height: 100px; overflow: auto }\n"
+    "#tall { height: 300px }\n"
+    "#esc { position: absolute; left: 200px; top: 150px; width: 50px; height: 50px }";
+
+} // namespace
+
+TEST_CASE("a wheel over an absolute box that a scroll panel does not hold does not scroll it") {
+    TestHost host;
+    const InputFixture screen(host, escape_html, escape_css);
+    REQUIRE(screen.ok());
+    (void)screen.move(220.0F, 170.0F);
+
+    CHECK(wheel(screen, 0.0F, 40.0F) == 0);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.layout("panel").scroll_y == 0.0F);
+}
+
+TEST_CASE("a focus on an absolute box that a scroll panel does not hold does not scroll it") {
+    TestHost host;
+    const InputFixture screen(host, escape_html, escape_css);
+    REQUIRE(screen.ok());
+
+    CHECK(rkui_set_focus(screen.get(), screen.element("esc")) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.layout("panel").scroll_y == 0.0F);
+}
+
+TEST_CASE("a focus right after a scroll from code shows the element at the next update") {
+    TestHost host;
+    const InputFixture screen(host, menu_html, menu_css);
+    REQUIRE(screen.ok());
+    CHECK(rkui_element_set_scroll(screen.get(), screen.element("panel"), 0.0F, 70.0F) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    // b4 is at 90 to 120 in the content: it shows now. The new scroll to 0
+    // would hide it, so the focus keeps the bottom of b4 at the bottom.
+    CHECK(rkui_element_set_scroll(screen.get(), screen.element("panel"), 0.0F, 0.0F) == RKUI_OK);
+    CHECK(rkui_set_focus(screen.get(), screen.element("b4")) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.layout("panel").scroll_y == 70.0F);
+}
+
+TEST_CASE("rkui_set_focus on an element larger than its panel shows its top left corner") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="panel"><div id="pad"></div>)"
+                              R"(<button id="big"></button></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 50px; overflow: hidden }\n"
+                              "#pad { height: 100px }\n"
+                              "#big { display: block; width: 100px; height: 80px; padding: 0; "
+                              "border: 0 }");
+    REQUIRE(screen.ok());
+
+    CHECK(rkui_set_focus(screen.get(), screen.element("big")) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    CHECK(screen.layout("panel").scroll_y == 100.0F);
+}
+
+TEST_CASE("the pointer does not hit a child in the cut round corner of its overflow parent") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="round"><div id="inside"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#round { width: 100px; height: 100px; border-radius: 50px; "
+                              "overflow: hidden }\n"
+                              "#inside { height: 100px }\n"
+                              "#inside:hover { background-color: #00ff00 }");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.move(3.0F, 3.0F) == 1);
+    CHECK(screen.computed("inside", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(screen.move(50.0F, 50.0F) == 1);
+    CHECK(screen.computed("inside", "background-color") == "rgb(0, 255, 0)");
+}
+
+TEST_CASE("children of two round panels with other clips get draw commands of their own") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div class="panel"><div class="item"></div></div>)"
+                              R"(<div class="panel"><div class="item"></div></div>)",
+                              "body { margin: 0 }\n"
+                              ".panel { width: 50px; height: 50px; border-radius: 10px; "
+                              "overflow: hidden }\n"
+                              ".item { height: 50px; background-color: #fe0000 }");
+    REQUIRE(screen.ok());
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    CHECK(rkui_render(screen.get(), &list) == RKUI_OK);
+
+    std::vector<float> clip_tops;
+    for (std::uint32_t index = 0; index < list.command_count; ++index) {
+        if (list.clips[index].kind == RKUI_CLIP_ROUNDED_RECT) {
+            clip_tops.push_back(list.clips[index].shape.rect.y);
+        }
+    }
+
+    CHECK((clip_tops == std::vector<float>{0.0F, 50.0F}));
+}
+
+TEST_CASE("an overflow hidden box that a transform turns gives its children a turned clip") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="panel"><div id="item"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 100px; overflow: hidden; "
+                              "transform: rotate(30deg) }\n"
+                              "#item { height: 200px; background-color: #fe0000 }");
+    REQUIRE(screen.ok());
+
+    const std::optional<rkui_command_clip> clip = clip_of_color(screen, 0xfe);
+
+    REQUIRE(clip.has_value());
+    CHECK(clip->kind == RKUI_CLIP_ROUNDED_RECT);
+    // rotate(30deg) around the center (50, 50) puts the top left corner of
+    // the box at this draw list point; the matrix takes it back to (0, 0).
+    const double angle = 30.0 * 3.14159265358979 / 180.0;
+    const auto corner_x =
+        static_cast<float>(50.0 - (50.0 * std::cos(angle)) + (50.0 * std::sin(angle)));
+    const auto corner_y =
+        static_cast<float>(50.0 - (50.0 * std::sin(angle)) - (50.0 * std::cos(angle)));
+    const float box_x =
+        (clip->to_shape[0] * corner_x) + (clip->to_shape[2] * corner_y) + clip->to_shape[4];
+    const float box_y =
+        (clip->to_shape[1] * corner_x) + (clip->to_shape[3] * corner_y) + clip->to_shape[5];
+    CHECK(std::fabs(box_x) < 1e-3F);
+    CHECK(std::fabs(box_y) < 1e-3F);
+}
+
+TEST_CASE("an absolute box in a transformed overflow box is in its clip, as in Chrome") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="panel"><div id="badge"></div></div>)",
+                              "body { margin: 0 }\n"
+                              "#panel { width: 100px; height: 100px; overflow: hidden; "
+                              "transform: translate(10px, 0) }\n"
+                              "#badge { position: absolute; right: -30px; top: 0; width: 40px; "
+                              "height: 20px; background-color: #fe0000 }");
+    REQUIRE(screen.ok());
+
+    const std::optional<rkui_draw_command> badge = command_of_color(screen, 0xfe);
+
+    REQUIRE(badge.has_value());
+    CHECK(badge->use_scissor == 1);
+    CHECK(badge->scissor.x == 10.0F);
+    CHECK(badge->scissor.width == 100.0F);
 }

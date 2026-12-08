@@ -689,17 +689,32 @@ class LayoutEngine {
             area.scroll.height = std::max(area.scroll.height,
                                           area.padding.top + content_height + area.padding.bottom);
             for (const InlineItem& item : content_->items(run)) {
-                if (item.kind != InlineItemKind::text) {
-                    continue;
-                }
-                const std::span<const InlineGlyph> glyphs = content_->glyphs(item);
-                for (std::size_t glyph = 0; glyph < glyphs.size(); ++glyph) {
-                    const float right = places_[item.first_glyph + glyph].x + glyphs[glyph].advance;
-                    area.scroll.width =
-                        std::max(area.scroll.width, right - area.border.left + area.padding.right);
+                area.scroll.width =
+                    std::max(area.scroll.width, line_item_right(area, item) + area.padding.right);
+            }
+        }
+    }
+
+    // The right side of an item of a line in a scroll container, from the
+    // left of its padding box: the margin box of an atomic box, or the last
+    // glyph of a text that does not hang at the end of a line.
+    [[nodiscard]] float line_item_right(const LayoutBox& area,
+                                        const InlineItem& item) const noexcept {
+        if (item.kind == InlineItemKind::atomic) {
+            const LayoutBox& box = boxes_[item.node];
+            return box.x + box.width + box.margin.right - (area.x + area.border.left);
+        }
+        float right = 0.0F;
+        if (item.kind == InlineItemKind::text) {
+            const std::span<const InlineGlyph> glyphs = content_->glyphs(item);
+            for (std::size_t glyph = 0; glyph < glyphs.size(); ++glyph) {
+                if ((glyphs[glyph].flags & glyph_space) == 0) {
+                    right = std::max(right, places_[item.first_glyph + glyph].x +
+                                                glyphs[glyph].advance - area.border.left);
                 }
             }
         }
+        return right;
     }
 
     // Glyph places are relative to the box of the container of their run:

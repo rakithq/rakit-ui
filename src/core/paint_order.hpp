@@ -15,6 +15,22 @@
 
 namespace rakit::ui {
 
+// The box that holds `node` in the flow, its containing block: the box that
+// holds absolute boxes around an absolute box, else the parent. Scrolls and
+// clips follow this chain, not the chain of parents.
+[[nodiscard]] inline NodeIndex containing_parent(std::span<const Node> nodes,
+                                                 std::span<const Style> styles,
+                                                 NodeIndex node) noexcept {
+    NodeIndex parent = nodes[node].parent;
+    if (nodes[node].kind != NodeKind::element || styles[node].position != Positioning::absolute) {
+        return parent;
+    }
+    while (parent != no_node && !holds_absolute_boxes(nodes[parent], styles[parent])) {
+        parent = nodes[parent].parent;
+    }
+    return parent;
+}
+
 // The state of one node for a hit test: the point in the space of its box,
 // and whether the point is in the clips of its content.
 struct HitPoint {

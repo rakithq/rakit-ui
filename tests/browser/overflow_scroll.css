@@ -8,3 +8,5 @@
 .deep { height: 300px; width: 10px; margin-bottom: 11px; }
 .moved { position: relative; top: 100px; }
 .nowrap { white-space: nowrap; font: 16px "Noto Sans"; }
+.card { display: inline-block; width: 80px; height: 30px; }
+.long { font: 16px "Noto Sans"; }
