@@ -35,6 +35,12 @@
  * the menu shows the new name. Left and right change the focused range; in
  * the focused text input, the edit keys and the typed text change the name.
  *
+ * The program reads its files through a desktop file watch, so a saved
+ * text.html or text.css shows in the window at once (hot reload). The bound
+ * values and the focus stay. A file with an error keeps the old screen, and
+ * the log shows the error with its file, line and column. After a new
+ * text.html, the program finds its elements and adds its listeners again.
+ *
  *   text           opens a window; close it to stop
  *   text --screenshot FILE [click X Y]... [X Y [press]] [--keys KEYS]
  *                  draws one frame to FILE (BMP) and stops; each "click X Y"
@@ -115,6 +121,8 @@ typedef struct game_state {
     rkui_context* context;
     rkui_element status;
     rkui_element chosen;
+    /* The body, whose handle stops after a new text.html. */
+    rkui_element body;
 } game_state;
 
 static void reset_game(game_state* game) {
@@ -430,23 +438,84 @@ static void log_focus(void* user_data, const rkui_event* event) {
 /* Finds the status text and the level buttons, and adds the listeners. */
 static int listen_to_document(rkui_context* context, rkui_document document, game_state* game) {
     rkui_element levels = 0;
-    rkui_element body = 0;
     rkui_listener listener = 0;
     game->context = context;
     return rkui_document_find_element_by_id(context, document, "status", 6, &game->status) ==
                RKUI_OK &&
            rkui_document_query_selector(context, document, ".levels", 7, &levels) == RKUI_OK &&
-           rkui_document_query_selector(context, document, "body", 4, &body) == RKUI_OK &&
+           rkui_document_query_selector(context, document, "body", 4, &game->body) == RKUI_OK &&
+           levels != 0 && game->body != 0 &&
            rkui_element_add_listener(context, levels, RKUI_EVENT_CLICK, choose_level, game,
                                      &listener) == RKUI_OK &&
-           rkui_element_add_listener(context, body, RKUI_EVENT_FOCUS, log_focus, game, &listener) ==
-               RKUI_OK;
+           rkui_element_add_listener(context, game->body, RKUI_EVENT_FOCUS, log_focus, game,
+                                     &listener) == RKUI_OK;
 }
 
-/* Makes a context that uses the textures of `renderer`, registers the
- * functions of the menu, binds the values of `game`, and loads text.html
- * from the folder of the program. */
-static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* game) {
+/* The files of the UI: the watch that finds saved files, the path of
+ * text.html and its document, which is 0 while text.html does not load. */
+static rkui_desktop_watch* file_watch = NULL;
+static char* html_path = NULL;
+static rkui_document html_document = 0;
+
+/* Destroys the context, then the watch whose file interface it uses. */
+static void destroy_ui(rkui_context* context) {
+    rkui_context_destroy(context);
+    rkui_desktop_watch_destroy(file_watch);
+    file_watch = NULL;
+    SDL_free(html_path);
+    html_path = NULL;
+    html_document = 0;
+}
+
+/* Loads text.html and adds the listeners. Gives 0 when it does not load. */
+static int load_menu(rkui_context* context, game_state* game) {
+    if (rkui_document_load(context, html_path, SDL_strlen(html_path), &html_document) != RKUI_OK) {
+        SDL_Log("cannot load %s", html_path);
+        return 0;
+    }
+    if (!listen_to_document(context, html_document, game)) {
+        SDL_Log("cannot add the listeners");
+        return 0;
+    }
+    return 1;
+}
+
+/* Gives the saved files to the context. After a new text.html, the old
+ * element handles stop, so the program finds its elements and adds its
+ * listeners again. While text.html does not load, a saved file loads it
+ * again. */
+static void reload_files(rkui_context* context, game_state* game) {
+    uint32_t changed = 0;
+    size_t length = 0;
+    const rkui_result result = rkui_desktop_watch_poll(file_watch, context, &changed);
+    if (result != RKUI_OK) {
+        SDL_Log("a saved file has an error: the old screen stays");
+        return;
+    }
+    if (changed == 0) {
+        return;
+    }
+    if (html_document == 0) {
+        if (load_menu(context, game)) {
+            SDL_Log("loaded %s", html_path);
+        }
+        return;
+    }
+    if (rkui_element_get_text(context, game->body, NULL, 0, &length) == RKUI_ERROR_INVALID_HANDLE) {
+        game->chosen = 0;
+        if (!listen_to_document(context, html_document, game)) {
+            SDL_Log("cannot add the listeners");
+        }
+    }
+    SDL_Log("reloaded %u saved file(s)", (unsigned)changed);
+}
+
+/* Makes a context that uses the textures of `renderer` and the file
+ * interface of a new watch, registers the functions of the menu, binds the
+ * values of `game`, and loads text.html from the folder of the program.
+ * With `need_menu` 0, a text.html with an error gives an empty window that
+ * loads text.html again when it is saved. */
+static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* game, int need_menu) {
     rkui_context_desc desc;
     static const struct {
         const char* name;
@@ -458,8 +527,6 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
         {"setting_changed", log_call}, {"set_language", set_language},
     };
     rkui_context* context = NULL;
-    rkui_document document = 0;
-    char* path = NULL;
     size_t index;
     SDL_memset(&desc, 0, sizeof(desc));
     desc.struct_size = sizeof(desc);
@@ -470,10 +537,12 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
     desc.index_size = 2;
     desc.localization.user_data = game;
     desc.localization.lookup = look_up_text;
-    if (rkui_desktop_get_file_interface(&desc.files) != RKUI_OK ||
+    if (rkui_desktop_watch_create(&file_watch) != RKUI_OK ||
+        rkui_desktop_watch_get_file_interface(file_watch, &desc.files) != RKUI_OK ||
         rkui_sdl3_gpu_renderer_get_texture_interface(renderer, &desc.textures) != RKUI_OK ||
         rkui_context_create(&desc, &context) != RKUI_OK) {
         SDL_Log("cannot make the Rakit UI context");
+        destroy_ui(context);
         return NULL;
     }
     for (index = 0; index < SDL_arraysize(functions); ++index) {
@@ -481,30 +550,29 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
                                    SDL_strlen(functions[index].name), functions[index].function,
                                    game) != RKUI_OK) {
             SDL_Log("cannot register %s", functions[index].name);
-            rkui_context_destroy(context);
+            destroy_ui(context);
             return NULL;
         }
     }
     if (rkui_set_language(context, game->language, SDL_strlen(game->language)) != RKUI_OK ||
         !bind_game(context, game)) {
         SDL_Log("cannot bind the game model");
-        rkui_context_destroy(context);
+        destroy_ui(context);
         return NULL;
     }
-    if (SDL_asprintf(&path, "%stext.html", SDL_GetBasePath()) < 0 ||
-        rkui_document_load(context, path, SDL_strlen(path), &document) != RKUI_OK) {
-        SDL_Log("cannot load %s", path != NULL ? path : "text.html");
-        SDL_free(path);
-        rkui_context_destroy(context);
+    if (SDL_asprintf(&html_path, "%stext.html", SDL_GetBasePath()) < 0) {
+        html_path = NULL;
+        destroy_ui(context);
         return NULL;
     }
-    if (!listen_to_document(context, document, game)) {
-        SDL_Log("cannot add the listeners");
-        SDL_free(path);
-        rkui_context_destroy(context);
-        return NULL;
+    if (!load_menu(context, game)) {
+        if (need_menu) {
+            destroy_ui(context);
+            return NULL;
+        }
+        html_document = 0;
+        SDL_Log("save a fixed text.html to load it");
     }
-    SDL_free(path);
     return context;
 }
 
@@ -736,7 +804,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointe
         SDL_Log("cannot make the GPU objects: %s", SDL_GetError());
         goto done;
     }
-    context = create_ui(renderer, &game);
+    context = create_ui(renderer, &game, 1);
     if (context == NULL) {
         goto done;
     }
@@ -781,7 +849,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointe
     }
 done:
     /* The context destroys its atlas textures through the renderer. */
-    rkui_context_destroy(context);
+    destroy_ui(context);
     rkui_sdl3_gpu_renderer_destroy(renderer);
     SDL_ReleaseGPUTransferBuffer(device, transfer);
     SDL_ReleaseGPUTexture(device, texture);
@@ -1010,7 +1078,7 @@ static int run_window(SDL_GPUDevice* device) {
     reset_game(&game);
     /* The text inputs of the settings get the typed text. */
     SDL_StartTextInput(window);
-    context = create_ui(renderer, &game);
+    context = create_ui(renderer, &game, 0);
     if (context == NULL) {
         rkui_sdl3_gpu_renderer_destroy(renderer);
         SDL_ReleaseWindowFromGPUDevice(device, window);
@@ -1034,6 +1102,7 @@ static int run_window(SDL_GPUDevice* device) {
             }
         }
         repeat_stick(context, &stick, delta_time);
+        reload_files(context, &game);
         command_buffer = SDL_AcquireGPUCommandBuffer(device);
         if (!SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &swapchain, &width,
                                                    &height)) {
@@ -1048,7 +1117,7 @@ static int run_window(SDL_GPUDevice* device) {
         }
         SDL_SubmitGPUCommandBuffer(command_buffer);
     }
-    rkui_context_destroy(context);
+    destroy_ui(context);
     rkui_sdl3_gpu_renderer_destroy(renderer);
     SDL_ReleaseWindowFromGPUDevice(device, window);
     SDL_DestroyWindow(window);
