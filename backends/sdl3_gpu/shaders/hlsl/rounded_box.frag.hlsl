@@ -218,8 +218,8 @@ float4 main(Varyings_0 input_0) : SV_TARGET
     {
         inner_0 = 0.0f;
     }
-    float border_alpha_0 = material_0.border_colors_0[border_side_0(input_0.uv_0)].w * (1.0f - inner_0);
-    float _S23 = 1.0f - border_alpha_0;
-    return straight_0(float4(material_0.border_colors_0[border_side_0(input_0.uv_0)].xyz * border_alpha_0 + input_0.color_0.xyz * input_0.color_0.w * _S23, border_alpha_0 + input_0.color_0.w * _S23) * outer_0 * clip_coverage_0(input_0.point_1));
+    float border_alpha_0 = material_0.border_colors_0[border_side_0(input_0.uv_0)].w * max(outer_0 - inner_0, 0.0f);
+    float fill_alpha_0 = input_0.color_0.w * (outer_0 - border_alpha_0);
+    return straight_0(float4(material_0.border_colors_0[border_side_0(input_0.uv_0)].xyz * border_alpha_0 + input_0.color_0.xyz * fill_alpha_0, border_alpha_0 + fill_alpha_0) * clip_coverage_0(input_0.point_1));
 }
 

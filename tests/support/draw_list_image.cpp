@@ -125,24 +125,19 @@ float quantize(float value) {
     return std::round(std::clamp(value, 0.0F, 1.0F) * color_max) / color_max;
 }
 
-// The part of the pixel at (x, y) that is inside the clip of a command, as
-// clip_coverage() of shapes.slang gives it: the signed distance to the
-// rounded rectangle in the space of the clip, over the size of one pixel.
-float clip_coverage(const rkui_command_clip& clip, float x_position, float y_position) {
-    if (clip.kind != RKUI_CLIP_ROUNDED_RECT) {
-        return 1.0F;
-    }
-    const std::span<const float, 6> matrix(clip.to_shape);
-    const float shape_x = (matrix[0] * x_position) + (matrix[2] * y_position) + matrix[4];
-    const float shape_y = (matrix[1] * x_position) + (matrix[3] * y_position) + matrix[5];
-    const rkui_rect& rect = clip.shape.rect;
+// The part of the pixel at the point (x, y) of the space of `shape` that is
+// inside it, as rounded_rect_coverage() of shapes.slang gives it: the
+// signed distance to the rounded rectangle over the size of one pixel.
+float rounded_rect_coverage(const rkui_rounded_rect& shape, float x_position, float y_position,
+                            float pixel) {
+    const rkui_rect& rect = shape.rect;
     const float half_width = rect.width * 0.5F;
     const float half_height = rect.height * 0.5F;
-    const float offset_x = shape_x - (rect.x + half_width);
-    const float offset_y = shape_y - (rect.y + half_height);
+    const float offset_x = x_position - (rect.x + half_width);
+    const float offset_y = y_position - (rect.y + half_height);
     // The radii of the corner nearest to the point: top left, top right,
     // bottom right and bottom left.
-    const std::span<const float, 8> radii(clip.shape.radii);
+    const std::span<const float, 8> radii(shape.radii);
     std::size_t corner = 0;
     if (offset_x >= 0.0F) {
         corner = offset_y < 0.0F ? 1 : 2;
@@ -167,15 +162,97 @@ float clip_coverage(const rkui_command_clip& clip, float x_position, float y_pos
         distance = std::hypot(std::max(edge_x, 0.0F), std::max(edge_y, 0.0F)) +
                    std::min(std::max(edge_x, edge_y), 0.0F);
     }
+    return std::clamp(0.5F - (distance / std::max(pixel, 1e-6F)), 0.0F, 1.0F);
+}
+
+// The part of the pixel at (x, y) that is inside the clip of a command, as
+// clip_coverage() of shapes.slang gives it.
+float clip_coverage(const rkui_command_clip& clip, float x_position, float y_position) {
+    if (clip.kind != RKUI_CLIP_ROUNDED_RECT) {
+        return 1.0F;
+    }
+    const std::span<const float, 6> matrix(clip.to_shape);
+    const float shape_x = (matrix[0] * x_position) + (matrix[2] * y_position) + matrix[4];
+    const float shape_y = (matrix[1] * x_position) + (matrix[3] * y_position) + matrix[5];
     // ddx and ddy of the point in the space of the clip are the columns of
     // the matrix.
-    const float pixel = std::max(
-        0.5F * (std::hypot(matrix[0], matrix[1]) + std::hypot(matrix[2], matrix[3])), 1e-6F);
-    return std::clamp(0.5F - (distance / pixel), 0.0F, 1.0F);
+    const float pixel =
+        0.5F * (std::hypot(matrix[0], matrix[1]) + std::hypot(matrix[2], matrix[3]));
+    return rounded_rect_coverage(clip.shape, shape_x, shape_y, pixel);
+}
+
+// A premultiplied color, from 0 to 1.
+struct Premultiplied {
+    std::array<float, 3> color;
+    float alpha;
+};
+
+// The side of the border that the point (x, y) is in, as border_side() of
+// rounded_box.slang gives it: 0 top, 1 right, 2 bottom, 3 left.
+std::size_t border_side(const rkui_material_data& material, float x_position, float y_position) {
+    const rkui_rect& rect = material.shape.rect;
+    const std::array<float, 4> distances = {y_position - rect.y, rect.x + rect.width - x_position,
+                                            rect.y + rect.height - y_position, x_position - rect.x};
+    std::size_t side = 0;
+    float smallest = 0.0F;
+    for (std::size_t index = 0; index < 4; ++index) {
+        const float width = material.border_widths[index];
+        // A side with no width gets no pixels.
+        const float part = width <= 0.0F ? 1e9F : distances[index] / std::max(width, 1e-6F);
+        if (index == 0 || part < smallest) {
+            smallest = part;
+            side = index;
+        }
+    }
+    return side;
+}
+
+// The color of RKUI_MATERIAL_ROUNDED_BOX at the local point (u, v), as
+// rounded_box.slang gives it before the clip.
+Premultiplied rounded_box_color(const rkui_material_data& material,
+                                const std::array<std::uint8_t, 4>& fill, float u_position,
+                                float v_position, float pixel) {
+    const rkui_rect& rect = material.shape.rect;
+    const std::span<const float, 4> widths(material.border_widths);
+    const std::span<const float, 8> radii(material.shape.radii);
+    // The inner shape: the padding box, with each radius made smaller by
+    // the border width on its axis.
+    rkui_rounded_rect inner{};
+    inner.rect = rkui_rect{.x = rect.x + widths[3],
+                           .y = rect.y + widths[0],
+                           .width = rect.width - widths[1] - widths[3],
+                           .height = rect.height - widths[0] - widths[2]};
+    const std::array<float, 8> sides = {widths[3], widths[0], widths[1], widths[0],
+                                        widths[1], widths[2], widths[3], widths[2]};
+    for (std::size_t index = 0; index < 8; ++index) {
+        inner.radii[index] = std::max(radii[index] - sides[index], 0.0F);
+    }
+    const float outer = rounded_rect_coverage(material.shape, u_position, v_position, pixel);
+    float inside = 0.0F;
+    if (inner.rect.width > 0.0F && inner.rect.height > 0.0F) {
+        inside = rounded_rect_coverage(inner, u_position, v_position, pixel);
+    }
+    const std::span<const std::uint8_t, 4> border(
+        material.border_colors[border_side(material, u_position, v_position)]);
+    // The border covers the part of the pixel in the shape and not in the
+    // inner shape, so a side with no width gives no border. The fill covers
+    // the rest of the shape: under an opaque border it does not show at the
+    // outer edge, as Chrome keeps the background from bleeding there.
+    const float border_alpha =
+        static_cast<float>(border[3]) / color_max * std::max(outer - inside, 0.0F);
+    const float fill_alpha = static_cast<float>(fill[3]) / color_max * (outer - border_alpha);
+    Premultiplied out{};
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        out.color[channel] = (static_cast<float>(border[channel]) / color_max * border_alpha) +
+                             (static_cast<float>(fill[channel]) / color_max * fill_alpha);
+    }
+    out.alpha = border_alpha + fill_alpha;
+    return out;
 }
 
 void draw_quad(Target& target, const rkui_draw_command& command, const rkui_command_clip& clip,
-               const ScreenQuad& quad, const FakeTextures::Texture* texture) {
+               const rkui_material_data& material, const ScreenQuad& quad,
+               const FakeTextures::Texture* texture) {
     float clip_left = 0.0F;
     float clip_top = 0.0F;
     auto clip_right = static_cast<float>(target.width);
@@ -202,16 +279,34 @@ void draw_quad(Target& target, const rkui_draw_command& command, const rkui_comm
             if (center_x < clip_left || center_x >= clip_right) {
                 continue;
             }
-            float alpha = static_cast<float>(quad.color[3]) / color_max *
-                          clip_coverage(clip, center_x, center_y);
+            const float clipped = clip_coverage(clip, center_x, center_y);
+            std::array<float, 3>& pixel =
+                target.pixels[(static_cast<std::size_t>(row) * target.width) +
+                              static_cast<std::size_t>(column)];
+            if (command.material == RKUI_MATERIAL_ROUNDED_BOX) {
+                // u and v are local px: they change with x and y as the
+                // quad maps them.
+                const float u_position = quad.u0 + ((quad.u1 - quad.u0) * (center_x - quad.left) /
+                                                    (quad.right - quad.left));
+                const float v_position = quad.v0 + ((quad.v1 - quad.v0) * (center_y - quad.top) /
+                                                    (quad.bottom - quad.top));
+                const float pixel_size =
+                    0.5F * (std::fabs((quad.u1 - quad.u0) / (quad.right - quad.left)) +
+                            std::fabs((quad.v1 - quad.v0) / (quad.bottom - quad.top)));
+                const Premultiplied box =
+                    rounded_box_color(material, quad.color, u_position, v_position, pixel_size);
+                for (std::size_t channel = 0; channel < 3; ++channel) {
+                    pixel[channel] = quantize((box.color[channel] * clipped) +
+                                              (pixel[channel] * (1.0F - (box.alpha * clipped))));
+                }
+                continue;
+            }
+            float alpha = static_cast<float>(quad.color[3]) / color_max * clipped;
             if (command.material == RKUI_MATERIAL_GLYPH) {
                 alpha *= correct_coverage(glyph_coverage(*texture, quad, column, row), quad.color);
             } else if (command.material == RKUI_MATERIAL_GLYPH_COVERAGE) {
                 alpha *= correct_coverage(value_at(*texture, quad, column, row), quad.color);
             }
-            std::array<float, 3>& pixel =
-                target.pixels[(static_cast<std::size_t>(row) * target.width) +
-                              static_cast<std::size_t>(column)];
             const auto blend = [alpha](float& target_value, std::uint8_t source) {
                 target_value = quantize((static_cast<float>(source) / color_max * alpha) +
                                         (target_value * (1.0F - alpha)));
@@ -281,7 +376,8 @@ GrayImage draw_image(const rkui_draw_list& draw_list, const FakeTextures& textur
          ++command_index) {
         const rkui_draw_command& command = draw_list.commands[command_index];
         const FakeTextures::Texture* texture = nullptr;
-        if (command.material != RKUI_MATERIAL_SOLID) {
+        if (command.material != RKUI_MATERIAL_SOLID &&
+            command.material != RKUI_MATERIAL_ROUNDED_BOX) {
             const auto found = textures.textures().find(command.texture);
             if (found == textures.textures().end()) {
                 continue;
@@ -298,6 +394,9 @@ GrayImage draw_image(const rkui_draw_list& draw_list, const FakeTextures& textur
                 draw_quad(target, command,
                           draw_list.clips != nullptr ? draw_list.clips[command_index]
                                                      : rkui_command_clip{},
+                          draw_list.material_data != nullptr
+                              ? draw_list.material_data[command_index]
+                              : rkui_material_data{},
                           quad, texture);
             }
         }
@@ -324,6 +423,19 @@ double mean_difference(const GrayImage& first, const GrayImage& second, std::uin
     }
     const std::uint64_t count = static_cast<std::uint64_t>(right - left) * (bottom - top);
     return count == 0 ? 0.0 : static_cast<double>(sum) / static_cast<double>(count);
+}
+
+int largest_difference(const GrayImage& first, const GrayImage& second, std::uint32_t left,
+                       std::uint32_t top, std::uint32_t right, std::uint32_t bottom) {
+    int largest = 0;
+    for (std::uint32_t row = top; row < bottom; ++row) {
+        for (std::uint32_t column = left; column < right; ++column) {
+            const int one = first.pixels[(static_cast<std::size_t>(row) * first.width) + column];
+            const int two = second.pixels[(static_cast<std::size_t>(row) * second.width) + column];
+            largest = std::max(largest, std::abs(one - two));
+        }
+    }
+    return largest;
 }
 
 } // namespace rakit::test

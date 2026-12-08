@@ -236,9 +236,9 @@ void main()
     {
         inner_0 = 0.0;
     }
-    float border_alpha_0 = material_0.border_colors_0[border_side_0(input_uv_0)].w * (1.0 - inner_0);
-    float _S23 = 1.0 - border_alpha_0;
-    entryPointParam_main_0 = straight_0(vec4(material_0.border_colors_0[border_side_0(input_uv_0)].xyz * border_alpha_0 + input_color_0.xyz * input_color_0.w * _S23, border_alpha_0 + input_color_0.w * _S23) * outer_0 * clip_coverage_0(input_point_0));
+    float border_alpha_0 = material_0.border_colors_0[border_side_0(input_uv_0)].w * max(outer_0 - inner_0, 0.0);
+    float fill_alpha_0 = input_color_0.w * (outer_0 - border_alpha_0);
+    entryPointParam_main_0 = straight_0(vec4(material_0.border_colors_0[border_side_0(input_uv_0)].xyz * border_alpha_0 + input_color_0.xyz * fill_alpha_0, border_alpha_0 + fill_alpha_0) * clip_coverage_0(input_point_0));
     return;
 }
 
