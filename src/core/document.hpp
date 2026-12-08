@@ -16,6 +16,7 @@
 #include "core/layout.hpp"
 #include "core/math.hpp"
 #include "core/paint_order.hpp"
+#include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "core/transitions.hpp"
 #include "rakit_ui.h"
@@ -102,7 +103,8 @@ class Document {
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
-          shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
+          shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
+          shape_cache_(allocator), allocator_(allocator) {}
 
     // The bound tree: the tree that the document shows.
     [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
@@ -442,6 +444,23 @@ class Document {
     // parents, and sets `current` to `node`. Gives true when it changed.
     bool move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept;
 
+    // A bound tree with no nodes.
+    static BoundTree empty_tree(const HostAllocator& allocator) noexcept {
+        return BoundTree{
+            .dom = Dom(Array<Node>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+                       Array<Attribute>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+                       Array<char>(allocator, RKUI_MEMORY_TAG_DOCUMENT)),
+            .source = Array<NodeIndex>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+            .scope = Array<std::uint32_t>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+            .copy = Array<std::uint8_t>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+            .scopes = Array<BindingScope>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+        };
+    }
+
+    // A bind that changed only the text of text nodes: the styles stay, and
+    // only the inline content is made again.
+    std::expected<void, Error> bind_text(BoundTree tree, const Viewport& viewport) noexcept;
+
     // The parsed tree. The plan and the bound tree point into it.
     Dom source_;
     BindingPlan plan_;
@@ -492,6 +511,14 @@ class Document {
     bool layout_animated_ = false;
     // True when the shown styles are not up to date after a failure.
     bool needs_shown_ = false;
+    // The bound tree that the style attributes (inline_styles_) and so the
+    // computed styles point into, after binds that changed only text: their
+    // trees have the same attributes, so the styles stay the same. Empty
+    // when they point into tree_.
+    BoundTree styled_tree_;
+    // The shaped text of the last builds of the inline content. A cache only:
+    // present() and the other const steps can fill it.
+    mutable ShapeCache shape_cache_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;

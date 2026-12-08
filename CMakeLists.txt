@@ -49,6 +49,7 @@ add_library(rakit_ui_core OBJECT
     src/core/media_query.cpp
     src/core/memory_meter.cpp
     src/core/models.cpp
+    src/core/shape_cache.cpp
     src/core/spatial_navigation.cpp
     src/core/style.cpp
     src/core/templates.cpp

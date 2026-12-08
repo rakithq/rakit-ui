@@ -244,6 +244,32 @@ bool same_content(const BoundTree& left, const BoundTree& right) noexcept {
     return true;
 }
 
+// True when two bound trees with the same structure have the same
+// attributes: they can differ only in the text of text nodes.
+bool same_attributes(const BoundTree& left, const BoundTree& right) noexcept {
+    const std::span<const Node> left_nodes = left.dom.nodes();
+    const std::span<const Node> right_nodes = right.dom.nodes();
+    for (std::size_t index = 0; index < left_nodes.size(); ++index) {
+        const Node& mine = left_nodes[index];
+        const Node& theirs = right_nodes[index];
+        if (mine.kind == NodeKind::element && mine.name_or_text != theirs.name_or_text) {
+            return false;
+        }
+        const std::span<const Attribute> my_attributes = left.dom.attributes(mine);
+        const std::span<const Attribute> their_attributes = right.dom.attributes(theirs);
+        if (my_attributes.size() != their_attributes.size()) {
+            return false;
+        }
+        for (std::size_t number = 0; number < my_attributes.size(); ++number) {
+            if (my_attributes[number].name != their_attributes[number].name ||
+                my_attributes[number].value != their_attributes[number].value) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 // Computes the styles of `dom` with `sheets` and the states `states`, and
 // reports the warnings of the cascade to the sink of each sheet, and the
 // warnings of the style attributes to `inline_diagnostics`. The
@@ -387,8 +413,9 @@ Document::present(const Dom& dom, const InlineStyles& inline_styles,
     }
     // The text depends on the styles, so it gets its fonts and its shape
     // again.
-    std::expected<InlineContent, Error> content = InlineContent::build(
-        dom, computed->styles(), font_faces_.span(), allocator_, DiagnosticSink::none());
+    std::expected<InlineContent, Error> content =
+        InlineContent::build(dom, computed->styles(), font_faces_.span(), allocator_,
+                             DiagnosticSink::none(), &shape_cache_);
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -437,7 +464,7 @@ std::expected<void, Error> Document::change_transitions(std::span<const Style> a
 
 std::expected<void, Error> Document::rebuild_content(std::span<const Style> styles) noexcept {
     std::expected<InlineContent, Error> content = InlineContent::build(
-        tree_.dom, styles, font_faces_.span(), allocator_, DiagnosticSink::none());
+        tree_.dom, styles, font_faces_.span(), allocator_, DiagnosticSink::none(), &shape_cache_);
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -534,8 +561,9 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     if (!quiet_sheets) {
         return std::unexpected(quiet_sheets.error());
     }
-    std::expected<InlineContent, Error> content = InlineContent::build(
-        tree_.dom, computed->styles(), faces.span(), allocator_, DiagnosticSink::none());
+    std::expected<InlineContent, Error> content =
+        InlineContent::build(tree_.dom, computed->styles(), faces.span(), allocator_,
+                             DiagnosticSink::none(), &shape_cache_);
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -682,6 +710,17 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         language_changed_ = false;
         return BindChange::none;
     }
+    if (structure && same_attributes(tree_, *tree)) {
+        if (const std::expected<void, Error> bound = bind_text(std::move(*tree), viewport);
+            !bound) {
+            return std::unexpected(bound.error());
+        }
+        bound_version_ = version;
+        bound_once_ = true;
+        edits_changed_ = false;
+        language_changed_ = false;
+        return BindChange::content;
+    }
     std::expected<InlineStyles, Error> inline_styles =
         InlineStyles::create(tree->dom, allocator_, DiagnosticSink::none());
     if (!inline_styles) {
@@ -736,6 +775,8 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     }
     tree_ = std::move(*tree);
     inline_styles_ = std::move(*inline_styles);
+    // The new styles point into the new tree.
+    styled_tree_ = empty_tree(allocator_);
     bound_of_source_ = std::move(*bound_of_source);
     take(std::move(*presentation), viewport);
     follow_host_texts();
@@ -744,6 +785,38 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     edits_changed_ = false;
     language_changed_ = false;
     return structure ? BindChange::content : BindChange::nodes;
+}
+
+std::expected<void, Error> Document::bind_text(BoundTree tree, const Viewport& viewport) noexcept {
+    show_input_texts(tree.dom, [](NodeIndex same) noexcept { return same; });
+    // No attribute changed, so no selector and no style attribute gives
+    // other values: only the text needs its fonts and its shape again.
+    std::expected<InlineContent, Error> content =
+        InlineContent::build(tree.dom, computed_.styles(), font_faces_.span(), allocator_,
+                             DiagnosticSink::none(), &shape_cache_);
+    if (!content) {
+        return std::unexpected(content.error());
+    }
+    std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator_);
+    if (!places) {
+        return std::unexpected(places.error());
+    }
+    // The styles and the style attributes point into the attributes of the
+    // tree of the last cascade: keep that tree.
+    if (styled_tree_.dom.nodes().empty()) {
+        styled_tree_ = std::move(tree_);
+    }
+    tree_ = std::move(tree);
+    inline_content_ = std::move(*content);
+    places_ = std::move(*places);
+    content_from_shown_ = false;
+    needs_layout_ = true;
+    follow_host_texts();
+    // The shown styles and their inline content follow the new text. A
+    // failure leaves out only the transition values until the next
+    // advance(), which tries again.
+    (void)refresh_shown(viewport);
+    return {};
 }
 
 std::expected<void, Error> Document::set_path(std::string_view path) noexcept {

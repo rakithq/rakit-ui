@@ -6,6 +6,7 @@
 #include "core/error.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
+#include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -131,11 +132,14 @@ constexpr std::uint32_t no_run = std::numeric_limits<std::uint32_t>::max();
 class InlineContent {
   public:
     // Builds the inline content of a document. Reports a warning when text
-    // has no font. Gives Error::out_of_memory when the host has no memory.
+    // has no font. With a cache, it shapes only text that the cache does not
+    // have, and starts a new build of the cache. Gives Error::out_of_memory
+    // when the host has no memory.
     static std::expected<InlineContent, Error> build(const Dom& dom, std::span<const Style> styles,
                                                      std::span<const FontFace> faces,
                                                      const HostAllocator& allocator,
-                                                     const DiagnosticSink& diagnostics) noexcept;
+                                                     const DiagnosticSink& diagnostics,
+                                                     ShapeCache* cache = nullptr) noexcept;
 
     explicit InlineContent(const HostAllocator& allocator) noexcept
         : runs_(allocator, RKUI_MEMORY_TAG_TEXT), items_(allocator, RKUI_MEMORY_TAG_TEXT),

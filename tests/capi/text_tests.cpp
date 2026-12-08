@@ -5,12 +5,15 @@
 #include "test_host.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <vector>
 
 using rakit::test::read_browser_file;
 using rakit::test::TestContext;
@@ -356,6 +359,23 @@ const rkui_vertex* quad_vertex(const rkui_draw_list& list, rkui_material materia
         quad -= count;
     }
     return nullptr;
+}
+
+// The texture coordinates of the first vertex of each glyph quad: they
+// name the glyph images that the draw list shows.
+std::vector<float> glyph_places(rkui_context* context) {
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    std::vector<float> places;
+    if (rkui_update(context, 0.0F) != RKUI_OK || rkui_render(context, &list) != RKUI_OK) {
+        return places;
+    }
+    for (std::size_t quad = 0; quad < quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE); ++quad) {
+        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, quad);
+        places.push_back(vertex->u);
+        places.push_back(vertex->v);
+    }
+    return places;
 }
 
 } // namespace
@@ -1010,4 +1030,38 @@ TEST_CASE("the tab stops of a line come from the font of its block") {
     const rkui_rect big = box_of(screen, "big");
     const rkui_rect small = box_of(screen, "small");
     CHECK(big.x + big.width == small.x + small.width);
+}
+
+TEST_CASE("a bound text that changes to other letters of the same length draws the new glyphs") {
+    // The shapes of unchanged text are kept between updates: a text of the
+    // same length and place must still get its own glyphs.
+    TestHost host;
+    add_fonts(host);
+    host.files.add("hud.html", R"(<link rel="stylesheet" href="hud.css">)"
+                               R"(<p data-model="hud">{{name}}</p><p>Score</p>)");
+    host.files.add("hud.css", std::string(noto_face) + "p { font-family: Noto Sans }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_model hud = 0;
+    REQUIRE(rkui_model_create(context.get(), "hud", 3, &hud) == RKUI_OK);
+    std::array<char, 8> name{"Bo"};
+    rkui_binding binding{};
+    binding.struct_size = sizeof(rkui_binding);
+    binding.type = RKUI_BINDING_STRING;
+    binding.data = name.data();
+    REQUIRE(rkui_model_bind(context.get(), hud, "name", 4, &binding) == RKUI_OK);
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "hud.html", &document) == RKUI_OK);
+    const std::vector<float> first = glyph_places(context.get());
+    REQUIRE(first.size() == 2 * 7);
+
+    std::snprintf(name.data(), name.size(), "Cy");
+    const std::vector<float> second = glyph_places(context.get());
+    REQUIRE(second.size() == first.size());
+    // "Bo" changed to "Cy"; "Score" stays.
+    CHECK(!std::equal(first.begin(), first.begin() + 4, second.begin()));
+    CHECK(std::equal(first.begin() + 4, first.end(), second.begin() + 4));
+
+    std::snprintf(name.data(), name.size(), "Bo");
+    CHECK(glyph_places(context.get()) == first);
 }

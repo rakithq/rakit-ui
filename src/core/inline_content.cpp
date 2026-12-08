@@ -131,11 +131,12 @@ class InlineBuilder {
   public:
     InlineBuilder(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,
                   const HostAllocator& allocator, const DiagnosticSink& diagnostics,
-                  InlineContent& out) noexcept
+                  InlineContent& out, ShapeCache* cache) noexcept
         : dom_(&dom), styles_(styles), faces_(faces), allocator_(allocator),
-          diagnostics_(diagnostics), out_(&out), lists_(allocator, RKUI_MEMORY_TAG_TEXT),
-          boxed_(allocator, RKUI_MEMORY_TAG_TEXT), text_(allocator, RKUI_MEMORY_TAG_TEXT),
-          flags_(allocator, RKUI_MEMORY_TAG_TEXT), shaped_(allocator, RKUI_MEMORY_TAG_TEXT) {}
+          diagnostics_(diagnostics), out_(&out), cache_(cache),
+          lists_(allocator, RKUI_MEMORY_TAG_TEXT), boxed_(allocator, RKUI_MEMORY_TAG_TEXT),
+          text_(allocator, RKUI_MEMORY_TAG_TEXT), flags_(allocator, RKUI_MEMORY_TAG_TEXT),
+          shaped_(allocator, RKUI_MEMORY_TAG_TEXT) {}
 
     std::expected<void, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -638,7 +639,9 @@ class InlineBuilder {
         const bool spaced =
             style.letter_spacing.type == LengthType::pixels && style.letter_spacing.value != 0.0F;
         if (const std::expected<void, Error> shaped =
-                font.shape(content, start, end - start, !spaced, shaped_);
+                cache_ != nullptr
+                    ? cache_->shape(font, content, start, end - start, !spaced, shaped_)
+                    : font.shape(content, start, end - start, !spaced, shaped_);
             !shaped) {
             return shaped;
         }
@@ -760,6 +763,8 @@ class InlineBuilder {
     HostAllocator allocator_;
     DiagnosticSink diagnostics_;
     InlineContent* out_;
+    // The shapes of earlier builds, or null.
+    ShapeCache* cache_;
     Array<FaceList> lists_;
     // 1 for a node with a box, as the layout gives it.
     Array<std::uint8_t> boxed_;
@@ -779,10 +784,14 @@ class InlineBuilder {
 
 std::expected<InlineContent, Error>
 InlineContent::build(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,
-                     const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept {
+                     const HostAllocator& allocator, const DiagnosticSink& diagnostics,
+                     ShapeCache* cache) noexcept {
     InlineContent content(allocator);
+    if (cache != nullptr) {
+        cache->start();
+    }
     if (const std::expected<void, Error> built =
-            InlineBuilder(dom, styles, faces, allocator, diagnostics, content).run();
+            InlineBuilder(dom, styles, faces, allocator, diagnostics, content, cache).run();
         !built) {
         return std::unexpected(built.error());
     }
