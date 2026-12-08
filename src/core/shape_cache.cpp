@@ -2,6 +2,7 @@
 
 #include "core/array.hpp"
 #include "core/error.hpp"
+#include "rakit_ui.h"
 #include "text/font.hpp"
 
 #include <cstddef>
@@ -42,7 +43,7 @@ std::size_t spread(std::uint64_t hash) noexcept {
 
 void ShapeCache::start() noexcept {
     current_ = 1 - current_;
-    Generation& fresh = generations_[current_];
+    Generation& fresh = std::span(generations_)[current_];
     fresh.entries.clear();
     fresh.text.clear();
     fresh.glyphs.clear();
@@ -71,17 +72,16 @@ const ShapeCache::Entry* ShapeCache::find(const Generation& generation,
     return nullptr;
 }
 
-std::expected<void, Error> ShapeCache::keep(const Request& request,
-                                            std::span<const ShapedGlyph> glyphs) noexcept {
-    Generation& generation = generations_[current_];
+void ShapeCache::keep(const Request& request, std::span<const ShapedGlyph> glyphs) noexcept {
+    Generation& generation = std::span(generations_)[current_];
     // At most half of the places are full, so that a search is short.
     if ((generation.entries.size() + 1) * 2 > generation.slots.size()) {
         constexpr std::size_t first_size = 64;
         const std::size_t size =
             generation.slots.empty() ? first_size : generation.slots.size() * 2;
         Array<std::uint32_t> slots(allocator_, RKUI_MEMORY_TAG_TEXT);
-        if (const std::expected<void, Error> reserved = slots.reserve(size); !reserved) {
-            return reserved;
+        if (!slots.reserve(size)) {
+            return;
         }
         for (std::size_t place = 0; place < size; ++place) {
             slots.push_back_within_capacity(0);
@@ -96,20 +96,17 @@ std::expected<void, Error> ShapeCache::keep(const Request& request,
         }
         generation.slots = std::move(slots);
     }
-    if (const std::expected<void, Error> reserved = generation.entries.reserve_one_more();
-        !reserved) {
-        return reserved;
+    if (!generation.entries.reserve_one_more()) {
+        return;
     }
     const auto text_offset = static_cast<std::uint32_t>(generation.text.size());
     const auto first_glyph = static_cast<std::uint32_t>(generation.glyphs.size());
-    if (const std::expected<void, Error> appended =
-            generation.text.append(std::span<const char>(request.text.data(), request.text.size()));
-        !appended) {
-        return appended;
+    if (!generation.text.append(std::span<const char>(request.text.data(), request.text.size()))) {
+        return;
     }
-    if (const std::expected<void, Error> appended = generation.glyphs.append(glyphs); !appended) {
+    if (!generation.glyphs.append(glyphs)) {
         generation.text.truncate(text_offset);
-        return appended;
+        return;
     }
     generation.entries.push_back_within_capacity(Entry{
         .hash = request.hash,
@@ -128,7 +125,6 @@ std::expected<void, Error> ShapeCache::keep(const Request& request,
         place = (place + 1) & mask;
     }
     generation.slots[place] = static_cast<std::uint32_t>(generation.entries.size());
-    return {};
 }
 
 std::expected<void, Error> ShapeCache::shape(const Font& font, std::string_view text,
@@ -142,17 +138,15 @@ std::expected<void, Error> ShapeCache::shape(const Font& font, std::string_view 
         .length = length,
         .ligatures = ligatures,
     };
-    const Generation& fresh = generations_[current_];
+    const Generation& fresh = std::span(generations_)[current_];
     if (const Entry* entry = find(fresh, request); entry != nullptr) {
         return out.append(fresh.glyphs.span().subspan(entry->first_glyph, entry->glyph_count));
     }
-    const Generation& old = generations_[1 - current_];
+    const Generation& old = std::span(generations_)[1 - current_];
     if (const Entry* entry = find(old, request); entry != nullptr) {
         const std::span<const ShapedGlyph> glyphs =
             old.glyphs.span().subspan(entry->first_glyph, entry->glyph_count);
-        // A shape that the cache cannot keep is still right: a later build
-        // shapes it again.
-        (void)keep(request, glyphs);
+        keep(request, glyphs);
         return out.append(glyphs);
     }
     const std::size_t first = out.size();
@@ -160,9 +154,7 @@ std::expected<void, Error> ShapeCache::shape(const Font& font, std::string_view 
         !shaped) {
         return shaped;
     }
-    // A shape that the cache cannot keep is still right: the next build
-    // shapes it again.
-    (void)keep(request, out.span().subspan(first));
+    keep(request, out.span().subspan(first));
     return {};
 }
 

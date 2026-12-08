@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "rakit_ui.h"
 #include "text/font.hpp"
 
 #include <array>
@@ -78,9 +79,10 @@ class ShapeCache {
     // The entry of `generation` for the request, or null.
     [[nodiscard]] static const Entry* find(const Generation& generation,
                                            const Request& request) noexcept;
-    // Adds the glyphs to the new generation under the request.
-    std::expected<void, Error> keep(const Request& request,
-                                    std::span<const ShapedGlyph> glyphs) noexcept;
+    // Adds the glyphs to the new generation under the request. Without
+    // memory, it keeps nothing: the shape is still right, and a later build
+    // shapes the text again.
+    void keep(const Request& request, std::span<const ShapedGlyph> glyphs) noexcept;
 
     // The new generation is generations_[current_].
     std::array<Generation, 2> generations_;

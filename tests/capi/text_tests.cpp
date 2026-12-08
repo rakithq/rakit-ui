@@ -1053,7 +1053,8 @@ TEST_CASE("a bound text that changes to other letters of the same length draws t
     rkui_document document = 0;
     REQUIRE(load(context.get(), "hud.html", &document) == RKUI_OK);
     const std::vector<float> first = glyph_places(context.get());
-    REQUIRE(first.size() == 2 * 7);
+    // Two texture coordinates for each of the 7 letters.
+    REQUIRE(first.size() == std::size_t{14});
 
     std::snprintf(name.data(), name.size(), "Cy");
     const std::vector<float> second = glyph_places(context.get());

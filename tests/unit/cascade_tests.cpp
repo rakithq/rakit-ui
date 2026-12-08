@@ -1,5 +1,6 @@
 // Unit tests of the CSS parser and cascade module: style sheets and a DOM
 // in, computed styles and diagnostics out.
+#include "core/array.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
@@ -129,6 +130,9 @@ class Cascade {
 
     // The node of the element with the id `element_id`.
     [[nodiscard]] NodeIndex node_of(std::string_view element_id) const {
+        if (!dom_.has_value()) {
+            return 0;
+        }
         const std::span<const rakit::ui::Node> nodes = dom_->nodes();
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             const rakit::ui::Attribute* attribute = dom_->find_attribute(nodes[index], "id");
@@ -137,17 +141,21 @@ class Cascade {
                 return index;
             }
         }
-        CHECK(!"no element with the id");
+        const bool found = false;
+        CHECK(found);
         return 0;
     }
 
     // The state bits that the selectors tested on the element.
     [[nodiscard]] unsigned tested(std::string_view element_id) const {
-        return computed_->tested_states()[node_of(element_id)];
+        return computed_.has_value() ? computed_->tested_states()[node_of(element_id)] : 0U;
     }
 
     // Gives the element the state bits `bits` for the next recompute().
     void set_state(std::string_view element_id, std::uint8_t bits) {
+        if (!dom_.has_value()) {
+            return;
+        }
         states_.resize(dom_->nodes().size());
         states_[node_of(element_id)] = bits;
     }
@@ -155,6 +163,9 @@ class Cascade {
     // Computes the styles of the subtrees of the elements again, with the
     // states of set_state(), and gives the nodes that it computed again.
     [[nodiscard]] std::vector<NodeIndex> recompute(std::initializer_list<std::string_view> ids) {
+        if (!dom_.has_value() || !inline_.has_value() || !computed_.has_value()) {
+            return {};
+        }
         const HostAllocator allocator(counting_.interface());
         states_.resize(dom_->nodes().size());
         std::vector<std::uint8_t> roots(dom_->nodes().size());
@@ -1654,8 +1665,11 @@ TEST_CASE("cascade matches ancestor compounds by element name in any ASCII case,
           "class") {
     const Cascade cascade(
         R"(<div id="panel" class="dark"><section><p id="text">x</p></section></div>)",
-        {"DIV P { width: 10px } #panel p { height: 20px } .dark > section > p { margin-top: 3px }"
-         ".light p { margin-left: 4px }"});
+        {
+            "DIV P { width: 10px } #panel p { height: 20px } .dark > section > p { margin-top: 3px "
+            "}"
+            ".light p { margin-left: 4px }",
+        });
     REQUIRE(cascade.ok());
     CHECK(cascade.value("text", "width") == "10px");
     CHECK(cascade.value("text", "height") == "20px");

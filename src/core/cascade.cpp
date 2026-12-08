@@ -240,7 +240,12 @@ RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t 
         }
     }
     return RuleKey{
-        .kind = kind, .text = text, .rule = rule, .selector = number, .ancestors = ancestors};
+        .kind = kind,
+        .text = text,
+        .rule = rule,
+        .selector = number,
+        .ancestors = ancestors,
+    };
 }
 
 class Cascader {
@@ -318,7 +323,7 @@ class Cascader {
         custom_properties_ = std::move(parts.custom_properties);
         tokens_ = std::move(parts.tokens);
         tested_ = std::move(parts.tested);
-        const auto put_back = [&]() noexcept {
+        const auto put_back = [&] noexcept {
             computed = ComputedStyles(ComputedStyles::Parts{
                 .styles = std::move(styles_),
                 .custom_properties = std::move(custom_properties_),
@@ -534,8 +539,8 @@ class Cascader {
             !reserved) {
             return reserved;
         }
-        for (NodeIndex index = 0; index < nodes.size(); ++index) {
-            const NodeIndex parent = nodes[index].parent;
+        for (const Node& entry : nodes) {
+            const NodeIndex parent = entry.parent;
             ancestor_bits_.push_back_within_capacity(
                 parent == no_node ? 0 : ancestor_bits_[parent] | own_bits(parent));
         }
@@ -549,8 +554,9 @@ class Cascader {
             return 0;
         }
         std::uint64_t bits = key_bit(KeyKind::type, element.name_or_text);
-        if (const Attribute* id = dom_->find_attribute(element, "id"); id != nullptr) {
-            bits |= key_bit(KeyKind::id, id->value);
+        if (const Attribute* id_attribute = dom_->find_attribute(element, "id");
+            id_attribute != nullptr) {
+            bits |= key_bit(KeyKind::id, id_attribute->value);
         }
         if (const Attribute* classes = dom_->find_attribute(element, "class"); classes != nullptr) {
             (void)any_word(classes->value, [&bits](std::string_view word) noexcept {
@@ -614,9 +620,10 @@ class Cascader {
             !matched) {
             return matched;
         }
-        if (const Attribute* id = dom_->find_attribute(element, "id"); id != nullptr) {
+        if (const Attribute* id_attribute = dom_->find_attribute(element, "id");
+            id_attribute != nullptr) {
             if (const std::expected<void, Error> matched =
-                    match_key(source, KeyKind::id, id->value, index);
+                    match_key(source, KeyKind::id, id_attribute->value, index);
                 !matched) {
                 return matched;
             }

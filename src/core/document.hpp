@@ -21,6 +21,7 @@
 #include "core/transitions.hpp"
 #include "rakit_ui.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -108,7 +109,9 @@ class Document {
           shape_cache_(allocator), allocator_(allocator) {
         // The styles of a new document are from these states. Without
         // memory, the first restyle computes all styles.
-        (void)styled_states_.append(states_.span());
+        if (!styled_states_.append(states_.span())) {
+            styled_states_.clear();
+        }
     }
 
     // The bound tree: the tree that the document shows.
@@ -417,6 +420,27 @@ class Document {
     std::expected<bool, Error> restyle_changed(const Viewport& viewport) noexcept;
     // Notes the states of the last cascade, for restyle_changed().
     void note_styled_states() noexcept;
+    // The styles of the nodes that restyle_changed() computes again, from
+    // before it: the shown ones for the transitions, and the computed ones to
+    // put back after a failure, so that the next update starts the
+    // transitions.
+    struct StyleBackup {
+        Array<Style> shown;
+        Array<Style> computed;
+        Array<NodeIndex> nodes;
+    };
+    // Marks the roots of restyle_changed(): the nodes whose changed states a
+    // selector tests, and in `again` these and their children. Gives the
+    // number of nodes in `again`. The arrays have room for all nodes.
+    std::size_t mark_restyle(Array<std::uint8_t>& roots, Array<std::uint8_t>& again) const noexcept;
+    std::expected<StyleBackup, Error> back_up_styles(std::span<const std::uint8_t> again,
+                                                     std::size_t count) const noexcept;
+    void put_back(const StyleBackup& backup) noexcept;
+    // Ends a restyle: notes the states and shows the new styles.
+    void finish_restyle(const Viewport& viewport) noexcept;
+    // Makes the shown styles again after a change of the styles or the
+    // text.
+    void show_after_change(const Viewport& viewport) noexcept;
 
     // The arrays of a new bound tree with other nodes, and the pointer and
     // focus states on its nodes. With `same_nodes`, the arrays of the

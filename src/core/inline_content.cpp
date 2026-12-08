@@ -8,6 +8,7 @@
 #include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "core/utf8.hpp"
 #include "rakit_ui.h"

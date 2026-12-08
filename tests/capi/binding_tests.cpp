@@ -125,22 +125,25 @@ TEST_CASE("text changes keep the values of a bound style attribute, and an attri
 width: {{width}}px">{{name}}</p></div>)",
                           "", Show::boxes);
     REQUIRE(screen.ok());
-    const rkui_model ui = screen.model("ui");
+    const rkui_model model = screen.model("ui");
     const char* family = "Gamer Sans";
     std::array<char, 32> name{"Bo"};
     double width = 120.0;
-    bind_text(screen.get(), ui, "family", family);
-    bind_text(screen.get(), ui, "name", name.data());
-    bind(screen.get(), ui, "width", RKUI_BINDING_DOUBLE, &width);
+    bind_text(screen.get(), model, "family", family);
+    bind_text(screen.get(), model, "name", name.data());
+    bind(screen.get(), model, "width", RKUI_BINDING_DOUBLE, &width);
     REQUIRE(screen.load());
     REQUIRE(screen.update());
-    for (const char* next : {"Cy", "Dee", "Bartholomew"}) {
+    const auto show = [&](const char* next) {
         std::snprintf(name.data(), name.size(), "%s", next);
-        REQUIRE(screen.update());
+        CHECK(screen.update());
         CHECK(same(screen.text("label"), next));
         CHECK(same(screen.style("label", "font-family"), "\"Gamer Sans\""));
         CHECK(same(screen.style("label", "width"), "120px"));
-    }
+    };
+    show("Cy");
+    show("Dee");
+    show("Bartholomew");
     width = 64.0;
     REQUIRE(screen.update());
     CHECK(same(screen.style("label", "width"), "64px"));
