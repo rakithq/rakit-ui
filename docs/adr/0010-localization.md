@@ -21,9 +21,9 @@ Latin text only.
    a text; any other result means that the key is missing. The text must stay
    valid until the next call, the same rule as a text result of a host
    function in a binding. The library copies it at once.
-2. `rkui_set_language` sets the language: 1 to 64 bytes of UTF-8 in a fixed
-   buffer of the context, so a change does not allocate. The library does not
-   read the text; the docs and the sample use BCP 47 tags. There is no
+2. `rkui_set_language` sets the language: 1 to 64 bytes in a fixed buffer
+   of the context, so a change does not allocate. The library does not read
+   or check the bytes; the docs and the sample use BCP 47 tags. There is no
    language in the context description: before the first call, the lookup
    gets an empty language, which tells the host to use its default. The
    change shows at the next `rkui_update`. The same language again also gets
@@ -42,14 +42,17 @@ Latin text only.
    templates. It has no effect on an input element.
 5. Without a lookup function, an element shows its key. A key that the
    lookup function does not find also shows the key, with one warning at the
-   data-l10n attribute, until the key has a text again. A key from code gets
+   data-l10n attribute, until the key has a text again. The data-for copies
+   of one attribute share that warning, as for other bindings, so it names
+   only the first missing key of them. A key from code gets
    no warning, because a diagnostic is for the author of the file. A text
    that is not valid UTF-8 shows U+FFFD for each bad byte, with a warning.
 6. The library has no cache. It calls the lookup once for each element with
    data-l10n at each bind of its document: the load, a change of the models
    or of the element, a language change and a hot reload. A frame with no
-   changes calls it never. A fallback language is a choice of the host, in
-   its lookup function.
+   changes never calls it, except in a document whose expressions call a
+   host function, which binds at each update. A fallback language is a
+   choice of the host, in its lookup function.
 7. Not in milestone 1: arguments in a text (`"Volume: {0}"`; an author puts
    a `{{ }}` binding next to the text), translated attributes (a host
    function in `{{ }}` can do it), and `lang`, `dir` or `:lang()`.

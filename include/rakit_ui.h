@@ -108,8 +108,8 @@ enum {
      * @brief The function changes the context, and the host called it from a
      * host function that the library called to read a value: a function in
      * a binding expression or in an argument of a `data-on-EVENT`
-     * attribute, or the `bind_item` function of a list. Call it after
-     * the call of the library returns.
+     * attribute, the `bind_item` function of a list, or the lookup function
+     * of rkui_localization. Call it after the call of the library returns.
      */
     RKUI_ERROR_BUSY = 8
 };
@@ -321,8 +321,10 @@ typedef struct rkui_diagnostic_callback {
  * function during rkui_update (and rkui_document_load), once for each
  * element with data-l10n at each bind of its document: after the load, a
  * change of the models or of the element, and rkui_set_language. A frame
- * with no changes calls it never. The function can only read: the functions
- * that change the context return RKUI_ERROR_BUSY.
+ * with no changes never calls it, except in a document whose expressions
+ * call a host function: such a document binds at each update. The function
+ * can only read: the functions that change the context return
+ * RKUI_ERROR_BUSY.
  *
  * This struct is frozen: it never changes, so it has no struct_size.
  */
@@ -427,11 +429,12 @@ RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
  * At the next rkui_update, each element with data-l10n in all documents gets
  * its text again, and gets a new layout. The same language again also gets
  * all texts again, so a host can call it after a change of its translations.
- * The library does not read the text of the language: a BCP 47 tag, such as
- * "en" or "id", is a good choice.
+ * The library does not read or check the bytes of the language: it gives
+ * them to the lookup function as they are. A BCP 47 tag, such as "en" or
+ * "id", is a good choice.
  *
  * @param context The context.
- * @param language The language (UTF-8).
+ * @param language The language, for example UTF-8 text.
  * @param language_length The length of `language` in bytes, from 1 to 64.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
