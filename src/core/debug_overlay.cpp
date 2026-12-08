@@ -39,9 +39,9 @@ constexpr OverlayLook look{
     .outline =
         Color{
             .red = 0xFF,
-            .green = 0x6A,
-            .blue = 0x13,
-            .alpha = 0xB0,
+            .green = 0xFF,
+            .blue = 0xFF,
+            .alpha = 0x59,
         },
     .outline_width = 1.0F,
     .margin =
@@ -75,8 +75,8 @@ constexpr OverlayLook look{
     .focus =
         Color{
             .red = 0xFF,
-            .green = 0x6A,
-            .blue = 0x13,
+            .green = 0xFF,
+            .blue = 0xFF,
             .alpha = 0xFF,
         },
     .focus_width = 2.0F,
