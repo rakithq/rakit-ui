@@ -98,6 +98,9 @@ Rakit UI) and `RKXX_` is its macro prefix.
 
 ## 8. Versions
 
+What each part of the version promises is in
+[ADR 0013](adr/0013-semantic-versioning.md).
+
 1. `RKXX_VERSION_MAJOR`, `RKXX_VERSION_MINOR` and `RKXX_VERSION_PATCH` in the
    header are the one place that holds the version. CMake reads them.
 2. `RKXX_MAKE_VERSION` packs a version into 32 bits: 10 bits major, 10 bits
