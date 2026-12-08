@@ -853,6 +853,21 @@ class Context {
     ModelStore models_;
     ListenerStore listeners_;
     bool busy_ = false;
+    // Sets a busy flag until the end of a scope, and then gives it back the
+    // value before the scope, so that a busy call can call another one.
+    class BusyScope {
+      public:
+        explicit BusyScope(bool& busy) noexcept : busy_(busy), before_(busy) { busy_ = true; }
+        ~BusyScope() { busy_ = before_; }
+        BusyScope(const BusyScope&) = delete;
+        BusyScope& operator=(const BusyScope&) = delete;
+        BusyScope(BusyScope&&) = delete;
+        BusyScope& operator=(BusyScope&&) = delete;
+
+      private:
+        bool& busy_;
+        bool before_;
+    };
     // Copies of the text results of host functions in binding expressions,
     // each in its own block so that the views of earlier results stay valid.
     Array<OwnedText> call_texts_;

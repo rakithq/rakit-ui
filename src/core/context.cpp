@@ -1150,13 +1150,13 @@ std::expected<Document*, Error> Context::make_document(Dom dom, std::string_view
         return std::unexpected(read.error());
     }
     BindingCall binding_call{.context = this, .slot = slot};
-    // A reload stays busy after the document is made.
-    const bool was_busy = busy_;
-    busy_ = true;
-    const std::expected<Document*, Error> document = Document::create(
-        std::move(dom), std::move(sheets.list), styles->inputs.span(), faces.span(), viewport_,
-        allocator_, html_diagnostics, binding_host(binding_call));
-    busy_ = was_busy;
+    std::expected<Document*, Error> document = std::unexpected(Error::out_of_memory);
+    {
+        const BusyScope busy(busy_);
+        document = Document::create(std::move(dom), std::move(sheets.list), styles->inputs.span(),
+                                    faces.span(), viewport_, allocator_, html_diagnostics,
+                                    binding_host(binding_call));
+    }
     if (!document) {
         release_fonts(faces.span());
         return std::unexpected(document.error());
@@ -1463,7 +1463,7 @@ void Context::forget_tree(std::uint32_t index) noexcept {
 std::expected<void, Error> Context::file_changed(std::string_view path) noexcept {
     // The host callbacks of a reload (diagnostics, files, bindings) must not
     // change or unload a document that the reload replaces.
-    busy_ = true;
+    const BusyScope busy(busy_);
     std::expected<void, Error> first = {};
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
@@ -1478,7 +1478,6 @@ std::expected<void, Error> Context::file_changed(std::string_view path) noexcept
             first = reloaded;
         }
     }
-    busy_ = false;
     return first;
 }
 
@@ -2074,11 +2073,8 @@ std::expected<void, Error> Context::read_models() noexcept {
                     });
         }
     };
-    busy_ = true;
-    const std::expected<void, Error> read =
-        models_.read(WarningSink{.user_data = this, .warn = &Warner::warn});
-    busy_ = false;
-    return read;
+    const BusyScope busy(busy_);
+    return models_.read(WarningSink{.user_data = this, .warn = &Warner::warn});
 }
 
 BindingHost Context::binding_host(BindingCall& call) noexcept {
