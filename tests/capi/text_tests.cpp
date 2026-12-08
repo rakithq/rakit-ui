@@ -1177,8 +1177,8 @@ TextChange change_text(std::string_view html, std::string_view css, const char* 
         while (start < text.size()) {
             const std::size_t end = std::min(text.find('\n', start), text.size());
             std::string line = text.substr(start, end - start);
-            if (const std::size_t uv = line.find(" uv "); uv != std::string::npos) {
-                line.erase(uv, line.find(" rgba") - uv);
+            if (const std::size_t texture = line.find(" uv "); texture != std::string::npos) {
+                line.erase(texture, line.find(" rgba") - texture);
             }
             kept += line + "\n";
             start = end + 1;
