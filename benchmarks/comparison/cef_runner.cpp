@@ -12,6 +12,7 @@
 #include <include/cef_app.h>
 #include <include/cef_client.h>
 #include <include/cef_render_handler.h>
+#include <include/cef_version_info.h>
 
 #include <atomic>
 #include <chrono>
@@ -94,6 +95,12 @@ class App final : public CefApp {
         command_line->AppendSwitch("hide-scrollbars");
         command_line->AppendSwitch("disable-smooth-scrolling");
         command_line->AppendSwitchWithValue("force-device-scale-factor", "1");
+        // Software compositing, as the CEF sample client uses for offscreen
+        // paints into a CPU buffer. With GPU compositing, a begin frame
+        // often gives no paint (the wait hits its timeout), and the paints
+        // follow a 60 Hz clock, not the begin frames.
+        command_line->AppendSwitch("disable-gpu");
+        command_line->AppendSwitch("disable-gpu-compositing");
     }
 
   private:

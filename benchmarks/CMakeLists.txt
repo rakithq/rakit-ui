@@ -35,6 +35,13 @@ function(rakit_bench_copy_screens target dest form)
             "${_to}/fonts"
         VERBATIM)
     add_dependencies(${target} ${target}_screens)
+    # Windows finds a DLL next to the program, so the SDL3 DLL goes there.
+    if(WIN32)
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "$<TARGET_FILE:SDL3::SDL3>" "$<TARGET_FILE_DIR:${target}>"
+            VERBATIM)
+    endif()
 endfunction()
 
 if(RAKIT_UI_BUILD_BENCHMARKS)
@@ -70,8 +77,13 @@ if(RAKIT_UI_BUILD_COMPARISON)
     # one of the system, or else the release that the text module uses, built
     # with its own CMake files (for example on Windows).
     include(FetchContent)
-    find_package(Freetype QUIET)
-    if(NOT Freetype_FOUND)
+    # After the first configure, the cache names the fetched target, and
+    # FindFreetype then finds it: so fetch it again, also then.
+    if(NOT RAKIT_BENCH_FREETYPE_FETCHED)
+        find_package(Freetype QUIET)
+    endif()
+    if(RAKIT_BENCH_FREETYPE_FETCHED OR NOT Freetype_FOUND)
+        set(RAKIT_BENCH_FREETYPE_FETCHED ON CACHE INTERNAL "")
         set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
         set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
         set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
@@ -137,6 +149,8 @@ if(RAKIT_UI_BUILD_COMPARISON)
         set(CEF_ROOT "${RAKIT_UI_BENCH_CEF_ROOT}")
         list(APPEND CMAKE_MODULE_PATH "${CEF_ROOT}/cmake")
         find_package(CEF REQUIRED)
+        # The top CMake file of the distribution makes this target, not FindCEF.
+        ADD_LOGICAL_TARGET("libcef_lib" "${CEF_LIB_DEBUG}" "${CEF_LIB_RELEASE}")
         add_subdirectory("${CEF_LIBCEF_DLL_WRAPPER_PATH}" libcef_dll_wrapper)
         add_executable(rakit_bench_cef comparison/cef_runner.cpp comparison/harness.cpp)
         SET_EXECUTABLE_TARGET_PROPERTIES(rakit_bench_cef)

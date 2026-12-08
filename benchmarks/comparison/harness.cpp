@@ -9,8 +9,13 @@
 #include <vector>
 
 #if defined(_WIN32)
+// The CEF build settings give these two on the command line.
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
 #define NOMINMAX
+#endif
 #include <windows.h>
 // psapi.h needs windows.h first.
 #include <psapi.h>
@@ -473,6 +478,9 @@ int run(int argc, char** argv, std::string_view library_name, LibraryFactory fac
             print_phase(out, "scroll", scroll);
             out += "}\n";
             std::fputs(out.c_str(), stdout);
+            // On Windows, the GPU and window shutdown can end the process
+            // before the C runtime writes its buffers, so write them now.
+            std::fflush(stdout);
             code = 0;
         }
     }
