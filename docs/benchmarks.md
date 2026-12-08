@@ -268,6 +268,8 @@ C API benchmarks on the PC, the median of 3 program runs, before (develop
 The targets are for the reference machine, the laptop (below). On the PC,
 `parse` is 5.2 ms, above the 5 ms of the target.
 
+![Library CPU time per frame on the Windows PC after the speed work, median, log scale](images/benchmarks-cpu-windows-after.png)
+
 ### Laptop, before the speed work (quick check)
 
 Intel Core Ultra 5 225U with its integrated GPU (Intel Graphics, Arrow Lake),
