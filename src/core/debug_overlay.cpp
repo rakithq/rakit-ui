@@ -175,32 +175,40 @@ class DebugOverlay {
     explicit DebugOverlay(Context& context) noexcept : context_(&context) {}
 
     std::expected<void, Error> paint() noexcept {
-        const std::uint32_t parts = context_->debug_overlay_;
-        // The target is the element under the pointer, else the focused
-        // element.
-        const Context::PointerTarget target = context_->hover_target_.node != no_node
-                                                  ? context_->hover_target_
-                                                  : context_->focus_target_;
-        const Context::PointerTarget focus = context_->focus_target_;
-        std::expected<void, Error> result;
-        if ((parts & RKUI_DEBUG_OVERLAY_OUTLINES) != 0) {
-            result = paint_outlines();
-        }
-        if (result && (parts & RKUI_DEBUG_OVERLAY_TARGET) != 0 && target.node != no_node) {
-            result = paint_target(target);
-        }
-        if (result && (parts & RKUI_DEBUG_OVERLAY_FOCUS) != 0 && focus.node != no_node) {
-            result = paint_focus(focus);
-        }
+        const std::expected<void, Error> painted = paint_parts();
         // The next draw list paints the canvas with the transform of the
         // paint before the walk of a document sets it, so it must be the
         // identity, as a walk leaves it. A walk and the overlay both leave
         // the clip off.
         context_->transform_ = Affine{};
-        return result;
+        return painted;
     }
 
   private:
+    std::expected<void, Error> paint_parts() noexcept {
+        const std::uint32_t parts = context_->debug_overlay_;
+        if ((parts & RKUI_DEBUG_OVERLAY_OUTLINES) != 0) {
+            if (const std::expected<void, Error> painted = paint_outlines(); !painted) {
+                return painted;
+            }
+        }
+        // The target is the element under the pointer, else the focused
+        // element.
+        const Context::PointerTarget target = context_->hover_target_.node != no_node
+                                                  ? context_->hover_target_
+                                                  : context_->focus_target_;
+        if ((parts & RKUI_DEBUG_OVERLAY_TARGET) != 0 && target.node != no_node) {
+            if (const std::expected<void, Error> painted = paint_target(target); !painted) {
+                return painted;
+            }
+        }
+        const Context::PointerTarget focus = context_->focus_target_;
+        if ((parts & RKUI_DEBUG_OVERLAY_FOCUS) != 0 && focus.node != no_node) {
+            return paint_focus(focus);
+        }
+        return {};
+    }
+
     // A thin outline on the border box of each element of each document.
     std::expected<void, Error> paint_outlines() noexcept {
         for (const std::uint32_t index : context_->draw_order_.span()) {
