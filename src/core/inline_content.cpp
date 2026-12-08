@@ -298,14 +298,54 @@ class InlineBuilder {
                 out_->intrinsic_.push_back_within_capacity(IntrinsicSize{});
                 continue;
             }
-            const FaceList list = match_faces(styles_[index]);
-            lists_.push_back_within_capacity(list);
-            const FontBoxMetrics metrics = metrics_of(list, styles_[index].font_size);
-            out_->metrics_.push_back_within_capacity(metrics);
-            out_->intrinsic_.push_back_within_capacity(
-                control_intrinsic_size(*dom_, node, styles_[index], metrics));
+            prepare_element(index);
         }
         return {};
+    }
+
+    // prepare_nodes() for an element: its font faces, its font metrics and
+    // the intrinsic size of a control.
+    void prepare_element(NodeIndex index) noexcept {
+        const Node& node = dom_->nodes()[index];
+        // Most elements inherit the font of their parent: they get its faces
+        // and metrics again.
+        const bool parent_font = node.parent != no_node &&
+                                 dom_->nodes()[node.parent].kind == NodeKind::element &&
+                                 same_font(styles_[index], styles_[node.parent]);
+        const FaceList list = parent_font ? lists_[node.parent] : match_faces(styles_[index]);
+        lists_.push_back_within_capacity(list);
+        const FontBoxMetrics metrics =
+            parent_font ? out_->metrics_[node.parent] : metrics_of(list, styles_[index].font_size);
+        out_->metrics_.push_back_within_capacity(metrics);
+        out_->intrinsic_.push_back_within_capacity(
+            control_intrinsic_size(*dom_, node, styles_[index], metrics));
+    }
+
+    // True when `style` has the font of `other` for sure: the same size,
+    // weight and style, and families with the same text. An inherited family
+    // points to the same text, so a family with other pointers gives false,
+    // also when its words are the same.
+    [[nodiscard]] static bool same_font(const Style& style, const Style& other) noexcept {
+        if (style.font_size != other.font_size || style.font_weight != other.font_weight ||
+            style.font_style != other.font_style ||
+            style.font_family_count != other.font_family_count) {
+            return false;
+        }
+        for (std::size_t number = 0; number < style.font_family_count; ++number) {
+            const FontFamily& family = std::span(style.font_families)[number];
+            const FontFamily& parent = std::span(other.font_families)[number];
+            if (family.word_count != parent.word_count || family.quoted != parent.quoted) {
+                return false;
+            }
+            for (std::size_t word = 0; word < family.word_count; ++word) {
+                const std::string_view text = std::span(family.words)[word];
+                const std::string_view parent_text = std::span(parent.words)[word];
+                if (text.data() != parent_text.data() || text.size() != parent_text.size()) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     // The best face of each family of the font-family of `style`.
