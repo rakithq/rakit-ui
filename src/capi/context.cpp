@@ -280,6 +280,19 @@ extern "C" rkui_result rkui_document_unload(rkui_context* context, rkui_document
     return RKUI_OK;
 }
 
+extern "C" rkui_result rkui_file_changed(rkui_context* context, const char* path,
+                                         size_t path_length) {
+    if (context == nullptr || (path == nullptr && path_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> reloaded =
+        from_handle(context)->file_changed(std::string_view(path, path_length));
+    return reloaded ? RKUI_OK : to_result(reloaded.error());
+}
+
 extern "C" rkui_result rkui_update(rkui_context* context, float delta_time) {
     if (is_busy(context)) {
         return RKUI_ERROR_BUSY;

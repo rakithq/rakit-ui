@@ -102,6 +102,10 @@ class Context {
     // Unloads a document. Gives Error::invalid_handle for a handle that is
     // not a loaded document of this context.
     std::expected<void, Error> unload_document(std::uint64_t handle) noexcept;
+    // Loads again each document that uses the file at `path`: its HTML file
+    // or a linked style sheet. A document that cannot load keeps its old
+    // tree and styles. Gives the error of the first such document.
+    std::expected<void, Error> file_changed(std::string_view path) noexcept;
 
     // Gives the handle of the first element (in document order) of a
     // document with the id `element_id`, or zero when no element has it. Gives
@@ -272,11 +276,22 @@ class Context {
     // A place for one document. The generation changes each time the place
     // gets free, so that an old handle does not find a new document.
     struct DocumentSlot {
-        Document* document;
-        std::uint32_t generation;
+        Document* document = nullptr;
+        // The generation of the document handles.
+        std::uint32_t generation = 1;
+        // The generation of the element handles: it changes also when the
+        // document gets a new tree from its changed HTML file.
+        std::uint32_t element_generation = 1;
         // True when the slot is never used again: its element handles would
         // repeat.
-        bool retired;
+        bool retired = false;
+        // True when the element generation came round to the check values
+        // of the first ones while a document was in the slot.
+        bool element_wrapped = false;
+        // True when the last reload of the HTML file of the document failed.
+        // The error can be in a file that the old document does not use, so
+        // each change of a file loads the HTML file again.
+        bool reload_failed = false;
     };
 
     // The bytes of a file from the host file interface, which the context
@@ -315,6 +330,40 @@ class Context {
         Array<FileDiagnostics> diagnostics;
         Array<StyleSheetInput> inputs;
     };
+
+    // The style sheets and fonts of a document, for its load or a reload.
+    struct DocumentStyles {
+        LoadedSheets sheets;
+        // The user agent sheet, then the sheets of `sheets`.
+        Array<StyleSheetInput> inputs;
+        Array<FontFace> faces;
+    };
+    // Loads the style sheets that the links of `dom` name and their fonts.
+    // Reports each error and warning. Gives Error::file_read, Error::parse
+    // or Error::out_of_memory after the first problem.
+    std::expected<DocumentStyles, Error>
+    load_styles(const Dom& dom, std::string_view html_path,
+                const DiagnosticSink& html_diagnostics) noexcept;
+    // The paths of the sheets of `sheets`, which point into sheets.paths.
+    [[nodiscard]] std::expected<Array<std::string_view>, Error>
+    sheet_path_views(const LoadedSheets& sheets) const noexcept;
+    // Reads and parses the HTML file at `path`, and reports each problem.
+    // Gives Error::file_read when the file interface cannot give the file.
+    std::expected<Dom, Error> read_html(std::string_view path,
+                                        const DiagnosticSink& html_diagnostics) noexcept;
+    // Makes the document of the parsed tree `dom` of the HTML file at
+    // `path`, with its style sheets and fonts, for the document slot `slot`.
+    // `reload` is true when the document replaces the one in the slot.
+    std::expected<Document*, Error> make_document(Dom dom, std::string_view path,
+                                                  const DiagnosticSink& html_diagnostics,
+                                                  std::uint32_t slot, bool reload) noexcept;
+    // Loads the HTML file of the document in the slot `index` again and
+    // puts the new document in the slot. On failure, the old document stays.
+    std::expected<void, Error> reload_document(std::uint32_t index) noexcept;
+    // Loads the style sheets of a loaded document again and gives the
+    // document the new styles. On failure, the document keeps its old
+    // styles.
+    std::expected<void, Error> reload_style_sheets(Document& document) noexcept;
 
     // Loads one style sheet at `path` and adds it to `sheets`. Reports an
     // error at `link_position` in the document when the file interface
@@ -736,7 +785,7 @@ class Context {
     // so after a list change its place can show another item.
     struct EventFrame {
         PointerTarget target;
-        // The generation of the document slot at the event.
+        // The element generation of the document slot at the event.
         std::uint32_t generation = 0;
         // The source node of the target, or of its nearest parent that is
         // not in a data-for copy, or no_node.
@@ -769,8 +818,12 @@ class Context {
 
     // The bindings of the document in `slot`, for its expansion.
     struct BindingCall {
-        Context* context;
-        std::uint32_t slot;
+        Context* context = nullptr;
+        std::uint32_t slot = 0;
+        // True for the new tree of a reload, which goes into the slot after
+        // the bindings: its element handles are for the next element
+        // generation.
+        bool next_tree = false;
     };
     [[nodiscard]] BindingHost binding_host(BindingCall& call) noexcept;
     static std::expected<rkui_value, NotFound>
@@ -812,6 +865,21 @@ class Context {
     ModelStore models_;
     ListenerStore listeners_;
     bool busy_ = false;
+    // Sets a busy flag until the end of a scope, and then gives it back the
+    // value before the scope, so that a busy call can call another one.
+    class BusyScope {
+      public:
+        explicit BusyScope(bool& busy) noexcept : busy_(busy), before_(busy) { busy_ = true; }
+        ~BusyScope() { busy_ = before_; }
+        BusyScope(const BusyScope&) = delete;
+        BusyScope& operator=(const BusyScope&) = delete;
+        BusyScope(BusyScope&&) = delete;
+        BusyScope& operator=(BusyScope&&) = delete;
+
+      private:
+        bool& busy_;
+        bool before_;
+    };
     // Copies of the text results of host functions in binding expressions,
     // each in its own block so that the views of earlier results stay valid.
     Array<OwnedText> call_texts_;
@@ -892,6 +960,24 @@ class Context {
 
     // The element with the focus.
     PointerTarget focus_target_;
+    // The choices for the focus after a reload of the HTML file of the
+    // document in `slot`, which the next update checks with the new boxes.
+    struct ReloadFocus {
+        std::uint32_t slot = no_slot;
+        // The element with the id of the focused element.
+        NodeIndex by_id = no_node;
+        // The element at the place of the focused element in the tree, with
+        // its tag name.
+        NodeIndex by_place = no_node;
+    };
+    ReloadFocus reload_focus_;
+    // Gives the focus to `target` with no events and no focus ring change.
+    void set_focus_quietly(const PointerTarget& target) noexcept;
+    // After the layout of a reloaded document: when its focused element
+    // cannot have the focus, gives the focus to the next choice, and gives
+    // the document its styles and boxes again. The element that got the
+    // focus at the reload can have no box.
+    std::expected<void, Error> settle_reload_focus() noexcept;
     // The last input was a pointer press. A focus move after a pointer
     // press shows no focus ring on a checkbox or a range. A focus move after
     // a key, the gamepad or no input shows it, as :focus-visible in Chrome.
@@ -907,7 +993,7 @@ class Context {
     struct PendingEvent {
         rkui_event_type type = RKUI_EVENT_CLICK;
         std::uint32_t slot = 0;
-        // The generation of the document slot at the event.
+        // The element generation of the document slot at the event.
         std::uint32_t generation = 0;
         NodeIndex source = no_node;
         std::uint64_t target = 0;
@@ -935,6 +1021,12 @@ class Context {
     // True when a scroll changed after the last update: the update finds the
     // hover again.
     bool scrolled_ = false;
+    // True when a document got a new tree after the last update: the update
+    // finds the hover again.
+    bool reloaded_ = false;
+    // Takes the listeners and the pointer targets, except the focus, from the
+    // document in the slot `index`, whose tree goes.
+    void forget_tree(std::uint32_t index) noexcept;
     // True when a focus move from keys, a gamepad or code waits for the next
     // update to scroll the focused element into view.
     bool show_focus_ = false;

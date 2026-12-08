@@ -148,6 +148,12 @@ void MemoryFiles::add(std::string path, std::string text) {
     files_[std::move(path)] = std::move(text);
 }
 
+void MemoryFiles::remove(std::string_view path) {
+    if (const auto found = files_.find(path); found != files_.end()) {
+        files_.erase(found);
+    }
+}
+
 rkui_file_interface MemoryFiles::interface() noexcept {
     return rkui_file_interface{
         .user_data = this,
