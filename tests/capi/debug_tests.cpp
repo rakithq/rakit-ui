@@ -359,3 +359,30 @@ TEST_CASE("the debug overlay target follows the CSS transform of the element") {
 
     CHECK(matches_golden("debug_overlay_target_transform", draw_list_text(frame(context.get()))));
 }
+
+TEST_CASE("the debug overlay leaves no transform for the canvas of the next draw list") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<html style=\"background-color: #102030\"><body style=\"margin: 0\"><div "
+                "style=\"width: 40px; height: 20px; transform: rotate(10deg)\"></div></body>"
+                "</html>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_TARGET) == RKUI_OK);
+    (void)frame(context.get());
+    CHECK(rkui_pointer_move(context.get(), 20.0F, 10.0F, nullptr) == RKUI_OK);
+    (void)frame(context.get());
+
+    // A new draw list: the canvas color fills the viewport, with no turn.
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+    const rkui_draw_list draw_list = frame(context.get());
+    REQUIRE(draw_list.vertex_count >= 4);
+    CHECK(draw_list.vertices[0].x == 0.0F);
+    CHECK(draw_list.vertices[0].y == 0.0F);
+    CHECK(draw_list.vertices[1].x == 200.0F);
+    CHECK(draw_list.vertices[1].y == 0.0F);
+    CHECK(draw_list.vertices[2].x == 200.0F);
+    CHECK(draw_list.vertices[2].y == 100.0F);
+    CHECK(draw_list.vertices[3].x == 0.0F);
+    CHECK(draw_list.vertices[3].y == 100.0F);
+}

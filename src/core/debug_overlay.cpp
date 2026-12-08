@@ -6,6 +6,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/layout.hpp"
+#include "core/math.hpp"
 #include "core/style.hpp"
 #include "rakit_ui_debug.h"
 
@@ -186,6 +187,11 @@ class DebugOverlay {
         if (result && (parts & RKUI_DEBUG_OVERLAY_FOCUS) != 0 && focus.node != no_node) {
             result = paint_focus(focus);
         }
+        // The next draw list paints the canvas with the transform of the
+        // paint before the walk of a document sets it, so it must be the
+        // identity, as a walk leaves it. A walk and the overlay both leave
+        // the clip off.
+        context_->transform_ = Affine{};
         return result;
     }
 
