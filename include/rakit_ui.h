@@ -108,8 +108,8 @@ enum {
      * @brief The function changes the context, and the host called it from a
      * host function that the library called to read a value: a function in
      * a binding expression or in an argument of a `data-on-EVENT`
-     * attribute, or the `bind_item` function of a list. Call it after
-     * the call of the library returns.
+     * attribute, the `bind_item` function of a list, or the lookup function
+     * of rkui_localization. Call it after the call of the library returns.
      */
     RKUI_ERROR_BUSY = 8
 };
@@ -308,6 +308,48 @@ typedef struct rkui_diagnostic_callback {
 } rkui_diagnostic_callback;
 
 /* ------------------------------------------------------------------------
+ * Localization
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The host function that gives the translated text of a localization
+ * key, for the `data-l10n="key"` attribute of an element.
+ *
+ * The element gets the text in place of all of its children, as textContent
+ * does in a browser. Without a lookup function, and for a key that the
+ * function does not find, the element shows the key. The library calls the
+ * function during rkui_update (and rkui_document_load), once for each
+ * element with data-l10n at each bind of its document: after the load, a
+ * change of the models or of the element, and rkui_set_language. A frame
+ * with no changes never calls it, except in a document whose expressions
+ * call a host function: such a document binds at each update. The function
+ * can only read: the functions that change the context return
+ * RKUI_ERROR_BUSY.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_localization {
+    /** @brief A value that the library gives back to the function. */
+    void* user_data;
+    /**
+     * @brief Gives the text of `key` (UTF-8, `key_length` bytes) in
+     * `language` (the UTF-8 text of the last rkui_set_language, or an empty
+     * text before the first call). The function writes the text (UTF-8) and
+     * its length in bytes to `out_text` and `out_text_length`. The library
+     * copies the text right after the function returns, so the text must
+     * stay valid after the return, until the next call of the function. A
+     * byte that is not valid UTF-8 shows as U+FFFD, with a warning.
+     *
+     * Returns RKUI_OK when the function has a text for the key. Another
+     * result tells the library that the key is missing: the element shows
+     * the key, and the diagnostic callback gets a warning for a data-l10n
+     * attribute of the file.
+     */
+    rkui_result (*lookup)(void* user_data, const char* key, size_t key_length, const char* language,
+                          size_t language_length, const char** out_text, size_t* out_text_length);
+} rkui_localization;
+
+/* ------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------ */
 
@@ -353,6 +395,11 @@ typedef struct rkui_context_desc {
      * Images use it too: with all zero, the draw list has no images.
      */
     rkui_texture_interface textures;
+    /**
+     * @brief The lookup function for data-l10n text. All zero: each element
+     * with data-l10n shows its key.
+     */
+    rkui_localization localization;
 } rkui_context_desc;
 
 /**
@@ -374,6 +421,25 @@ RKUI_API rkui_result rkui_context_create(const rkui_context_desc* desc, rkui_con
  * @return RKUI_OK, or RKUI_ERROR_BUSY, and then the context stays.
  */
 RKUI_API rkui_result rkui_context_destroy(rkui_context* context);
+
+/**
+ * @brief Sets the language that the context gives to the lookup function of
+ * rkui_localization.
+ *
+ * At the next rkui_update, each element with data-l10n in all documents gets
+ * its text again, and gets a new layout. The same language again also gets
+ * all texts again, so a host can call it after a change of its translations.
+ * The library does not read or check the bytes of the language: it gives
+ * them to the lookup function as they are. A BCP 47 tag, such as "en" or
+ * "id", is a good choice.
+ *
+ * @param context The context.
+ * @param language The language, for example UTF-8 text.
+ * @param language_length The length of `language` in bytes, from 1 to 64.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_set_language(rkui_context* context, const char* language,
+                                       size_t language_length);
 
 /* ------------------------------------------------------------------------
  * Documents
@@ -679,7 +745,7 @@ RKUI_API rkui_result rkui_element_remove_attribute(rkui_context* context, rkui_e
  * children are gone for good: their bindings stop, and their handles give
  * RKUI_ERROR_INVALID_HANDLE (at once for the change and listener functions,
  * and after the next update for the reads). An empty text leaves the element
- * with no children.
+ * with no children. The text wins over the text of a data-l10n attribute.
  *
  * @param context The context of the element.
  * @param element The element. It is not in a data-for copy.

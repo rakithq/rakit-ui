@@ -14,6 +14,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/listeners.hpp"
+#include "core/localization.hpp"
 #include "core/math.hpp"
 #include "core/models.hpp"
 #include "core/paint_order.hpp"
@@ -42,6 +43,7 @@ struct HostInterfaces {
     // The size of each index of the draw list: 2 or 4.
     std::uint32_t index_size = 2;
     rkui_texture_interface textures;
+    rkui_localization localization;
 };
 
 // All state of the library for one host. There is no global state.
@@ -233,6 +235,11 @@ class Context {
     // True while the library reads the bindings: then the host functions
     // that the library calls cannot change the context.
     [[nodiscard]] bool busy() const noexcept { return busy_; }
+
+    // Sets the language of the lookup function. The next update gives each
+    // element with data-l10n its text again. Gives Error::invalid_argument
+    // for a language that is empty or longer than max_language_size.
+    std::expected<void, Error> set_language(std::string_view language) noexcept;
 
     // The data models (see rkui_model_create).
     std::expected<std::uint64_t, Error> create_model(std::string_view name) noexcept;
@@ -767,6 +774,10 @@ class Context {
     call_for_binding(void* user_data, std::string_view name, std::span<const rkui_value> arguments,
                      NodeIndex element) noexcept;
     static void end_binding_values(void* user_data) noexcept;
+    // Gives the text of a data-l10n key from the lookup function of the
+    // host, as a copy until end_binding_values().
+    static std::expected<BindingHost::LocalizedText, NotFound>
+    localize_for_binding(void* user_data, std::string_view key) noexcept;
     // Keeps a copy of a text result of a host function until
     // end_binding_values(), with U+FFFD for each bad byte.
     std::expected<std::string_view, Error> keep_call_text(std::string_view text) noexcept;
@@ -802,6 +813,8 @@ class Context {
     // each in its own block so that the views of earlier results stay valid.
     Array<OwnedText> call_texts_;
     std::size_t call_texts_used_ = 0;
+    // The lookup function for data-l10n text and its language.
+    Localization localization_{host_.localization};
     // The last place of the pointer, while it is in the viewport.
     float pointer_x_ = 0.0F;
     float pointer_y_ = 0.0F;

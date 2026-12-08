@@ -1807,6 +1807,7 @@ BindingHost Context::binding_host(BindingCall& call) noexcept {
         .user_data = &call,
         .call = &call_for_binding,
         .end_values = &end_binding_values,
+        .localize = localization_.has_lookup() ? &localize_for_binding : nullptr,
     };
 }
 
@@ -1898,6 +1899,33 @@ std::expected<rkui_value, NotFound> Context::call_for_binding(void* user_data,
 
 void Context::end_binding_values(void* user_data) noexcept {
     static_cast<const BindingCall*>(user_data)->context->call_texts_used_ = 0;
+}
+
+std::expected<BindingHost::LocalizedText, NotFound>
+Context::localize_for_binding(void* user_data, std::string_view key) noexcept {
+    Context& context = *static_cast<const BindingCall*>(user_data)->context;
+    const std::expected<std::string_view, NotFound> text = context.localization_.lookup(key);
+    if (!text) {
+        return std::unexpected(text.error());
+    }
+    const std::expected<std::string_view, Error> kept = context.keep_call_text(*text);
+    // With no memory for the text, the text is empty.
+    return BindingHost::LocalizedText{
+        .text = kept ? *kept : std::string_view(),
+        .bad_utf8 = first_invalid_utf8(*text) != std::string_view::npos,
+    };
+}
+
+std::expected<void, Error> Context::set_language(std::string_view language) noexcept {
+    if (const std::expected<void, Error> set = localization_.set_language(language); !set) {
+        return set;
+    }
+    for (const DocumentSlot& slot : documents_.span()) {
+        if (slot.document != nullptr) {
+            slot.document->language_changed();
+        }
+    }
+    return {};
 }
 
 std::expected<bool, Error> Context::bind_documents() noexcept {

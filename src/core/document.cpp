@@ -609,6 +609,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         bound_version_ = version;
         bound_once_ = true;
         edits_changed_ = false;
+        language_changed_ = false;
         return BindChange::none;
     }
     std::expected<InlineStyles, Error> inline_styles =
@@ -671,6 +672,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     bound_version_ = version;
     bound_once_ = true;
     edits_changed_ = false;
+    language_changed_ = false;
     return structure ? BindChange::content : BindChange::nodes;
 }
 
