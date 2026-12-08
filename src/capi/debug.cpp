@@ -49,8 +49,8 @@ extern "C" rkui_result rkui_get_memory_stats(const rkui_context* context, rkui_m
     // On failure, the output gets zero values (docs/c-api-rules.md, rule 5.2).
     rkui_result result = RKUI_ERROR_INVALID_ARGUMENT;
     if (context != nullptr && tag < MemoryMeter::tag_count) {
-        const MemoryMeter* meter = MemoryMeter::find(from_handle(context)->allocator().callbacks());
-        const MemoryMeter::Stats values = meter->stats(tag);
+        const MemoryMeter::Stats values =
+            MemoryMeter::of(from_handle(context)->allocator().callbacks()).stats(tag);
         stats.current_bytes = values.current;
         stats.peak_bytes = values.peak;
         result = RKUI_OK;

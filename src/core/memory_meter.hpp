@@ -35,8 +35,9 @@ class MemoryMeter {
     // Releases the meter of callbacks from create(). Call it after all other
     // memory of these callbacks is released.
     static void destroy(const rkui_allocator& callbacks) noexcept;
-    // The meter of callbacks from create(), or null for other callbacks.
-    static const MemoryMeter* find(const rkui_allocator& callbacks) noexcept;
+    // The meter of callbacks from create(). The allocator of each context of
+    // the C API has them.
+    static const MemoryMeter& of(const rkui_allocator& callbacks) noexcept;
 
     // The values of `tag`, which must be below tag_count.
     [[nodiscard]] Stats stats(rkui_memory_tag tag) const noexcept {

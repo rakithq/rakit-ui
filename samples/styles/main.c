@@ -127,8 +127,9 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
-/* Where the pointer is for a screenshot, if the primary button is down, and
- * how long the transitions run before it. */
+/* The options of a screenshot: if the debug overlay is on, where the pointer
+ * is, if the primary button is down, and how long the transitions run before
+ * it. */
 typedef struct hover_shot {
     int overlay;
     int active;

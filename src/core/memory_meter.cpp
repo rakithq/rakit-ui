@@ -35,11 +35,8 @@ void MemoryMeter::destroy(const rkui_allocator& callbacks) noexcept {
                     RKUI_MEMORY_TAG_CONTEXT);
 }
 
-const MemoryMeter* MemoryMeter::find(const rkui_allocator& callbacks) noexcept {
-    if (callbacks.allocate != &MemoryMeter::allocate) {
-        return nullptr;
-    }
-    return static_cast<const MemoryMeter*>(callbacks.user_data);
+const MemoryMeter& MemoryMeter::of(const rkui_allocator& callbacks) noexcept {
+    return *static_cast<const MemoryMeter*>(callbacks.user_data);
 }
 
 void* MemoryMeter::allocate(void* user_data, std::size_t size, std::size_t alignment,
