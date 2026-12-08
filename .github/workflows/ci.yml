@@ -306,14 +306,9 @@ jobs:
           python3 scripts/compare-benchmarks.py build/bench-base/benchmarks/rakit_ui_benchmarks \
             build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"
 
+      # Also with no base, the zero-allocation target is checked.
       - name: Run the benchmarks (no base to compare with)
         if: steps.base.outputs.ref == ''
         run: |
-          build/bench-new/benchmarks/rakit_ui_benchmarks | tee benchmarks.jsonl
-          {
-            echo "### C API benchmarks (no base to compare with)"
-            echo
-            echo '```'
-            cat benchmarks.jsonl
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          python3 scripts/compare-benchmarks.py --no-base --rounds 1 \
+            build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"

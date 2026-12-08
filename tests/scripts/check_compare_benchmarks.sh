@@ -60,12 +60,38 @@ fake tiny "update_changed:1.00:0" "update_unchanged:0.004:0"
 fake allocating "update_changed:1.00:0" "update_unchanged:0.002:3"
 fake added "update_changed:1.00:0" "update_unchanged:0.002:0" "parse:4.0:0"
 
+# Writes a fake program $work/NAME that prints a fixed text and exits with a
+# status.
+fake_text() {
+    printf '#!/bin/sh\ncat <<"END"\n%s\nEND\nexit %s\n' "$2" "$3" >"$work/$1"
+    chmod +x "$work/$1"
+}
+
+fake renamed "update_changed_new:1.00:0" "update_unchanged:0.002:0"
+fake no_unchanged "update_changed:1.00:0"
+fake_text silent "no results" 0
+fake_text garbage "{not json" 0
+fake_text no_median '{"benchmark":"update_changed"}' 0
+fake_text crashing '{"benchmark":"update_changed","median_ms":1.0,"allocations":0}' 139
+
 check "a change within the limit passes" 0 "| ok |" "$work/base" "$work/same"
 check "a benchmark more than 10% slower fails" 1 "slower than 1.10x" "$work/base" "$work/slower"
 check "a short benchmark slower by less than the floor passes" 0 "+100.0%" "$work/base" "$work/tiny"
 check "an allocation in a frame with no change fails" 1 "must be 0" "$work/base" "$work/allocating"
 check "a benchmark that only the new build has is reported" 0 "| new |" "$work/base" "$work/added"
 check "the table goes to the summary file" 0 "| ok |" "$work/base" "$work/same" --summary "$work/summary.md"
+check "a benchmark that the new build lost fails" 1 "| missing |" "$work/base" "$work/renamed"
+check "a new build with no update_unchanged fails" 1 "| missing |" "$work/base" "$work/no_unchanged"
+check "a program that prints no results is a tool error" 2 "no benchmark results" "$work/base" "$work/silent"
+check "a line that is not JSON is a tool error" 2 "not JSON" "$work/base" "$work/garbage"
+check "a line with no median is a tool error" 2 "median_ms" "$work/base" "$work/no_median"
+check "a program that fails is a tool error" 2 "failed (139)" "$work/base" "$work/crashing"
+check "a program that is not there is a tool error" 2 "cannot run" "$work/base" "$work/nothing"
+check "no rounds is a usage error" 2 "rounds" --rounds 0 "$work/base" "$work/same"
+check "a summary file that cannot be written is a tool error" 2 "cannot write" "$work/base" "$work/same" --summary "$work/no/such/folder/summary.md"
+check "with no base, the results of the new build are reported" 0 "| 1.0000 |" --no-base "$work/base"
+check "with no base, an allocation in a frame with no change fails" 1 "must be 0" --no-base "$work/allocating"
+check "with no base, a program that fails is a tool error" 2 "failed (139)" --no-base "$work/crashing"
 if ! grep -qF "C API benchmarks" "$work/summary.md"; then
     echo "FAIL: the summary file has no table"
     failures=$((failures + 1))
