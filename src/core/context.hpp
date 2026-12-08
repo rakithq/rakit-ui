@@ -815,8 +815,8 @@ class Context {
 
     // The bindings of the document in `slot`, for its expansion.
     struct BindingCall {
-        Context* context;
-        std::uint32_t slot;
+        Context* context = nullptr;
+        std::uint32_t slot = 0;
         // True for the new tree of a reload, which goes into the slot after
         // the bindings: its element handles are for the next element
         // generation.

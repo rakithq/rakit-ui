@@ -1280,6 +1280,28 @@ NodeIndex same_place(const Dom& before, NodeIndex node, const Dom& after) noexce
     return found;
 }
 
+// Scrolls each panel of `now` that has the id, else the place in the tree,
+// of a scrolled panel of `old` to the offset of that panel.
+void keep_scroll(const Document& old, Document& now) noexcept {
+    const Dom& old_dom = old.dom();
+    const std::span<const LayoutBox> old_boxes = old.boxes();
+    for (NodeIndex node = 0; node < old_boxes.size(); ++node) {
+        const ScrollArea& scroll = old_boxes[node].scroll;
+        if (scroll.next_x() == 0.0F && scroll.next_y() == 0.0F) {
+            continue;
+        }
+        const Attribute* element_id = old_dom.find_attribute(old_dom.nodes()[node], "id");
+        NodeIndex target =
+            element_id == nullptr ? no_node : now.dom().find_by_id(element_id->value);
+        if (target == no_node) {
+            target = same_place(old_dom, node, now.dom());
+        }
+        if (target != no_node) {
+            now.scroll_to(target, scroll.next_x(), scroll.next_y());
+        }
+    }
+}
+
 } // namespace
 
 void Context::set_focus_quietly(const PointerTarget& target) noexcept {
@@ -1337,23 +1359,7 @@ std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcep
     }
     // Each scrolled panel keeps its offset in the new tree, by the rule of
     // the focus.
-    const Dom& old_dom = old->dom();
-    const std::span<const LayoutBox> old_boxes = old->boxes();
-    for (NodeIndex node = 0; node < old_boxes.size(); ++node) {
-        const ScrollArea& scroll = old_boxes[node].scroll;
-        if (scroll.next_x() == 0.0F && scroll.next_y() == 0.0F) {
-            continue;
-        }
-        const Attribute* element_id = old_dom.find_attribute(old_dom.nodes()[node], "id");
-        NodeIndex target =
-            element_id == nullptr ? no_node : (*document)->dom().find_by_id(element_id->value);
-        if (target == no_node) {
-            target = same_place(old_dom, node, (*document)->dom());
-        }
-        if (target != no_node) {
-            (*document)->scroll_to(target, scroll.next_x(), scroll.next_y());
-        }
-    }
+    keep_scroll(*old, **document);
     // The focus follows the element with the same id, else the element at
     // the same place in the tree. Can the element get the focus? Its box
     // tells that only after the next layout, which checks it again.
