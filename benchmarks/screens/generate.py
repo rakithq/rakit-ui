@@ -220,11 +220,14 @@ def html_nested():
 
 # RmlUi: RCSS has the same properties for this page, with these differences:
 # gradients are decorators, text-shadow is a font effect, transitions list
-# the properties before the time, and the document root is <rml>.
+# the properties before the time, and the document root is <rml>. RCSS has
+# no cubic-bezier: quadratic-out is its tween nearest to the CSS default
+# (ease). An RmlUi text field shows no text with "font-family: inherit".
 def rcss(css):
     replacements = [
         ("overflow-y: scroll", "overflow-y: auto"),
-        ("transition: background-color 0.15s", "transition: background-color 0.15s linear-in-out"),
+        (".row input { font-family: inherit; }", ".row input { font-family: Noto Sans; }"),
+        ("transition: background-color 0.15s", "transition: background-color 0.15s quadratic-out"),
     ]
     for before, after in replacements:
         css = css.replace(before, after)

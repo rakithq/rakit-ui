@@ -1,6 +1,7 @@
 // The comparison benchmark for Rakit UI, through its C API and the SDL3 GPU
 // backend.
 
+#include "bench_commit.hpp"
 #include "harness.hpp"
 #include "screen_data.h"
 
@@ -72,7 +73,15 @@ void bind_score(void* user_data, std::uint32_t index, rkui_item* item) {
 
 class RakitLibrary final : public rakit::bench::Library {
   public:
-    explicit RakitLibrary(const rakit::bench::Gpu& gpu) : gpu_(gpu) {}
+    // The renderer is made before the load timer starts, as the render
+    // interfaces of the other libraries are.
+    explicit RakitLibrary(const rakit::bench::Gpu& gpu) : gpu_(gpu) {
+        if (rkui_sdl3_gpu_renderer_create(gpu_.device, gpu_.format, &renderer_) != RKUI_OK ||
+            rkui_sdl3_gpu_renderer_get_texture_interface(renderer_, &textures_) != RKUI_OK) {
+            rkui_sdl3_gpu_renderer_destroy(renderer_);
+            renderer_ = nullptr;
+        }
+    }
 
     ~RakitLibrary() override {
         // The context uses the textures of the renderer: it goes first.
@@ -88,16 +97,14 @@ class RakitLibrary final : public rakit::bench::Library {
     }
 
     bool load(const rakit::bench::Screen& screen, const std::string& folder) override {
-        rkui_texture_interface textures{};
-        if (rkui_sdl3_gpu_renderer_create(gpu_.device, gpu_.format, &renderer_) != RKUI_OK ||
-            rkui_sdl3_gpu_renderer_get_texture_interface(renderer_, &textures) != RKUI_OK) {
+        if (renderer_ == nullptr) {
             return false;
         }
         rkui_context_desc desc{};
         desc.struct_size = sizeof desc;
         desc.version = RKUI_VERSION;
         desc.allocator = rkui_allocator{nullptr, allocate, deallocate};
-        desc.textures = textures;
+        desc.textures = textures_;
         if (rkui_desktop_get_file_interface(&desc.files) != RKUI_OK ||
             rkui_context_create(&desc, &context_) != RKUI_OK) {
             return false;
@@ -197,6 +204,7 @@ class RakitLibrary final : public rakit::bench::Library {
 
     rakit::bench::Gpu gpu_;
     rkui_sdl3_gpu_renderer* renderer_ = nullptr;
+    rkui_texture_interface textures_{};
     rkui_context* context_ = nullptr;
     rkui_draw_list draw_list_{};
     Values values_;

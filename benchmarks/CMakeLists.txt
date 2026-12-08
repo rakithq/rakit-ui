@@ -1,17 +1,12 @@
-# Benchmarks: for development only. The library never links to this folder,
-# and the install and the release package do not contain it.
-
-# The commit of the benchmark build, for the results.
-find_package(Git QUIET)
-set(RAKIT_BENCH_COMMIT "unknown")
-if(GIT_FOUND)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
-        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
-        OUTPUT_VARIABLE _commit OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    if(_commit)
-        set(RAKIT_BENCH_COMMIT "${_commit}")
-    endif()
-endif()
+# The commit of the benchmark build, for the results: a header that
+# write_commit.cmake writes again at each build.
+set(RAKIT_BENCH_COMMIT_DIR "${CMAKE_CURRENT_BINARY_DIR}/commit")
+add_custom_target(rakit_bench_commit
+    COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DOUTPUT=${RAKIT_BENCH_COMMIT_DIR}/bench_commit.hpp
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/write_commit.cmake"
+    BYPRODUCTS "${RAKIT_BENCH_COMMIT_DIR}/bench_commit.hpp"
+    VERBATIM)
 
 # Copies the screens of one library form and the fonts to screens/DEST next
 # to a program, at each build, so that a changed screen is there also when
@@ -47,8 +42,9 @@ endfunction()
 if(RAKIT_UI_BUILD_BENCHMARKS)
     add_executable(rakit_ui_benchmarks capi/capi_benchmarks.cpp)
     target_link_libraries(rakit_ui_benchmarks PRIVATE rakit::ui)
+    target_include_directories(rakit_ui_benchmarks PRIVATE "${RAKIT_BENCH_COMMIT_DIR}")
+    add_dependencies(rakit_ui_benchmarks rakit_bench_commit)
     target_compile_definitions(rakit_ui_benchmarks PRIVATE
-        RAKIT_BENCH_COMMIT="${RAKIT_BENCH_COMMIT}"
         RAKIT_BENCH_FONTS="${PROJECT_SOURCE_DIR}/tests/browser/fonts")
 endif()
 
@@ -70,7 +66,8 @@ if(RAKIT_UI_BUILD_COMPARISON)
     add_executable(rakit_bench_rakit comparison/rakit_runner.cpp)
     target_link_libraries(rakit_bench_rakit PRIVATE rakit_bench_harness rakit::ui rakit::ui_desktop
         rakit::ui_sdl3_gpu)
-    target_compile_definitions(rakit_bench_rakit PRIVATE RAKIT_BENCH_COMMIT="${RAKIT_BENCH_COMMIT}")
+    target_include_directories(rakit_bench_rakit PRIVATE "${RAKIT_BENCH_COMMIT_DIR}")
+    add_dependencies(rakit_bench_rakit rakit_bench_commit)
     rakit_bench_copy_screens(rakit_bench_rakit html html)
 
     # RmlUi (MIT license), pinned by release and hash. It needs FreeType: the

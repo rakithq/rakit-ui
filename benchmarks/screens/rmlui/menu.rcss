@@ -10,7 +10,7 @@ body { background-color: #0f1b31; }
 .subtitle { font-size: 18px; color: #94a3b8; margin-bottom: 36px; }
 .menu { display: flex; flex-direction: column; gap: 10px; }
 .item { font-size: 22px; font-weight: bold; padding: 12px 24px; text-align: left; border-radius: 8px;
-        background-color: #1e293b; transition: background-color transform 0.2s linear-in-out; }
+        background-color: #1e293b; transition: background-color transform 0.2s quadratic-out; }
 .item:hover { background-color: #334155; transform: translateX(12px); }
 .primary { background-color: #f1661a; color: #111827; }
 .primary:hover { background-color: #fb923c; }

@@ -390,16 +390,22 @@ int run(int argc, char** argv, std::string_view library_name, LibraryFactory fac
         if (library == nullptr || !library->load(*screen, options.folder)) {
             std::fprintf(stderr, "%.*s cannot load %s\n", static_cast<int>(library_name.size()),
                          library_name.data(), options.screen.c_str());
+            // The library uses the GPU device: it goes first.
+            library.reset();
             window.close();
             return 1;
         }
         library->update(0.0);
         if (!window.frame(*library)) {
+            library.reset();
             window.close();
             return 1;
         }
         SDL_WaitForGPUIdle(window.gpu().device);
         const double load_ms = now_ms() - load_start;
+        // The peak of the resident memory, from a reading after each frame:
+        // on Linux, ru_maxrss can stay below the current value for a time.
+        double peak = std::max(before.peak, read_memory().now);
         if (!options.screenshot.empty()) {
             code = window.save(options.screenshot) ? 0 : 1;
             library.reset();
@@ -425,7 +431,9 @@ int run(int argc, char** argv, std::string_view library_name, LibraryFactory fac
                     phase->cpu.push_back(cpu);
                     phase->frame.push_back(end - last);
                 }
-                last = end;
+                // Not in the frame time.
+                peak = std::max(peak, read_memory().now);
+                last = now_ms();
             }
         };
         const auto no_input = [](int) {};
@@ -471,7 +479,7 @@ int run(int argc, char** argv, std::string_view library_name, LibraryFactory fac
                           ",\"frames\":%d,\"load_ms\":%.3f,\"rss_before_mb\":%.2f,"
                           "\"rss_steady_mb\":%.2f,\"rss_end_mb\":%.2f,\"rss_peak_mb\":%.2f",
                           options.frames, load_ms, before.now / 1048576.0, steady.now / 1048576.0,
-                          end.now / 1048576.0, end.peak / 1048576.0);
+                          end.now / 1048576.0, std::max(peak, end.peak) / 1048576.0);
             out += text.data();
             print_phase(out, "idle", idle);
             print_phase(out, "animate", animate);

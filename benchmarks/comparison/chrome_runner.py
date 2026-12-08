@@ -17,7 +17,12 @@ the native runners, which the results must say:
 - The CPU time of a frame is the CPU time of the renderer process (all its
   threads) in the phase, divided by the number of frames: a mean, not a
   median, and no p99.
-- Memory is the resident memory of all Chrome processes.
+- Memory is the proportional resident memory (PSS) of all Chrome
+  processes: the resident memory of each process, with each shared page
+  divided by the number of processes that use it. A sum of the plain
+  resident memory counts the shared pages again for each process, and
+  changes much from run to run. The peak is the largest reading, not a
+  true peak.
 
 RAKIT_BENCH_CHROME_FLAGS adds flags to Chrome.
 
@@ -162,13 +167,13 @@ class Chrome:
 
 
 def resident_mb(pids):
-    """Resident memory of the processes, from /proc."""
+    """Proportional resident memory (PSS) of the processes, from /proc."""
     total = 0
     for pid in pids:
         try:
-            with open(f"/proc/{pid}/status", encoding="ascii") as status:
-                for line in status:
-                    if line.startswith("VmRSS:"):
+            with open(f"/proc/{pid}/smaps_rollup", encoding="ascii") as rollup:
+                for line in rollup:
+                    if line.startswith("Pss:"):
                         total += int(line.split()[1])
         except OSError:
             pass

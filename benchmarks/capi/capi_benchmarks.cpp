@@ -11,15 +11,20 @@
 // - list_load and list_change: a data-for list of 2,000 rows,
 // - list_hover: a hover change in that list.
 //
-// Each benchmark prints one JSON line. The host has no GPU: its texture
-// interface makes handles only.
+// Each benchmark prints one JSON line: the times of its samples, the
+// allocations of the library in all timed samples, and the peak of the
+// memory that the library holds. The host has no GPU: its texture interface
+// makes handles only.
 //
 //     rakit_ui_benchmarks [--filter TEXT] [--repeat N] [--fonts DIR]
+
+#include "bench_commit.hpp"
 
 #include <rakit_ui.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -30,6 +35,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <vector>
 
 #if defined(_WIN32)
@@ -203,7 +209,8 @@ void add_inventory_screen(Files& files) {
                        "<p class=\"gold\">Gold: {{gold}}</p>\n<div class=\"grid\">\n";
     for (int slot = 0; slot < 100; ++slot) {
         const std::string number = std::to_string(slot + 1);
-        html += "<div class=\"slot\"><div class=\"icon\"></div><div class=\"info\">"
+        html += "<div class=\"slot\"><div class=\"icon\"></div><div class=\"bar\"></div>"
+                "<div class=\"info\">"
                 "<p class=\"name\">Item " +
                 number + "</p><p class=\"kind\">Kind " + std::to_string(slot % 7) +
                 "</p></div><div class=\"stats\"><span class=\"count\">x" +
@@ -222,6 +229,8 @@ void add_inventory_screen(Files& files) {
                   ".slot:hover { background-color: #334155; }\n"
                   ".icon { width: 40px; height: 40px; border-radius: 4px; background-color: "
                   "#475569; }\n"
+                  ".bar { width: 4px; height: 40px; border-radius: 2px; background-color: "
+                  "#22c55e; }\n"
                   ".info { flex-grow: 1; }\n.name { font-size: 14px; }\n"
                   ".kind { font-size: 12px; color: #94a3b8; }\n"
                   ".stats { display: flex; flex-direction: column; font-size: 12px; }\n"
@@ -309,6 +318,9 @@ void bind_row(void* user_data, std::uint32_t index, rkui_item* item) {
 
 // --- Measurement ------------------------------------------------------------
 
+// Larger repeats would take hours, and overflow the sample counts.
+constexpr int max_repeat = 1000;
+
 struct Options {
     std::string filter;
     std::string fonts = RAKIT_BENCH_FONTS;
@@ -370,9 +382,11 @@ Result update_changed(const Files& files) {
     }
     for (int sample = 0; sample < 500; ++sample) {
         inventory.gold += 1.0F;
+        const std::size_t before = inventory.host.allocator().allocations();
         const double start = now_ms();
         inventory.host.frame();
         result.times.push_back(now_ms() - start);
+        result.allocations += inventory.host.allocator().allocations() - before;
     }
     result.peak_bytes = inventory.host.allocator().peak_bytes();
     result.note = "1000 elements, one bound text changes";
@@ -393,7 +407,7 @@ Result update_unchanged(const Files& files) {
     }
     result.allocations = inventory.host.allocator().allocations() - before;
     result.peak_bytes = inventory.host.allocator().peak_bytes();
-    result.note = "1000 elements, no change; allocations in all samples";
+    result.note = "1000 elements, no change";
     return result;
 }
 
@@ -403,11 +417,13 @@ Result parse(const Files& files, const Options& options) {
     Result result;
     for (int sample = 0; sample < 30 * options.repeat; ++sample) {
         Host host(large);
+        const std::size_t before = host.allocator().allocations();
         const double start = now_ms();
         host.load("large.html");
         const double time = now_ms() - start;
         if (sample >= 3) {
             result.times.push_back(time);
+            result.allocations += host.allocator().allocations() - before;
         }
         result.peak_bytes = std::max(result.peak_bytes, host.allocator().peak_bytes());
     }
@@ -442,10 +458,13 @@ Result list_load(const Files& files, const Options& options) {
     Result result;
     for (int sample = 0; sample < 3 * options.repeat; ++sample) {
         List list(files, true);
+        const std::size_t before = list.host.allocator().allocations();
         const double start = now_ms();
         list.host.load("list.html");
         list.host.frame(0.0F);
         result.times.push_back(now_ms() - start);
+        result.allocations += list.host.allocator().allocations() - before;
+        result.peak_bytes = std::max(result.peak_bytes, list.host.allocator().peak_bytes());
     }
     result.note = "2000 rows, 10000 elements: load and first frame";
     return result;
@@ -459,10 +478,13 @@ Result list_change(const Files& files) {
     for (int sample = 0; sample < 20; ++sample) {
         list.scores.scores[static_cast<std::size_t>(sample)] += 1.0F;
         Host::check(rkui_model_mark_dirty(list.host.context(), list.model, "rows", 4), "dirty");
+        const std::size_t before = list.host.allocator().allocations();
         const double start = now_ms();
         list.host.frame();
         result.times.push_back(now_ms() - start);
+        result.allocations += list.host.allocator().allocations() - before;
     }
+    result.peak_bytes = list.host.allocator().peak_bytes();
     result.note = "2000 rows: one score changes";
     return result;
 }
@@ -477,10 +499,13 @@ Result list_hover(const Files& files) {
         Host::check(rkui_pointer_move(list.host.context(), 400.0F,
                                       40.0F + 32.0F * static_cast<float>(sample % 10), &used),
                     "pointer");
+        const std::size_t before = list.host.allocator().allocations();
         const double start = now_ms();
         list.host.frame();
         result.times.push_back(now_ms() - start);
+        result.allocations += list.host.allocator().allocations() - before;
     }
+    result.peak_bytes = list.host.allocator().peak_bytes();
     result.note = "2000 rows: the pointer moves to another row";
     return result;
 }
@@ -491,10 +516,13 @@ Result list_read(const Files& files) {
     list.host.frame(0.0F);
     Result result;
     for (int sample = 0; sample < 50; ++sample) {
+        const std::size_t before = list.host.allocator().allocations();
         const double start = now_ms();
         list.host.frame();
         result.times.push_back(now_ms() - start);
+        result.allocations += list.host.allocator().allocations() - before;
     }
+    result.peak_bytes = list.host.allocator().peak_bytes();
     result.note = "2000 rows, not manual, no change: the update reads each item";
     return result;
 }
@@ -505,7 +533,13 @@ bool parse_options(int argc, char** argv, Options& options) {
         if (argument == "--filter" && index + 1 < argc) {
             options.filter = argv[++index];
         } else if (argument == "--repeat" && index + 1 < argc) {
-            options.repeat = std::max(1, std::atoi(argv[++index]));
+            const std::string_view text = argv[++index];
+            const auto [end, error] =
+                std::from_chars(text.data(), text.data() + text.size(), options.repeat);
+            if (error != std::errc{} || end != text.data() + text.size() || options.repeat < 1 ||
+                options.repeat > max_repeat) {
+                return false;
+            }
         } else if (argument == "--fonts" && index + 1 < argc) {
             options.fonts = argv[++index];
         } else {
@@ -520,7 +554,8 @@ bool parse_options(int argc, char** argv, Options& options) {
 int main(int argc, char** argv) {
     Options options;
     if (!parse_options(argc, argv, options)) {
-        std::fprintf(stderr, "usage: %s [--filter TEXT] [--repeat N] [--fonts DIR]\n", argv[0]);
+        std::fprintf(stderr, "usage: %s [--filter TEXT] [--repeat N (1 to %d)] [--fonts DIR]\n",
+                     argv[0], max_repeat);
         return 2;
     }
     const Files files = base_files(options);
