@@ -4079,10 +4079,15 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     }
     // A part is whole commands only when no later box added quads to its last
     // command.
+    // An empty part needs the same: a box after it can add its quads to the
+    // command before it, and the part is then in the middle of a command.
     for (RunPaint& paint : run_paints_.span()) {
         if (paint.valid && paint.command_end > paint.command_begin) {
             const rkui_draw_command& last = commands_[paint.command_end - 1];
             paint.valid = last.index_offset + last.index_count == paint.index_end;
+        } else if (paint.valid && paint.command_begin > 0) {
+            const rkui_draw_command& before = commands_[paint.command_begin - 1];
+            paint.valid = before.index_offset + before.index_count == paint.index_begin;
         }
     }
     return paint_debug_overlay();
