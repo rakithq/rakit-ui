@@ -133,6 +133,7 @@ class PlanReader {
             plan.model_site = BindingPlan::no_site;
             plan.condition_site = BindingPlan::no_site;
             plan.list_site = BindingPlan::no_site;
+            plan.localization_site = BindingPlan::no_site;
             in_model_now_ = parent_in_model || own_model;
             parent_in_model_ = parent_in_model;
             const std::expected<void, Error> done = node.kind == NodeKind::element
@@ -319,6 +320,8 @@ class PlanReader {
                 done = read_handler(index, node, attribute, HandlerEvent::change);
             } else if (attribute.name == "data-value") {
                 done = read_control_value(node, attribute, plan);
+            } else if (attribute.name == "data-l10n") {
+                done = read_localization(node, number, attribute, plan);
             } else if (attribute.value.contains("{{")) {
                 done = read_attribute(node, number, attribute);
             }
@@ -382,6 +385,42 @@ class PlanReader {
         plan.control_value_site = *site;
         plan.has_control_value = true;
         plan_->has_bindings_ = true;
+        return {};
+    }
+
+    // Reads data-l10n="key". The key can have {{ }} parts, as other
+    // attributes can, so the expansion reads the key from the bound
+    // attribute.
+    std::expected<void, Error> read_localization(const Node& node, std::uint32_t number,
+                                                 const Attribute& attribute,
+                                                 BindingPlan::NodePlan& plan) noexcept {
+        if (node.name_or_text == "input") {
+            warn(attribute.value_position, "data-l10n has no effect on an input element");
+            return {};
+        }
+        if (trim(attribute.value).empty()) {
+            warn(attribute.value_position,
+                 "the data-l10n value is empty: the element keeps its children");
+            return {};
+        }
+        for (NodeIndex child = node.first_child; child != no_node;
+             child = source_->nodes()[child].next_sibling) {
+            if (source_->nodes()[child].kind == NodeKind::element) {
+                warn(attribute.value_position, "the text of data-l10n replaces the children of "
+                                               "the element: its child elements do not show");
+                break;
+            }
+        }
+        const std::expected<std::uint32_t, Error> site = add_site(attribute.value_position);
+        if (!site) {
+            return std::unexpected(site.error());
+        }
+        plan.localization_site = *site;
+        plan.has_localization = true;
+        plan_->has_bindings_ = true;
+        if (attribute.value.contains("{{")) {
+            return read_attribute(node, number, attribute);
+        }
         return {};
     }
 
@@ -1066,7 +1105,15 @@ class Expander {
         }
         // A text edit replaces the children, with their bindings.
         if (const DomEdit* text = DomEdits::find_text(edits_of(task)); text != nullptr) {
-            return add_edit_text(task, live, *scope, *text);
+            return add_edit_text(task, live, *scope, edits_->value(*text));
+        }
+        // So does the text of data-l10n.
+        const std::expected<bool, Error> localized = add_localized_text(task, plan, live, *scope);
+        if (!localized) {
+            return std::unexpected(localized.error());
+        }
+        if (*localized) {
+            return {};
         }
         return push_siblings(source.first_child, *scope, live, task.copy);
     }
@@ -1134,13 +1181,13 @@ class Expander {
         return {};
     }
 
-    // Adds the text of a text edit as the only child of the element `parent`.
-    // When the first child of the source element is a text, the text takes
-    // its place, so that an element with only one text keeps its nodes, as
-    // for a change of a {{ }} text; else it is a new node.
+    // Adds the text of a text edit or of data-l10n as the only child of the
+    // element `parent`. When the first child of the source element is a
+    // text, the text takes its place, so that an element with only one text
+    // keeps its nodes, as for a change of a {{ }} text; else it is a new
+    // node. When `text` is in text_, text_ must have room for a copy of it.
     std::expected<void, Error> add_edit_text(const Task& task, NodeIndex parent,
-                                             std::uint32_t scope, const DomEdit& edit) noexcept {
-        const std::string_view text = edits_->value(edit);
+                                             std::uint32_t scope, std::string_view text) noexcept {
         const Node& element = source_->nodes()[task.source];
         const bool replaces_text = element.first_child != no_node &&
                                    source_->nodes()[element.first_child].kind == NodeKind::text;
@@ -1168,6 +1215,141 @@ class Expander {
         }
         link(text_node, parent);
         return {};
+    }
+
+    // The key of the data-l10n attribute of an element after its bindings
+    // and edits: a view of text_ from `offset`, or else `text`.
+    struct LocalizationKey {
+        bool found;
+        // True when the key is not from the file but from an edit of native
+        // code: the diagnostics are for the author of the file only.
+        bool from_edit;
+        bool in_text;
+        std::uint32_t offset;
+        std::string_view text;
+    };
+
+    [[nodiscard]] LocalizationKey find_localization_key(const Task& task,
+                                                        NodeIndex live) const noexcept {
+        const std::span<const DomEdit> edits = edits_of(task);
+        const DomEdit* edit = edits.empty() ? nullptr : edits_->find_attribute(edits, "data-l10n");
+        const bool from_edit = edit != nullptr && edit->kind == DomEditKind::attribute;
+        const Node& node = nodes_[live];
+        for (std::uint32_t index = node.first_attribute;
+             index < node.first_attribute + node.attribute_count; ++index) {
+            // An attribute from an edit gets its name after the expansion,
+            // so only the attributes of the file have a name now.
+            if (attributes_[index].name != "data-l10n") {
+                continue;
+            }
+            for (const TextFix& fix : fixes_.span()) {
+                if (fix.target == FixTarget::attribute_value && fix.index == index) {
+                    return LocalizationKey{
+                        .found = true,
+                        .from_edit = from_edit,
+                        .in_text = true,
+                        .offset = fix.offset,
+                        .text = {text_.data() + fix.offset, fix.size},
+                    };
+                }
+            }
+            return LocalizationKey{
+                .found = true,
+                .from_edit = false,
+                .in_text = false,
+                .offset = 0,
+                .text = attributes_[index].value,
+            };
+        }
+        if (from_edit) {
+            return LocalizationKey{
+                .found = true,
+                .from_edit = true,
+                .in_text = false,
+                .offset = 0,
+                .text = edits_->value(*edit),
+            };
+        }
+        return LocalizationKey{
+            .found = false,
+            .from_edit = false,
+            .in_text = false,
+            .offset = 0,
+            .text = {},
+        };
+    }
+
+    // Reports a warning of a binding, once until it has no problem again.
+    void warn_once(BindingPlan::Site& site, std::string_view message) noexcept {
+        if (diagnostics_ == nullptr) {
+            return;
+        }
+        site.failed = true;
+        if (!site.reported) {
+            site.reported = true;
+            diagnostics_->report(Severity::warning, site.position, message);
+        }
+    }
+
+    // Adds the text of the data-l10n key of the element `live` as its only
+    // child: the text from the lookup function of the host, or else the
+    // key. Gives false when the element has no key, so that it keeps its
+    // children.
+    std::expected<bool, Error> add_localized_text(const Task& task,
+                                                  const BindingPlan::NodePlan& plan, NodeIndex live,
+                                                  std::uint32_t scope) noexcept {
+        if (nodes_[live].name_or_text == "input") {
+            return false;
+        }
+        const LocalizationKey key = find_localization_key(task, live);
+        const std::string_view key_text = trim(key.text);
+        if (!key.found || key_text.empty()) {
+            return false;
+        }
+        BindingPlan::Site* site = plan.has_localization && !key.from_edit
+                                      ? &plan_->sites_[plan.localization_site]
+                                      : nullptr;
+        if (site != nullptr) {
+            site->read = true;
+        }
+        const std::expected<BindingHost::LocalizedText, NotFound> found =
+            host_->localize == nullptr ? std::unexpected(NotFound::not_found)
+                                       : host_->localize(host_->user_data, key_text);
+        std::string_view text = key_text;
+        if (found) {
+            text = found->text;
+            if (found->bad_utf8 && site != nullptr) {
+                warn_once(*site, MessageBuilder()
+                                     .append("the text of the localization key '")
+                                     .append(key_text)
+                                     .append("' is not valid UTF-8: each bad byte shows as U+FFFD")
+                                     .view());
+            }
+        } else if (host_->localize != nullptr && site != nullptr) {
+            warn_once(*site, MessageBuilder()
+                                 .append("the lookup function has no text for the localization "
+                                         "key '")
+                                 .append(key_text)
+                                 .append("': the element shows the key")
+                                 .view());
+        }
+        if (!found && key.in_text) {
+            // The key is in text_, which the copy can move: make room first,
+            // then take the view again.
+            const auto offset =
+                key.offset + static_cast<std::uint32_t>(key_text.data() - key.text.data());
+            const auto size = key_text.size();
+            if (!text_.reserve(text_.size() + size)) {
+                return std::unexpected(Error::out_of_memory);
+            }
+            text = std::string_view(text_.data() + offset, size);
+        }
+        const std::expected<void, Error> added = add_edit_text(task, live, scope, text);
+        host_->end_values(host_->user_data);
+        if (!added) {
+            return std::unexpected(added.error());
+        }
+        return true;
     }
 
     void link(NodeIndex live, NodeIndex parent) noexcept {

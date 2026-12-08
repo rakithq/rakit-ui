@@ -96,6 +96,20 @@ struct BindingHost {
     CallFunction call;
     // Ends the values of one binding: the texts of call results can go.
     void (*end_values)(void* user_data) noexcept;
+
+    // The text of a data-l10n key. The text stays valid until the next call
+    // of end_values().
+    struct LocalizedText {
+        std::string_view text;
+        // The host text was not valid UTF-8: each bad byte shows as U+FFFD.
+        bool bad_utf8;
+    };
+    using Localize = std::expected<LocalizedText, NotFound> (*)(void* user_data,
+                                                                std::string_view key) noexcept;
+    // Gives the text of a key, or NotFound::not_found when the host has no
+    // text for it. Null when the host has no lookup function: each element
+    // shows its key.
+    Localize localize;
 };
 
 // The tree of a document after its bindings: the elements of data-if and
@@ -108,8 +122,8 @@ struct BoundTree {
     // For each node: its scope.
     Array<std::uint32_t> scope;
     // For each node: 1 when data-for made it or a parent of it, 2 for the
-    // text of a text edit of native code that is a new node (its source node
-    // is the element), else 0.
+    // text of a text edit of native code or of data-l10n that is a new node
+    // (its source node is the element), else 0.
     Array<std::uint8_t> copy;
     Array<BindingScope> scopes;
 };
@@ -225,10 +239,13 @@ class BindingPlan {
         // data-value="name" of a form control.
         ExpressionIndex control_value;
         std::uint32_t control_value_site;
+        // data-l10n="key": the binding for the warnings of its key.
+        std::uint32_t localization_site;
         bool has_model;
         bool has_condition;
         bool has_list;
         bool has_control_value;
+        bool has_localization;
     };
 
     // The state of a binding for its errors.
