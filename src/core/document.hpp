@@ -129,14 +129,20 @@ class Document {
     // True when the bindings must run at the next update: they never ran
     // with diagnostics, or an expression calls a host function.
     [[nodiscard]] bool needs_bind(std::uint64_t version) const noexcept {
-        return edits_changed_ || (plan_.has_bindings() &&
-                                  (!bound_once_ || version != bound_version_ || plan_.has_calls()));
+        return edits_changed_ || language_changed_ ||
+               (plan_.has_bindings() &&
+                (!bound_once_ || version != bound_version_ || plan_.has_calls()));
     }
 
     // The changes of native code to the source tree. Call edits_changed()
     // after a change, so that the next update binds the document again.
     [[nodiscard]] DomEdits& edits() noexcept { return edits_; }
     void edits_changed() noexcept { edits_changed_ = true; }
+    // Tells the document that the language of data-l10n changed, so that
+    // the next update binds it again. A document with no data-l10n in its
+    // file can get one from rkui_element_set_attribute, so each document
+    // binds again.
+    void language_changed() noexcept { language_changed_ = true; }
     // True when a text edit of a parent of the source node `node` removed
     // it for good.
     [[nodiscard]] bool removed_by_text(NodeIndex node) const noexcept {
@@ -431,6 +437,8 @@ class Document {
     DomEdits edits_;
     // The edits changed after the last bind.
     bool edits_changed_ = false;
+    // rkui_set_language came after the last bind.
+    bool language_changed_ = false;
     Array<FontFace> font_faces_;
     // The texts that the player gave the text inputs.
     ControlTexts texts_;

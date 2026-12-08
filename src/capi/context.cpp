@@ -184,6 +184,7 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
                                .diagnostics = settings->diagnostics,
                                .index_size = settings->index_size == 0 ? 2 : settings->index_size,
                                .textures = settings->textures,
+                               .localization = settings->localization,
                            });
 }
 
@@ -212,6 +213,19 @@ extern "C" rkui_result rkui_context_destroy(rkui_context* context) {
     }
     Context::destroy(from_handle(context));
     return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_set_language(rkui_context* context, const char* language,
+                                         size_t language_length) {
+    if (context == nullptr || (language == nullptr && language_length != 0)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> set =
+        from_handle(context)->set_language(std::string_view(language, language_length));
+    return set ? RKUI_OK : to_result(set.error());
 }
 
 extern "C" rkui_result rkui_document_load(rkui_context* context, const char* path,

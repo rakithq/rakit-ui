@@ -168,6 +168,8 @@ class TestHost {
     MemoryFiles files;
     DiagnosticsRecorder diagnostics;
     FakeTextures textures;
+    // The lookup function for data-l10n text. All zero: none.
+    rkui_localization localization{};
 
     // A valid context description that uses the objects of this host.
     rkui_context_desc context_desc() noexcept;
