@@ -545,7 +545,11 @@ ImageScore compare_image_with_browser(std::string_view name, std::string_view el
     if (left >= right || top >= bottom) {
         return {.error = std::string(element_id) + ": not in the image\n", .score = 0.0};
     }
-    return {.error = {}, .score = mean_difference(image, *chrome, left, top, right, bottom)};
+    return {
+        .error = {},
+        .score = mean_difference(image, *chrome, left, top, right, bottom),
+        .worst = largest_difference(image, *chrome, left, top, right, bottom),
+    };
 }
 
 } // namespace rakit::test

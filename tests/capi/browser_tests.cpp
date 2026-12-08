@@ -256,3 +256,20 @@ TEST_CASE("children of round overflow panels give the pixels of Chrome") {
         CHECK(result.score <= 1.0);
     }
 }
+
+TEST_CASE("boxes with round corners and borders give the pixels of Chrome") {
+    for (const char* box : {"plain", "framed", "side"}) {
+        const rakit::test::ImageScore result =
+            rakit::test::compare_image_with_browser("round_box", box);
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "round_box.html %s: mean %.2f, worst %d\n", box, result.score,
+                     result.worst);
+        CHECK(result.score <= 1.0);
+    }
+    // A border with no width must not color the round edge. The light box
+    // is near the white page, so the small antialiasing differences of Chrome
+    // give small gray steps there, and a dark edge gives large ones.
+    const rakit::test::ImageScore plain =
+        rakit::test::compare_image_with_browser("round_box", "plain");
+    CHECK(plain.worst <= 12);
+}

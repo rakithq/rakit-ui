@@ -130,6 +130,19 @@ if ! grep -q 'src/core/module.hpp' "$FAKE_LOG"; then
     failures=$((failures + 1))
 fi
 
+# The benchmarks are tools for development: the coding conventions do not
+# cover them, and the comparison programs need the headers of other
+# libraries, so the script does not give them to clang-tidy.
+make_repo
+mkdir -p "$repo/benchmarks/capi"
+echo 'int main() { return 0; }' >"$repo/benchmarks/capi/bench.cpp"
+git -C "$repo" add benchmarks
+expect "run-clang-tidy passes with a benchmark" 0 sh scripts/run-clang-tidy.sh build
+if grep -q 'benchmarks/' "$FAKE_LOG"; then
+    echo "FAILED: run-clang-tidy checks the benchmarks" >&2
+    failures=$((failures + 1))
+fi
+
 if [ "$failures" -ne 0 ]; then
     echo "$failures cases failed" >&2
     exit 1

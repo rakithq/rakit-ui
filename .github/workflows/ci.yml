@@ -241,3 +241,74 @@ jobs:
       - name: No base to compare with
         if: steps.base.outputs.ref == ''
         run: echo "No base commit found; the ABI check has nothing to compare."
+
+  benchmarks:
+    name: C API benchmarks (against the base)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Install Ninja
+        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
+
+      - name: Find the base to compare with
+        id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$REF_NAME" = "develop" ] || [ "$REF_NAME" = "main" ]; then
+            base="$BEFORE"
+          else
+            base=$(git merge-base HEAD origin/develop 2>/dev/null || true)
+          fi
+          case "$base" in
+            ""|0000000000000000000000000000000000000000) base="" ;;
+          esac
+          # A base from before the benchmarks has nothing to compare.
+          if [ -n "$base" ] && ! git cat-file -e "$base:benchmarks/capi/capi_benchmarks.cpp" 2>/dev/null; then
+            base=""
+          fi
+          echo "ref=$base" >> "$GITHUB_OUTPUT"
+          echo "Base: ${base:-none}"
+
+      # Both builds run on the same runner, in turns: shared runners are
+      # noisy, so only a comparison on one machine is fair. The absolute
+      # targets are checked on the reference machine (docs/benchmarks.md).
+      - name: Build the benchmarks
+        run: |
+          cmake -S . -B build/bench-new -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRAKIT_UI_BUILD_TESTS=OFF -DRAKIT_UI_BUILD_BENCHMARKS=ON
+          cmake --build build/bench-new --target rakit_ui_benchmarks
+
+      - name: Build the benchmarks of the base
+        if: steps.base.outputs.ref != ''
+        env:
+          BASE: ${{ steps.base.outputs.ref }}
+        run: |
+          git worktree add "$RUNNER_TEMP/base" "$BASE"
+          cmake -S "$RUNNER_TEMP/base" -B build/bench-base -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRAKIT_UI_BUILD_TESTS=OFF -DRAKIT_UI_BUILD_BENCHMARKS=ON
+          cmake --build build/bench-base --target rakit_ui_benchmarks
+
+      - name: Compare with the base
+        if: steps.base.outputs.ref != ''
+        run: |
+          python3 scripts/compare-benchmarks.py build/bench-base/benchmarks/rakit_ui_benchmarks \
+            build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"
+
+      # Also with no base, the zero-allocation target is checked.
+      - name: Run the benchmarks (no base to compare with)
+        if: steps.base.outputs.ref == ''
+        run: |
+          python3 scripts/compare-benchmarks.py --no-base --rounds 1 \
+            build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"

@@ -34,6 +34,8 @@ struct ImageScore {
     std::string error;
     // The mean absolute difference of the gray pixels, from 0 to 255.
     double score;
+    // The largest absolute difference of one gray pixel, from 0 to 255.
+    int worst = 0;
 };
 
 // Loads the fixture tests/browser/<name>.html as compare_with_browser() does,

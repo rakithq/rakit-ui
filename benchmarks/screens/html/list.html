@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>List</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="list.css">
+</head>
+<body>
+  <div class="screen" data-model="scores">
+    <div class="header"><h1>High scores</h1><span class="count">{{count}} players</span></div>
+    <div class="list" id="list">
+      <div class="entry" data-for="row in rows"><span class="rank">{{row.rank}}</span><span class="name">{{row.name}}</span><span class="level">Level {{row.level}}</span><span class="score">{{row.score}}</span></div>
+    </div>
+  </div>
+</body>
+</html>

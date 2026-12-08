@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Settings</title>
+  <link rel="stylesheet" href="common.css">
+  <link rel="stylesheet" href="settings.css">
+</head>
+<body>
+  <div class="screen">
+    <div class="header"><h1>Settings</h1><span class="tab selected">Video</span><span class="tab">Audio</span><span class="tab">Controls</span><span class="tab">Gameplay</span><span class="tab">Accessibility</span></div>
+    <div class="panel" id="panel">
+      <p class="section">Video</p>
+      <div class="row"><span class="label">Fullscreen</span><input type="checkbox"></div>
+      <div class="row"><span class="label">Vertical sync</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Brightness</span><span class="value">14</span><input class="range" type="range" min="0" max="100" value="14"></div>
+      <div class="row"><span class="label">Field of view</span><span class="value">21</span><input class="range" type="range" min="0" max="100" value="21"></div>
+      <div class="row"><span class="label">Frame limit</span><span class="value">28</span><input class="range" type="range" min="0" max="100" value="28"></div>
+      <div class="row"><span class="label">Motion blur</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Shadows</span><input type="checkbox"></div>
+      <div class="row"><span class="label">Texture detail</span><span class="value">49</span><input class="range" type="range" min="0" max="100" value="49"></div>
+      <div class="row"><span class="label">Render scale</span><span class="value">56</span><input class="range" type="range" min="0" max="100" value="56"></div>
+      <div class="row"><span class="label">Monitor name</span><input class="text" value="Monitor one"></div>
+      <p class="section">Audio</p>
+      <div class="row"><span class="label">Master volume</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Music volume</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Effects volume</span><span class="value">84</span><input class="range" type="range" min="0" max="100" value="84"></div>
+      <div class="row"><span class="label">Voice volume</span><span class="value">91</span><input class="range" type="range" min="0" max="100" value="91"></div>
+      <div class="row"><span class="label">Mute in background</span><span class="value">98</span><input class="range" type="range" min="0" max="100" value="98"></div>
+      <div class="row"><span class="label">Subtitles</span><input type="checkbox"></div>
+      <div class="row"><span class="label">Subtitle size</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Speaker setup</span><span class="value">18</span><input class="range" type="range" min="0" max="100" value="18"></div>
+      <div class="row"><span class="label">Night mode</span><span class="value">25</span><input class="range" type="range" min="0" max="100" value="25"></div>
+      <div class="row"><span class="label">Output device</span><input class="text" value="Output one"></div>
+      <p class="section">Controls</p>
+      <div class="row"><span class="label">Invert camera</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Camera speed</span><input type="checkbox"></div>
+      <div class="row"><span class="label">Aim assist</span><span class="value">53</span><input class="range" type="range" min="0" max="100" value="53"></div>
+      <div class="row"><span class="label">Vibration</span><span class="value">60</span><input class="range" type="range" min="0" max="100" value="60"></div>
+      <div class="row"><span class="label">Dead zone</span><span class="value">67</span><input class="range" type="range" min="0" max="100" value="67"></div>
+      <div class="row"><span class="label">Toggle sprint</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Toggle crouch</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Mouse speed</span><span class="value">88</span><input class="range" type="range" min="0" max="100" value="88"></div>
+      <div class="row"><span class="label">Raw mouse input</span><span class="value">95</span><input class="range" type="range" min="0" max="100" value="95"></div>
+      <div class="row"><span class="label">Profile name</span><input class="text" value="Profile one"></div>
+      <p class="section">Gameplay</p>
+      <div class="row"><span class="label">Difficulty hints</span><input type="checkbox"></div>
+      <div class="row"><span class="label">Auto save</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Save interval</span><span class="value">22</span><input class="range" type="range" min="0" max="100" value="22"></div>
+      <div class="row"><span class="label">Show tutorials</span><span class="value">29</span><input class="range" type="range" min="0" max="100" value="29"></div>
+      <div class="row"><span class="label">Camera shake</span><span class="value">36</span><input class="range" type="range" min="0" max="100" value="36"></div>
+      <div class="row"><span class="label">Head bob</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Show damage numbers</span><input type="checkbox"></div>
+      <div class="row"><span class="label">HUD scale</span><span class="value">57</span><input class="range" type="range" min="0" max="100" value="57"></div>
+      <div class="row"><span class="label">Show compass</span><span class="value">64</span><input class="range" type="range" min="0" max="100" value="64"></div>
+      <div class="row"><span class="label">Player name</span><input class="text" value="Player one"></div>
+      <p class="section">Accessibility</p>
+      <div class="row"><span class="label">High contrast</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Color filter</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Text size</span><span class="value">92</span><input class="range" type="range" min="0" max="100" value="92"></div>
+      <div class="row"><span class="label">Reduce motion</span><span class="value">99</span><input class="range" type="range" min="0" max="100" value="99"></div>
+      <div class="row"><span class="label">Hold to press</span><span class="value">5</span><input class="range" type="range" min="0" max="100" value="5"></div>
+      <div class="row"><span class="label">Menu narration</span><input type="checkbox"></div>
+      <div class="row"><span class="label">Narration speed</span><input type="checkbox" checked></div>
+      <div class="row"><span class="label">Captions background</span><span class="value">26</span><input class="range" type="range" min="0" max="100" value="26"></div>
+      <div class="row"><span class="label">Large cursor</span><span class="value">33</span><input class="range" type="range" min="0" max="100" value="33"></div>
+      <div class="row"><span class="label">Narrator voice</span><input class="text" value="Narrator one"></div>
+    </div>
+    <div class="footer"><span>Enter: change</span><span>Esc: back</span></div>
+  </div>
+</body>
+</html>

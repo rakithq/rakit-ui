@@ -45,10 +45,13 @@ float4 main(Varyings input) : SV_Target0 {
         inner = rounded_rect_coverage(input.uv, inner_rect, inner_top, inner_bottom);
     }
     float4 border = material.border_colors[border_side(input.uv)];
-    float border_alpha = border.a * (1.0 - inner);
-    // The border goes over the fill, with premultiplied colors.
-    float3 color =
-        border.rgb * border_alpha + input.color.rgb * input.color.a * (1.0 - border_alpha);
-    float alpha = border_alpha + input.color.a * (1.0 - border_alpha);
-    return straight(float4(color, alpha) * outer * clip_coverage(input.point));
+    // The border covers the part of the pixel in the shape and not in the
+    // inner shape, so a side with no width gives no border. The fill covers
+    // the rest of the shape: under an opaque border it does not show at the
+    // outer edge, as a browser keeps the background from bleeding there.
+    float border_alpha = border.a * max(outer - inner, 0.0);
+    float fill_alpha = input.color.a * (outer - border_alpha);
+    float3 color = border.rgb * border_alpha + input.color.rgb * fill_alpha;
+    float alpha = border_alpha + fill_alpha;
+    return straight(float4(color, alpha) * clip_coverage(input.point));
 }
