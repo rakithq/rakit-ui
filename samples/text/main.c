@@ -22,6 +22,13 @@
  * back. An event that the UI does not use goes to the "game", which writes
  * it to the log.
  *
+ * The texts of the menu and of the settings have data-l10n keys. The lookup
+ * function of this program gives their texts in English, Indonesian and
+ * German, and the Language buttons in the panel change the language with
+ * rkui_set_language: the next frame shows all texts in the new language.
+ * A level button changes the data-l10n key of the status text, so the
+ * status text also follows the language.
+ *
  * The settings in the panel are inputs with data-value: two checkboxes, a
  * range for the volume and a text input for the name of the player. A
  * change writes the value of the "game" model at once, so the greeting of
@@ -36,6 +43,9 @@
  *                  "down,down,hold" of up, down, left, right, next,
  *                  previous, accept (a press and a release), hold (a press
  *                  only) and back
+ *
+ * Put "--language L" first to start in the language L: en (the default),
+ * id or de.
  *
  * Put "--scale S" first, with S from 1 to 8, to scale the UI up by S as a
  * game can do, for example in a zoom animation: the program multiplies the
@@ -62,6 +72,9 @@
 
 /* The scale of the UI from --scale: 1 for no scale. */
 static float ui_scale = 1.0f;
+
+/* The first language of the texts, from --language. */
+static const char* start_language = "en";
 
 /* The copy of the draw list with scaled positions, for --scale. */
 typedef struct scaled_list {
@@ -95,6 +108,8 @@ typedef struct game_state {
     save_slot slots[MAX_SLOTS];
     /* The text of the last format_time result. */
     char time_text[16];
+    /* The language of the texts: "en", "id" or "de". */
+    char language[8];
     /* The context, the status text and the chosen level button, for the
      * listeners. */
     rkui_context* context;
@@ -105,6 +120,7 @@ typedef struct game_state {
 static void reset_game(game_state* game) {
     SDL_memset(game, 0, sizeof(*game));
     SDL_strlcpy(game->player, "Player One", sizeof(game->player));
+    SDL_strlcpy(game->language, start_language, sizeof(game->language));
     game->subtitles = true;
     game->volume = 70;
     game->selected = 1;
@@ -216,6 +232,74 @@ static void select_slot(void* user_data, const rkui_call* call) {
     }
 }
 
+/* The text of each localization key in each language of the program. A
+ * game gets these texts from its own translation tools. */
+static const struct {
+    const char* key;
+    const char* en;
+    const char* id;
+    const char* de;
+} translations[] = {
+    {"menu.hello", "Hello", "Halo", "Hallo"},
+    {"menu.play", "Play", "Main", "Spielen"},
+    {"menu.save", "Save game", "Simpan permainan", "Spiel speichern"},
+    {"menu.clear", "Clear saves", "Hapus simpanan", "Spielst\xC3\xA4nde l\xC3\xB6schen"},
+    {"menu.online", "Play online", "Main daring", "Online spielen"},
+    {"menu.saves", "Saves", "Simpanan", "Spielst\xC3\xA4nde"},
+    {"menu.no_saves", "No saves yet", "Belum ada simpanan", "Noch keine Spielst\xC3\xA4nde"},
+    {"level.easy", "Easy", "Mudah", "Leicht"},
+    {"level.normal", "Normal", "Normal", "Normal"},
+    {"level.hard", "Hard", "Sulit", "Schwer"},
+    {"status.choose", "Choose a level", "Pilih tingkat kesulitan", "W\xC3\xA4hle eine Stufe"},
+    {"status.easy", "Level: Easy", "Tingkat: Mudah", "Stufe: Leicht"},
+    {"status.normal", "Level: Normal", "Tingkat: Normal", "Stufe: Normal"},
+    {"status.hard", "Level: Hard", "Tingkat: Sulit", "Stufe: Schwer"},
+    {"settings.subtitles", "Subtitles", "Subtitel", "Untertitel"},
+    {"settings.vibration", "Vibration", "Getaran", "Vibration"},
+    {"settings.volume", "Volume", "Volume", "Lautst\xC3\xA4rke"},
+    {"settings.name", "Name", "Nama", "Name"},
+    {"settings.language", "Language", "Bahasa", "Sprache"},
+};
+
+/* The lookup function of the context: the text of `key` in `language`. */
+static rkui_result look_up_text(void* user_data, const char* key, size_t key_length,
+                                const char* language, size_t language_length, const char** out_text,
+                                size_t* out_text_length) {
+    size_t index;
+    (void)user_data;
+    for (index = 0; index < SDL_arraysize(translations); ++index) {
+        const char* text = translations[index].en;
+        if (SDL_strlen(translations[index].key) != key_length ||
+            SDL_memcmp(translations[index].key, key, key_length) != 0) {
+            continue;
+        }
+        if (language_length == 2 && SDL_memcmp(language, "id", 2) == 0) {
+            text = translations[index].id;
+        } else if (language_length == 2 && SDL_memcmp(language, "de", 2) == 0) {
+            text = translations[index].de;
+        }
+        *out_text = text;
+        *out_text_length = SDL_strlen(text);
+        return RKUI_OK;
+    }
+    return RKUI_ERROR_INVALID_ARGUMENT;
+}
+
+/* set_language(language): shows all texts in another language. */
+static void set_language(void* user_data, const rkui_call* call) {
+    game_state* game = (game_state*)user_data;
+    log_call(NULL, call);
+    if (call->argument_count != 1 || call->arguments[0].type != RKUI_VALUE_STRING ||
+        call->arguments[0].string_length >= sizeof(game->language)) {
+        return;
+    }
+    SDL_memcpy(game->language, call->arguments[0].string, call->arguments[0].string_length);
+    game->language[call->arguments[0].string_length] = '\0';
+    if (rkui_set_language(game->context, game->language, SDL_strlen(game->language)) != RKUI_OK) {
+        SDL_Log("cannot set the language %s", game->language);
+    }
+}
+
 /* format_time(seconds): gives the time as "h:mm:ss" text for the bindings. */
 static void format_time(void* user_data, const rkui_call* call) {
     game_state* game = (game_state*)user_data;
@@ -281,6 +365,9 @@ static int bind_game(rkui_context* context, game_state* game) {
     ok = ok && rkui_model_bind(context, model, "selected", 8, &binding) == RKUI_OK;
     binding.data = &game->slot_count;
     ok = ok && rkui_model_bind(context, model, "slot_count", 10, &binding) == RKUI_OK;
+    binding.type = RKUI_BINDING_STRING;
+    binding.data = game->language;
+    ok = ok && rkui_model_bind(context, model, "language", 8, &binding) == RKUI_OK;
     binding.type = RKUI_BINDING_LIST;
     binding.data = NULL;
     binding.list.user_data = game;
@@ -302,21 +389,31 @@ static void read_text(rkui_context* context, rkui_element element, char* text, s
 }
 
 /* A click on a level button: the status text shows the level, and the
- * button gets the class "chosen" in place of the button before it. */
+ * button gets the class "chosen" in place of the button before it. The
+ * status text gets the key "status.easy" for the button with the key
+ * "level.easy", so it shows the level in the language of the texts. */
 static void choose_level(void* user_data, const rkui_event* event) {
     game_state* game = user_data;
-    char level[32];
-    char status[64];
+    char key[32];
+    char status[40];
+    size_t length = 0;
+    uint32_t found = 0;
     if (event->target == event->current_element) {
         return;
     }
-    read_text(game->context, event->target, level, sizeof(level));
-    SDL_snprintf(status, sizeof(status), "Level: %s", level);
+    if (rkui_element_get_attribute(game->context, event->target, "data-l10n", 9, key,
+                                   sizeof(key) - 1, &length, &found) != RKUI_OK ||
+        found == 0 || length < 6 || length >= sizeof(key) || SDL_memcmp(key, "level.", 6) != 0) {
+        return;
+    }
+    key[length] = '\0';
+    SDL_snprintf(status, sizeof(status), "status.%s", key + 6);
     if (game->chosen != 0) {
         rkui_element_remove_class(game->context, game->chosen, "chosen", 6);
     }
     game->chosen = event->target;
-    if (rkui_element_set_text(game->context, game->status, status, SDL_strlen(status)) != RKUI_OK ||
+    if (rkui_element_set_attribute(game->context, game->status, "data-l10n", 9, status,
+                                   SDL_strlen(status)) != RKUI_OK ||
         rkui_element_add_class(game->context, game->chosen, "chosen", 6) != RKUI_OK) {
         SDL_Log("cannot show the level");
     }
@@ -355,10 +452,10 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
         const char* name;
         rkui_function function;
     } functions[] = {
-        {"start_game", start_game},    {"save_game", save_game},     {"clear_saves", clear_saves},
-        {"select_slot", select_slot},  {"format_time", format_time}, {"quit_game", log_call},
-        {"set_level", log_call},       {"go_back", log_call},        {"play_online", log_call},
-        {"setting_changed", log_call},
+        {"start_game", start_game},    {"save_game", save_game},       {"clear_saves", clear_saves},
+        {"select_slot", select_slot},  {"format_time", format_time},   {"quit_game", log_call},
+        {"set_level", log_call},       {"go_back", log_call},          {"play_online", log_call},
+        {"setting_changed", log_call}, {"set_language", set_language},
     };
     rkui_context* context = NULL;
     rkui_document document = 0;
@@ -371,6 +468,8 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
     desc.allocator.deallocate = deallocate;
     desc.diagnostics.report = report;
     desc.index_size = 2;
+    desc.localization.user_data = game;
+    desc.localization.lookup = look_up_text;
     if (rkui_desktop_get_file_interface(&desc.files) != RKUI_OK ||
         rkui_sdl3_gpu_renderer_get_texture_interface(renderer, &desc.textures) != RKUI_OK ||
         rkui_context_create(&desc, &context) != RKUI_OK) {
@@ -386,7 +485,8 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
             return NULL;
         }
     }
-    if (!bind_game(context, game)) {
+    if (rkui_set_language(context, game->language, SDL_strlen(game->language)) != RKUI_OK ||
+        !bind_game(context, game)) {
         SDL_Log("cannot bind the game model");
         rkui_context_destroy(context);
         return NULL;
@@ -980,12 +1080,21 @@ int main(int argc, char** argv) {
     SDL_GPUDevice* device;
     int ok;
     SDL_zero(pointer);
-    /* The scale comes first. */
-    if (argc >= 3 && strcmp(argv[1], "--scale") == 0) {
-        ui_scale = (float)SDL_atof(argv[2]);
-        if (!(ui_scale >= 1.0f && ui_scale <= 8.0f)) {
-            SDL_Log("the scale must be from 1 to 8");
-            return 2;
+    /* The scale and the language come first. */
+    while (argc >= 3 && (strcmp(argv[1], "--scale") == 0 || strcmp(argv[1], "--language") == 0)) {
+        if (strcmp(argv[1], "--language") == 0) {
+            start_language = argv[2];
+            if (strcmp(start_language, "en") != 0 && strcmp(start_language, "id") != 0 &&
+                strcmp(start_language, "de") != 0) {
+                SDL_Log("the language must be en, id or de");
+                return 2;
+            }
+        } else {
+            ui_scale = (float)SDL_atof(argv[2]);
+            if (!(ui_scale >= 1.0f && ui_scale <= 8.0f)) {
+                SDL_Log("the scale must be from 1 to 8");
+                return 2;
+            }
         }
         argv[2] = argv[0];
         argv += 2;
@@ -999,8 +1108,8 @@ int main(int argc, char** argv) {
     if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0 && read_pointer(argc, argv, &pointer)) {
         screenshot = argv[2];
     } else if (argc != 1 || pointer.keys != NULL) {
-        SDL_Log("usage: %s [--scale S] [--screenshot FILE [click X Y]... [X Y [press]] "
-                "[--keys KEYS]]",
+        SDL_Log("usage: %s [--scale S] [--language L] [--screenshot FILE [click X Y]... "
+                "[X Y [press]] [--keys KEYS]]",
                 argv[0]);
         return 2;
     }
