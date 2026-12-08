@@ -1,3 +1,4 @@
+#include "binding_fixture.hpp"
 #include "draw_list_text.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -9,6 +10,7 @@
 #include <cstdint>
 #include <string>
 
+using rakit::test::BindingFixture;
 using rakit::test::draw_list_text;
 using rakit::test::matches_golden;
 using rakit::test::TestContext;
@@ -385,4 +387,44 @@ TEST_CASE("the debug overlay leaves no transform for the canvas of the next draw
     CHECK(draw_list.vertices[2].y == 100.0F);
     CHECK(draw_list.vertices[3].x == 0.0F);
     CHECK(draw_list.vertices[3].y == 100.0F);
+}
+
+TEST_CASE("the debug overlay draws solid quads also for a turned element") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; margin: "
+                "20px; transform: rotate(30deg)\"></div></body>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL) == RKUI_OK);
+    (void)frame(context.get());
+    CHECK(rkui_pointer_move(context.get(), 40.0F, 30.0F, nullptr) == RKUI_OK);
+
+    // The page draws nothing, so all commands are the overlay.
+    const rkui_draw_list draw_list = frame(context.get());
+    REQUIRE(draw_list.command_count > 0);
+    for (std::uint32_t index = 0; index < draw_list.command_count; ++index) {
+        CHECK(draw_list.commands[index].material == RKUI_MATERIAL_SOLID);
+    }
+}
+
+TEST_CASE("a host function that the library calls cannot change the debug overlay") {
+    TestHost host;
+    BindingFixture screen(host, R"(<p data-model="m">{{meddle()}}</p>)");
+    REQUIRE(screen.ok());
+    (void)screen.model("m");
+    struct Meddle {
+        rkui_context* context = nullptr;
+        rkui_result result = RKUI_OK;
+        static void meddle(void* user_data, const rkui_call* /*call*/) {
+            auto* self = static_cast<Meddle*>(user_data);
+            self->result = rkui_set_debug_overlay(self->context, RKUI_DEBUG_OVERLAY_ALL);
+        }
+    };
+    Meddle meddle{.context = screen.get()};
+    REQUIRE(rkui_register_function(screen.get(), "meddle", 6, &Meddle::meddle, &meddle) == RKUI_OK);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+
+    CHECK(meddle.result == RKUI_ERROR_BUSY);
 }

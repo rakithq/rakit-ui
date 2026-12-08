@@ -8,6 +8,7 @@
 #include "core/layout.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"
+#include "rakit_ui.h"
 #include "rakit_ui_debug.h"
 
 #include <algorithm>
@@ -289,8 +290,21 @@ class DebugOverlay {
             if (strip.right <= strip.left || strip.bottom <= strip.top) {
                 continue;
             }
+            // A solid quad also under a rotation, as the header promises:
+            // add_solid() would give a rounded box there.
             if (const std::expected<void, Error> added =
-                    context_->add_solid(strip.left, strip.top, strip.right, strip.bottom, color);
+                    context_->add_quad(RKUI_MATERIAL_SOLID, 0,
+                                       Context::Quad{
+                                           .left = strip.left,
+                                           .top = strip.top,
+                                           .right = strip.right,
+                                           .bottom = strip.bottom,
+                                           .u0 = 0.0F,
+                                           .v0 = 0.0F,
+                                           .u1 = 0.0F,
+                                           .v1 = 0.0F,
+                                       },
+                                       color);
                 !added) {
                 return added;
             }

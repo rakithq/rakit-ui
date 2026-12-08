@@ -27,7 +27,11 @@ extern "C" rkui_result rkui_set_debug_overlay(rkui_context* context,
     if (context == nullptr || (flags & ~RKUI_U32(RKUI_DEBUG_OVERLAY_ALL)) != 0) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
-    reinterpret_cast<Context*>(context)->set_debug_overlay(flags);
+    auto* core = reinterpret_cast<Context*>(context);
+    if (core->busy()) {
+        return RKUI_ERROR_BUSY;
+    }
+    core->set_debug_overlay(flags);
     return RKUI_OK;
 }
 

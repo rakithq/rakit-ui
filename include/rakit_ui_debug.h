@@ -49,7 +49,7 @@ enum {
  * @param flags A combination of RKUI_DEBUG_OVERLAY_ values, or 0 to turn the
  * overlay off.
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a bit that is not
- * an RKUI_DEBUG_OVERLAY_ value).
+ * an RKUI_DEBUG_OVERLAY_ value) or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_set_debug_overlay(rkui_context* context, rkui_debug_overlay_flags flags);
 
