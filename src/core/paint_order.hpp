@@ -5,6 +5,7 @@
 #include "core/form_controls.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/math.hpp"
 #include "core/style.hpp"
 
 #include <algorithm>
@@ -13,6 +14,21 @@
 #include <span>
 
 namespace rakit::ui {
+
+// The state of one node for a hit test: the point in the space of its box,
+// and whether the point is in the clips of its content.
+struct HitPoint {
+    Point local{};
+    // False under a transform with no inverse.
+    bool valid = false;
+    // True when the point is in the clips of the content of the node, on the
+    // chain of containing blocks.
+    bool content_inside = false;
+    // The box that holds the node in the flow (its containing block), and
+    // the box that holds the absolute boxes in it (itself or a parent).
+    NodeIndex holder = no_node;
+    NodeIndex holder_self = no_node;
+};
 
 // A box that paints out of the order of the flow, with the z-index that
 // sorts it in its stacking context.

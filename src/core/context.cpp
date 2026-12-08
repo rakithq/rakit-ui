@@ -58,48 +58,6 @@ constexpr float max_glyph_pixel_ratio = 256.0F;
 // A spread or a margin changes a box on both sides of each axis.
 constexpr float both_sides = 2.0F;
 
-// The number of radii in rkui_rounded_rect.radii: two for each corner.
-constexpr std::size_t radius_count = 2 * corner_count;
-
-// The used radii of the corners of a box in px, in the order of
-// rkui_rounded_rect.radii.
-std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
-    constexpr float hundred = 100.0F;
-    const auto resolve = [](Length length, float size) noexcept {
-        // A mixed length of a transition can be below 0: a radius is 0 then.
-        if (length.type == LengthType::mixed) {
-            return std::max(length.value + (length.percent * size / hundred), 0.0F);
-        }
-        return length.type == LengthType::percent ? length.value * size / hundred : length.value;
-    };
-    std::array<float, radius_count> radii{};
-    const std::span<float> out(radii);
-    for (std::size_t corner = 0; corner < corner_count; ++corner) {
-        const CornerRadius& radius = std::span(style.radii)[corner];
-        out[corner * 2] = resolve(radius.horizontal, box.width);
-        out[(corner * 2) + 1] = resolve(radius.vertical, box.height);
-    }
-    // When the two radii on a side need more than the side, all radii get
-    // smaller by the same factor (CSS Backgrounds 3, section 5.5).
-    const std::array<float, side_count> needed = {
-        out[0] + out[2], // Top: horizontal radii of top left and top right.
-        out[3] + out[5], // Right: vertical radii of top right and bottom right.
-        out[4] + out[6], // Bottom: horizontal radii of bottom right and left.
-        out[7] + out[1], // Left: vertical radii of bottom left and top left.
-    };
-    const std::array<float, side_count> sizes = {box.width, box.height, box.width, box.height};
-    float factor = 1.0F;
-    for (std::size_t side = 0; side < side_count; ++side) {
-        if (std::span(needed)[side] > std::span(sizes)[side]) {
-            factor = std::min(factor, std::span(sizes)[side] / std::span(needed)[side]);
-        }
-    }
-    for (float& radius : radii) {
-        radius *= factor;
-    }
-    return radii;
-}
-
 // True when two shape clips are the same, so that their quads can share a
 // command.
 bool same_shape(const rkui_command_clip& first, const rkui_command_clip& second) noexcept {
@@ -2335,7 +2293,8 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
     bool used = false;
     for (std::size_t order = draw_order_.size(); order-- > 0 && !used;) {
         const Document& document = *documents_[draw_order_[order]].document;
-        const NodeIndex node = document.hit_test(x_position, y_position, viewport_, layers_.span());
+        const NodeIndex node = document.hit_test(x_position, y_position, viewport_, layers_.span(),
+                                                 hit_points_.span());
         used = node != no_node && !Dom::is_html_or_body(document.dom().nodes()[node]);
         if (used || target == no_node) {
             target_order = order;
@@ -3780,6 +3739,9 @@ std::expected<void, Error> Context::paint_document(const Document& document) noe
     if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
         return grown;
     }
+    if (const std::expected<void, Error> prepared = prepare_layer_states(document); !prepared) {
+        return prepared;
+    }
     transform_ = Affine{};
     opacity_ = 1.0F;
     clipped_ = false;
@@ -3793,72 +3755,107 @@ std::expected<void, Error> Context::paint_document(const Document& document) noe
 
 std::expected<void, Error> Context::grow_layers(const Document& document) noexcept {
     const std::size_t count = document.dom().nodes().size();
-    if (layers_.size() >= count) {
+    if (layers_.size() >= count && hit_points_.size() >= count) {
         return {};
     }
     if (const std::expected<void, Error> reserved = layers_.reserve(count); !reserved) {
         return reserved;
     }
+    if (const std::expected<void, Error> reserved = hit_points_.reserve(count); !reserved) {
+        return reserved;
+    }
     while (layers_.size() < count) {
         layers_.push_back_within_capacity(PaintLayer{.z_index = 0, .node = no_node});
+    }
+    while (hit_points_.size() < count) {
+        hit_points_.push_back_within_capacity(HitPoint{});
     }
     return {};
 }
 
 void Context::set_layer_state(const Document& document, NodeIndex node) noexcept {
+    const NodeIndex parent = document.dom().nodes()[node].parent;
+    transform_ = parent != no_node ? transforms_[node_transforms_[parent]] : Affine{};
+    opacity_ = parent != no_node ? node_opacities_[parent] : 1.0F;
+    const NodeIndex holder = node_holders_[node];
+    const ClipState state = holder != no_node ? clip_states_[node_clips_[holder]] : ClipState{};
+    clipped_ = state.clipped;
+    clip_ = state.clip;
+    shape_clip_ = state.shape;
+}
+
+std::expected<void, Error> Context::prepare_layer_states(const Document& document) noexcept {
     const std::span<const Node> nodes = document.dom().nodes();
     const std::span<const Style> styles = document.styles();
     const std::span<const LayoutBox> boxes = document.boxes();
-    // The transform of the parents, from the top down, as paint applies them
-    // in the flow.
-    const auto transform_of = [&](NodeIndex last) noexcept {
-        std::array<NodeIndex, max_layout_depth> chain{};
-        std::size_t count = 0;
-        for (NodeIndex index = last; index != no_node && count < chain.size();
-             index = nodes[index].parent) {
-            chain.at(count++) = index;
+    const std::size_t count = nodes.size();
+    for (const auto& reserved : {node_transforms_.reserve(count), node_clips_.reserve(count),
+                                 transforms_.reserve(count + 1), clip_states_.reserve(count + 1)}) {
+        if (!reserved) {
+            return reserved;
         }
-        Affine result{};
-        while (count > 0) {
-            const NodeIndex index = chain.at(--count);
-            if (takes_transform(nodes[index], styles[index])) {
-                result = result * box_transform(boxes[index], styles[index]);
-            }
-        }
-        return result;
-    };
-    opacity_ = 1.0F;
-    for (NodeIndex index = nodes[node].parent; index != no_node; index = nodes[index].parent) {
-        opacity_ *= styles[index].opacity;
     }
-    // The clips of the boxes on the chain of containing blocks: an absolute
-    // box is not in the clip of a box between it and the box that holds it.
-    // The walk goes out, so the first shape clip is the nearest one.
-    clipped_ = false;
-    shape_clip_ = rkui_command_clip{};
-    bool has_shape = false;
-    const auto holder_of = [&](NodeIndex index) noexcept {
-        NodeIndex parent = nodes[index].parent;
-        if (styles[index].position == Positioning::absolute) {
-            while (parent != no_node && styles[parent].position == Positioning::static_value) {
-                parent = nodes[parent].parent;
-            }
+    for (const auto& reserved : {node_holders_.reserve(count), holder_selves_.reserve(count)}) {
+        if (!reserved) {
+            return reserved;
         }
-        return parent;
-    };
-    for (NodeIndex index = holder_of(node); index != no_node; index = holder_of(index)) {
-        if (const ClipAxes axes = clip_axes(document.dom(), index, styles[index]);
+    }
+    if (const std::expected<void, Error> reserved = node_opacities_.reserve(count); !reserved) {
+        return reserved;
+    }
+    node_transforms_.clear();
+    node_clips_.clear();
+    node_opacities_.clear();
+    node_holders_.clear();
+    holder_selves_.clear();
+    transforms_.clear();
+    clip_states_.clear();
+    transforms_.push_back_within_capacity(Affine{});
+    clip_states_.push_back_within_capacity(ClipState{});
+    // A parent comes before its children, so each node finds the values of
+    // its parents: the transform and the opacity of its parents and itself,
+    // the box that holds it, and the clip of its content on the chain of
+    // containing blocks.
+    for (NodeIndex node = 0; node < count; ++node) {
+        const NodeIndex parent = nodes[node].parent;
+        const Style& style = styles[node];
+        const bool displayed = boxes[node].displayed && nodes[node].kind == NodeKind::element;
+        std::uint32_t transform = parent != no_node ? node_transforms_[parent] : 0;
+        if (displayed && takes_transform(nodes[node], style)) {
+            transforms_.push_back_within_capacity(transforms_[transform] *
+                                                  box_transform(boxes[node], style));
+            transform = static_cast<std::uint32_t>(transforms_.size() - 1);
+        }
+        node_transforms_.push_back_within_capacity(transform);
+        node_opacities_.push_back_within_capacity(
+            (parent != no_node ? node_opacities_[parent] : 1.0F) * style.opacity);
+        const NodeIndex outer_holder = parent != no_node ? holder_selves_[parent] : no_node;
+        const NodeIndex holder =
+            style.position == Positioning::absolute && nodes[node].kind == NodeKind::element
+                ? outer_holder
+                : parent;
+        node_holders_.push_back_within_capacity(holder);
+        holder_selves_.push_back_within_capacity(nodes[node].kind == NodeKind::element &&
+                                                         holds_absolute_boxes(nodes[node], style)
+                                                     ? node
+                                                     : outer_holder);
+        std::uint32_t clip = holder != no_node ? node_clips_[holder] : 0;
+        if (const ClipAxes axes = displayed ? clip_axes(document.dom(), node, style)
+                                            : ClipAxes{.x = false, .y = false};
             axes.x || axes.y) {
-            transform_ = transform_of(index);
-            const rkui_command_clip nearer = shape_clip_;
-            clip_to(boxes[index], styles[index], axes.x, axes.y);
-            if (has_shape) {
-                shape_clip_ = nearer;
-            }
-            has_shape = shape_clip_.kind != RKUI_CLIP_NONE;
+            const ClipState outer = clip_states_[clip];
+            transform_ = transforms_[transform];
+            clipped_ = outer.clipped;
+            clip_ = outer.clip;
+            shape_clip_ = outer.shape;
+            clip_to(boxes[node], style, axes.x, axes.y);
+            clip_states_.push_back_within_capacity(
+                ClipState{.clipped = clipped_, .clip = clip_, .shape = shape_clip_});
+            clip = static_cast<std::uint32_t>(clip_states_.size() - 1);
         }
+        node_clips_.push_back_within_capacity(clip);
     }
-    transform_ = transform_of(nodes[node].parent);
+    return {};
 }
 
 std::expected<void, Error> Context::paint_own(const Document& document, NodeIndex node) noexcept {
@@ -5048,16 +5045,9 @@ Color Context::faded(Color color) const noexcept {
 // Backgrounds 3, section 5.3). Round corners or a turn need the shape clip;
 // the scissor holds it.
 void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept {
-    std::array<float, radius_count> radii = used_radii(box, style);
-    const std::array<float, radius_count> borders = {
-        box.border.left,  box.border.top,    box.border.right, box.border.top,
-        box.border.right, box.border.bottom, box.border.left,  box.border.bottom,
-    };
-    bool round = false;
-    for (std::size_t index = 0; index < radii.size(); ++index) {
-        radii.at(index) = std::max(radii.at(index) - borders.at(index), 0.0F);
-        round = round || radii.at(index) > 0.0F;
-    }
+    const std::array<float, radius_count> radii = padding_radii(box, style);
+    const bool round =
+        std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
     if (round || !transform_.is_axis_aligned()) {
         const std::expected<Affine, NoInverse> back = inverse(transform_);
         const Affine to_shape = back ? *back : Affine{};

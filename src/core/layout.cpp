@@ -1,5 +1,6 @@
 #include "core/layout.hpp"
 
+#include "core/box_transform.hpp"
 #include "core/dom.hpp"
 #include "core/inline_content.hpp"
 #include "core/pixels.hpp"
@@ -231,7 +232,7 @@ class LayoutEngine {
             }
             const NodeIndex parent = node.parent;
             scratch_[index].positioned_parent =
-                styles_[parent].position != Positioning::static_value
+                holds_absolute_boxes(nodes_[parent], styles_[parent])
                     ? parent
                     : scratch_[parent].positioned_parent;
             if (boxes_[index].displayed && is_absolute(index)) {

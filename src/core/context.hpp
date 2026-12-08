@@ -72,6 +72,14 @@ class Context {
           commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           edit_text_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           layers_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          hit_points_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_transforms_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_opacities_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_holders_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          holder_selves_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          transforms_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          clip_states_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
@@ -538,6 +546,9 @@ class Context {
     // Sets the transform, the opacity and the clip of the paint for a layer
     // from its parents: the layer paints out of tree order.
     void set_layer_state(const Document& document, NodeIndex node) noexcept;
+    // Finds for each node of `document` the state that set_layer_state()
+    // gives a layer, so that a layer needs no walk over its parents.
+    std::expected<void, Error> prepare_layer_states(const Document& document) noexcept;
     // Makes the work space of the paint walk large enough for `document`.
     std::expected<void, Error> grow_layers(const Document& document) noexcept;
     friend class PaintVisitor;
@@ -960,6 +971,26 @@ class Context {
     // The work space of the paint walk and the hit tests: one item for each
     // node of the largest document.
     Array<PaintLayer> layers_;
+    Array<HitPoint> hit_points_;
+    // The clip of the content of a box, for prepare_layer_states().
+    struct ClipState {
+        bool clipped = false;
+        rkui_rect clip{};
+        rkui_command_clip shape{};
+    };
+    // For each node of the document that paint draws: the index in
+    // transforms_ of the transform of its parents and itself, the product of
+    // its opacity and the opacity of its parents, the box that holds it in
+    // the flow (its containing block), the box that holds absolute boxes in
+    // it (itself or a parent), and the index in clip_states_ of the clip of
+    // its content.
+    Array<std::uint32_t> node_transforms_;
+    Array<float> node_opacities_;
+    Array<NodeIndex> node_holders_;
+    Array<NodeIndex> holder_selves_;
+    Array<std::uint32_t> node_clips_;
+    Array<Affine> transforms_;
+    Array<ClipState> clip_states_;
     // One for each command.
     Array<rkui_material_data> material_data_;
     // One for each command.

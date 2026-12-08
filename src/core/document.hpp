@@ -265,10 +265,11 @@ class Document {
     // transform and the transforms of its parents, because it is drawn last,
     // that is in the clips around it and that does not have pointer-events:
     // none. In the viewport but outside all boxes, it is the html element, as
-    // in a browser. Gives no_node when no element is there. `layers` is the
-    // work space of the walk, with one item for each node.
+    // in a browser. Gives no_node when no element is there. `layers` and
+    // `points` are the work space of the walk, with one item for each node.
     [[nodiscard]] NodeIndex hit_test(float x_position, float y_position, const Viewport& viewport,
-                                     std::span<PaintLayer> layers) const noexcept;
+                                     std::span<PaintLayer> layers,
+                                     std::span<HitPoint> points) const noexcept;
     // A point in viewport coordinates in the space of the border box of
     // `node` before its transform and the transforms of its parents, as the
     // last update draws them. A transform with no inverse, such as
