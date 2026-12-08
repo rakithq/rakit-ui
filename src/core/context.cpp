@@ -1114,7 +1114,8 @@ Context::sheet_path_views(const LoadedSheets& sheets) const noexcept {
     return views;
 }
 
-std::expected<std::uint64_t, Error> Context::load_document(std::string_view path) noexcept {
+std::expected<Dom, Error> Context::read_html(std::string_view path,
+                                             const DiagnosticSink& html_diagnostics) noexcept {
     const std::expected<FileData, FileFailure> file = read_file(path);
     if (!file) {
         // Line and column 0: the diagnostic is about the full file.
@@ -1127,59 +1128,33 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
                      });
         return std::unexpected(Error::file_read);
     }
-    FileDiagnostics file_diagnostics{.context = this, .path = path};
-    const DiagnosticSink html_diagnostics(&FileDiagnostics::report, &file_diagnostics);
     std::expected<Dom, Error> dom =
         parse_html(std::string_view(static_cast<const char*>(file->data), file->size), allocator_,
                    html_diagnostics);
     // The tree has its own copy of all text, so the file can go back now.
     host_.files.release(host_.files.user_data, file->data, file->size);
-    if (!dom) {
-        return std::unexpected(dom.error());
-    }
+    return dom;
+}
 
-    std::expected<DocumentStyles, Error> styles = load_styles(*dom, path, html_diagnostics);
+std::expected<Document*, Error> Context::make_document(Dom dom, std::string_view path,
+                                                       const DiagnosticSink& html_diagnostics,
+                                                       std::uint32_t slot) noexcept {
+    std::expected<DocumentStyles, Error> styles = load_styles(dom, path, html_diagnostics);
     if (!styles) {
         return std::unexpected(styles.error());
     }
     LoadedSheets& sheets = styles->sheets;
     Array<FontFace>& faces = styles->faces;
-    // Get the memory for the draw order and the slot first, so that no step
-    // after the document can fail. The bindings need the slot for the
-    // handles of their host function calls.
-    if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
-        release_fonts(faces.span());
-        return std::unexpected(reserved.error());
-    }
-    // Look for a free place only when there is one: each loaded document is
-    // in the draw order.
-    std::size_t index = draw_order_.size() < documents_.size() ? 0 : documents_.size();
-    while (index < documents_.size() &&
-           (documents_[index].document != nullptr || documents_[index].retired)) {
-        ++index;
-    }
-    if (index == max_documents) {
-        release_fonts(faces.span());
-        return std::unexpected(Error::out_of_memory);
-    }
-    if (index == documents_.size()) {
-        const std::expected<void, Error> added = documents_.push_back(
-            DocumentSlot{.document = nullptr, .generation = 1, .retired = false});
-        if (!added) {
-            release_fonts(faces.span());
-            return std::unexpected(added.error());
-        }
-    }
     if (const std::expected<void, Error> read = read_models(); !read) {
         release_fonts(faces.span());
         return std::unexpected(read.error());
     }
-    BindingCall binding_call{.context = this, .slot = static_cast<std::uint32_t>(index)};
+    BindingCall binding_call{.context = this, .slot = slot};
     busy_ = true;
     const std::expected<Document*, Error> document =
-        Document::create(std::move(*dom), std::move(sheets.list), styles->inputs.span(),
-                         faces.span(),
-                         viewport_, allocator_, html_diagnostics, binding_host(binding_call));
+        Document::create(std::move(dom), std::move(sheets.list), styles->inputs.span(),
+                         faces.span(), viewport_, allocator_, html_diagnostics,
+                         binding_host(binding_call));
     busy_ = false;
     if (!document) {
         release_fonts(faces.span());
@@ -1196,11 +1171,219 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
         return std::unexpected(sheet_paths.error());
     }
     (*document)->set_sheet_paths(std::move(sheets.paths), std::move(*sheet_paths));
+    return *document;
+}
+
+std::expected<std::uint64_t, Error> Context::load_document(std::string_view path) noexcept {
+    FileDiagnostics file_diagnostics{.context = this, .path = path};
+    const DiagnosticSink html_diagnostics(&FileDiagnostics::report, &file_diagnostics);
+    std::expected<Dom, Error> dom = read_html(path, html_diagnostics);
+    if (!dom) {
+        return std::unexpected(dom.error());
+    }
+    // Get the memory for the draw order and the slot first, so that no step
+    // after the document can fail. The bindings need the slot for the
+    // handles of their host function calls.
+    if (const std::expected<void, Error> reserved = draw_order_.reserve_one_more(); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    // Look for a free place only when there is one: each loaded document is
+    // in the draw order.
+    std::size_t index = draw_order_.size() < documents_.size() ? 0 : documents_.size();
+    while (index < documents_.size() &&
+           (documents_[index].document != nullptr || documents_[index].retired)) {
+        ++index;
+    }
+    if (index == max_documents) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    if (index == documents_.size()) {
+        const std::expected<void, Error> added = documents_.push_back(
+            DocumentSlot{.document = nullptr, .generation = 1, .element_generation = 1});
+        if (!added) {
+            return std::unexpected(added.error());
+        }
+    }
+    const std::expected<Document*, Error> document =
+        make_document(std::move(*dom), path, html_diagnostics, static_cast<std::uint32_t>(index));
+    if (!document) {
+        return std::unexpected(document.error());
+    }
     DocumentSlot& slot = documents_[index];
     slot.document = *document;
     draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
     dirty_ = true;
     return make_handle(index, context_tag(this), slot.generation);
+}
+
+namespace {
+
+// True when the element `node` of the new tree of a document can get the
+// focus, before its first layout gives it a box.
+bool after_focusable(const Document* document, NodeIndex node) noexcept {
+    const Dom& dom = document->dom();
+    return dom.nodes()[node].kind == NodeKind::element && dom.is_focusable(dom.nodes()[node]);
+}
+
+// The number of elements before `node` among the children of its parent,
+// or among the top-level nodes.
+std::size_t element_number(std::span<const Node> nodes, NodeIndex node) noexcept {
+    const NodeIndex parent = nodes[node].parent;
+    std::size_t number = 0;
+    for (NodeIndex sibling = parent == no_node ? 0 : nodes[parent].first_child; sibling != node;
+         sibling = nodes[sibling].next_sibling) {
+        if (nodes[sibling].kind == NodeKind::element) {
+            ++number;
+        }
+    }
+    return number;
+}
+
+// The element of `after` at the same place as the element `node` of
+// `before`: on each level from the top, the element with the same number
+// among the elements of its parent, and the same tag name. Gives no_node
+// when `after` has no such element.
+NodeIndex same_place(const Dom& before, NodeIndex node, const Dom& after) noexcept {
+    const std::span<const Node> old_nodes = before.nodes();
+    const std::span<const Node> new_nodes = after.nodes();
+    std::size_t depth = 0;
+    for (NodeIndex up = old_nodes[node].parent; up != no_node; up = old_nodes[up].parent) {
+        ++depth;
+    }
+    NodeIndex first = new_nodes.empty() ? no_node : 0;
+    NodeIndex found = no_node;
+    for (std::size_t level = 0; level <= depth; ++level) {
+        // The element of the old tree on this level: walk up from `node`.
+        NodeIndex step = node;
+        for (std::size_t up = level; up < depth; ++up) {
+            step = old_nodes[step].parent;
+        }
+        std::size_t number = element_number(old_nodes, step);
+        found = no_node;
+        for (NodeIndex sibling = first; sibling != no_node;
+             sibling = new_nodes[sibling].next_sibling) {
+            if (new_nodes[sibling].kind != NodeKind::element) {
+                continue;
+            }
+            if (number == 0) {
+                found = sibling;
+                break;
+            }
+            --number;
+        }
+        if (found == no_node || new_nodes[found].name_or_text != old_nodes[step].name_or_text) {
+            return no_node;
+        }
+        first = new_nodes[found].first_child;
+    }
+    return found;
+}
+
+} // namespace
+
+void Context::set_focus_quietly(const PointerTarget& target) noexcept {
+    focus_target_ = target;
+    set_target_state(focus_target_, &Document::set_focus, target.node);
+    focus_handle_ = element_handle(target.slot, target.node);
+    focus_source_ = documents_[target.slot].document->source_of(target.node);
+}
+
+bool Context::settle_reload_focus() noexcept {
+    const ReloadFocus reload = reload_focus_;
+    reload_focus_ = ReloadFocus{};
+    if (reload.slot == no_slot || documents_[reload.slot].document == nullptr ||
+        (focus_target_.slot == reload.slot && can_focus(reload.slot, focus_target_.node))) {
+        return false;
+    }
+    NodeIndex chosen = next_in_order(reload.slot, no_node, true);
+    for (const NodeIndex node : {reload.by_id, reload.by_place}) {
+        if (can_focus(reload.slot, node)) {
+            chosen = node;
+            break;
+        }
+    }
+    set_target_state(focus_target_, &Document::set_focus, no_node);
+    focus_target_ = PointerTarget{};
+    focus_handle_ = 0;
+    focus_source_ = no_node;
+    if (chosen != no_node) {
+        set_focus_quietly(PointerTarget{.slot = reload.slot, .node = chosen});
+    }
+    return true;
+}
+
+std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcept {
+    Document* old = documents_[index].document;
+    FileDiagnostics file_diagnostics{.context = this, .path = old->path()};
+    const DiagnosticSink html_diagnostics(&FileDiagnostics::report, &file_diagnostics);
+    std::expected<Dom, Error> dom = read_html(old->path(), html_diagnostics);
+    if (!dom) {
+        return std::unexpected(dom.error());
+    }
+    const std::expected<Document*, Error> document =
+        make_document(std::move(*dom), old->path(), html_diagnostics, index);
+    if (!document) {
+        return std::unexpected(document.error());
+    }
+    // Each scrolled panel keeps its offset in the new tree, by the rule of
+    // the focus.
+    const Dom& old_dom = old->dom();
+    const std::span<const LayoutBox> old_boxes = old->boxes();
+    for (NodeIndex node = 0; node < old_boxes.size(); ++node) {
+        const ScrollArea& scroll = old_boxes[node].scroll;
+        if (scroll.next_x() == 0.0F && scroll.next_y() == 0.0F) {
+            continue;
+        }
+        const Attribute* element_id = old_dom.find_attribute(old_dom.nodes()[node], "id");
+        NodeIndex target =
+            element_id == nullptr ? no_node : (*document)->dom().find_by_id(element_id->value);
+        if (target == no_node) {
+            target = same_place(old_dom, node, (*document)->dom());
+        }
+        if (target != no_node) {
+            (*document)->scroll_to(target, scroll.next_x(), scroll.next_y());
+        }
+    }
+    // The focus follows the element with the same id, else the element at
+    // the same place in the tree. Can the element get the focus? Its box
+    // tells that only after the next layout, which checks it again.
+    const bool focused_here = focus_target_.slot == index && focus_target_.node != no_node;
+    ReloadFocus reload_focus;
+    if (focused_here) {
+        const Dom& before = old->dom();
+        const Dom& after = (*document)->dom();
+        const Attribute* element_id = before.find_attribute(before.nodes()[focus_target_.node], "id");
+        reload_focus = ReloadFocus{
+            .slot = index,
+            .by_id = element_id == nullptr ? no_node : after.find_by_id(element_id->value),
+            .by_place = same_place(before, focus_target_.node, after),
+        };
+    }
+    DocumentSlot& slot = documents_[index];
+    slot.document = *document;
+    forget_tree(index);
+    // The update finds the element under the pointer in the new tree.
+    reloaded_ = true;
+    if (focused_here) {
+        reload_focus_ = reload_focus;
+        focus_target_ = PointerTarget{};
+        focus_handle_ = 0;
+        focus_source_ = no_node;
+        for (const NodeIndex node : {reload_focus.by_id, reload_focus.by_place}) {
+            if (node != no_node && after_focusable(*document, node)) {
+                set_focus_quietly(PointerTarget{.slot = index, .node = node});
+                break;
+            }
+        }
+    }
+    // The element handles of the old tree stop. When the check values come
+    // round to the first ones, the slot is not used again after an unload.
+    ++slot.element_generation;
+    slot.element_wrapped =
+        slot.element_wrapped || (slot.element_generation & element_generation_mask) == 0;
+    destroy_document(old);
+    dirty_ = true;
+    return {};
 }
 
 std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexcept {
@@ -1223,17 +1406,28 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     }
     slot->document = nullptr;
     ++slot->generation;
+    ++slot->element_generation;
     // The next generation would give the same element check values as the
     // first ones of this slot.
-    slot->retired = (slot->generation & element_generation_mask) == 0;
+    slot->retired =
+        slot->element_wrapped || (slot->element_generation & element_generation_mask) == 0;
     const auto index = static_cast<std::uint32_t>(slot - documents_.data());
     draw_order_.erase_first(index);
+    forget_tree(index);
+    if (focus_target_.slot == index) {
+        focus_target_ = PointerTarget{};
+    }
+    dirty_ = true;
+    return {};
+}
+
+void Context::forget_tree(std::uint32_t index) noexcept {
     listeners_.remove_if([index](const ListenerStore::Listener& listener) noexcept {
         return listener.slot == index;
     });
-    // A new document can get this slot: the pointer must not find its
-    // elements with the old node indices. The UI still uses the release of
-    // a press that started in this document.
+    // A new document or tree can be in this slot: the pointer must not find
+    // its elements with the old node indices. The UI still uses the release
+    // of a press that started in the old tree.
     if (hover_target_.slot == index) {
         hover_target_ = PointerTarget{};
         pointer_used_ = false;
@@ -1244,17 +1438,12 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
     if (click_target_.slot == index) {
         click_target_ = PointerTarget{};
     }
-    if (focus_target_.slot == index) {
-        focus_target_ = PointerTarget{};
-    }
     if (accept_target_.slot == index) {
         accept_target_ = PointerTarget{};
     }
     if (slide_target_.slot == index) {
         slide_target_ = PointerTarget{};
     }
-    dirty_ = true;
-    return {};
 }
 
 std::expected<void, Error> Context::file_changed(std::string_view path) noexcept {
@@ -1262,11 +1451,13 @@ std::expected<void, Error> Context::file_changed(std::string_view path) noexcept
     for (const std::uint32_t index : draw_order_.span()) {
         Document& document = *documents_[index].document;
         const std::span<const std::string_view> sheets = document.sheet_paths();
-        if (std::ranges::find(sheets, path) == sheets.end()) {
-            continue;
+        std::expected<void, Error> reloaded = {};
+        if (document.path() == path) {
+            reloaded = reload_document(index);
+        } else if (std::ranges::find(sheets, path) != sheets.end()) {
+            reloaded = reload_style_sheets(document);
         }
-        if (const std::expected<void, Error> reloaded = reload_style_sheets(document);
-            !reloaded && first) {
+        if (!reloaded && first) {
             first = reloaded;
         }
     }
@@ -1555,9 +1746,9 @@ bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
                        std::uint64_t target, std::string_view property, float elapsed) noexcept {
     // A listener that the event adds gets only the next events.
     const std::uint64_t before = listeners_.next_serial();
-    const std::uint32_t generation = documents_[slot].generation;
+    const std::uint32_t generation = documents_[slot].element_generation;
     const auto document_alive = [&] noexcept {
-        return documents_[slot].document != nullptr && documents_[slot].generation == generation;
+        return documents_[slot].document != nullptr && documents_[slot].element_generation == generation;
     };
     bool called = false;
     for (NodeIndex current = node; current != no_node;
@@ -1592,7 +1783,7 @@ void Context::add_pending(rkui_event_type type, std::uint32_t slot) noexcept {
     if (!pending_events_.push_back(PendingEvent{
             .type = type,
             .slot = slot,
-            .generation = documents_[slot].generation,
+            .generation = documents_[slot].element_generation,
             .source = focus_source_,
             .target = focus_handle_,
         })) {
@@ -1625,7 +1816,7 @@ std::expected<void, Error> Context::add_transition_ends() noexcept {
             pending_events_.push_back_within_capacity(PendingEvent{
                 .type = RKUI_EVENT_TRANSITION_END,
                 .slot = slot,
-                .generation = documents_[slot].generation,
+                .generation = documents_[slot].element_generation,
                 .source = document.source_of(ended.node),
                 .target = element_handle(slot, ended.node),
                 .property = ended.property,
@@ -1644,7 +1835,7 @@ void Context::dispatch_pending() noexcept {
     while (pending_head_ < pending_events_.size()) {
         const PendingEvent event = pending_events_[pending_head_++];
         const DocumentSlot& slot = documents_[event.slot];
-        if (slot.document == nullptr || slot.generation != event.generation) {
+        if (slot.document == nullptr || slot.element_generation != event.generation) {
             continue;
         }
         dispatch(event.type, event.slot, event.source, event.target,
@@ -1655,7 +1846,7 @@ void Context::dispatch_pending() noexcept {
         // The handle finds the input also in a data-for copy.
         const Document* now = documents_[event.slot].document;
         if (event.type != RKUI_EVENT_CHANGE || now == nullptr ||
-            documents_[event.slot].generation != event.generation) {
+            documents_[event.slot].element_generation != event.generation) {
             continue;
         }
         const std::expected<ElementRef, Error> input = find_element(event.target);
@@ -1710,7 +1901,7 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
     }
     EventFrame frame{
         .target = PointerTarget{.slot = slot, .node = node},
-        .generation = documents_[slot].generation,
+        .generation = documents_[slot].element_generation,
         .outside_source = outside == no_node ? no_node : document.source_of(outside),
         .list_sizes = list_sizes(document.tree(), node),
         .copy_handler = copy_handler,
@@ -1724,7 +1915,7 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
     }
     // The listeners can unload the document, or change its nodes.
     const DocumentSlot& entry = documents_[slot];
-    if (entry.document == nullptr || entry.generation != frame.generation) {
+    if (entry.document == nullptr || entry.element_generation != frame.generation) {
         return no_node;
     }
     if (frame.target.node != no_node) {
@@ -1745,7 +1936,7 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
 }
 
 std::uint64_t Context::source_element_handle(std::uint32_t slot, NodeIndex node) const noexcept {
-    return make_element_handle(slot, element_check(documents_[slot].generation, context_tag(this)),
+    return make_element_handle(slot, element_check(documents_[slot].element_generation, context_tag(this)),
                                node);
 }
 
@@ -1767,12 +1958,12 @@ Context::find_element(std::uint64_t handle) const noexcept {
         node = static_cast<NodeIndex>(field & copy_node_mask);
         if (field != copy_field(node, document.structure_generation()) ||
             static_cast<std::uint16_t>(handle >> element_check_shift) !=
-                copy_check(slot.generation, context_tag(this), document.structure_generation()) ||
+                copy_check(slot.element_generation, context_tag(this), document.structure_generation()) ||
             node >= document.dom().nodes().size() || !document.is_copy(node)) {
             return std::unexpected(Error::invalid_handle);
         }
     } else {
-        if ((handle >> element_check_shift) != element_check(slot.generation, context_tag(this))) {
+        if ((handle >> element_check_shift) != element_check(slot.element_generation, context_tag(this))) {
             return std::unexpected(Error::invalid_handle);
         }
         // While data-if removes the element, the handle finds nothing.
@@ -1926,7 +2117,7 @@ std::expected<rkui_value, NotFound> Context::call_for_binding(void* user_data,
         .element = element == no_node
                        ? 0
                        : make_element_handle(call->slot,
-                                             element_check(slot.generation, context_tag(&context)),
+                                             element_check(slot.element_generation, context_tag(&context)),
                                              element),
         .result = &result,
     };
@@ -2354,15 +2545,30 @@ std::expected<void, Error> Context::update_frame() noexcept {
             return fail(done.error());
         }
     }
-    // A binding or a scroll can move an element under a pointer that did not
-    // move, as in a browser: find the hover again with the new boxes.
-    const bool scrolled = scrolled_;
+    // A binding, a scroll or a reload can move an element under a pointer
+    // that did not move, as in a browser: find the hover again with the new
+    // boxes.
+    const bool scrolled = scrolled_ || reloaded_;
     scrolled_ = false;
+    reloaded_ = false;
     if ((*bound || scrolled) && pointer_inside_) {
         (void)pointer_move(pointer_x_, pointer_y_);
         if (const std::expected<void, Error> done = style_and_layout(); !done) {
             return fail(done.error());
         }
+    }
+    // The element that got the focus after a reload of its document can
+    // have no box. Then the focus goes to the next choice, and the document
+    // gets its styles and boxes again.
+    if (const std::uint32_t slot = reload_focus_.slot; settle_reload_focus()) {
+        Document& document = *documents_[slot].document;
+        if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
+            return fail(restyled.error());
+        }
+        if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
+            return fail(shown.error());
+        }
+        document.layout(viewport_);
     }
     // The new boxes can take the focus away, for example with display:
     // none or a data-if. Its document then gets its styles and boxes again.
@@ -2588,7 +2794,7 @@ Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent e
     // change the nodes.
     EventFrame frame{
         .target = target,
-        .generation = documents_[target.slot].generation,
+        .generation = documents_[target.slot].element_generation,
         .outside_source = no_node,
         .list_sizes = list_sizes(documents_[target.slot].document->tree(), target.node),
         .copy_handler = false,
@@ -2598,7 +2804,7 @@ Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent e
     send_event(type, event, target.slot, target.node);
     events_ = frame.outer;
     const DocumentSlot& entry = documents_[target.slot];
-    if (entry.document == nullptr || entry.generation != frame.generation) {
+    if (entry.document == nullptr || entry.element_generation != frame.generation) {
         return PointerTarget{.slot = target.slot, .node = no_node};
     }
     return frame.target;
@@ -2929,10 +3135,10 @@ std::uint64_t Context::element_handle(std::uint32_t slot, NodeIndex node) const 
     const Document& document = *entry.document;
     if (document.is_copy(node)) {
         return make_element_handle(
-            slot, copy_check(entry.generation, context_tag(this), document.structure_generation()),
+            slot, copy_check(entry.element_generation, context_tag(this), document.structure_generation()),
             copy_field(node, document.structure_generation()));
     }
-    return make_element_handle(slot, element_check(entry.generation, context_tag(this)),
+    return make_element_handle(slot, element_check(entry.element_generation, context_tag(this)),
                                document.source_of(node));
 }
 
