@@ -1,6 +1,7 @@
 /* A minimal host written in C. It makes and destroys a context, so that the
  * program links the context code of the library. */
 #include "rakit_ui.h"
+#include "rakit_ui_debug.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -99,6 +100,18 @@ int main(void) {
             listener != 0 || rkui_listener_remove(context, 0) != RKUI_OK ||
             rkui_element_set_text(context, 1, "x", 1) != RKUI_ERROR_INVALID_HANDLE || events != 0) {
             fprintf(stderr, "the DOM functions failed\n");
+            return 1;
+        }
+    }
+    /* The memory report counts the context object, which the host
+     * allocator gave. */
+    {
+        rkui_memory_stats stats;
+        memset(&stats, 0, sizeof(stats));
+        stats.struct_size = sizeof(stats);
+        if (rkui_get_memory_stats(context, RKUI_MEMORY_TAG_CONTEXT, &stats) != RKUI_OK ||
+            stats.current_bytes == 0 || stats.peak_bytes < stats.current_bytes) {
+            fprintf(stderr, "rkui_get_memory_stats failed\n");
             return 1;
         }
     }

@@ -42,6 +42,7 @@ add_library(rakit_ui_core OBJECT
     src/core/listeners.cpp
     src/core/localization.cpp
     src/core/media_query.cpp
+    src/core/memory_meter.cpp
     src/core/models.cpp
     src/core/spatial_navigation.cpp
     src/core/style.cpp
@@ -98,6 +99,7 @@ set(RAKIT_UI_IMAGE_OBJECTS
 # The public library: the stable C API over the core.
 add_library(rakit_ui
     src/capi/context.cpp
+    src/capi/debug.cpp
     src/capi/version.cpp
     $<TARGET_OBJECTS:rakit_ui_core>
     ${RAKIT_UI_TEXT_OBJECTS}

@@ -170,6 +170,8 @@ build/samples/samples/text                           # text and a bound menu
 ## Layout
 
 - `include/rakit_ui.h`: the public C API. Rules: [docs/c-api-rules.md](docs/c-api-rules.md).
+- `include/rakit_ui_debug.h`: the debug tools of the same library: the memory
+  report per memory tag.
 - `include/rakit_ui_desktop.h` and `src/desktop/`: the optional desktop
   helpers (the default file interface). The only module with OS calls.
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
