@@ -58,8 +58,10 @@ def run(program):
         except json.JSONDecodeError:
             fail_tool(f"{program} printed a line that is not JSON: {line[:200]}")
         if not isinstance(result.get("benchmark"), str) or \
-                not isinstance(result.get("median_ms"), (int, float)):
-            fail_tool(f"{program} printed a result with no benchmark or median_ms: {line[:200]}")
+                not isinstance(result.get("median_ms"), (int, float)) or \
+                not isinstance(result.get("allocations"), int):
+            fail_tool(f"{program} printed a result with no benchmark, median_ms or allocations: "
+                      f"{line[:200]}")
         results[result["benchmark"]] = result
     if not results:
         fail_tool(f"{program} printed no benchmark results")
@@ -91,14 +93,19 @@ def main():
             for name, result in run(program).items():
                 medians.setdefault(name, []).append(result["median_ms"])
                 if program == new_program and medians is new_medians:
-                    new_allocations[name] = result.get("allocations")
-    failed = False
+                    new_allocations[name] = result["allocations"]
+    # The milestone 1 target of no allocation in a frame with no change.
+    unchanged_missing = "update_unchanged" not in new_medians
+    unchanged_allocates = not unchanged_missing and new_allocations["update_unchanged"] != 0
+    failed = unchanged_missing or unchanged_allocates
     if options.no_base:
-        lines = ["| Benchmark | ms | Allocations |", "| --- | ---: | ---: |"]
+        lines = ["| Benchmark | ms | Allocations | Result |", "| --- | ---: | ---: | --- |"]
         for name, values in new_medians.items():
-            allocations = new_allocations[name]
+            verdict = "must be 0" if name == "update_unchanged" and unchanged_allocates else "ok"
             lines.append(f"| `{name}` | {statistics.median(values):.4f} | "
-                         f"{'' if allocations is None else allocations} |")
+                         f"{new_allocations[name]} | {verdict} |")
+        if unchanged_missing:
+            lines.append("| `update_unchanged` | | | missing |")
     else:
         lines = ["| Benchmark | Base ms | New ms | Change | Result |",
                  "| --- | ---: | ---: | ---: | --- |"]
@@ -117,15 +124,11 @@ def main():
             if name not in new_medians:
                 failed = True
                 lines.append(f"| `{name}` | {statistics.median(values):.4f} | | | missing |")
-    # The milestone 1 target of no allocation in a frame with no change.
-    if "update_unchanged" not in new_medians:
-        failed = True
-        if options.no_base or "update_unchanged" not in base_medians:
+        if unchanged_missing and "update_unchanged" not in base_medians:
             lines.append("| `update_unchanged` | | | | missing |")
-    elif new_allocations["update_unchanged"] != 0:
-        failed = True
-        lines.append(f"| `update_unchanged` allocations | | "
-                     f"{new_allocations['update_unchanged']} | | must be 0 |")
+        if unchanged_allocates:
+            lines.append(f"| `update_unchanged` allocations | | "
+                         f"{new_allocations['update_unchanged']} | | must be 0 |")
     table = "\n".join(lines) + "\n"
     print(table)
     if options.summary:

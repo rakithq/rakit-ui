@@ -17,12 +17,13 @@ trap 'rm -rf "$work"' EXIT INT TERM
 failures=0
 
 # Writes a fake program $work/NAME that prints one benchmark line for each
-# "name:median:allocations" argument.
+# "name:median:allocations" argument, and adds its name to $work/order.
 fake() {
     name=$1
     shift
     {
         echo '#!/bin/sh'
+        echo "echo $name >>'$work/order'"
         for entry in "$@"; do
             benchmark=${entry%%:*}
             rest=${entry#*:}
@@ -72,6 +73,7 @@ fake no_unchanged "update_changed:1.00:0"
 fake_text silent "no results" 0
 fake_text garbage "{not json" 0
 fake_text no_median '{"benchmark":"update_changed"}' 0
+fake_text no_allocations '{"benchmark":"update_changed","median_ms":1.0}' 0
 fake_text crashing '{"benchmark":"update_changed","median_ms":1.0,"allocations":0}' 139
 
 check "a change within the limit passes" 0 "| ok |" "$work/base" "$work/same"
@@ -92,6 +94,34 @@ check "a summary file that cannot be written is a tool error" 2 "cannot write" "
 check "with no base, the results of the new build are reported" 0 "| 1.0000 |" --no-base "$work/base"
 check "with no base, an allocation in a frame with no change fails" 1 "must be 0" --no-base "$work/allocating"
 check "with no base, a program that fails is a tool error" 2 "failed (139)" --no-base "$work/crashing"
+check "with no base, a new build with no update_unchanged fails" 1 "| missing |" --no-base "$work/no_unchanged"
+check "a line with no allocations is a tool error" 2 "allocations" "$work/base" "$work/no_allocations"
+
+# Each row of a table has as many cells as its header, so that the result
+# text shows in a rendered table.
+for case in "--no-base $work/allocating" "--no-base $work/no_unchanged" \
+    "$work/base $work/allocating" "$work/base $work/renamed"; do
+    # shellcheck disable=SC2086 # the case holds several arguments
+    widths=$(python3 "$script" --rounds 1 $case 2>/dev/null |
+        awk -F'|' '/^\|/ { print NF }' | sort -u | wc -l)
+    if [ "$widths" -ne 1 ]; then
+        echo "FAIL: the table of '$case' has rows of other widths"
+        failures=$((failures + 1))
+    else
+        echo "ok: the table of '$case' has rows of one width"
+    fi
+done
+
+# The program that runs first changes at each round.
+rm -f "$work/order"
+python3 "$script" --rounds 3 "$work/base" "$work/same" >/dev/null 2>&1
+order=$(tr '\n' ' ' <"$work/order")
+if [ "$order" != "base same same base base same " ]; then
+    echo "FAIL: the order of the runs is '$order'"
+    failures=$((failures + 1))
+else
+    echo "ok: the program that runs first changes at each round"
+fi
 if ! grep -qF "C API benchmarks" "$work/summary.md"; then
     echo "FAIL: the summary file has no table"
     failures=$((failures + 1))

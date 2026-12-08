@@ -43,6 +43,8 @@ if(Python3_FOUND AND NOT WIN32)
     add_test(NAME rakit_check_compare_benchmarks_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_compare_benchmarks.sh
             ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_run_all_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_run_all.sh ${PROJECT_SOURCE_DIR})
 endif()
 
 # The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
