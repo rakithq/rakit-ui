@@ -182,8 +182,10 @@ TEST_CASE("desktop watch finds a change of the file of a load that failed") {
     // No document uses the file, so the host loads it again. The watch
     // reports the change once.
     CHECK(screen.poll() == 1);
-    std::this_thread::sleep_for(after_settle);
-    CHECK(screen.poll() == 0);
+    for (int poll = 0; poll < 2; ++poll) {
+        std::this_thread::sleep_for(after_settle);
+        CHECK(screen.poll() == 0);
+    }
     CHECK(screen.load() == RKUI_OK);
 }
 
