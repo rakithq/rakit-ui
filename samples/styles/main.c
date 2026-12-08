@@ -3,10 +3,14 @@
  * radii, shadows, gradients, images, nine-slice frames, opacity, transforms
  * and text shadows), drawn with the SDL3 GPU backend and its reference
  * shaders. A tile lifts with CSS transitions when the mouse is over it.
+ * F1 turns the debug overlay on and off: the outline of each element, the
+ * margin, border, padding and content of the element under the mouse, and
+ * the focus.
  *
  *   styles                       opens a window; close it to stop
- *   styles --screenshot FILE [X Y SECONDS [press | wheel DY]]
+ *   styles [--overlay] --screenshot FILE [X Y SECONDS [press | wheel DY]]
  *                                draws one frame to FILE (BMP) and stops;
+ *                                with --overlay, the debug overlay is on;
  *                                with X Y SECONDS, the pointer is at X, Y
  *                                and the transitions ran for SECONDS; with
  *                                press, the primary button is down there;
@@ -14,6 +18,7 @@
  *                                there
  */
 #include "rakit_ui.h"
+#include "rakit_ui_debug.h"
 #include "rakit_ui_desktop.h"
 #include "rakit_ui_sdl3_gpu.h"
 
@@ -27,6 +32,8 @@
 #define WINDOW_HEIGHT 450
 /* The px that one notch of the mouse wheel scrolls. */
 #define WHEEL_STEP 48.0f
+/* The key that turns the debug overlay on and off. */
+#define OVERLAY_KEY SDLK_F1
 
 static void* allocate(void* user_data, size_t size, size_t alignment, rkui_memory_tag tag) {
     (void)user_data;
@@ -120,9 +127,11 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
-/* Where the pointer is for a screenshot, if the primary button is down, and
- * how long the transitions run before it. */
+/* The options of a screenshot: if the debug overlay is on, where the pointer
+ * is, if the primary button is down, and how long the transitions run before
+ * it. */
 typedef struct hover_shot {
+    int overlay;
     int active;
     int pressed;
     float wheel;
@@ -197,7 +206,9 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const hover_
         goto done;
     }
     context = create_ui(&textures);
-    if (context == NULL || (hover->active && !run_hover(context, hover))) {
+    if (context == NULL ||
+        (hover->overlay && rkui_set_debug_overlay(context, RKUI_DEBUG_OVERLAY_ALL) != RKUI_OK) ||
+        (hover->active && !run_hover(context, hover))) {
         goto done;
     }
     command_buffer = SDL_AcquireGPUCommandBuffer(device);
@@ -251,6 +262,7 @@ static int run_window(SDL_GPUDevice* device) {
     rkui_context* context = NULL;
     rkui_texture_interface textures;
     Uint64 last_ticks;
+    rkui_debug_overlay_flags overlay = 0;
     int running = 1;
     int ok = 1;
 
@@ -285,6 +297,10 @@ static int run_window(SDL_GPUDevice* device) {
                  * points of the window. */
                 const float scale = SDL_GetWindowPixelDensity(window);
                 rkui_pointer_move(context, event.motion.x * scale, event.motion.y * scale, &used);
+            } else if (event.type == SDL_EVENT_KEY_DOWN && event.key.key == OVERLAY_KEY &&
+                       !event.key.repeat) {
+                overlay = overlay == 0 ? RKUI_DEBUG_OVERLAY_ALL : 0;
+                rkui_set_debug_overlay(context, overlay);
             } else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
                 rkui_pointer_leave(context, &used);
             } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
@@ -325,10 +341,16 @@ static int run_window(SDL_GPUDevice* device) {
 
 int main(int argc, char** argv) {
     const char* screenshot = NULL;
+    const char* program = argv[0];
     hover_shot hover;
     SDL_GPUDevice* device;
     int ok;
     SDL_zero(hover);
+    if (argc >= 2 && strcmp(argv[1], "--overlay") == 0) {
+        hover.overlay = 1;
+        --argc;
+        ++argv;
+    }
     if ((argc == 3 || argc == 6 || (argc == 7 && strcmp(argv[6], "press") == 0) ||
          (argc == 8 && strcmp(argv[6], "wheel") == 0)) &&
         strcmp(argv[1], "--screenshot") == 0) {
@@ -341,8 +363,9 @@ int main(int argc, char** argv) {
             hover.y = (float)SDL_atof(argv[4]);
             hover.seconds = (float)SDL_atof(argv[5]);
         }
-    } else if (argc != 1) {
-        SDL_Log("usage: %s [--screenshot FILE [X Y SECONDS [press | wheel DY]]]", argv[0]);
+    } else if (argc != 1 || hover.overlay) {
+        SDL_Log("usage: %s [[--overlay] --screenshot FILE [X Y SECONDS [press | wheel DY]]]",
+                program);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */

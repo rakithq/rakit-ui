@@ -5,6 +5,7 @@
 #include "core/expression.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/memory_meter.hpp"
 #include "core/models.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
@@ -25,6 +26,7 @@ using rakit::ui::Error;
 using rakit::ui::HostAllocator;
 using rakit::ui::HostInterfaces;
 using rakit::ui::LayoutBox;
+using rakit::ui::MemoryMeter;
 
 // rkui_context is an opaque name for the core Context.
 rkui_context* to_handle(Context* context) noexcept {
@@ -178,14 +180,24 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
         (textures.create == nullptr) != (textures.destroy == nullptr)) {
         return std::unexpected(Error::invalid_argument);
     }
-    return Context::create(HostAllocator(settings->allocator),
-                           HostInterfaces{
-                               .files = settings->files,
-                               .diagnostics = settings->diagnostics,
-                               .index_size = settings->index_size == 0 ? 2 : settings->index_size,
-                               .textures = settings->textures,
-                               .localization = settings->localization,
-                           });
+    // The context gets its memory through a meter, for the memory report.
+    const std::expected<rkui_allocator, Error> metered = MemoryMeter::create(settings->allocator);
+    if (!metered) {
+        return std::unexpected(metered.error());
+    }
+    const std::expected<Context*, Error> context =
+        Context::create(HostAllocator(*metered),
+                        HostInterfaces{
+                            .files = settings->files,
+                            .diagnostics = settings->diagnostics,
+                            .index_size = settings->index_size == 0 ? 2 : settings->index_size,
+                            .textures = settings->textures,
+                            .localization = settings->localization,
+                        });
+    if (!context) {
+        MemoryMeter::destroy(*metered);
+    }
+    return context;
 }
 
 } // namespace
@@ -211,7 +223,9 @@ extern "C" rkui_result rkui_context_destroy(rkui_context* context) {
     if (is_busy(context)) {
         return RKUI_ERROR_BUSY;
     }
+    const rkui_allocator metered = from_handle(context)->allocator().callbacks();
     Context::destroy(from_handle(context));
+    MemoryMeter::destroy(metered);
     return RKUI_OK;
 }
 

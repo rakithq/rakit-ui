@@ -37,6 +37,10 @@ class CountingAllocator {
     // Allocations with `tag` that are not released yet.
     [[nodiscard]] std::size_t live_allocations(rkui_memory_tag tag) const noexcept;
     [[nodiscard]] std::size_t live_bytes() const noexcept { return live_bytes_; }
+    // Bytes with `tag` that are not released yet.
+    [[nodiscard]] std::size_t live_bytes(rkui_memory_tag tag) const noexcept;
+    // The most bytes with `tag` that were live at one time.
+    [[nodiscard]] std::size_t peak_bytes(rkui_memory_tag tag) const noexcept;
     // All allocations since this allocator was made.
     [[nodiscard]] std::size_t total_allocations() const noexcept { return total_allocations_; }
     // Deallocations that did not match an allocation (wrong size, alignment
@@ -62,6 +66,8 @@ class CountingAllocator {
     // Made with its full size here, so that the allocator itself never calls
     // the global operator new. A tag outside it counts as an error.
     std::vector<std::size_t> live_allocations_by_tag_ = std::vector<std::size_t>(16);
+    std::vector<std::size_t> live_bytes_by_tag_ = std::vector<std::size_t>(16);
+    std::vector<std::size_t> peak_bytes_by_tag_ = std::vector<std::size_t>(16);
     std::size_t live_bytes_ = 0;
     std::size_t total_allocations_ = 0;
     std::size_t errors_ = 0;

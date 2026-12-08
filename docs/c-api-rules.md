@@ -4,17 +4,22 @@ Each Rakit library has a stable C API. The C API is the contract with hosts
 (game engines) and with language bindings (C#, Rust, Lua, Python). A C++ API,
 if a library has one, is a convenience layer over the same core.
 
-These rules apply to the public header `include/rakit_<name>.h`. CI checks the
-header with a C11 host program and with the ABI check (`scripts/abi-check.sh`).
+These rules apply to the public headers in `include/`: the main header
+`include/rakit_<name>.h` and the headers of optional parts (rule 1.1). CI
+checks the headers with a C11 host program and with the ABI check
+(`scripts/abi-check.sh`).
 
 In these rules, `rkxx_` is the prefix of the library (for example `rkui_` for
 Rakit UI) and `RKXX_` is its macro prefix.
 
 ## 1. Header
 
-1. One public header per library. It compiles as C11 and as C++ with no
-   warnings at the project warning level.
-2. The header includes only `<stddef.h>` and `<stdint.h>`.
+1. One main public header per library. The library can add a header for an
+   optional part (for example `rakit_<name>_debug.h`), with the same
+   `RKXX_API` macro. Each header compiles as C11 and as C++ with no warnings
+   at the project warning level, and the C11 host program includes it.
+2. The main header includes only `<stddef.h>` and `<stdint.h>`. A header
+   for an optional part includes only the main header.
 3. All declarations are inside `extern "C"` for C++.
 4. Each exported function has the `RKXX_API` macro.
 5. Macros that a C++ host can expand use `RKXX_U32(x)` (or a similar helper)
