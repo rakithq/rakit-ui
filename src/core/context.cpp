@@ -1588,7 +1588,8 @@ std::expected<void, Error> Context::visit_matches(std::uint64_t document, std::s
         return std::unexpected(query.error());
     }
     const Document& tree = *slot->document;
-    const SelectorMatcher matcher(tree.dom(), ElementStates{.bits = tree.states(), .all = 0});
+    const SelectorMatcher matcher(tree.dom(),
+                                  ElementStates{.bits = tree.states(), .all = 0, .tested = {}});
     const Rule& rule = (*query)->rules().front();
     const std::span<const Node> nodes = tree.dom().nodes();
     const auto slot_index = static_cast<std::uint32_t>(slot - documents_.data());

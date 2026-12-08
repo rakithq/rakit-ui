@@ -165,7 +165,7 @@ class Cascade {
         const std::expected<void, Error> done = rakit::ui::recompute_styles(
             *computed_, *dom_, *inline_, inputs_,
             Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator,
-            rakit::ui::ElementStates{.bits = states_}, roots, changed);
+            rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed);
         CHECK(done.has_value());
         return {changed.span().begin(), changed.span().end()};
     }

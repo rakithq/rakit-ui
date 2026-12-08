@@ -282,11 +282,17 @@ bool same_layout(const Style& before, const Style& after) noexcept {
             copy_value(property, before, looks);
         }
     }
-    // The settings of the transitions point into the tokens of each cascade.
+    // The settings of the transitions and the custom properties point into
+    // the token and property lists of each cascade: the values that they give
+    // are in the other fields.
     looks.transitions = before.transitions;
-    // Two styles with the same values can still differ in the bytes between
-    // fields: then this gives false, and the caller only lays out again.
-    return std::memcmp(&looks, &before, sizeof(Style)) == 0;
+    looks.first_custom = before.first_custom;
+    looks.custom_count = before.custom_count;
+    // The bytes after the last field are padding, which a copy need not
+    // keep. Bytes between fields can still differ: then this gives false,
+    // and the caller only lays out again.
+    constexpr std::size_t size = offsetof(Style, custom_count) + sizeof(Style::custom_count);
+    return std::memcmp(&looks, &before, size) == 0;
 }
 
 // Computes the styles of `dom` with `sheets` and the states `states`, and
@@ -303,7 +309,7 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     std::expected<ComputedStyles, Error> computed =
         compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
-                       ElementStates{.bits = states, .all = 0}, &reported);
+                       ElementStates{.bits = states, .all = 0, .tested = {}}, &reported);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -313,7 +319,8 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
     for (unsigned combination = used; combination != 0; combination = (combination - 1) & used) {
         if (const std::expected<ComputedStyles, Error> checked = compute_styles(
                 dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
-                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(combination)},
+                ElementStates{
+                    .bits = {}, .all = static_cast<std::uint8_t>(combination), .tested = {}},
                 &reported);
             !checked) {
             return std::unexpected(checked.error());
@@ -424,9 +431,9 @@ std::expected<Document::Presentation, Error>
 Document::present(const Dom& dom, const InlineStyles& inline_styles,
                   std::span<const std::uint8_t> states, const Viewport& viewport,
                   std::span<const StyleOverride> overrides) const noexcept {
-    std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport,
-                       allocator_, ElementStates{.bits = states, .all = 0}, nullptr, overrides);
+    std::expected<ComputedStyles, Error> computed = compute_styles(
+        dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport, allocator_,
+        ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr, overrides);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -475,6 +482,7 @@ std::expected<void, Error> Document::change_transitions(std::span<const Style> a
         .remap = remap,
         .dom = &dom,
         .boxes = boxes,
+        .nodes = {},
     });
     if (!changed) {
         return std::unexpected(changed.error());
@@ -701,8 +709,8 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
         computed_ = ComputedStyles(std::move(parts));
     };
     if (!recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport,
-                          allocator_, ElementStates{.bits = states_.span()}, roots.span(),
-                          changed)) {
+                          allocator_, ElementStates{.bits = states_.span(), .all = 0, .tested = {}},
+                          roots.span(), changed)) {
         // The full cascade makes all styles again.
         put_back();
         return false;
