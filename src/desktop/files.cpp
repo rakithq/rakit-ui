@@ -116,7 +116,8 @@ std::FILE* open_file(std::string_view path) noexcept {
 
 namespace rakit::ui::desktop {
 
-rkui_result read_file(std::string_view path, const void** out_data, std::size_t* out_size) noexcept {
+rkui_result read_file(std::string_view path, const void** out_data,
+                      std::size_t* out_size) noexcept {
     std::FILE* file = open_file(path);
     if (file == nullptr) {
         return RKUI_ERROR_FILE_READ;
@@ -171,9 +172,9 @@ FileStamp stamp_file(std::string_view path) noexcept {
     }
     return FileStamp{
         .exists = true,
-        .time = static_cast<std::int64_t>((std::uint64_t{data.ftLastWriteTime.dwHighDateTime}
-                                           << 32U) |
-                                          data.ftLastWriteTime.dwLowDateTime),
+        .time =
+            static_cast<std::int64_t>((std::uint64_t{data.ftLastWriteTime.dwHighDateTime} << 32U) |
+                                      data.ftLastWriteTime.dwLowDateTime),
         .size = (std::uint64_t{data.nFileSizeHigh} << 32U) | data.nFileSizeLow,
     };
 #else

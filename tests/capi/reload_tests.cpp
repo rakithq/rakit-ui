@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -153,8 +154,8 @@ TEST_CASE("reload: each document that links the changed style sheet gets new sty
     REQUIRE(rkui_document_find_element_by_id(screen.get(), other, "box", 3, &box) == RKUI_OK);
     std::array<char, 16> width{};
     std::size_t length = 0;
-    CHECK(rkui_element_get_computed_style(screen.get(), box, "width", 5, width.data(),
-                                          width.size(), &length) == RKUI_OK);
+    CHECK(rkui_element_get_computed_style(screen.get(), box, "width", 5, width.data(), width.size(),
+                                          &length) == RKUI_OK);
     CHECK(same(std::string(width.data(), length), "20px"));
     CHECK(same(screen.style("box", "width"), "20px"));
 }
@@ -208,8 +209,9 @@ TEST_CASE("reload: the focus goes to the element with the same id in the new HTM
     REQUIRE(screen.ok());
     REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
 
-    CHECK(change_menu(host, screen,
-                      R"(<button id="x"></button><button id="y"></button><button id="b"></button>)") ==
+    CHECK(change_menu(
+              host, screen,
+              R"(<button id="x"></button><button id="y"></button><button id="b"></button>)") ==
           RKUI_OK);
 
     CHECK(focus(screen) == screen.element("b"));
@@ -224,17 +226,18 @@ TEST_CASE("reload: with no element of the same id, the focus goes to the same pl
     REQUIRE(screen.ok());
     REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
 
-    CHECK(change_menu(host, screen,
-                      R"(<div><button id="c"></button>text<p>x</p><button id="d"></button></div>)") ==
-          RKUI_OK);
+    CHECK(
+        change_menu(host, screen,
+                    R"(<div><button id="c"></button>text<p>x</p><button id="d"></button></div>)") ==
+        RKUI_OK);
 
     CHECK(focus(screen) == screen.element("d"));
 }
 
 TEST_CASE("reload: an element at the same place with another tag does not get the focus") {
     TestHost host;
-    const InputFixture screen(host, R"(<div><button id="a"></button><button id="b"></button></div>)",
-                              menu_css);
+    const InputFixture screen(
+        host, R"(<div><button id="a"></button><button id="b"></button></div>)", menu_css);
     REQUIRE(screen.ok());
     REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
 
@@ -257,8 +260,8 @@ TEST_CASE("reload: with no focus before the reload, no element gets the focus") 
 
 TEST_CASE("reload: an element with the same id that cannot have the focus is not a choice") {
     TestHost host;
-    const InputFixture screen(host, R"(<div><button id="a"></button><button id="b"></button></div>)",
-                              menu_css);
+    const InputFixture screen(
+        host, R"(<div><button id="a"></button><button id="b"></button></div>)", menu_css);
     REQUIRE(screen.ok());
     REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
 
@@ -401,9 +404,8 @@ TEST_CASE("reload: an HTML file with an error keeps the old tree and reports the
     REQUIRE(screen.update());
     const rkui_element old = screen.element("a");
 
-    host.files.add("screen.html",
-                   R"(<link rel="stylesheet" href="screen.css">)"
-                   "\n<p id=\"a\">New\n<div>");
+    host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css">)"
+                                  "\n<p id=\"a\">New\n<div>");
     CHECK(file_changed(screen, "screen.html") == RKUI_ERROR_PARSE);
     REQUIRE(screen.update());
 
@@ -439,44 +441,62 @@ TEST_CASE("reload: an HTML file that the file interface cannot give keeps the ol
     REQUIRE(screen.update());
 
     CHECK(same(screen.text("a"), "Old"));
-    CHECK(same(messages(host),
-               "error screen.html:0:0 the file interface could not give the file\n"));
+    CHECK(
+        same(messages(host), "error screen.html:0:0 the file interface could not give the file\n"));
 }
 
-TEST_CASE("reload: with no memory, a reload keeps the old document and no memory or file") {
-    for (const std::string_view path : {std::string_view("screen.css"), std::string_view("screen.html")}) {
-        bool done = false;
-        for (std::size_t allowed = 0; allowed < 400 && !done; ++allowed) {
-            TestHost host;
-            BindingFixture screen(host, R"(<div data-model="m"><p id="a">{{name}}</p></div>)",
-                                  "#a { width: 10px }", Show::boxes);
-            const rkui_model model = screen.model("m");
-            bind_text(screen.get(), model, "name", "Ayu");
-            REQUIRE(screen.load());
-            REQUIRE(screen.update());
-            host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css">)"
-                                          R"(<div data-model="m"><p id="a">Hi {{name}}</p></div>)");
-            host.files.add("screen.css", "#a { width: 20px }");
-            const std::size_t before = host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT);
-            host.allocator.fail_after(allowed);
+namespace {
 
-            const rkui_result result = rkui_file_changed(screen.get(), path.data(), path.size());
-
-            host.allocator.fail_after(SIZE_MAX);
-            CHECK(result == RKUI_OK || result == RKUI_ERROR_OUT_OF_MEMORY);
-            CHECK(host.files.live_files() == 0);
-            if (result != RKUI_OK) {
-                CHECK(host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT) == before);
-            }
-            REQUIRE(screen.update());
-            done = result == RKUI_OK;
-            const bool html = path == "screen.html";
-            CHECK(same(screen.text("a"), done && html ? "Hi Ayu" : "Ayu"));
-            // A new HTML file loads its style sheet again too.
-            CHECK(same(screen.style("a", "width"), done ? "20px" : "10px"));
-        }
-        CHECK(done);
+// Tries a reload of the file at `path` with only `allowed` allocations.
+// A failed try keeps the old document, and no memory or file of the reload.
+// Gives true when the reload worked.
+bool try_reload(std::string_view path, std::size_t allowed) {
+    TestHost host;
+    BindingFixture screen(host, R"(<div data-model="m"><p id="a">{{name}}</p></div>)",
+                          "#a { width: 10px }", Show::boxes);
+    bind_text(screen.get(), screen.model("m"), "name", "Ayu");
+    const bool loaded = screen.load() && screen.update();
+    CHECK(loaded);
+    if (!loaded) {
+        return true;
     }
+    host.files.add("screen.html", R"(<link rel="stylesheet" href="screen.css">)"
+                                  R"(<div data-model="m"><p id="a">Hi {{name}}</p></div>)");
+    host.files.add("screen.css", "#a { width: 20px }");
+    const std::size_t before = host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT);
+    host.allocator.fail_after(allowed);
+
+    const rkui_result result = file_changed(screen, path);
+
+    host.allocator.fail_after(SIZE_MAX);
+    const bool done = result == RKUI_OK;
+    CHECK((done || result == RKUI_ERROR_OUT_OF_MEMORY));
+    CHECK(host.files.live_files() == 0);
+    CHECK((done || host.allocator.live_allocations(RKUI_MEMORY_TAG_DOCUMENT) == before));
+    CHECK(screen.update());
+    CHECK(same(screen.text("a"), done && path == "screen.html" ? "Hi Ayu" : "Ayu"));
+    // A new HTML file loads its style sheet again too.
+    CHECK(same(screen.style("a", "width"), done ? "20px" : "10px"));
+    return done;
+}
+
+// Gives one more allocation to each try of a reload until it works.
+void reload_without_memory(std::string_view path) {
+    bool done = false;
+    for (std::size_t allowed = 0; allowed < 400 && !done; ++allowed) {
+        done = try_reload(path, allowed);
+    }
+    CHECK(done);
+}
+
+} // namespace
+
+TEST_CASE("reload: with no memory, a style sheet reload keeps the old styles") {
+    reload_without_memory("screen.css");
+}
+
+TEST_CASE("reload: with no memory, an HTML reload keeps the old tree") {
+    reload_without_memory("screen.html");
 }
 
 namespace {
@@ -505,4 +525,20 @@ TEST_CASE("reload: rkui_file_changed gives busy in a host function") {
     REQUIRE(screen.update());
 
     CHECK(reload.result == RKUI_ERROR_BUSY);
+}
+
+TEST_CASE("reload: a property with a transition animates to its value in the new style sheet") {
+    TestHost host;
+    BindingFixture screen(host, R"(<div id="box"></div>)",
+                          "#box { width: 10px; transition: width 1s linear }", Show::boxes);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+
+    host.files.add("screen.css", "#box { width: 110px; transition: width 1s linear }");
+    CHECK(file_changed(screen, "screen.css") == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(same(screen.style("box", "width"), "10px"));
+    REQUIRE(rkui_update(screen.get(), 0.5F) == RKUI_OK);
+
+    CHECK(same(screen.style("box", "width"), "60px"));
 }

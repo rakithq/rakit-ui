@@ -22,13 +22,13 @@ constexpr std::chrono::milliseconds settle_time{100};
 struct WatchedFile {
     // The path as the library gave it, from malloc, with no terminating
     // zero.
-    char* path;
-    std::size_t path_size;
+    char* path = nullptr;
+    std::size_t path_size = 0;
     // The state of the file at its last read or reported change.
     FileStamp base;
     // A new state that must stay the same for settle_time.
     FileStamp pending;
-    bool has_pending;
+    bool has_pending = false;
     std::chrono::steady_clock::time_point pending_since;
 
     [[nodiscard]] std::string_view name() const noexcept { return {path, path_size}; }
@@ -71,20 +71,17 @@ bool record(rkui_desktop_watch& watch, std::string_view path) noexcept {
         return false;
     }
     std::memcpy(name, path.data(), path.size());
-    watch.files[watch.count] = WatchedFile{
-        .path = name,
-        .path_size = path.size(),
-        .base = stamp,
-        .pending = {},
-        .has_pending = false,
-        .pending_since = {},
-    };
+    WatchedFile& file = watch.files[watch.count];
+    file = WatchedFile();
+    file.path = name;
+    file.path_size = path.size();
+    file.base = stamp;
     ++watch.count;
     return true;
 }
 
-rkui_result load(void* user_data, const char* path, std::size_t path_length,
-                 const void** out_data, std::size_t* out_size) noexcept {
+rkui_result load(void* user_data, const char* path, std::size_t path_length, const void** out_data,
+                 std::size_t* out_size) noexcept {
     if (out_data == nullptr || out_size == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -132,6 +129,7 @@ extern "C" void rkui_desktop_watch_destroy(rkui_desktop_watch* watch) {
     std::free(watch);
 }
 
+// NOLINTNEXTLINE(misc-const-correctness): the file interface changes the watch.
 extern "C" rkui_result rkui_desktop_watch_get_file_interface(rkui_desktop_watch* watch,
                                                              rkui_file_interface* out_files) {
     if (watch == nullptr || out_files == nullptr) {
@@ -141,6 +139,7 @@ extern "C" rkui_result rkui_desktop_watch_get_file_interface(rkui_desktop_watch*
     return RKUI_OK;
 }
 
+// NOLINTNEXTLINE(misc-const-correctness): a poll changes the records of the watch.
 extern "C" rkui_result rkui_desktop_watch_poll(rkui_desktop_watch* watch, rkui_context* context,
                                                uint32_t* out_changed) {
     if (out_changed != nullptr) {

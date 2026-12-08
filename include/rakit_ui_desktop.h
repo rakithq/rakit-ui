@@ -99,8 +99,7 @@ RKUI_DESKTOP_API rkui_result rkui_desktop_watch_get_file_interface(rkui_desktop_
  * is not RKUI_OK from rkui_file_changed.
  */
 RKUI_DESKTOP_API rkui_result rkui_desktop_watch_poll(rkui_desktop_watch* watch,
-                                                     rkui_context* context,
-                                                     uint32_t* out_changed);
+                                                     rkui_context* context, uint32_t* out_changed);
 
 #ifdef __cplusplus
 }

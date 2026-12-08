@@ -63,7 +63,9 @@ sample (right).*
   calls of game functions.
 - Localization: `data-l10n="key"` gets its text from a lookup function of
   the game, and `rkui_set_language` changes all texts at run time.
-- Next: images, borders, gradients and hot reload.
+- Hot reload: a saved HTML or CSS file shows at once with the same bound
+  values and focus, and a file with an error keeps the old screen. The
+  desktop helpers watch the files.
 
 ![Flexbox layout in Rakit UI (left) and in Chrome (right)](docs/images/flex-rakit-vs-chrome.png)
 
@@ -164,14 +166,15 @@ cmake --build build/samples
 build/samples/samples/first_box                      # opens a window
 build/samples/samples/styles                         # each visual style
 build/samples/samples/first_box --screenshot box.bmp # saves one frame
-build/samples/samples/text                           # text and a bound menu
+build/samples/samples/text                           # text and a bound menu, hot reload
 ```
 
 ## Layout
 
 - `include/rakit_ui.h`: the public C API. Rules: [docs/c-api-rules.md](docs/c-api-rules.md).
 - `include/rakit_ui_desktop.h` and `src/desktop/`: the optional desktop
-  helpers (the default file interface). The only module with OS calls.
+  helpers (the default file interface and the file watch for hot reload).
+  The only module with OS calls.
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
 - `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).

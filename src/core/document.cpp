@@ -250,13 +250,11 @@ bool same_content(const BoundTree& left, const BoundTree& right) noexcept {
 // warning flags are shared by more cascades: the later ones give states to
 // each element, so that the rules with :hover, :active and :focus give
 // their warnings too.
-std::expected<ComputedStyles, Error> checked_styles(const Dom& dom,
-                                                    const InlineStyles& inline_styles,
-                                                    std::span<const StyleSheetInput> sheets,
-                                                    const DiagnosticSink& inline_diagnostics,
-                                                    const Viewport& viewport,
-                                                    const HostAllocator& allocator,
-                                                    std::span<const std::uint8_t> states) noexcept {
+std::expected<ComputedStyles, Error>
+checked_styles(const Dom& dom, const InlineStyles& inline_styles,
+               std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
+               const Viewport& viewport, const HostAllocator& allocator,
+               std::span<const std::uint8_t> states) noexcept {
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     std::expected<ComputedStyles, Error> computed =
         compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
@@ -329,8 +327,8 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     for (const Node& node : dom.nodes()) {
         states.push_back_within_capacity(initial_states(dom, node));
     }
-    std::expected<ComputedStyles, Error> computed =
-        checked_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span());
+    std::expected<ComputedStyles, Error> computed = checked_styles(
+        dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -555,10 +553,13 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     sheet_list_.swap(list);
     sheets_ = std::move(*quiet_sheets);
     std::swap(font_faces_, faces);
-    take(Presentation{.computed = std::move(*computed),
-                      .content = std::move(*content),
-                      .places = std::move(*places)},
-         viewport);
+    take(
+        Presentation{
+            .computed = std::move(*computed),
+            .content = std::move(*content),
+            .places = std::move(*places),
+        },
+        viewport);
     return {};
 }
 

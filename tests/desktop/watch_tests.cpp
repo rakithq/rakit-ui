@@ -25,7 +25,7 @@ constexpr std::chrono::milliseconds after_settle{150};
 // A watch, destroyed at the end of the test.
 class Watch {
   public:
-    Watch() noexcept { result_ = rkui_desktop_watch_create(&watch_); }
+    Watch() noexcept : result_(rkui_desktop_watch_create(&watch_)) {}
     ~Watch() { rkui_desktop_watch_destroy(watch_); }
     Watch(const Watch&) = delete;
     Watch& operator=(const Watch&) = delete;
@@ -106,7 +106,8 @@ class WatchedScreen {
     std::string css_path_;
 };
 
-constexpr std::string_view box_html = R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)";
+constexpr std::string_view box_html =
+    R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)";
 
 } // namespace
 
@@ -174,7 +175,7 @@ TEST_CASE("desktop watch finds a change of the file of a load that failed") {
 
 TEST_CASE("desktop watch rejects null arguments") {
     CHECK(rkui_desktop_watch_create(nullptr) == RKUI_ERROR_INVALID_ARGUMENT);
-    Watch watch;
+    const Watch watch;
     REQUIRE(watch.ok());
     rkui_file_interface files{};
     CHECK(rkui_desktop_watch_get_file_interface(nullptr, &files) == RKUI_ERROR_INVALID_ARGUMENT);
@@ -184,4 +185,19 @@ TEST_CASE("desktop watch rejects null arguments") {
     CHECK(rkui_desktop_watch_poll(watch.get(), nullptr, &changed) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(changed == 0);
     rkui_desktop_watch_destroy(nullptr);
+}
+
+TEST_CASE("desktop watch finds a change that keeps the size of the file") {
+    WatchedScreen screen("watch_same_size", box_html, "#a { width: 10px }");
+    REQUIRE(screen.load() == RKUI_OK);
+    CHECK(screen.poll() == 0);
+
+    // The time of change of some file systems counts in whole seconds.
+    std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+    screen.write(u8"menu.css", "#a { width: 90px }");
+    CHECK(screen.poll() == 0);
+    std::this_thread::sleep_for(after_settle);
+    CHECK(screen.poll() == 1);
+
+    CHECK(screen.width("a") == "90px");
 }

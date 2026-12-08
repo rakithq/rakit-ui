@@ -273,12 +273,12 @@ class Context {
     // A place for one document. The generation changes each time the place
     // gets free, so that an old handle does not find a new document.
     struct DocumentSlot {
-        Document* document;
+        Document* document = nullptr;
         // The generation of the document handles.
-        std::uint32_t generation;
+        std::uint32_t generation = 1;
         // The generation of the element handles: it changes also when the
         // document gets a new tree from its changed HTML file.
-        std::uint32_t element_generation;
+        std::uint32_t element_generation = 1;
         // True when the slot is never used again: its element handles would
         // repeat.
         bool retired = false;
@@ -334,8 +334,9 @@ class Context {
     // Loads the style sheets that the links of `dom` name and their fonts.
     // Reports each error and warning. Gives Error::file_read, Error::parse
     // or Error::out_of_memory after the first problem.
-    std::expected<DocumentStyles, Error> load_styles(const Dom& dom, std::string_view html_path,
-                                                     const DiagnosticSink& html_diagnostics) noexcept;
+    std::expected<DocumentStyles, Error>
+    load_styles(const Dom& dom, std::string_view html_path,
+                const DiagnosticSink& html_diagnostics) noexcept;
     // The paths of the sheets of `sheets`, which point into sheets.paths.
     [[nodiscard]] std::expected<Array<std::string_view>, Error>
     sheet_path_views(const LoadedSheets& sheets) const noexcept;
@@ -946,9 +947,10 @@ class Context {
     // Gives the focus to `target` with no events and no focus ring change.
     void set_focus_quietly(const PointerTarget& target) noexcept;
     // After the layout of a reloaded document: when its focused element
-    // cannot have the focus, gives the focus to the next choice. Gives true
-    // when the focus changed.
-    bool settle_reload_focus() noexcept;
+    // cannot have the focus, gives the focus to the next choice, and gives
+    // the document its styles and boxes again. The element that got the
+    // focus at the reload can have no box.
+    std::expected<void, Error> settle_reload_focus() noexcept;
     // The last input was a pointer press. A focus move after a pointer
     // press shows no focus ring on a checkbox or a range. A focus move after
     // a key, the gamepad or no input shows it, as :focus-visible in Chrome.

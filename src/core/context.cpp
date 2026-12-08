@@ -1151,10 +1151,9 @@ std::expected<Document*, Error> Context::make_document(Dom dom, std::string_view
     }
     BindingCall binding_call{.context = this, .slot = slot};
     busy_ = true;
-    const std::expected<Document*, Error> document =
-        Document::create(std::move(dom), std::move(sheets.list), styles->inputs.span(),
-                         faces.span(), viewport_, allocator_, html_diagnostics,
-                         binding_host(binding_call));
+    const std::expected<Document*, Error> document = Document::create(
+        std::move(dom), std::move(sheets.list), styles->inputs.span(), faces.span(), viewport_,
+        allocator_, html_diagnostics, binding_host(binding_call));
     busy_ = false;
     if (!document) {
         release_fonts(faces.span());
@@ -1288,12 +1287,12 @@ void Context::set_focus_quietly(const PointerTarget& target) noexcept {
     focus_source_ = documents_[target.slot].document->source_of(target.node);
 }
 
-bool Context::settle_reload_focus() noexcept {
+std::expected<void, Error> Context::settle_reload_focus() noexcept {
     const ReloadFocus reload = reload_focus_;
     reload_focus_ = ReloadFocus{};
     if (reload.slot == no_slot || documents_[reload.slot].document == nullptr ||
         (focus_target_.slot == reload.slot && can_focus(reload.slot, focus_target_.node))) {
-        return false;
+        return {};
     }
     NodeIndex chosen = next_in_order(reload.slot, no_node, true);
     for (const NodeIndex node : {reload.by_id, reload.by_place}) {
@@ -1309,7 +1308,16 @@ bool Context::settle_reload_focus() noexcept {
     if (chosen != no_node) {
         set_focus_quietly(PointerTarget{.slot = reload.slot, .node = chosen});
     }
-    return true;
+    // The document gets its styles and boxes with the new focus.
+    Document& document = *documents_[reload.slot].document;
+    if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
+        return restyled;
+    }
+    if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
+        return shown;
+    }
+    document.layout(viewport_);
+    return {};
 }
 
 std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcept {
@@ -1352,7 +1360,8 @@ std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcep
     if (focused_here) {
         const Dom& before = old->dom();
         const Dom& after = (*document)->dom();
-        const Attribute* element_id = before.find_attribute(before.nodes()[focus_target_.node], "id");
+        const Attribute* element_id =
+            before.find_attribute(before.nodes()[focus_target_.node], "id");
         reload_focus = ReloadFocus{
             .slot = index,
             .by_id = element_id == nullptr ? no_node : after.find_by_id(element_id->value),
@@ -1748,7 +1757,8 @@ bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
     const std::uint64_t before = listeners_.next_serial();
     const std::uint32_t generation = documents_[slot].element_generation;
     const auto document_alive = [&] noexcept {
-        return documents_[slot].document != nullptr && documents_[slot].element_generation == generation;
+        return documents_[slot].document != nullptr &&
+               documents_[slot].element_generation == generation;
     };
     bool called = false;
     for (NodeIndex current = node; current != no_node;
@@ -1936,8 +1946,8 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
 }
 
 std::uint64_t Context::source_element_handle(std::uint32_t slot, NodeIndex node) const noexcept {
-    return make_element_handle(slot, element_check(documents_[slot].element_generation, context_tag(this)),
-                               node);
+    return make_element_handle(
+        slot, element_check(documents_[slot].element_generation, context_tag(this)), node);
 }
 
 std::expected<Context::ElementRef, Error>
@@ -1958,12 +1968,14 @@ Context::find_element(std::uint64_t handle) const noexcept {
         node = static_cast<NodeIndex>(field & copy_node_mask);
         if (field != copy_field(node, document.structure_generation()) ||
             static_cast<std::uint16_t>(handle >> element_check_shift) !=
-                copy_check(slot.element_generation, context_tag(this), document.structure_generation()) ||
+                copy_check(slot.element_generation, context_tag(this),
+                           document.structure_generation()) ||
             node >= document.dom().nodes().size() || !document.is_copy(node)) {
             return std::unexpected(Error::invalid_handle);
         }
     } else {
-        if ((handle >> element_check_shift) != element_check(slot.element_generation, context_tag(this))) {
+        if ((handle >> element_check_shift) !=
+            element_check(slot.element_generation, context_tag(this))) {
             return std::unexpected(Error::invalid_handle);
         }
         // While data-if removes the element, the handle finds nothing.
@@ -2114,11 +2126,11 @@ std::expected<rkui_value, NotFound> Context::call_for_binding(void* user_data,
         .name_length = name.size(),
         .arguments = arguments.data(),
         .document = make_handle(call->slot, context_tag(&context), slot.generation),
-        .element = element == no_node
-                       ? 0
-                       : make_element_handle(call->slot,
-                                             element_check(slot.element_generation, context_tag(&context)),
-                                             element),
+        .element = element == no_node ? 0
+                                      : make_element_handle(call->slot,
+                                                            element_check(slot.element_generation,
+                                                                          context_tag(&context)),
+                                                            element),
         .result = &result,
     };
     function->function(function->user_data, &data);
@@ -2557,18 +2569,8 @@ std::expected<void, Error> Context::update_frame() noexcept {
             return fail(done.error());
         }
     }
-    // The element that got the focus after a reload of its document can
-    // have no box. Then the focus goes to the next choice, and the document
-    // gets its styles and boxes again.
-    if (const std::uint32_t slot = reload_focus_.slot; settle_reload_focus()) {
-        Document& document = *documents_[slot].document;
-        if (const std::expected<void, Error> restyled = document.restyle(viewport_); !restyled) {
-            return fail(restyled.error());
-        }
-        if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
-            return fail(shown.error());
-        }
-        document.layout(viewport_);
+    if (const std::expected<void, Error> settled = settle_reload_focus(); !settled) {
+        return fail(settled.error());
     }
     // The new boxes can take the focus away, for example with display:
     // none or a data-if. Its document then gets its styles and boxes again.
@@ -3134,9 +3136,10 @@ std::uint64_t Context::element_handle(std::uint32_t slot, NodeIndex node) const 
     const DocumentSlot& entry = documents_[slot];
     const Document& document = *entry.document;
     if (document.is_copy(node)) {
-        return make_element_handle(
-            slot, copy_check(entry.element_generation, context_tag(this), document.structure_generation()),
-            copy_field(node, document.structure_generation()));
+        return make_element_handle(slot,
+                                   copy_check(entry.element_generation, context_tag(this),
+                                              document.structure_generation()),
+                                   copy_field(node, document.structure_generation()));
     }
     return make_element_handle(slot, element_check(entry.element_generation, context_tag(this)),
                                document.source_of(node));
