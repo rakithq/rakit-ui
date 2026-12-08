@@ -81,6 +81,8 @@ class ShapeCache {
     // The entry of `generation` for the request, or null.
     [[nodiscard]] static const Entry* find(const Generation& generation,
                                            const Request& request) noexcept;
+    // Makes the new generation the old one, and starts an empty new one.
+    void roll() noexcept;
     // Adds the glyphs to the new generation under the request. Without
     // memory, it keeps nothing: the shape is still right, and a later build
     // shapes the text again.
@@ -90,7 +92,8 @@ class ShapeCache {
     std::array<Generation, 2> generations_;
     std::size_t current_ = 0;
     // The size of the new generation that starts a newer one: twice the
-    // size of the last full one, at least.
+    // size of the generation before the last start(), at least. A roll in a
+    // build keeps it.
     std::size_t limit_ = minimum_limit;
     static constexpr std::size_t minimum_limit = 1024;
     HostAllocator allocator_;

@@ -44,6 +44,10 @@ std::size_t spread(std::uint64_t hash) noexcept {
 
 void ShapeCache::start() noexcept {
     limit_ = std::max(minimum_limit, 2 * std::span(generations_)[current_].entries.size());
+    roll();
+}
+
+void ShapeCache::roll() noexcept {
     current_ = 1 - current_;
     Generation& fresh = std::span(generations_)[current_];
     fresh.entries.clear();
@@ -75,8 +79,10 @@ const ShapeCache::Entry* ShapeCache::find(const Generation& generation,
 }
 
 void ShapeCache::keep(const Request& request, std::span<const ShapedGlyph> glyphs) noexcept {
+    // A roll in a build keeps the limit of the last full build, so that a long
+    // series of builds of changed text does not make the generations larger.
     if (std::span(generations_)[current_].entries.size() >= limit_) {
-        start();
+        roll();
     }
     Generation& generation = std::span(generations_)[current_];
     // At most half of the places are full, so that a search is short.
