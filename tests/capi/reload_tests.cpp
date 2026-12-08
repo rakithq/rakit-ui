@@ -1,6 +1,7 @@
 // Tests of hot reload through the C API: rkui_file_changed with files from
 // memory that the test changes.
 #include "binding_fixture.hpp"
+#include "browser_boxes.hpp"
 #include "input_fixture.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -16,6 +17,7 @@ using rakit::test::bind_text;
 using rakit::test::BindingFixture;
 using rakit::test::InputFixture;
 using rakit::test::messages;
+using rakit::test::read_browser_file;
 using rakit::test::same;
 using rakit::test::Show;
 using rakit::test::TestHost;
@@ -541,4 +543,84 @@ TEST_CASE("reload: a property with a transition animates to its value in the new
     REQUIRE(rkui_update(screen.get(), 0.5F) == RKUI_OK);
 
     CHECK(same(screen.style("box", "width"), "60px"));
+}
+
+TEST_CASE("reload: the place in the tree counts elements, not text") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<div><button id="a"></button> or <button id="b"></button></div>)", menu_css);
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
+
+    CHECK(change_menu(host, screen,
+                      R"(<div><button id="c"></button><button id="d"></button></div>)") == RKUI_OK);
+
+    CHECK(focus(screen) == screen.element("d"));
+}
+
+TEST_CASE("reload: the element that gets the focus shows its focus style with no transition") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div><button id="a"></button><button id="b"></button></div>)",
+                              "button { display: block; width: 100px; height: 40px }\n"
+                              "button:focus { width: 200px; transition: width 1s linear }");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("b")) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 2.0F) == RKUI_OK);
+
+    // The id names a p element, which cannot get the focus: the button at
+    // the same place gets it.
+    CHECK(change_menu(host, screen, R"(<div><p id="b"></p><button id="c"></button></div>)") ==
+          RKUI_OK);
+
+    CHECK(focus(screen) == screen.element("c"));
+    CHECK(same(screen.computed("c", "width"), "200px"));
+}
+
+TEST_CASE("reload: a style sheet with another font gives the text the new font and releases "
+          "the old one") {
+    TestHost host;
+    host.files.add("fonts/NotoSans-Regular.ttf", read_browser_file("fonts/NotoSans-Regular.ttf"));
+    host.files.add("fonts/NotoSans-Bold.ttf", read_browser_file("fonts/NotoSans-Bold.ttf"));
+    const std::string regular =
+        "@font-face { font-family: Noto; src: url(fonts/NotoSans-Regular.ttf) }\n"
+        "span { font: 20px Noto; display: inline-block }";
+    std::string bold = regular;
+    bold.replace(bold.find("Regular"), 7, "Bold");
+    BindingFixture screen(host, R"(<div><span id="a">Play the game</span></div>)", regular,
+                          Show::boxes);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    const std::string regular_width = screen.style("a", "width");
+
+    host.files.add("screen.css", bold);
+    REQUIRE(file_changed(screen, "screen.css") == RKUI_OK);
+    REQUIRE(screen.update());
+    const std::string bold_width = screen.style("a", "width");
+    host.files.add("screen.css", regular);
+    REQUIRE(file_changed(screen, "screen.css") == RKUI_OK);
+    REQUIRE(screen.update());
+
+    CHECK(bold_width != regular_width);
+    CHECK(same(screen.style("a", "width"), regular_width));
+    // The bold font was the only font of the document, so the regular one
+    // went and loads again.
+    CHECK(host.files.loads("fonts/NotoSans-Regular.ttf") == 2);
+}
+
+TEST_CASE("reload: an element handle of an unloaded document finds nothing in the next "
+          "document of its place") {
+    TestHost host;
+    BindingFixture screen(host, R"(<p id="a">Old</p>)");
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    const rkui_element old = screen.element("a");
+    REQUIRE(rkui_document_unload(screen.get(), screen.document()) == RKUI_OK);
+
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+
+    std::size_t length = 0;
+    CHECK(rkui_element_get_text(screen.get(), old, nullptr, 0, &length) ==
+          RKUI_ERROR_INVALID_HANDLE);
 }

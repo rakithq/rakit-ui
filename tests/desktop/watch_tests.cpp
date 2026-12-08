@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -73,6 +74,15 @@ class WatchedScreen {
         (void)folder_.write(name, text);
     }
 
+    // Writes a file of the folder again and gives it back its old time of
+    // change, as a file system that counts in whole seconds can.
+    void write_keeping_time(std::u8string_view name, std::string_view text) const {
+        const std::filesystem::path file = std::filesystem::path(folder_.path()) / name;
+        const std::filesystem::file_time_type time = std::filesystem::last_write_time(file);
+        (void)folder_.write(name, text);
+        std::filesystem::last_write_time(file, time);
+    }
+
     // Polls the watch and gives the number of changed files.
     [[nodiscard]] std::uint32_t poll(rkui_result expected = RKUI_OK) const {
         std::uint32_t changed = 7;
@@ -118,6 +128,7 @@ TEST_CASE("desktop watch reloads a saved style sheet after it stays the same for
     CHECK(screen.poll() == 0);
 
     screen.write(u8"menu.css", "#a { width: 200px }");
+    CHECK(screen.poll() == 0);
     CHECK(screen.poll() == 0);
     CHECK(screen.width("a") == "10px");
     std::this_thread::sleep_for(after_settle);
@@ -168,8 +179,11 @@ TEST_CASE("desktop watch finds a change of the file of a load that failed") {
     CHECK(screen.poll() == 0);
     std::this_thread::sleep_for(after_settle);
 
-    // No document uses the file, so the host loads it again.
+    // No document uses the file, so the host loads it again. The watch
+    // reports the change once.
     CHECK(screen.poll() == 1);
+    std::this_thread::sleep_for(after_settle);
+    CHECK(screen.poll() == 0);
     CHECK(screen.load() == RKUI_OK);
 }
 
@@ -200,4 +214,33 @@ TEST_CASE("desktop watch finds a change that keeps the size of the file") {
     CHECK(screen.poll() == 1);
 
     CHECK(screen.width("a") == "90px");
+}
+
+TEST_CASE("desktop watch takes the state of a file that a load reads again") {
+    WatchedScreen screen("watch_read_again", box_html, "#a { width: 10px }");
+    REQUIRE(screen.load() == RKUI_OK);
+    CHECK(screen.poll() == 0);
+
+    // The second load reads the new style sheet, so there is no change to
+    // report.
+    screen.write(u8"menu.css", "#a { width: 300px }");
+    REQUIRE(screen.load() == RKUI_OK);
+    CHECK(screen.width("a") == "300px");
+    CHECK(screen.poll() == 0);
+    std::this_thread::sleep_for(after_settle);
+
+    CHECK(screen.poll() == 0);
+}
+
+TEST_CASE("desktop watch finds a change of the size with the same time of change") {
+    WatchedScreen screen("watch_same_time", box_html, "#a { width: 10px }");
+    REQUIRE(screen.load() == RKUI_OK);
+    CHECK(screen.poll() == 0);
+
+    screen.write_keeping_time(u8"menu.css", "#a { width: 1000px }");
+    CHECK(screen.poll() == 0);
+    std::this_thread::sleep_for(after_settle);
+    CHECK(screen.poll() == 1);
+
+    CHECK(screen.width("a") == "1000px");
 }

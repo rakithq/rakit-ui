@@ -156,7 +156,6 @@ extern "C" rkui_result rkui_desktop_watch_poll(rkui_desktop_watch* watch, rkui_c
         WatchedFile& file = watch->files[index];
         const FileStamp stamp = rakit::ui::desktop::stamp_file(file.name());
         if (stamp == file.base) {
-            file.has_pending = false;
             continue;
         }
         if (!file.has_pending || stamp != file.pending) {
