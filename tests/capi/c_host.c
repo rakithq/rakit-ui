@@ -115,6 +115,13 @@ int main(void) {
             return 1;
         }
     }
+    if (rkui_set_debug_overlay(context, RKUI_DEBUG_OVERLAY_ALL) != RKUI_OK ||
+        rkui_update(context, 0.0f) != RKUI_OK ||
+        rkui_set_debug_overlay(context, RKUI_DEBUG_OVERLAY_ALL + 1) !=
+            RKUI_ERROR_INVALID_ARGUMENT) {
+        fprintf(stderr, "rkui_set_debug_overlay failed\n");
+        return 1;
+    }
     if (rkui_context_destroy(context) != RKUI_OK) {
         fprintf(stderr, "rkui_context_destroy failed\n");
         return 1;

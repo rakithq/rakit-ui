@@ -1,8 +1,8 @@
 /*
  * Rakit UI debug tools: public C API.
  *
- * Optional calls that help a developer look into a context: the memory
- * report. They are part of the Rakit UI library, as the calls of
+ * Optional calls that help a developer look into a context: the debug
+ * overlay and the memory report. They are part of the Rakit UI library, as the calls of
  * rakit_ui.h. This header follows the rules in docs/c-api-rules.md. It must
  * compile as C11 and as C++.
  */
@@ -14,6 +14,44 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+/* ------------------------------------------------------------------------
+ * Debug overlay
+ * ------------------------------------------------------------------------ */
+
+/** @brief The parts of the debug overlay, for rkui_set_debug_overlay. */
+typedef uint32_t rkui_debug_overlay_flags;
+enum {
+    /** @brief A thin outline on the border box of each element with a box. */
+    RKUI_DEBUG_OVERLAY_OUTLINES = 1,
+    /**
+     * @brief The margin, the border, the padding and the content of the target
+     * element, each in its own color: the element under the pointer, else
+     * the focused element.
+     */
+    RKUI_DEBUG_OVERLAY_TARGET = 2,
+    /** @brief An outline around the focused element. */
+    RKUI_DEBUG_OVERLAY_FOCUS = 4,
+    /** @brief All parts. */
+    RKUI_DEBUG_OVERLAY_ALL = 7
+};
+
+/**
+ * @brief Turns the parts of the debug overlay on and off.
+ *
+ * The overlay shows the boxes of the elements, from the same data as
+ * rkui_element_get_layout. Its draw commands come after the commands of all
+ * documents in the draw list, so they draw on top. They are
+ * RKUI_MATERIAL_SOLID quads with no scissor rectangle, and they follow the
+ * CSS transform of each element. The change shows at the next rkui_update.
+ *
+ * @param context The context.
+ * @param flags A combination of RKUI_DEBUG_OVERLAY_ values, or 0 to turn the
+ * overlay off.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a bit that is not
+ * an RKUI_DEBUG_OVERLAY_ value).
+ */
+RKUI_API rkui_result rkui_set_debug_overlay(rkui_context* context, rkui_debug_overlay_flags flags);
 
 /* ------------------------------------------------------------------------
  * Memory report

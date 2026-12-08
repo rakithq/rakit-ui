@@ -261,6 +261,9 @@ class Context {
     // Gives the draw list of the last update. `changed` is true when it is
     // different from the draw list of the last call.
     void render(rkui_draw_list& out) noexcept;
+    // Turns the parts of the debug overlay on and off (RKUI_DEBUG_OVERLAY_
+    // bits). The next update makes a new draw list when they change.
+    void set_debug_overlay(std::uint32_t flags) noexcept;
 
     // Sends a diagnostic about `file` to the host callback.
     void report(std::string_view file, const Diagnostic& diagnostic) const noexcept;
@@ -1017,6 +1020,12 @@ class Context {
     // One for each command.
     Array<rkui_command_clip> clips_;
     Array<rkui_gradient_stop> gradient_stops_;
+
+    // The debug overlay (src/core/debug_overlay.cpp): adds its commands
+    // after the commands of all documents.
+    std::expected<void, Error> paint_debug_overlay() noexcept;
+    friend class DebugOverlay;
+    std::uint32_t debug_overlay_ = 0;
 };
 
 } // namespace rakit::ui

@@ -3705,7 +3705,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
         }
         canvas_node_ = no_node;
     }
-    return {};
+    return paint_debug_overlay();
 }
 
 std::expected<void, Error>

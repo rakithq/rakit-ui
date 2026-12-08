@@ -22,6 +22,15 @@ const Context* from_handle(const rkui_context* context) noexcept {
 
 } // namespace
 
+extern "C" rkui_result rkui_set_debug_overlay(rkui_context* context,
+                                              rkui_debug_overlay_flags flags) {
+    if (context == nullptr || (flags & ~RKUI_U32(RKUI_DEBUG_OVERLAY_ALL)) != 0) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    reinterpret_cast<Context*>(context)->set_debug_overlay(flags);
+    return RKUI_OK;
+}
+
 extern "C" rkui_result rkui_get_memory_stats(const rkui_context* context, rkui_memory_tag tag,
                                              rkui_memory_stats* out_stats) {
     if (out_stats == nullptr) {

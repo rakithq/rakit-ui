@@ -1,10 +1,16 @@
+#include "draw_list_text.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
 #include "rakit_ui_debug.h"
 #include "test_host.hpp"
 
 #include <array>
+#include <cstddef>
+#include <cstdint>
+#include <string>
 
+using rakit::test::draw_list_text;
+using rakit::test::matches_golden;
 using rakit::test::TestContext;
 using rakit::test::TestHost;
 
@@ -100,4 +106,256 @@ TEST_CASE("memory stats reject a struct_size outside the known range") {
     stats.struct_size = sizeof(rkui_memory_stats) + 1;
     CHECK(rkui_get_memory_stats(context.get(), RKUI_MEMORY_TAG_CONTEXT, &stats) ==
           RKUI_ERROR_INVALID_STRUCT_SIZE);
+}
+
+namespace {
+
+// A div with a margin, a border and a padding in the top left corner of a
+// viewport of 200 x 100 px.
+constexpr const char* box_html =
+    "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; margin: 10px; "
+    "padding: 5px; border: 2px solid #000; background-color: #ff8000\"></div></body>";
+
+// Loads `html` as "screen.html" in a viewport of 200 x 100 px.
+void load_screen(TestHost& host, rkui_context* context, const char* html) {
+    host.files.add("screen.html", html);
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context, "screen.html", 11, &document) == RKUI_OK);
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(rkui_viewport);
+    viewport.width = 200.0F;
+    viewport.height = 100.0F;
+    REQUIRE(rkui_set_viewport(context, &viewport) == RKUI_OK);
+}
+
+// Runs one frame and gives its draw list.
+rkui_draw_list frame(rkui_context* context) {
+    CHECK(rkui_update(context, 0.0F) == RKUI_OK);
+    rkui_draw_list draw_list{};
+    draw_list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(context, &draw_list) == RKUI_OK);
+    return draw_list;
+}
+
+} // namespace
+
+TEST_CASE("the debug overlay outlines go after the commands of the document, and off removes "
+          "them") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(), box_html);
+    const std::string plain = draw_list_text(frame(context.get()));
+
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+    const std::string outlined = draw_list_text(frame(context.get()));
+    CHECK(matches_golden("debug_overlay_outlines", outlined));
+
+    REQUIRE(rkui_set_debug_overlay(context.get(), 0) == RKUI_OK);
+    CHECK(draw_list_text(frame(context.get())) == plain);
+}
+
+TEST_CASE("the debug overlay rejects a bit that is not a part, and a null context") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL + 1) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_set_debug_overlay(context.get(), 0x80000000U) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_set_debug_overlay(nullptr, RKUI_DEBUG_OVERLAY_ALL) == RKUI_ERROR_INVALID_ARGUMENT);
+}
+
+TEST_CASE("the same debug overlay parts again make no new draw list") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(), box_html);
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL) == RKUI_OK);
+    CHECK(frame(context.get()).changed == 1);
+
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL) == RKUI_OK);
+    CHECK(frame(context.get()).changed == 0);
+}
+
+TEST_CASE("a frame with no changes makes no allocations with the debug overlay on") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(), box_html);
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL) == RKUI_OK);
+    (void)frame(context.get());
+    const std::size_t allocations = host.allocator.total_allocations();
+
+    const rkui_draw_list draw_list = frame(context.get());
+    CHECK(draw_list.changed == 0);
+    CHECK(host.allocator.total_allocations() == allocations);
+}
+
+TEST_CASE("the debug overlay outline of an element follows its CSS transform") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; "
+                "transform: translate(20px, 5px); background-color: #ff8000\"></div></body>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_transform", draw_list_text(frame(context.get()))));
+}
+
+TEST_CASE("the debug overlay target shows the margin, border, padding and content of the "
+          "element under the pointer") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(), box_html);
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_TARGET) == RKUI_OK);
+    (void)frame(context.get());
+    CHECK(rkui_pointer_move(context.get(), 30.0F, 25.0F, nullptr) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_target", draw_list_text(frame(context.get()))));
+}
+
+namespace {
+
+// A button with a margin and a padding, and a div.
+constexpr const char* button_html =
+    "<body style=\"margin: 0\"><button id=\"play\" style=\"width: 60px; height: 20px; "
+    "margin: 4px; padding: 3px; border: 1px solid #000\">Play</button>"
+    "<div style=\"width: 30px; height: 10px\"></div></body>";
+
+// Loads button_html, runs one frame and gives the focus to the button.
+void focus_button(TestHost& host, rkui_context* context) {
+    host.files.add("screen.html", button_html);
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context, "screen.html", 11, &document) == RKUI_OK);
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(rkui_viewport);
+    viewport.width = 200.0F;
+    viewport.height = 100.0F;
+    REQUIRE(rkui_set_viewport(context, &viewport) == RKUI_OK);
+    (void)frame(context);
+    rkui_element button = 0;
+    REQUIRE(rkui_document_find_element_by_id(context, document, "play", 4, &button) == RKUI_OK);
+    REQUIRE(rkui_set_focus(context, button) == RKUI_OK);
+}
+
+} // namespace
+
+TEST_CASE("the debug overlay target is the focused element when the pointer is not over the "
+          "screen") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    focus_button(host, context.get());
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_TARGET) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_focus_target", draw_list_text(frame(context.get()))));
+}
+
+TEST_CASE("the debug overlay focus part draws an outline around the focused element") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    focus_button(host, context.get());
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_FOCUS) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_focus", draw_list_text(frame(context.get()))));
+}
+
+TEST_CASE("all debug overlay parts draw in order: outlines, then the target, then the focus") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    focus_button(host, context.get());
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL) == RKUI_OK);
+    // The pointer is over the div, so the div is the target, not the button.
+    CHECK(rkui_pointer_move(context.get(), 10.0F, 33.0F, nullptr) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_all", draw_list_text(frame(context.get()))));
+}
+
+TEST_CASE("the debug overlay has no clip, also for the elements in an overflow hidden box") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; overflow: "
+                "hidden; border-radius: 6px\"><div style=\"width: 80px; height: 10px\"></div>"
+                "</div></body>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+
+    const rkui_draw_list draw_list = frame(context.get());
+    REQUIRE(draw_list.command_count > 0);
+    for (std::uint32_t index = 0; index < draw_list.command_count; ++index) {
+        CHECK(draw_list.commands[index].use_scissor == 0);
+        CHECK(draw_list.clips[index].kind == RKUI_CLIP_NONE);
+    }
+}
+
+TEST_CASE("the debug overlay outlines only the elements that have a box") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    host.files.add("screen.html", "<body style=\"margin: 0\"><div id=\"panel\" style=\"width: "
+                                  "40px; height: 20px\"></div></body>");
+    rkui_document document = 0;
+    REQUIRE(rkui_document_load(context.get(), "screen.html", 11, &document) == RKUI_OK);
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+    (void)frame(context.get());
+    rkui_element panel = 0;
+    REQUIRE(rkui_document_find_element_by_id(context.get(), document, "panel", 5, &panel) ==
+            RKUI_OK);
+
+    REQUIRE(rkui_element_set_attribute(context.get(), panel, "style", 5, "display: none", 13) ==
+            RKUI_OK);
+    // The body has no size in a viewport of 0 x 0 px when the panel has no
+    // box, so no outline is left.
+    CHECK(frame(context.get()).vertex_count == 0);
+}
+
+TEST_CASE("the debug overlay target shows no margin on a side with a negative margin") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; margin: 10px "
+                "10px 10px -5px\"></div></body>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_TARGET) == RKUI_OK);
+    (void)frame(context.get());
+    CHECK(rkui_pointer_move(context.get(), 10.0F, 20.0F, nullptr) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_negative_margin", draw_list_text(frame(context.get()))));
+}
+
+TEST_CASE("the debug overlay outlines the elements of each loaded document") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    host.files.add("a.html", "<div style=\"width: 40px; height: 20px\"></div>");
+    host.files.add("b.html", "<div style=\"width: 30px; height: 10px\"></div>");
+    rkui_document first = 0;
+    rkui_document second = 0;
+    REQUIRE(rkui_document_load(context.get(), "a.html", 6, &first) == RKUI_OK);
+    REQUIRE(rkui_document_load(context.get(), "b.html", 6, &second) == RKUI_OK);
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_OUTLINES) == RKUI_OK);
+
+    // Each div has an outline of 4 quads. The html and body of a viewport of
+    // 0 x 0 px have no width, so they add none.
+    CHECK(frame(context.get()).vertex_count == 2 * 4 * 4);
+}
+
+TEST_CASE("the debug overlay target follows the CSS transform of the element") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    load_screen(host, context.get(),
+                "<body style=\"margin: 0\"><div style=\"width: 40px; height: 20px; padding: "
+                "2px; transform: translate(20px, 5px)\"></div></body>");
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_TARGET) == RKUI_OK);
+    (void)frame(context.get());
+    CHECK(rkui_pointer_move(context.get(), 40.0F, 15.0F, nullptr) == RKUI_OK);
+
+    CHECK(matches_golden("debug_overlay_target_transform", draw_list_text(frame(context.get()))));
 }

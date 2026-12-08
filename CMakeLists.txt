@@ -30,6 +30,7 @@ add_library(rakit_ui_core OBJECT
     src/core/context.cpp
     src/core/css_parser.cpp
     src/core/css_tokenizer.cpp
+    src/core/debug_overlay.cpp
     src/core/decimal.cpp
     src/core/document.cpp
     src/core/dom_edits.cpp
