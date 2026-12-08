@@ -78,7 +78,7 @@ constexpr std::size_t context_desc_first_size = offsetof(rkui_context_desc, file
 constexpr std::size_t draw_list_first_size = offsetof(rkui_draw_list, material_data);
 
 // The sizes of rkui_element_layout and rkui_viewport in their first version.
-constexpr std::size_t element_layout_first_size = sizeof(rkui_element_layout);
+constexpr std::size_t element_layout_first_size = offsetof(rkui_element_layout, scroll_x);
 constexpr std::size_t viewport_first_size = offsetof(rkui_viewport, bitmap_text_limit);
 
 // The size of rkui_binding in its first version.
@@ -498,11 +498,28 @@ extern "C" rkui_result rkui_element_get_layout(rkui_context* context, rkui_eleme
             layout.margin = to_edges(box->margin);
             layout.border = to_edges(box->border);
             layout.padding = to_edges(box->padding);
+            layout.scroll_x = box->scroll.x;
+            layout.scroll_y = box->scroll.y;
+            layout.scroll_width = box->scroll.width;
+            layout.scroll_height = box->scroll.height;
         }
     }
     // Write only the fields that the struct of the host has.
     std::memcpy(out_layout, &layout, out_layout->struct_size);
     return result;
+}
+
+extern "C" rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
+                                               float x_offset, float y_offset) {
+    if (context == nullptr || !is_finite(x_offset) || !is_finite(y_offset)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    const std::expected<void, Error> scrolled =
+        from_handle(context)->set_scroll(element, x_offset, y_offset);
+    return scrolled ? RKUI_OK : to_result(scrolled.error());
 }
 
 extern "C" rkui_result rkui_set_viewport(rkui_context* context, const rkui_viewport* viewport) {
@@ -560,6 +577,19 @@ extern "C" rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_u
     }
     const bool used = from_handle(context)->pointer_leave();
     set_used(out_used, used);
+    return RKUI_OK;
+}
+
+extern "C" rkui_result rkui_pointer_wheel(rkui_context* context, float x_delta, float y_delta,
+                                          uint32_t* out_used) {
+    set_used(out_used, false);
+    if (is_busy(context)) {
+        return RKUI_ERROR_BUSY;
+    }
+    if (context == nullptr || !is_finite(x_delta) || !is_finite(y_delta)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    set_used(out_used, from_handle(context)->wheel(x_delta, y_delta));
     return RKUI_OK;
 }
 

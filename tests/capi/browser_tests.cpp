@@ -221,3 +221,38 @@ TEST_CASE("transitions give the values of Chrome at each time of the updates") {
 TEST_CASE("custom tags with templates and slots give the boxes of the same tree in Chrome") {
     CHECK(matches_browser_text("templates"));
 }
+
+TEST_CASE("absolute position boxes give the boxes of Chrome") {
+    CHECK(matches_browser("position_absolute"));
+}
+
+TEST_CASE("relative position boxes give the boxes of Chrome") {
+    CHECK(matches_browser("position_relative"));
+}
+
+TEST_CASE("relative position moves text and absolute position takes text out of lines, as in "
+          "Chrome") {
+    CHECK(matches_browser_text("position_text"));
+}
+
+TEST_CASE("overflow boxes hold the margins of their children and shrink as flex items, as in "
+          "Chrome") {
+    CHECK(matches_browser("overflow_layout"));
+}
+
+TEST_CASE("scroll containers give the scroll sizes and offsets of Chrome, and move their "
+          "content") {
+    CHECK(matches_browser("overflow_scroll"));
+}
+
+TEST_CASE("children of round overflow panels give the pixels of Chrome") {
+    for (const char* panel : {"round", "ellipse"}) {
+        const rakit::test::ImageScore result =
+            rakit::test::compare_image_with_browser("round_clip", panel);
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "round_clip.html %s: %.2f\n", panel, result.score);
+        // Chrome draws the round edges with its own antialiasing: the mean
+        // difference stays well under one gray step of a hard edge.
+        CHECK(result.score <= 1.0);
+    }
+}

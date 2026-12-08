@@ -5,11 +5,13 @@
  * shaders. A tile lifts with CSS transitions when the mouse is over it.
  *
  *   styles                       opens a window; close it to stop
- *   styles --screenshot FILE [X Y SECONDS [press]]
+ *   styles --screenshot FILE [X Y SECONDS [press | wheel DY]]
  *                                draws one frame to FILE (BMP) and stops;
  *                                with X Y SECONDS, the pointer is at X, Y
  *                                and the transitions ran for SECONDS; with
- *                                press, the primary button is down there
+ *                                press, the primary button is down there;
+ *                                with wheel DY, the wheel scrolled DY px
+ *                                there
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -23,6 +25,8 @@
 
 #define WINDOW_WIDTH 800
 #define WINDOW_HEIGHT 450
+/* The px that one notch of the mouse wheel scrolls. */
+#define WHEEL_STEP 48.0f
 
 static void* allocate(void* user_data, size_t size, size_t alignment, rkui_memory_tag tag) {
     (void)user_data;
@@ -121,6 +125,7 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
 typedef struct hover_shot {
     int active;
     int pressed;
+    float wheel;
     float x;
     float y;
     float seconds;
@@ -141,6 +146,8 @@ static int run_hover(rkui_context* context, const hover_shot* hover) {
         rkui_pointer_move(context, hover->x, hover->y, &used) != RKUI_OK ||
         (hover->pressed &&
          rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, 1, &used) != RKUI_OK) ||
+        (hover->wheel != 0.0f &&
+         rkui_pointer_wheel(context, 0.0f, hover->wheel, &used) != RKUI_OK) ||
         rkui_update(context, 0.0f) != RKUI_OK) {
         return 0;
     }
@@ -280,6 +287,12 @@ static int run_window(SDL_GPUDevice* device) {
                 rkui_pointer_move(context, event.motion.x * scale, event.motion.y * scale, &used);
             } else if (event.type == SDL_EVENT_WINDOW_MOUSE_LEAVE) {
                 rkui_pointer_leave(context, &used);
+            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
+                /* SDL gives a positive y for a turn away from the player,
+                 * which moves the content down. */
+                const float sign = event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
+                rkui_pointer_wheel(context, event.wheel.x * sign * WHEEL_STEP,
+                                   -event.wheel.y * sign * WHEEL_STEP, &used);
             } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
                        event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
                 if (event.button.button == SDL_BUTTON_LEFT) {
@@ -316,10 +329,12 @@ int main(int argc, char** argv) {
     SDL_GPUDevice* device;
     int ok;
     SDL_zero(hover);
-    if ((argc == 3 || argc == 6 || (argc == 7 && strcmp(argv[6], "press") == 0)) &&
+    if ((argc == 3 || argc == 6 || (argc == 7 && strcmp(argv[6], "press") == 0) ||
+         (argc == 8 && strcmp(argv[6], "wheel") == 0)) &&
         strcmp(argv[1], "--screenshot") == 0) {
         screenshot = argv[2];
         hover.pressed = argc == 7;
+        hover.wheel = argc == 8 ? (float)SDL_atof(argv[7]) : 0.0f;
         if (argc >= 6) {
             hover.active = 1;
             hover.x = (float)SDL_atof(argv[3]);
@@ -327,7 +342,7 @@ int main(int argc, char** argv) {
             hover.seconds = (float)SDL_atof(argv[5]);
         }
     } else if (argc != 1) {
-        SDL_Log("usage: %s [--screenshot FILE [X Y SECONDS [press]]]", argv[0]);
+        SDL_Log("usage: %s [--screenshot FILE [X Y SECONDS [press | wheel DY]]]", argv[0]);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */

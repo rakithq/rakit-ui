@@ -300,10 +300,10 @@ NavPicker::NavPicker(NavRect origin, NavDirection direction, NavRect viewport) n
     : origin_(to_box(origin)), direction_(direction), viewport_(to_box(viewport)),
       best_distance_(max_distance) {}
 
-void NavPicker::consider(std::size_t index, NavRect box) noexcept {
+void NavPicker::consider(std::size_t index, NavRect box, NavRect reach) noexcept {
     const Box candidate = to_box(box);
     // A candidate outside the viewport cannot get focus.
-    if (intersection(candidate, viewport_).empty()) {
+    if (intersection(to_box(reach), viewport_).empty()) {
         return;
     }
     const double candidate_distance = distance(direction_, origin_, candidate);

@@ -166,6 +166,13 @@ enum class Overflow : std::uint8_t {
     auto_value,
 };
 
+// The values of position that the library supports.
+enum class Positioning : std::uint8_t {
+    static_value,
+    relative,
+    absolute,
+};
+
 enum class LineHeightType : std::uint8_t {
     normal,
     // A factor of the font size, which children inherit as a factor.
@@ -454,6 +461,12 @@ enum class Property : std::uint8_t {
     align_items,
     align_self,
     align_content,
+    position,
+    top,
+    right,
+    bottom,
+    left,
+    z_index,
     background_color,
     accent_color,
     rk_nav_up,
@@ -495,10 +508,11 @@ enum class Property : std::uint8_t {
     overflow,
     border_radius,
     transition,
+    inset,
 };
 
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::transition) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::inset) + 1;
 constexpr std::size_t nav_direction_count = 4;
 
 constexpr bool is_shorthand(Property property) noexcept {
@@ -666,6 +680,17 @@ struct Style {
     // Top, right, bottom and left (side_top and the other indices).
     std::array<Length, side_count> margin{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
     std::array<Length, side_count> padding{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
+    Positioning position = Positioning::static_value;
+    // The z-index, when z_index_auto is false.
+    std::int32_t z_index = 0;
+    bool z_index_auto = true;
+    // top, right, bottom and left, in the order of the sides.
+    std::array<Length, side_count> inset{
+        keyword_length(LengthType::auto_value),
+        keyword_length(LengthType::auto_value),
+        keyword_length(LengthType::auto_value),
+        keyword_length(LengthType::auto_value),
+    };
     // The width as the author gave it. A side with no style has no width:
     // use border_width() to get the computed width.
     std::array<float, side_count> border_widths{
@@ -918,6 +943,7 @@ std::string_view keyword_name(WhiteSpace value) noexcept;
 std::string_view keyword_name(TextOverflow value) noexcept;
 std::string_view keyword_name(PointerEvents value) noexcept;
 std::string_view keyword_name(Overflow value) noexcept;
+std::string_view keyword_name(Positioning value) noexcept;
 std::string_view keyword_name(BoxSizing value) noexcept;
 std::string_view keyword_name(BorderStyle value) noexcept;
 std::string_view keyword_name(FlexDirection value) noexcept;
@@ -944,6 +970,31 @@ MatrixParts matrix_of(const TransformFunction& function) noexcept;
 double resolve_length(Length length, double size) noexcept;
 
 namespace detail {
+
+// Writes the value of z-index: auto or an integer.
+template <class Writer> void write_z_index(Writer& writer, const Style& style) noexcept {
+    if (style.z_index_auto) {
+        writer.append("auto");
+        return;
+    }
+    // An int32 has at most 10 digits.
+    constexpr std::size_t max_digits = 10;
+    constexpr std::int64_t base = 10;
+    std::array<char, max_digits> digits{};
+    std::size_t count = 0;
+    auto rest = static_cast<std::int64_t>(style.z_index);
+    if (rest < 0) {
+        writer.append("-");
+        rest = -rest;
+    }
+    for (bool first = true; first || rest != 0; first = false) {
+        digits.at(count++) = static_cast<char>('0' + (rest % base));
+        rest /= base;
+    }
+    while (count > 0) {
+        writer.append(std::string_view(&digits.at(--count), 1));
+    }
+}
 
 // Writes a number with six significant digits, as a browser gives it, with
 // a '-' for a negative number. The size of the number is at most
@@ -1533,6 +1584,12 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::display:
         writer.append(keyword_name(style.display));
+        return;
+    case Property::position:
+        writer.append(keyword_name(style.position));
+        return;
+    case Property::z_index:
+        detail::write_z_index(writer, style);
         return;
     case Property::box_sizing:
         writer.append(keyword_name(style.box_sizing));

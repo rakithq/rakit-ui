@@ -19,19 +19,41 @@ struct Edges {
     float left;
 };
 
+// The scroll offset and the scroll size of a box, in px.
+struct ScrollArea {
+    // How far the content moved to the left and up. The layout keeps the
+    // value of the box from the last layout, between 0 and the scroll size
+    // less the size of the padding box.
+    float x = 0.0F;
+    float y = 0.0F;
+    // The size of the scrollable overflow: at least the padding box.
+    float width = 0.0F;
+    float height = 0.0F;
+    // An offset that the next layout takes in place of x and y, when
+    // has_target is true. Reads before that layout still give x and y.
+    float target_x = 0.0F;
+    float target_y = 0.0F;
+    bool has_target = false;
+
+    // The offset that the next layout takes.
+    [[nodiscard]] float next_x() const noexcept { return has_target ? target_x : x; }
+    [[nodiscard]] float next_y() const noexcept { return has_target ? target_y : y; }
+};
+
 // The box of a node after layout.
 struct LayoutBox {
     // False for a node with no box: text, an element with display: none or
     // in such an element, and an element that is nested too deep.
-    bool displayed;
+    bool displayed = false;
     // The border box in viewport coordinates.
-    float x;
-    float y;
-    float width;
-    float height;
-    Edges margin;
-    Edges border;
-    Edges padding;
+    float x = 0.0F;
+    float y = 0.0F;
+    float width = 0.0F;
+    float height = 0.0F;
+    Edges margin{};
+    Edges border{};
+    Edges padding{};
+    ScrollArea scroll;
 };
 
 // Margins that collapse: the largest positive one and the most negative one
@@ -102,6 +124,30 @@ struct LayoutScratch {
     // The node whose border box the box of this node is relative to: the
     // container of its run for a box on a line, else no_node for the parent.
     NodeIndex offset_node = no_node;
+    // The nearest parent that holds the absolute boxes in it (a positioned
+    // or transformed box), or no_node for the viewport.
+    NodeIndex positioned_parent = no_node;
+    // The first absolute box that this box holds, and the next absolute box
+    // that the same box holds: a list for each holder.
+    NodeIndex first_absolute = no_node;
+    NodeIndex next_absolute = no_node;
+    // True for an absolute box in the viewport: its place is in viewport
+    // coordinates already.
+    bool viewport_offset = false;
+    // The static place of an absolute box: where its top left margin corner
+    // would be in the flow, in the border box of its parent.
+    float static_x = 0.0F;
+    float static_y = 0.0F;
+    // The offset of a relative box.
+    float relative_x = 0.0F;
+    float relative_y = 0.0F;
+    // The nearest scroll container that moves this box when it scrolls, or
+    // no_node. `in_overflow` is false when a box between them clips it.
+    NodeIndex scroll_owner = no_node;
+    bool in_overflow = false;
+    // How far the scroll containers around the box move it.
+    float scroll_shift_x = 0.0F;
+    float scroll_shift_y = 0.0F;
     // The max-content and min-content widths of the content box, or a
     // negative value before this layout needs them.
     float max_content_width = -1.0F;

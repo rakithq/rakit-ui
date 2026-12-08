@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -76,6 +77,12 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "align-items", .property = Property::align_items},
     PropertyInfo{.name = "align-self", .property = Property::align_self},
     PropertyInfo{.name = "align-content", .property = Property::align_content},
+    PropertyInfo{.name = "position", .property = Property::position},
+    PropertyInfo{.name = "top", .property = Property::top},
+    PropertyInfo{.name = "right", .property = Property::right},
+    PropertyInfo{.name = "bottom", .property = Property::bottom},
+    PropertyInfo{.name = "left", .property = Property::left},
+    PropertyInfo{.name = "z-index", .property = Property::z_index},
     PropertyInfo{.name = "background-color", .property = Property::background_color},
     PropertyInfo{.name = "accent-color", .property = Property::accent_color},
     PropertyInfo{.name = "-rk-nav-up", .property = Property::rk_nav_up},
@@ -125,6 +132,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "overflow", .property = Property::overflow},
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
+    PropertyInfo{.name = "inset", .property = Property::inset},
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -142,6 +150,12 @@ constexpr std::array<Property, side_count> margin_longhands = {
     Property::margin_right,
     Property::margin_bottom,
     Property::margin_left,
+};
+constexpr std::array<Property, side_count> inset_longhands = {
+    Property::top,
+    Property::right,
+    Property::bottom,
+    Property::left,
 };
 constexpr std::array<Property, side_count> padding_longhands = {
     Property::padding_top,
@@ -515,6 +529,30 @@ std::expected<float, ValueResult> parse_alpha(const Token& token) noexcept {
         return std::unexpected(ValueResult::invalid);
     }
     return static_cast<float>(std::clamp(value, 0.0, 1.0));
+}
+
+// A z-index: auto, or an integer. A value out of the range of int32 takes
+// the nearest value in it, as in Chrome.
+std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style) noexcept {
+    if (is_ident(token, "auto")) {
+        style.z_index_auto = true;
+        style.z_index = 0;
+        return {};
+    }
+    std::string_view digits = token.text;
+    if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
+        digits.remove_prefix(1);
+    }
+    if (token.type != TokenType::number || digits.empty() ||
+        !std::ranges::all_of(
+            digits, [](char character) noexcept { return character >= '0' && character <= '9'; })) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    style.z_index_auto = false;
+    style.z_index = static_cast<std::int32_t>(
+        std::clamp(token.number, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                   static_cast<double>(std::numeric_limits<std::int32_t>::max())));
+    return {};
 }
 
 std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
@@ -992,6 +1030,12 @@ constexpr std::array<std::pair<std::string_view, Overflow>, 5> overflow_words = 
     {"clip", Overflow::clip},
     {"scroll", Overflow::scroll},
     {"auto", Overflow::auto_value},
+};
+
+constexpr std::array<std::pair<std::string_view, Positioning>, 3> positioning_words = {
+    std::pair<std::string_view, Positioning>{"static", Positioning::static_value},
+    {"relative", Positioning::relative},
+    {"absolute", Positioning::absolute},
 };
 
 // A font weight: normal, bold, bolder, lighter, or a number from 1 to 1000.
@@ -2145,6 +2189,11 @@ template <class S> auto* length_slot(Property property, S& style) noexcept {
     case Property::padding_bottom:
     case Property::padding_left:
         return &std::span(style.padding)[offset_from(property, Property::padding_top)];
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
+        return &std::span(style.inset)[offset_from(property, Property::top)];
     case Property::flex_basis:
         return &style.flex_basis;
     case Property::row_gap:
@@ -2777,6 +2826,8 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     switch (property) {
     case Property::margin:
         return apply_sides(parts, margin, style.margin);
+    case Property::inset:
+        return apply_sides(parts, margin, style.inset);
     case Property::padding:
         return apply_sides(parts, padding, style.padding);
     case Property::border_width:
@@ -2927,7 +2978,15 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     case Property::margin_right:
     case Property::margin_bottom:
     case Property::margin_left:
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
         return use_value(parse_margin(*token, context), *length_slot(property, style));
+    case Property::position:
+        return use_value(parse_keyword(*token, positioning_words), style.position);
+    case Property::z_index:
+        return parse_z_index(*token, style);
     case Property::padding_top:
     case Property::padding_right:
     case Property::padding_bottom:
@@ -2997,6 +3056,8 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
     switch (property) {
     case Property::margin:
         return margin_longhands;
+    case Property::inset:
+        return inset_longhands;
     case Property::padding:
         return padding_longhands;
     case Property::border:
@@ -3089,7 +3150,15 @@ std::string_view expected_value(Property property) noexcept {
     case Property::margin_right:
     case Property::margin_bottom:
     case Property::margin_left:
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
         return "a length, a percentage or auto";
+    case Property::position:
+        return "static, relative or absolute";
+    case Property::z_index:
+        return "auto or an integer";
     case Property::padding_top:
     case Property::padding_right:
     case Property::padding_bottom:
@@ -3165,6 +3234,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::rk_nine_slice:
         return "none, or url() and 1 to 4 numbers of 0 or more";
     case Property::margin:
+    case Property::inset:
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
         return "1 to 4 lengths or percentages of 0 or more";
@@ -3353,6 +3423,13 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::box_sizing:
         target.box_sizing = from.box_sizing;
         return;
+    case Property::position:
+        target.position = from.position;
+        return;
+    case Property::z_index:
+        target.z_index = from.z_index;
+        target.z_index_auto = from.z_index_auto;
+        return;
     case Property::border_top_width:
     case Property::border_right_width:
     case Property::border_bottom_width:
@@ -3517,6 +3594,10 @@ std::string_view keyword_name(PointerEvents value) noexcept {
 
 std::string_view keyword_name(Overflow value) noexcept {
     return name_of(value, overflow_words);
+}
+
+std::string_view keyword_name(Positioning value) noexcept {
+    return name_of(value, positioning_words);
 }
 
 namespace {

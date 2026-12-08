@@ -35,6 +35,22 @@ layout(std140) uniform block_Material_0
     vec4  stop_colors_0[8];
     vec4  stop_offsets_0[2];
 }material_0;
+struct Clip_0
+{
+    vec4 rect_0;
+    vec4  radii_0[2];
+    vec4 matrix_0;
+    vec4 offset_kind_0;
+};
+
+layout(binding = 1, set = 3)
+layout(std140) uniform block_Clip_0
+{
+    vec4 rect_0;
+    vec4  radii_0[2];
+    vec4 matrix_0;
+    vec4 offset_kind_0;
+}clip_0;
 float saturate_0(float x_0)
 {
     return clamp(x_0, 0.0, 1.0);
@@ -104,10 +120,10 @@ vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
     return _S4;
 }
 
-float rounded_rect_distance_0(vec2 p_1, vec4 rect_0, vec4 radii_top_1, vec4 radii_bottom_1)
+float rounded_rect_distance_0(vec2 p_1, vec4 rect_1, vec4 radii_top_1, vec4 radii_bottom_1)
 {
-    vec2 half_size_0 = rect_0.zw * 0.5;
-    vec2 offset_1 = p_1 - (rect_0.xy + half_size_0);
+    vec2 half_size_0 = rect_1.zw * 0.5;
+    vec2 offset_1 = p_1 - (rect_1.xy + half_size_0);
     vec2 _S5 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
     vec2 edge_0 = abs(offset_1) - half_size_0;
     vec2 q_0 = edge_0 + _S5;
@@ -149,9 +165,9 @@ float pixel_size_0(vec2 p_2)
     return max(0.5 * (length(dFdx(p_2)) + length(dFdy(p_2))), 9.99999997475242708e-07);
 }
 
-float rounded_rect_coverage_0(vec2 p_3, vec4 rect_1, vec4 radii_top_2, vec4 radii_bottom_2)
+float rounded_rect_coverage_0(vec2 p_3, vec4 rect_2, vec4 radii_top_2, vec4 radii_bottom_2)
 {
-    return saturate_0(0.5 - rounded_rect_distance_0(p_3, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
+    return saturate_0(0.5 - rounded_rect_distance_0(p_3, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
 }
 
 float shape_coverage_0(vec2 p_4)
@@ -159,19 +175,30 @@ float shape_coverage_0(vec2 p_4)
     return rounded_rect_coverage_0(p_4, material_0.shape_rect_0, material_0.shape_radii_0[0], material_0.shape_radii_0[1]);
 }
 
+float clip_coverage_0(vec2 point_0)
+{
+    if((clip_0.offset_kind_0.z) < 0.5)
+    {
+        return 1.0;
+    }
+    float _S7 = point_0.x;
+    float _S8 = point_0.y;
+    return rounded_rect_coverage_0(vec2(clip_0.matrix_0.x * _S7 + clip_0.matrix_0.z * _S8 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S7 + clip_0.matrix_0.w * _S8 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[0], clip_0.radii_0[1]);
+}
+
 vec4 straight_0(vec4 premultiplied_0)
 {
-    float _S7 = premultiplied_0.w;
-    vec4 _S8;
-    if(_S7 > 0.0)
+    float _S9 = premultiplied_0.w;
+    vec4 _S10;
+    if(_S9 > 0.0)
     {
-        _S8 = vec4(premultiplied_0.xyz / _S7, _S7);
+        _S10 = vec4(premultiplied_0.xyz / _S9, _S9);
     }
     else
     {
-        _S8 = vec4(0.0, 0.0, 0.0, 0.0);
+        _S10 = vec4(0.0, 0.0, 0.0, 0.0);
     }
-    return _S8;
+    return _S10;
 }
 
 layout(location = 0)
@@ -183,34 +210,37 @@ in vec4 input_color_0;
 layout(location = 1)
 in vec2 input_uv_0;
 
+layout(location = 2)
+in vec2 input_point_0;
+
 void main()
 {
-    int _S9 = int(material_0.params_0.z);
-    float _S10 = gradient_place_0(input_uv_0);
+    int _S11 = int(material_0.params_0.z);
+    float _S12 = gradient_place_0(input_uv_0);
     vec4 color_0 = premultiplied_stop_0(0);
     int index_2 = 1;
     for(;;)
     {
-        if(index_2 < _S9)
+        if(index_2 < _S11)
         {
         }
         else
         {
             break;
         }
-        int _S11 = index_2 - 1;
-        float start_0 = stop_offset_0(_S11);
+        int _S13 = index_2 - 1;
+        float start_0 = stop_offset_0(_S13);
         float end_0 = stop_offset_0(index_2);
-        if(_S10 >= end_0)
+        if(_S12 >= end_0)
         {
             color_0 = premultiplied_stop_0(index_2);
         }
         else
         {
             vec4 color_1;
-            if(_S10 > start_0)
+            if(_S12 > start_0)
             {
-                color_1 = mix(premultiplied_stop_0(_S11), premultiplied_stop_0(index_2), vec4((_S10 - start_0) / max(end_0 - start_0, 9.99999997475242708e-07)));
+                color_1 = mix(premultiplied_stop_0(_S13), premultiplied_stop_0(index_2), vec4((_S12 - start_0) / max(end_0 - start_0, 9.99999997475242708e-07)));
             }
             else
             {
@@ -220,7 +250,7 @@ void main()
         }
         index_2 = index_2 + 1;
     }
-    entryPointParam_main_0 = straight_0(color_0 * input_color_0.w * shape_coverage_0(input_uv_0));
+    entryPointParam_main_0 = straight_0(color_0 * input_color_0.w * shape_coverage_0(input_uv_0) * clip_coverage_0(input_point_0));
     return;
 }
 

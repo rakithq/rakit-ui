@@ -30,6 +30,18 @@ cbuffer material_0 : register(b0)
 {
     Material_0 material_0;
 }
+struct Clip_0
+{
+    float4 rect_0;
+    float4  radii_0[2L];
+    float4 matrix_0;
+    float4 offset_kind_0;
+};
+
+cbuffer clip_0 : register(b1)
+{
+    Clip_0 clip_0;
+}
 float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0)
 {
     float2 _S1;
@@ -86,7 +98,7 @@ float blurred_row_0(float x_1, float row_0, float sigma_0, float2 radius_0, floa
 
 float blurred_coverage_0(float2 p_0, float sigma_1)
 {
-    float4 rect_0 = material_0.shape_rect_0;
+    float4 rect_1 = material_0.shape_rect_0;
     float2 half_size_1 = material_0.shape_rect_0.zw * 0.5f;
     bool _S6;
     if((half_size_1.x) <= 0.0f)
@@ -101,7 +113,7 @@ float blurred_coverage_0(float2 p_0, float sigma_1)
     {
         return 0.0f;
     }
-    float2 offset_1 = p_0 - (rect_0.xy + half_size_1);
+    float2 offset_1 = p_0 - (rect_1.xy + half_size_1);
     float2 _S7 = min(corner_radii_0(offset_1, material_0.shape_radii_0[int(0)], material_0.shape_radii_0[1L]), half_size_1);
     float _S8 = offset_1.y;
     float _S9 = 3.0f * sigma_1;
@@ -129,10 +141,10 @@ float blurred_coverage_0(float2 p_0, float sigma_1)
     return saturate(value_0);
 }
 
-float rounded_rect_distance_0(float2 p_1, float4 rect_1, float4 radii_top_1, float4 radii_bottom_1)
+float rounded_rect_distance_0(float2 p_1, float4 rect_2, float4 radii_top_1, float4 radii_bottom_1)
 {
-    float2 half_size_2 = rect_1.zw * 0.5f;
-    float2 offset_2 = p_1 - (rect_1.xy + half_size_2);
+    float2 half_size_2 = rect_2.zw * 0.5f;
+    float2 offset_2 = p_1 - (rect_2.xy + half_size_2);
     float2 _S13 = min(corner_radii_0(offset_2, radii_top_1, radii_bottom_1), half_size_2);
     float2 edge_0 = abs(offset_2) - half_size_2;
     float2 q_0 = edge_0 + _S13;
@@ -174,9 +186,9 @@ float pixel_size_0(float2 p_2)
     return max(0.5f * (length(ddx(p_2)) + length(ddy(p_2))), 9.99999997475242708e-07f);
 }
 
-float rounded_rect_coverage_0(float2 p_3, float4 rect_2, float4 radii_top_2, float4 radii_bottom_2)
+float rounded_rect_coverage_0(float2 p_3, float4 rect_3, float4 radii_top_2, float4 radii_bottom_2)
 {
-    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
+    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_3, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
 }
 
 float shape_coverage_0(float2 p_4)
@@ -189,11 +201,23 @@ bool has_flag_0(uint flag_0)
     return (uint(material_0.params_0.y) & flag_0) != 0U;
 }
 
+float clip_coverage_0(float2 point_0)
+{
+    if((clip_0.offset_kind_0.z) < 0.5f)
+    {
+        return 1.0f;
+    }
+    float _S15 = point_0.x;
+    float _S16 = point_0.y;
+    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S15 + clip_0.matrix_0.z * _S16 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S15 + clip_0.matrix_0.w * _S16 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
+}
+
 struct Varyings_0
 {
     float4 position_0 : SV_Position;
     float4 color_0 : COLOR0;
     float2 uv_0 : TEXCOORD0;
+    float2 point_1 : TEXCOORD1;
 };
 
 float4 main(Varyings_0 input_0) : SV_TARGET
@@ -208,16 +232,16 @@ float4 main(Varyings_0 input_0) : SV_TARGET
     {
         shape_0 = shape_coverage_0(input_0.uv_0);
     }
-    float clip_0 = rounded_rect_coverage_0(input_0.uv_0, material_0.clip_rect_0, material_0.clip_radii_0[int(0)], material_0.clip_radii_0[1L]);
+    float clip_1 = rounded_rect_coverage_0(input_0.uv_0, material_0.clip_rect_0, material_0.clip_radii_0[int(0)], material_0.clip_radii_0[1L]);
     float coverage_0;
     if(has_flag_0(1U))
     {
-        coverage_0 = clip_0 * (1.0f - shape_0);
+        coverage_0 = clip_1 * (1.0f - shape_0);
     }
     else
     {
-        coverage_0 = shape_0 * (1.0f - clip_0);
+        coverage_0 = shape_0 * (1.0f - clip_1);
     }
-    return float4(input_0.color_0.xyz, input_0.color_0.w * coverage_0);
+    return float4(input_0.color_0.xyz, input_0.color_0.w * coverage_0 * clip_coverage_0(input_0.point_1));
 }
 

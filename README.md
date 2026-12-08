@@ -42,7 +42,12 @@ sample (right).*
   elements, with names and fallback content.
 - CSS files with the cascade, specificity, `!important`, custom
   properties and `var()`, and `@media`.
-- Layout: the box model, block flow and flexbox.
+- Layout: the box model, block flow and flexbox. `position: relative`
+  and `absolute` with insets and `z-index`, which also sets the order of
+  hit tests.
+- Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
+  also with round corners and transforms. Panels scroll with the mouse
+  wheel, and a focus move scrolls the focused element into view.
 - Text: `@font-face` with TTF and OTF fonts, HarfBuzz shaping, line
   breaks, `text-align: justify`, `text-overflow: ellipsis` and font
   fallback. Small text gets coverage glyphs at the size of device pixels

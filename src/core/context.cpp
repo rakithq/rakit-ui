@@ -19,6 +19,7 @@
 #include "core/listeners.hpp"
 #include "core/math.hpp"
 #include "core/models.hpp"
+#include "core/paint_order.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
 #include "core/spatial_navigation.hpp"
@@ -57,46 +58,16 @@ constexpr float max_glyph_pixel_ratio = 256.0F;
 // A spread or a margin changes a box on both sides of each axis.
 constexpr float both_sides = 2.0F;
 
-// The number of radii in rkui_rounded_rect.radii: two for each corner.
-constexpr std::size_t radius_count = 2 * corner_count;
-
-// The used radii of the corners of a box in px, in the order of
-// rkui_rounded_rect.radii.
-std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
-    constexpr float hundred = 100.0F;
-    const auto resolve = [](Length length, float size) noexcept {
-        // A mixed length of a transition can be below 0: a radius is 0 then.
-        if (length.type == LengthType::mixed) {
-            return std::max(length.value + (length.percent * size / hundred), 0.0F);
-        }
-        return length.type == LengthType::percent ? length.value * size / hundred : length.value;
+// True when two shape clips are the same, so that their quads can share a
+// command.
+bool same_shape(const rkui_command_clip& first, const rkui_command_clip& second) noexcept {
+    const auto same_rect = [](const rkui_rect& one, const rkui_rect& two) noexcept {
+        return one.x == two.x && one.y == two.y && one.width == two.width &&
+               one.height == two.height;
     };
-    std::array<float, radius_count> radii{};
-    const std::span<float> out(radii);
-    for (std::size_t corner = 0; corner < corner_count; ++corner) {
-        const CornerRadius& radius = std::span(style.radii)[corner];
-        out[corner * 2] = resolve(radius.horizontal, box.width);
-        out[(corner * 2) + 1] = resolve(radius.vertical, box.height);
-    }
-    // When the two radii on a side need more than the side, all radii get
-    // smaller by the same factor (CSS Backgrounds 3, section 5.5).
-    const std::array<float, side_count> needed = {
-        out[0] + out[2], // Top: horizontal radii of top left and top right.
-        out[3] + out[5], // Right: vertical radii of top right and bottom right.
-        out[4] + out[6], // Bottom: horizontal radii of bottom right and left.
-        out[7] + out[1], // Left: vertical radii of bottom left and top left.
-    };
-    const std::array<float, side_count> sizes = {box.width, box.height, box.width, box.height};
-    float factor = 1.0F;
-    for (std::size_t side = 0; side < side_count; ++side) {
-        if (std::span(needed)[side] > std::span(sizes)[side]) {
-            factor = std::min(factor, std::span(sizes)[side] / std::span(needed)[side]);
-        }
-    }
-    for (float& radius : radii) {
-        radius *= factor;
-    }
-    return radii;
+    return first.kind == second.kind && same_rect(first.shape.rect, second.shape.rect) &&
+           std::ranges::equal(first.shape.radii, second.shape.radii) &&
+           std::ranges::equal(first.to_shape, second.to_shape);
 }
 
 // A corner radius of a shadow whose spread is `spread`: the radius grows by
@@ -1786,6 +1757,19 @@ std::expected<LayoutBox, Error> Context::element_layout(std::uint64_t element) n
     return found->document->boxes()[found->node];
 }
 
+std::expected<void, Error> Context::set_scroll(std::uint64_t element, float x_offset,
+                                               float y_offset) noexcept {
+    const std::expected<ElementRef, Error> found = find_element(element);
+    if (!found) {
+        return std::unexpected(found.error());
+    }
+    documents_[found->slot].document->scroll_to(found->node, x_offset, y_offset);
+    dirty_ = true;
+    scrolled_ = true;
+    show_focus_ = false;
+    return {};
+}
+
 void Context::set_viewport(const Viewport& viewport) noexcept {
     const bool same_media = viewport.width == viewport_.width &&
                             viewport.height == viewport_.height &&
@@ -2052,6 +2036,10 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
                 return loaded;
             }
             document.layout(viewport_);
+            // Hit tests need the work space of the paint walk.
+            if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
+                return grown;
+            }
         }
     }
     return {};
@@ -2289,9 +2277,20 @@ std::expected<void, Error> Context::update_frame() noexcept {
     if (const std::expected<void, Error> done = style_and_layout(); !done) {
         return fail(done.error());
     }
-    // A binding can move an element under a pointer that did not move, as
-    // in a browser: find the hover again with the new boxes.
-    if (*bound && pointer_inside_) {
+    // A focus move scrolls with the boxes of the focus style, as Chrome lays
+    // out before focus() scrolls.
+    if (show_focus_) {
+        show_focus_ = false;
+        scroll_into_view(focus_target_);
+        if (const std::expected<void, Error> done = style_and_layout(); !done) {
+            return fail(done.error());
+        }
+    }
+    // A binding or a scroll can move an element under a pointer that did not
+    // move, as in a browser: find the hover again with the new boxes.
+    const bool scrolled = scrolled_;
+    scrolled_ = false;
+    if ((*bound || scrolled) && pointer_inside_) {
         (void)pointer_move(pointer_x_, pointer_y_);
         if (const std::expected<void, Error> done = style_and_layout(); !done) {
             return fail(done.error());
@@ -2332,7 +2331,8 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
     bool used = false;
     for (std::size_t order = draw_order_.size(); order-- > 0 && !used;) {
         const Document& document = *documents_[draw_order_[order]].document;
-        const NodeIndex node = document.hit_test(x_position, y_position, viewport_);
+        const NodeIndex node = document.hit_test(x_position, y_position, viewport_, layers_.span(),
+                                                 hit_points_.span());
         used = node != no_node && !Dom::is_html_or_body(document.dom().nodes()[node]);
         if (used || target == no_node) {
             target_order = order;
@@ -3140,6 +3140,48 @@ void Context::set_target_state(const PointerTarget& target, bool (Document::*set
     dirty_ = (documents_[target.slot].document->*set)(node) || dirty_;
 }
 
+bool Context::wheel(float x_delta, float y_delta) noexcept {
+    const PointerTarget start = pointer_inside_ ? hover_target_ : focus_target_;
+    if (start.slot == no_slot || (x_delta == 0.0F && y_delta == 0.0F)) {
+        return false;
+    }
+    Document& document = *documents_[start.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    // The nearest scroll container that can still move in the direction of
+    // the deltas takes them (scroll chaining), on the chain of containing
+    // blocks.
+    const std::span<const Style> styles = document.styles();
+    for (NodeIndex node = start.node; node != no_node;
+         node = containing_parent(nodes, styles, node)) {
+        const LayoutBox& box = document.boxes()[node];
+        const OverflowAxes overflow = computed_overflow(document.styles()[node]);
+        // An offset that waits for the next layout counts, so that wheel
+        // events before an update add up.
+        const float scroll_x = box.scroll.next_x();
+        const float scroll_y = box.scroll.next_y();
+        const auto moves = [](Overflow axis, float offset, float delta, float room) noexcept {
+            const bool scrolls = axis == Overflow::scroll || axis == Overflow::auto_value;
+            return scrolls && ((delta > 0.0F && offset < room) || (delta < 0.0F && offset > 0.0F));
+        };
+        const float room_x = box.scroll.width - (box.width - box.border.left - box.border.right);
+        const float room_y = box.scroll.height - (box.height - box.border.top - box.border.bottom);
+        const bool moves_x = moves(overflow.x, scroll_x, x_delta, room_x);
+        const bool moves_y = moves(overflow.y, scroll_y, y_delta, room_y);
+        if (!box.displayed || (!moves_x && !moves_y)) {
+            continue;
+        }
+        const float x_offset = moves_x ? std::clamp(scroll_x + x_delta, 0.0F, room_x) : scroll_x;
+        const float y_offset = moves_y ? std::clamp(scroll_y + y_delta, 0.0F, room_y) : scroll_y;
+        document.scroll_to(node, x_offset, y_offset);
+        dirty_ = true;
+        scrolled_ = true;
+        // A scroll after a focus move wins over the scroll of the focus.
+        show_focus_ = false;
+        return true;
+    }
+    return false;
+}
+
 bool Context::pointer_leave() noexcept {
     pointer_inside_ = false;
     for (const std::uint32_t index : draw_order_.span()) {
@@ -3216,8 +3258,74 @@ bool Context::navigate(std::uint32_t direction) noexcept {
         return true;
     }
     const bool moved = move_focus_in(direction);
+    if (moved) {
+        show_focus_at_update();
+    }
     dispatch_pending();
     return moved;
+}
+
+void Context::show_focus_at_update() noexcept {
+    show_focus_ = true;
+    dirty_ = true;
+}
+
+void Context::scroll_into_view(const PointerTarget& target) noexcept {
+    if (target.slot == no_slot || target.node == no_node) {
+        return;
+    }
+    Document& document = *documents_[target.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    const LayoutBox& element = document.boxes()[target.node];
+    if (!element.displayed) {
+        return;
+    }
+    // The least scroll that shows the whole element, or its top left corner
+    // when it is larger than the panel, from the nearest scroll container
+    // out. A scroll of an inner container moves the element in the outer
+    // ones.
+    float moved_x = 0.0F;
+    float moved_y = 0.0F;
+    const auto least = [](float start, float end, float view_start, float view_end) noexcept {
+        if (start < view_start) {
+            return start - view_start;
+        }
+        if (end > view_end) {
+            return std::min(end - view_end, start - view_start);
+        }
+        return 0.0F;
+    };
+    for (NodeIndex node = containing_parent(nodes, document.styles(), target.node); node != no_node;
+         node = containing_parent(nodes, document.styles(), node)) {
+        const LayoutBox& box = document.boxes()[node];
+        if (!box.displayed || !is_scroll_container(nodes[node], document.styles()[node])) {
+            continue;
+        }
+        const float left = box.x + box.border.left;
+        const float top = box.y + box.border.top;
+        const float client_width = box.width - box.border.left - box.border.right;
+        const float client_height = box.height - box.border.top - box.border.bottom;
+        // An offset that waits for the next layout moves the element too:
+        // the boxes are from the last layout.
+        const float scroll_x = box.scroll.next_x();
+        const float scroll_y = box.scroll.next_y();
+        const float x_position = element.x - moved_x - (scroll_x - box.scroll.x);
+        const float y_position = element.y - moved_y - (scroll_y - box.scroll.y);
+        const float x_offset = std::clamp(
+            scroll_x + least(x_position, x_position + element.width, left, left + client_width),
+            0.0F, std::max(box.scroll.width - client_width, 0.0F));
+        const float y_offset = std::clamp(
+            scroll_y + least(y_position, y_position + element.height, top, top + client_height),
+            0.0F, std::max(box.scroll.height - client_height, 0.0F));
+        moved_x += x_offset - box.scroll.x;
+        moved_y += y_offset - box.scroll.y;
+        if (x_offset == scroll_x && y_offset == scroll_y) {
+            continue;
+        }
+        document.scroll_to(node, x_offset, y_offset);
+        dirty_ = true;
+        scrolled_ = true;
+    }
 }
 
 bool Context::move_focus_in(std::uint32_t direction) noexcept {
@@ -3284,7 +3392,17 @@ NodeIndex Context::pick_in_document(std::uint32_t slot, NavRect origin,
         if (Dom::is_html_or_body(nodes[index]) || !can_navigate_to(slot, index)) {
             continue;
         }
-        picker.consider(index, border_rect(document.boxes()[index]));
+        // A scroll container can scroll a candidate into view: the outermost
+        // one around it is its reach.
+        NodeIndex reach = index;
+        for (NodeIndex outer = containing_parent(nodes, document.styles(), index); outer != no_node;
+             outer = containing_parent(nodes, document.styles(), outer)) {
+            if (is_scroll_container(nodes[outer], document.styles()[outer])) {
+                reach = outer;
+            }
+        }
+        picker.consider(index, border_rect(document.boxes()[index]),
+                        border_rect(document.boxes()[reach]));
     }
     return picker.best() == no_candidate ? no_node : static_cast<NodeIndex>(picker.best());
 }
@@ -3485,6 +3603,7 @@ std::expected<void, Error> Context::set_focus(std::uint64_t element) noexcept {
         return std::unexpected(Error::invalid_argument);
     }
     move_focus(PointerTarget{.slot = found->slot, .node = found->node});
+    show_focus_at_update();
     dispatch_pending();
     return {};
 }
@@ -3527,6 +3646,7 @@ void Context::render(rkui_draw_list& out) noexcept {
     out.commands = commands_.data();
     out.command_count = static_cast<std::uint32_t>(commands_.size());
     out.material_data = material_data_.data();
+    out.clips = clips_.data();
     out.gradient_stops = gradient_stops_.data();
     out.gradient_stop_count = static_cast<std::uint32_t>(gradient_stops_.size());
 }
@@ -3537,6 +3657,7 @@ void Context::clear_draw_list() noexcept {
     indices32_.clear();
     commands_.clear();
     material_data_.clear();
+    clips_.clear();
     gradient_stops_.clear();
 }
 
@@ -3558,7 +3679,6 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     }
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
-        const std::span<const Node> nodes = document.dom().nodes();
         // The background color of the root element, or of the body when the
         // root has none, fills the viewport (CSS Backgrounds 3, section 2.11).
         canvas_node_ = canvas_node(document);
@@ -3572,6 +3692,7 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 .margin = {},
                 .border = {},
                 .padding = {},
+                .scroll = ScrollArea(),
             };
             if (const std::expected<void, Error> added =
                     add_rectangle(viewport, document.styles()[canvas_node_].background_color);
@@ -3579,13 +3700,8 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
                 return added;
             }
         }
-        for (NodeIndex node = 0; node < nodes.size(); ++node) {
-            if (nodes[node].parent != no_node) {
-                continue;
-            }
-            if (const std::expected<void, Error> painted = paint_box(document, node); !painted) {
-                return painted;
-            }
+        if (const std::expected<void, Error> painted = paint_document(document); !painted) {
+            return painted;
         }
         canvas_node_ = no_node;
     }
@@ -3601,24 +3717,201 @@ Context::paint_canvas_background(const LayoutBox& box, const Style& style,
     return paint_background(box, canvas_style, images);
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
-std::expected<void, Error> Context::paint_box(const Document& document, NodeIndex node) noexcept {
+// Paints the steps of a PaintWalk. The first failure stops the paint.
+class PaintVisitor {
+  public:
+    struct Saved {
+        Affine transform{};
+        float opacity = 1.0F;
+        bool clipped = false;
+        rkui_rect clip{};
+        rkui_command_clip shape_clip{};
+    };
+
+    PaintVisitor(Context& context, const Document& document) noexcept
+        : context_(&context), document_(&document) {}
+
+    void box(NodeIndex node) noexcept {
+        if (result_ && context_->opacity_ > 0.0F) {
+            result_ = context_->paint_own(*document_, node);
+        }
+    }
+    void run(std::uint32_t run) noexcept {
+        if (result_ && context_->opacity_ > 0.0F) {
+            result_ = context_->paint_run(*document_, run);
+        }
+    }
+    void end_box(NodeIndex node) noexcept {
+        if (result_ && context_->opacity_ > 0.0F) {
+            result_ = context_->paint_end(*document_, node);
+        }
+    }
+    Saved enter_clip(NodeIndex node) noexcept {
+        const Saved saved = save();
+        const Style& style = document_->styles()[node];
+        const ClipAxes axes = clip_axes(document_->dom(), node, style);
+        context_->clip_to(document_->boxes()[node], style, axes.x, axes.y);
+        return saved;
+    }
+    Saved enter_layer(NodeIndex node) noexcept {
+        const Saved saved = save();
+        context_->set_layer_state(*document_, node);
+        return saved;
+    }
+    Saved enter_context(NodeIndex node) noexcept {
+        const Saved saved = save();
+        const Style& style = document_->styles()[node];
+        context_->opacity_ *= style.opacity;
+        if (takes_transform(document_->dom().nodes()[node], style)) {
+            context_->transform_ =
+                context_->transform_ * box_transform(document_->boxes()[node], style);
+        }
+        return saved;
+    }
+    void leave(const Saved& saved) noexcept {
+        context_->transform_ = saved.transform;
+        context_->opacity_ = saved.opacity;
+        context_->clipped_ = saved.clipped;
+        context_->clip_ = saved.clip;
+        context_->shape_clip_ = saved.shape_clip;
+    }
+    [[nodiscard]] const std::expected<void, Error>& result() const noexcept { return result_; }
+
+  private:
+    [[nodiscard]] Saved save() const noexcept {
+        return Saved{
+            .transform = context_->transform_,
+            .opacity = context_->opacity_,
+            .clipped = context_->clipped_,
+            .clip = context_->clip_,
+            .shape_clip = context_->shape_clip_,
+        };
+    }
+
+    Context* context_;
+    const Document* document_;
+    std::expected<void, Error> result_;
+};
+
+std::expected<void, Error> Context::paint_document(const Document& document) noexcept {
+    if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
+        return grown;
+    }
+    if (const std::expected<void, Error> prepared = prepare_layer_states(document); !prepared) {
+        return prepared;
+    }
+    transform_ = Affine{};
+    opacity_ = 1.0F;
+    clipped_ = false;
+    shape_clip_ = rkui_command_clip{};
+    PaintVisitor visitor(*this, document);
+    PaintWalk<PaintVisitor>(document.dom(), document.styles(), document.boxes(),
+                            document.inline_content(), layers_.span(), visitor)
+        .run();
+    return visitor.result();
+}
+
+std::expected<void, Error> Context::grow_layers(const Document& document) noexcept {
+    const std::size_t count = document.dom().nodes().size();
+    if (layers_.size() >= count && hit_points_.size() >= count) {
+        return {};
+    }
+    if (const std::expected<void, Error> reserved = layers_.reserve(count); !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = hit_points_.reserve(count); !reserved) {
+        return reserved;
+    }
+    while (layers_.size() < count) {
+        layers_.push_back_within_capacity(PaintLayer{.z_index = 0, .node = no_node});
+    }
+    while (hit_points_.size() < count) {
+        hit_points_.push_back_within_capacity(HitPoint{});
+    }
+    return {};
+}
+
+void Context::set_layer_state(const Document& document, NodeIndex node) noexcept {
+    const NodeIndex parent = document.dom().nodes()[node].parent;
+    transform_ = parent != no_node ? transforms_[node_transforms_[parent]] : Affine{};
+    opacity_ = parent != no_node ? node_opacities_[parent] : 1.0F;
+    const NodeIndex holder = node_holders_[node];
+    const ClipState state = holder != no_node ? clip_states_[node_clips_[holder]] : ClipState{};
+    clipped_ = state.clipped;
+    clip_ = state.clip;
+    shape_clip_ = state.shape;
+}
+
+void Context::add_layer_state(const Document& document, NodeIndex node) noexcept {
+    const std::span<const Node> nodes = document.dom().nodes();
     const LayoutBox& box = document.boxes()[node];
-    if (!box.displayed) {
-        return {};
-    }
-    // Opacity applies to the box and all of its children.
     const Style& style = document.styles()[node];
-    const RestoreValue restore_opacity(opacity_);
-    opacity_ *= style.opacity;
-    if (opacity_ <= 0.0F) {
-        return {};
+    const NodeIndex parent = nodes[node].parent;
+    const bool displayed = box.displayed && nodes[node].kind == NodeKind::element;
+    std::uint32_t transform = parent != no_node ? node_transforms_[parent] : 0;
+    if (displayed && takes_transform(nodes[node], style)) {
+        transforms_.push_back_within_capacity(transforms_[transform] * box_transform(box, style));
+        transform = static_cast<std::uint32_t>(transforms_.size() - 1);
     }
-    // A transform applies to the box and all of its children.
-    const RestoreValue restore_transform(transform_);
-    if (takes_transform(document.dom().nodes()[node], style)) {
-        transform_ = transform_ * box_transform(box, style);
+    node_transforms_.push_back_within_capacity(transform);
+    node_opacities_.push_back_within_capacity((parent != no_node ? node_opacities_[parent] : 1.0F) *
+                                              style.opacity);
+    const Holders holders =
+        holders_of(nodes[node], style, node, parent != no_node ? holder_selves_[parent] : no_node);
+    node_holders_.push_back_within_capacity(holders.holder);
+    holder_selves_.push_back_within_capacity(holders.holder_self);
+    std::uint32_t clip = holders.holder != no_node ? node_clips_[holders.holder] : 0;
+    if (const ClipAxes axes =
+            displayed ? clip_axes(document.dom(), node, style) : ClipAxes{.x = false, .y = false};
+        axes.x || axes.y) {
+        const ClipState outer = clip_states_[clip];
+        transform_ = transforms_[transform];
+        clipped_ = outer.clipped;
+        clip_ = outer.clip;
+        shape_clip_ = outer.shape;
+        clip_to(box, style, axes.x, axes.y);
+        clip_states_.push_back_within_capacity(
+            ClipState{.clipped = clipped_, .clip = clip_, .shape = shape_clip_});
+        clip = static_cast<std::uint32_t>(clip_states_.size() - 1);
     }
+    node_clips_.push_back_within_capacity(clip);
+}
+
+std::expected<void, Error> Context::prepare_layer_states(const Document& document) noexcept {
+    const std::size_t count = document.dom().nodes().size();
+    const std::array<std::expected<void, Error>, 7> reserved = {
+        node_transforms_.reserve(count), node_clips_.reserve(count),
+        transforms_.reserve(count + 1),  clip_states_.reserve(count + 1),
+        node_holders_.reserve(count),    holder_selves_.reserve(count),
+        node_opacities_.reserve(count),
+    };
+    for (const std::expected<void, Error>& result : reserved) {
+        if (!result) {
+            return result;
+        }
+    }
+    node_transforms_.clear();
+    node_clips_.clear();
+    node_opacities_.clear();
+    node_holders_.clear();
+    holder_selves_.clear();
+    transforms_.clear();
+    clip_states_.clear();
+    transforms_.push_back_within_capacity(Affine{});
+    clip_states_.push_back_within_capacity(ClipState{});
+    // A parent comes before its children, so each node finds the values of
+    // its parents: the transform and the opacity of its parents and itself,
+    // the box that holds it, and the clip of its content on the chain of
+    // containing blocks.
+    for (NodeIndex node = 0; node < count; ++node) {
+        add_layer_state(document, node);
+    }
+    return {};
+}
+
+std::expected<void, Error> Context::paint_own(const Document& document, NodeIndex node) noexcept {
+    const LayoutBox& box = document.boxes()[node];
+    const Style& style = document.styles()[node];
     const Document::NodeImages images = images_of(document, node);
     if (const std::expected<void, Error> painted = node == canvas_node_
                                                        ? paint_canvas_background(box, style, images)
@@ -3628,79 +3921,33 @@ std::expected<void, Error> Context::paint_box(const Document& document, NodeInde
     }
     if (images.content != 0) {
         if (const std::expected<void, Error> painted =
-                add_content_image(box, document.styles()[node], images_[images.content - 1]);
+                add_content_image(box, style, images_[images.content - 1]);
             !painted) {
             return painted;
         }
     }
-    const InlineContent& content = document.inline_content();
     const std::span<const Node> nodes = document.dom().nodes();
     if (nodes[node].kind == NodeKind::text) {
-        return paint_run(document, content.run_at(node));
+        return paint_run(document, document.inline_content().run_at(node));
     }
-    const ControlType control = control_type(document.dom(), nodes[node]);
-    // A text input clips its text and its caret to its padding box.
-    const bool was_clipped = clipped_;
-    const rkui_rect old_clip = clip_;
-    const auto restore_clip = [&] noexcept {
-        clipped_ = was_clipped;
-        clip_ = old_clip;
-    };
-    if (control == ControlType::text) {
-        // A text input has no element in it, so no clip is on yet.
-        clipped_ = true;
-        clip_ = rkui_rect{
-            .x = box.x + box.border.left,
-            .y = box.y + box.border.top,
-            .width = box.width - box.border.left - box.border.right,
-            .height = box.height - box.border.top - box.border.bottom,
-        };
-    }
-    switch (control) {
+    switch (control_type(document.dom(), nodes[node])) {
     case ControlType::checkbox:
         return paint_checkbox(document, node);
     case ControlType::range:
         return paint_range(document, node);
     default:
-        break;
+        return {};
     }
-    std::expected<void, Error> painted = paint_children(document, node);
-    if (painted && control == ControlType::text && focus_target_.node == node &&
-        documents_[focus_target_.slot].document == &document) {
-        painted = paint_caret(document, node);
-    }
-    restore_clip();
-    return painted;
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
-std::expected<void, Error> Context::paint_children(const Document& document,
-                                                   NodeIndex node) noexcept {
-    const InlineContent& content = document.inline_content();
-    const std::span<const Node> nodes = document.dom().nodes();
-    for (NodeIndex child = nodes[node].first_child; child != no_node;
-         child = nodes[child].next_sibling) {
-        if (const std::uint32_t run = content.run_at(child);
-            run != no_run && content.runs()[run].container == node) {
-            if (const std::expected<void, Error> painted = paint_run(document, run); !painted) {
-                return painted;
-            }
-            child = content.runs()[run].last_node;
-            continue;
-        }
-        const Display display = document.styles()[child].display;
-        // A run paints the inline boxes.
-        if (display == Display::inline_level || display == Display::inline_block) {
-            continue;
-        }
-        if (const std::expected<void, Error> painted = paint_box(document, child); !painted) {
-            return painted;
-        }
+std::expected<void, Error> Context::paint_end(const Document& document, NodeIndex node) noexcept {
+    if (control_type(document.dom(), document.dom().nodes()[node]) == ControlType::text &&
+        focus_target_.node == node && documents_[focus_target_.slot].document == &document) {
+        return paint_caret(document, node);
     }
     return {};
 }
 
-// NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth of boxes.
 std::expected<void, Error> Context::paint_run(const Document& document,
                                               std::uint32_t run_index) noexcept {
     if (run_index == no_run) {
@@ -3738,12 +3985,6 @@ std::expected<void, Error> Context::paint_run(const Document& document,
         case InlineItemKind::close:
             if (open_count > 0) {
                 opacity_ = outer_opacity.at(--open_count);
-            }
-            break;
-        case InlineItemKind::atomic:
-            if (const std::expected<void, Error> painted = paint_box(document, item.node);
-                !painted) {
-                return painted;
             }
             break;
         case InlineItemKind::text:
@@ -4851,11 +5092,113 @@ Color Context::faded(Color color) const noexcept {
     return color;
 }
 
+// The padding box has the radii of the border box less the borders (CSS
+// Backgrounds 3, section 5.3). Round corners or a turn need the shape clip;
+// the scissor holds it.
+void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept {
+    const std::array<float, radius_count> radii = padding_radii(box, style);
+    const bool round =
+        std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
+    if (round || !transform_.is_axis_aligned()) {
+        const std::expected<Affine, NoInverse> back = inverse(transform_);
+        const Affine to_shape = back ? *back : Affine{};
+        shape_clip_ = rkui_command_clip{};
+        shape_clip_.kind = RKUI_CLIP_ROUNDED_RECT;
+        shape_clip_.shape.rect = rkui_rect{
+            .x = box.x + box.border.left,
+            .y = box.y + box.border.top,
+            .width = back ? box.width - box.border.left - box.border.right : 0.0F,
+            .height = back ? box.height - box.border.top - box.border.bottom : 0.0F,
+        };
+        std::ranges::copy(radii, std::begin(shape_clip_.shape.radii));
+        const std::array<double, 6> matrix = {
+            to_shape.a, to_shape.b, to_shape.c, to_shape.d, to_shape.e, to_shape.f,
+        };
+        for (std::size_t index = 0; index < matrix.size(); ++index) {
+            std::span(shape_clip_.to_shape)[index] = static_cast<float>(matrix.at(index));
+        }
+    }
+}
+
+void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept {
+    if (clip_x && clip_y) {
+        set_shape_clip(box, style);
+    }
+    // A side that does not clip is far out of any screen.
+    constexpr float far = 1.0e9F;
+    const float left = clip_x ? box.x + box.border.left : -far;
+    const float top = clip_y ? box.y + box.border.top : -far;
+    const float right = clip_x ? box.x + box.width - box.border.right : far;
+    const float bottom = clip_y ? box.y + box.height - box.border.bottom : far;
+    // The scissor is the bounding box of the clip after the transform.
+    std::array<double, 4> x_values{};
+    std::array<double, 4> y_values{};
+    const std::array<std::pair<float, float>, 4> corners = {
+        std::pair{left, top},
+        std::pair{right, top},
+        std::pair{right, bottom},
+        std::pair{left, bottom},
+    };
+    for (std::size_t index = 0; index < corners.size(); ++index) {
+        const auto x_position = static_cast<double>(corners.at(index).first);
+        const auto y_position = static_cast<double>(corners.at(index).second);
+        x_values.at(index) = transform_.x_of(x_position, y_position);
+        y_values.at(index) = transform_.y_of(x_position, y_position);
+    }
+    auto new_left = static_cast<float>(*std::ranges::min_element(x_values));
+    auto new_top = static_cast<float>(*std::ranges::min_element(y_values));
+    auto new_right = static_cast<float>(*std::ranges::max_element(x_values));
+    auto new_bottom = static_cast<float>(*std::ranges::max_element(y_values));
+    if (clipped_) {
+        new_left = std::max(new_left, clip_.x);
+        new_top = std::max(new_top, clip_.y);
+        new_right = std::min(new_right, clip_.x + clip_.width);
+        new_bottom = std::min(new_bottom, clip_.y + clip_.height);
+    }
+    clipped_ = true;
+    clip_ = rkui_rect{
+        .x = new_left,
+        .y = new_top,
+        .width = std::max(new_right - new_left, 0.0F),
+        .height = std::max(new_bottom - new_top, 0.0F),
+    };
+}
+
 bool Context::same_clip(const rkui_draw_command& command) const noexcept {
+    const rkui_command_clip& shape = clips_[static_cast<std::size_t>(&command - commands_.data())];
+    if (shape.kind != shape_clip_.kind ||
+        (shape.kind != RKUI_CLIP_NONE && !same_shape(shape, shape_clip_))) {
+        return false;
+    }
     return command.use_scissor == (clipped_ ? 1U : 0U) &&
            (!clipped_ ||
             (command.scissor.x == clip_.x && command.scissor.y == clip_.y &&
              command.scissor.width == clip_.width && command.scissor.height == clip_.height));
+}
+
+std::expected<void, Error> Context::start_command(rkui_material material, std::uint64_t texture,
+                                                  const rkui_material_data* data) noexcept {
+    const auto index_count =
+        static_cast<std::uint32_t>(host_.index_size == 2 ? indices16_.size() : indices32_.size());
+    const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
+        .material = material,
+        .use_scissor = clipped_ ? 1U : 0U,
+        .texture = texture,
+        .scissor =
+            clipped_ ? clip_ : rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
+        .index_offset = index_count,
+        .index_count = 0,
+        .vertex_offset = static_cast<std::uint32_t>(vertices_.size()),
+    });
+    if (!added) {
+        return added;
+    }
+    if (const std::expected<void, Error> pushed =
+            material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
+        !pushed) {
+        return pushed;
+    }
+    return clips_.push_back(shape_clip_);
 }
 
 std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64_t texture,
@@ -4872,25 +5215,9 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         (host_.index_size == 2 &&
          vertex_count + vertices_per_quad - commands_[commands_.size() - 1].vertex_offset >
              max_vertices_16_bit)) {
-        const auto index_count = static_cast<std::uint32_t>(
-            host_.index_size == 2 ? indices16_.size() : indices32_.size());
-        const std::expected<void, Error> added = commands_.push_back(rkui_draw_command{
-            .material = material,
-            .use_scissor = clipped_ ? 1U : 0U,
-            .texture = texture,
-            .scissor =
-                clipped_ ? clip_ : rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
-            .index_offset = index_count,
-            .index_count = 0,
-            .vertex_offset = vertex_count,
-        });
-        if (!added) {
-            return added;
-        }
-        if (const std::expected<void, Error> pushed =
-                material_data_.push_back(data != nullptr ? *data : rkui_material_data{});
-            !pushed) {
-            return pushed;
+        if (const std::expected<void, Error> started = start_command(material, texture, data);
+            !started) {
+            return started;
         }
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];

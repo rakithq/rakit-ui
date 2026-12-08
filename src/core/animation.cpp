@@ -58,6 +58,10 @@ ValueKind kind_of(Property property) noexcept {
     case Property::row_gap:
     case Property::column_gap:
     case Property::letter_spacing:
+    case Property::top:
+    case Property::right:
+    case Property::bottom:
+    case Property::left:
         return ValueKind::length;
     case Property::opacity:
     case Property::flex_grow:
@@ -98,7 +102,8 @@ std::size_t offset_of(Property property, Property first) noexcept {
 // True for a length property that cannot be negative.
 bool is_non_negative(Property property) noexcept {
     return property != Property::letter_spacing &&
-           (property < Property::margin_top || property > Property::margin_left);
+           (property < Property::margin_top || property > Property::margin_left) &&
+           (property < Property::top || property > Property::left);
 }
 
 constexpr double hundred = 100.0;

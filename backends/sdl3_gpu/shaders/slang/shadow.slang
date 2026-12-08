@@ -62,5 +62,5 @@ float4 main(Varyings input) : SV_Target0 {
     float clip = rounded_rect_coverage(input.uv, material.clip_rect, material.clip_radii[0],
                                        material.clip_radii[1]);
     float coverage = has_flag(flag_inset) ? clip * (1.0 - shape) : shape * (1.0 - clip);
-    return float4(input.color.rgb, input.color.a * coverage);
+    return float4(input.color.rgb, input.color.a * coverage * clip_coverage(input.point));
 }

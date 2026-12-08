@@ -17,6 +17,7 @@
 #include "core/localization.hpp"
 #include "core/math.hpp"
 #include "core/models.hpp"
+#include "core/paint_order.hpp"
 #include "core/spatial_navigation.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
@@ -72,7 +73,17 @@ class Context {
           indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           edit_text_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          layers_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          hit_points_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_transforms_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_opacities_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_holders_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          holder_selves_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          node_clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          transforms_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          clip_states_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
     ~Context();
     Context(const Context&) = delete;
@@ -158,6 +169,9 @@ class Context {
     // Error::invalid_handle for a handle that is not an element of a loaded
     // document.
     std::expected<LayoutBox, Error> element_layout(std::uint64_t element) noexcept;
+    // Scrolls the content of an element at the next update.
+    std::expected<void, Error> set_scroll(std::uint64_t element, float x_offset,
+                                          float y_offset) noexcept;
 
     // Sets the viewport of all documents. The next update computes their
     // styles and boxes again, when the viewport is not the same as before.
@@ -176,6 +190,10 @@ class Context {
     // viewport. Gives true when the pointer was over an element that the UI
     // used.
     bool pointer_leave() noexcept;
+    // Scrolls the scroll container under the pointer, or around the focused
+    // element when the pointer is not in the viewport. Gives true when one
+    // scrolled.
+    bool wheel(float x_delta, float y_delta) noexcept;
 
     // Presses or releases the pointer button `button` (0 to 2). Gives true
     // when the UI used the event. A press and a release of button 0 click.
@@ -510,16 +528,39 @@ class Context {
     std::expected<void, Error> add_background_image(const LayoutBox& box, const Style& style,
                                                     std::span<const float> radii,
                                                     const ImageFile& image) noexcept;
-    // Paints the children and the lines of a box, in tree order.
-    std::expected<void, Error> paint_children(const Document& document, NodeIndex node) noexcept;
+    // Adds the padding box of `box` to the clip of the commands, on the axes
+    // that clip.
+    void clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept;
+    // Sets the shape clip to the padding box of `box`, when it has round
+    // corners or the transform turns it.
+    void set_shape_clip(const LayoutBox& box, const Style& style) noexcept;
+    // Starts a draw command with the clip of the paint now.
+    std::expected<void, Error> start_command(rkui_material material, std::uint64_t texture,
+                                             const rkui_material_data* data) noexcept;
     // True when the next quad can go in `command` for its clip.
     [[nodiscard]] bool same_clip(const rkui_draw_command& command) const noexcept;
-    // Paints a box and its content in tree order: its background, then its
-    // children and its lines.
-    std::expected<void, Error> paint_box(const Document& document, NodeIndex node) noexcept;
-    // Paints the lines of a run: backgrounds of inline elements, text and
-    // inline-blocks.
+    // Paints the boxes of a document in paint order (see PaintWalk).
+    std::expected<void, Error> paint_document(const Document& document) noexcept;
+    // Paints the decorations of one box: its background, its image and the
+    // look of a form control, or the run of a text node that is a flex item.
+    std::expected<void, Error> paint_own(const Document& document, NodeIndex node) noexcept;
+    // Paints what comes after the content of a box: the caret of a focused
+    // text input.
+    std::expected<void, Error> paint_end(const Document& document, NodeIndex node) noexcept;
+    // Paints the lines of a run: backgrounds of inline elements and text.
+    // The atomic boxes on the lines paint as their own steps.
     std::expected<void, Error> paint_run(const Document& document, std::uint32_t run) noexcept;
+    // Sets the transform, the opacity and the clip of the paint for a layer
+    // from its parents: the layer paints out of tree order.
+    void set_layer_state(const Document& document, NodeIndex node) noexcept;
+    // Finds for each node of `document` the state that set_layer_state()
+    // gives a layer, so that a layer needs no walk over its parents.
+    std::expected<void, Error> prepare_layer_states(const Document& document) noexcept;
+    // prepare_layer_states() for one node, after its parents.
+    void add_layer_state(const Document& document, NodeIndex node) noexcept;
+    // Makes the work space of the paint walk large enough for `document`.
+    std::expected<void, Error> grow_layers(const Document& document) noexcept;
+    friend class PaintVisitor;
     // Paints the glyphs of a text item with an offset and a color, for the
     // text or for one of its shadows.
     // `blur` is the CSS blur of a text shadow, or 0.
@@ -807,6 +848,12 @@ class Context {
     }
     // True when the focus is on an element of a loaded document.
     [[nodiscard]] bool has_focus() const noexcept { return focus_target_.slot != no_slot; }
+    // Scrolls the scroll containers around the element of `target` so that
+    // it shows (the focus moves of keys, gamepads and code).
+    void scroll_into_view(const PointerTarget& target) noexcept;
+    // Makes the next update scroll the focused element into view, after the
+    // layout of its focus style.
+    void show_focus_at_update() noexcept;
     // Moves the focus to `target`, or takes it away for an empty target.
     // Gives true when it changed.
     bool move_focus(const PointerTarget& target) noexcept;
@@ -882,6 +929,12 @@ class Context {
     bool pointer_used_ = false;
     // The element with :hover that the pointer is over.
     PointerTarget hover_target_;
+    // True when a scroll changed after the last update: the update finds the
+    // hover again.
+    bool scrolled_ = false;
+    // True when a focus move from keys, a gamepad or code waits for the next
+    // update to scroll the focused element into view.
+    bool show_focus_ = false;
     // The element that the first press of the buttons that are held now
     // started on, and if the UI used that press.
     PointerTarget press_target_;
@@ -925,6 +978,8 @@ class Context {
     // The clip rectangle of the quads that the paint adds now.
     bool clipped_ = false;
     rkui_rect clip_{};
+    // The clip of the quads that a scissor cannot give, or RKUI_CLIP_NONE.
+    rkui_command_clip shape_clip_{};
     // The product of the opacity of the box that build_draw_list() paints
     // and of its parents.
     float opacity_ = 1.0F;
@@ -934,8 +989,33 @@ class Context {
     // The transform of the box that build_draw_list() paints: its own CSS
     // transform after the transforms of its parents.
     Affine transform_{};
+    // The work space of the paint walk and the hit tests: one item for each
+    // node of the largest document.
+    Array<PaintLayer> layers_;
+    Array<HitPoint> hit_points_;
+    // The clip of the content of a box, for prepare_layer_states().
+    struct ClipState {
+        bool clipped = false;
+        rkui_rect clip{};
+        rkui_command_clip shape{};
+    };
+    // For each node of the document that paint draws: the index in
+    // transforms_ of the transform of its parents and itself, the product of
+    // its opacity and the opacity of its parents, the box that holds it in
+    // the flow (its containing block), the box that holds absolute boxes in
+    // it (itself or a parent), and the index in clip_states_ of the clip of
+    // its content.
+    Array<std::uint32_t> node_transforms_;
+    Array<float> node_opacities_;
+    Array<NodeIndex> node_holders_;
+    Array<NodeIndex> holder_selves_;
+    Array<std::uint32_t> node_clips_;
+    Array<Affine> transforms_;
+    Array<ClipState> clip_states_;
     // One for each command.
     Array<rkui_material_data> material_data_;
+    // One for each command.
+    Array<rkui_command_clip> clips_;
     Array<rkui_gradient_stop> gradient_stops_;
 };
 

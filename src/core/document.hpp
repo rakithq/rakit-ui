@@ -15,6 +15,7 @@
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
 #include "core/math.hpp"
+#include "core/paint_order.hpp"
 #include "core/style.hpp"
 #include "core/transitions.hpp"
 #include "rakit_ui.h"
@@ -211,6 +212,15 @@ class Document {
     [[nodiscard]] std::span<ReplacedSize> replaced_sizes() noexcept { return replaced_.span(); }
     // Marks the layout as out of date, for a change of an image.
     void invalidate_layout() noexcept { needs_layout_ = true; }
+    // Scrolls the content of `node` at the next layout, which keeps the
+    // offset in the scroll size.
+    void scroll_to(NodeIndex node, float x_offset, float y_offset) noexcept {
+        ScrollArea& scroll = boxes_[node].scroll;
+        scroll.target_x = x_offset;
+        scroll.target_y = y_offset;
+        scroll.has_target = true;
+        needs_layout_ = true;
+    }
 
     // The path of the HTML file, as the host gave it to the load.
     [[nodiscard]] std::string_view path() const noexcept { return {path_.data(), path_.size()}; }
@@ -256,14 +266,19 @@ class Document {
     [[nodiscard]] bool needs_restyle() const noexcept { return needs_restyle_; }
 
     // The element under a point in viewport coordinates, from the
-    // boxes and styles of the last update: the last element in document
-    // order whose border box holds the point after the element's transform
-    // and the transforms of its parents, because it is drawn last, and that
-    // does not have pointer-events: none. In the viewport
-    // but outside all boxes, it is the html element, as in a browser. Gives
-    // no_node when no element is there.
-    [[nodiscard]] NodeIndex hit_test(float x_position, float y_position,
-                                     const Viewport& viewport) const noexcept;
+    // boxes and styles of the last update: the last element in paint order
+    // (PaintWalk) whose border box holds the point after the element's
+    // transform and the transforms of its parents, because it is drawn last,
+    // that is in the clips around it and that does not have pointer-events:
+    // none. In the viewport but outside all boxes, it is the html element, as
+    // in a browser. Gives no_node when no element is there. `layers` and
+    // `points` are the work space of the walk, with one item for each node.
+    // Finds the HitPoint of each node for a point, for hit_test().
+    void find_hit_points(float x_position, float y_position,
+                         std::span<HitPoint> points) const noexcept;
+    [[nodiscard]] NodeIndex hit_test(float x_position, float y_position, const Viewport& viewport,
+                                     std::span<PaintLayer> layers,
+                                     std::span<HitPoint> points) const noexcept;
     // A point in viewport coordinates in the space of the border box of
     // `node` before its transform and the transforms of its parents, as the
     // last update draws them. A transform with no inverse, such as

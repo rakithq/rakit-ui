@@ -30,6 +30,18 @@ cbuffer material_0 : register(b0)
 {
     Material_0 material_0;
 }
+struct Clip_0
+{
+    float4 rect_0;
+    float4  radii_0[2L];
+    float4 matrix_0;
+    float4 offset_kind_0;
+};
+
+cbuffer clip_0 : register(b1)
+{
+    Clip_0 clip_0;
+}
 float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0)
 {
     float2 _S1;
@@ -56,10 +68,10 @@ float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0
     return _S1;
 }
 
-float rounded_rect_distance_0(float2 p_0, float4 rect_0, float4 radii_top_1, float4 radii_bottom_1)
+float rounded_rect_distance_0(float2 p_0, float4 rect_1, float4 radii_top_1, float4 radii_bottom_1)
 {
-    float2 half_size_0 = rect_0.zw * 0.5f;
-    float2 offset_1 = p_0 - (rect_0.xy + half_size_0);
+    float2 half_size_0 = rect_1.zw * 0.5f;
+    float2 offset_1 = p_0 - (rect_1.xy + half_size_0);
     float2 _S2 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
     float2 edge_0 = abs(offset_1) - half_size_0;
     float2 q_0 = edge_0 + _S2;
@@ -101,9 +113,9 @@ float pixel_size_0(float2 p_1)
     return max(0.5f * (length(ddx(p_1)) + length(ddy(p_1))), 9.99999997475242708e-07f);
 }
 
-float rounded_rect_coverage_0(float2 p_2, float4 rect_1, float4 radii_top_2, float4 radii_bottom_2)
+float rounded_rect_coverage_0(float2 p_2, float4 rect_2, float4 radii_top_2, float4 radii_bottom_2)
 {
-    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
 }
 
 float shape_coverage_0(float2 p_3)
@@ -141,19 +153,30 @@ int border_side_0(float2 p_4)
     return side_0;
 }
 
+float clip_coverage_0(float2 point_0)
+{
+    if((clip_0.offset_kind_0.z) < 0.5f)
+    {
+        return 1.0f;
+    }
+    float _S9 = point_0.x;
+    float _S10 = point_0.y;
+    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S9 + clip_0.matrix_0.z * _S10 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S9 + clip_0.matrix_0.w * _S10 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
+}
+
 float4 straight_0(float4 premultiplied_0)
 {
-    float _S9 = premultiplied_0.w;
-    float4 _S10;
-    if(_S9 > 0.0f)
+    float _S11 = premultiplied_0.w;
+    float4 _S12;
+    if(_S11 > 0.0f)
     {
-        _S10 = float4(premultiplied_0.xyz / _S9, _S9);
+        _S12 = float4(premultiplied_0.xyz / _S11, _S11);
     }
     else
     {
-        _S10 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        _S12 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return _S10;
+    return _S12;
 }
 
 struct Varyings_0
@@ -161,41 +184,42 @@ struct Varyings_0
     float4 position_0 : SV_Position;
     float4 color_0 : COLOR0;
     float2 uv_0 : TEXCOORD0;
+    float2 point_1 : TEXCOORD1;
 };
 
 float4 main(Varyings_0 input_0) : SV_TARGET
 {
-    float _S11 = material_0.border_widths_0.w;
-    float _S12 = material_0.border_widths_0.x;
-    float _S13 = material_0.border_widths_0.y;
-    float _S14 = material_0.shape_rect_0.z - _S13 - _S11;
-    float _S15 = material_0.border_widths_0.z;
-    float _S16 = material_0.shape_rect_0.w - _S12 - _S15;
-    float4 inner_rect_0 = float4(material_0.shape_rect_0.x + _S11, material_0.shape_rect_0.y + _S12, _S14, _S16);
-    float4 _S17 = (float4)0.0f;
-    float4 _S18 = max(material_0.shape_radii_0[int(0)] - float4(_S11, _S12, _S13, _S12), _S17);
-    float4 _S19 = max(material_0.shape_radii_0[1L] - float4(_S13, _S15, _S11, _S15), _S17);
+    float _S13 = material_0.border_widths_0.w;
+    float _S14 = material_0.border_widths_0.x;
+    float _S15 = material_0.border_widths_0.y;
+    float _S16 = material_0.shape_rect_0.z - _S15 - _S13;
+    float _S17 = material_0.border_widths_0.z;
+    float _S18 = material_0.shape_rect_0.w - _S14 - _S17;
+    float4 inner_rect_0 = float4(material_0.shape_rect_0.x + _S13, material_0.shape_rect_0.y + _S14, _S16, _S18);
+    float4 _S19 = (float4)0.0f;
+    float4 _S20 = max(material_0.shape_radii_0[int(0)] - float4(_S13, _S14, _S15, _S14), _S19);
+    float4 _S21 = max(material_0.shape_radii_0[1L] - float4(_S15, _S17, _S13, _S17), _S19);
     float outer_0 = shape_coverage_0(input_0.uv_0);
-    bool _S20;
-    if(_S14 > 0.0f)
+    bool _S22;
+    if(_S16 > 0.0f)
     {
-        _S20 = _S16 > 0.0f;
+        _S22 = _S18 > 0.0f;
     }
     else
     {
-        _S20 = false;
+        _S22 = false;
     }
     float inner_0;
-    if(_S20)
+    if(_S22)
     {
-        inner_0 = rounded_rect_coverage_0(input_0.uv_0, inner_rect_0, _S18, _S19);
+        inner_0 = rounded_rect_coverage_0(input_0.uv_0, inner_rect_0, _S20, _S21);
     }
     else
     {
         inner_0 = 0.0f;
     }
     float border_alpha_0 = material_0.border_colors_0[border_side_0(input_0.uv_0)].w * (1.0f - inner_0);
-    float _S21 = 1.0f - border_alpha_0;
-    return straight_0(float4(material_0.border_colors_0[border_side_0(input_0.uv_0)].xyz * border_alpha_0 + input_0.color_0.xyz * input_0.color_0.w * _S21, border_alpha_0 + input_0.color_0.w * _S21) * outer_0);
+    float _S23 = 1.0f - border_alpha_0;
+    return straight_0(float4(material_0.border_colors_0[border_side_0(input_0.uv_0)].xyz * border_alpha_0 + input_0.color_0.xyz * input_0.color_0.w * _S23, border_alpha_0 + input_0.color_0.w * _S23) * outer_0 * clip_coverage_0(input_0.point_1));
 }
 

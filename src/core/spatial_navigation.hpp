@@ -49,7 +49,8 @@ struct NavBox {
 // the direction and a weighted distance on the other axis, and removes a
 // part for the overlap on the other axis. On equal distances, the first
 // candidate wins, but a candidate that holds it wins over it. As in Chrome
-// for elements in one paint layer: the library has no positioned elements.
+// for elements in one paint layer: positioned boxes do not get the priority
+// of their own paint layers.
 //
 // It takes one candidate at a time, in document order, so that the caller
 // needs no list.
@@ -58,7 +59,11 @@ class NavPicker {
     NavPicker(NavRect origin, NavDirection direction, NavRect viewport) noexcept;
 
     // Considers the candidate with the number `index` and the box `box`.
-    void consider(std::size_t index, NavRect box) noexcept;
+    void consider(std::size_t index, NavRect box) noexcept { consider(index, box, box); }
+    // The same, for a candidate that is in view when `reach` meets the
+    // viewport: the box of the scroll container that can scroll it into
+    // view.
+    void consider(std::size_t index, NavRect box, NavRect reach) noexcept;
 
     // The number of the best candidate, or no_candidate.
     [[nodiscard]] std::size_t best() const noexcept { return best_; }

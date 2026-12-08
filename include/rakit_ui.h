@@ -818,6 +818,21 @@ typedef struct rkui_element_layout {
     rkui_edges border;
     /** @brief The used widths of the paddings. */
     rkui_edges padding;
+    /**
+     * @brief How far the content of a scroll container moved to the left, in
+     * px, as scrollLeft gives it in a browser. 0 for another element.
+     */
+    float scroll_x;
+    /** @brief How far the content of a scroll container moved up, in px. */
+    float scroll_y;
+    /**
+     * @brief The width of the area that the content of the element fills, at
+     * least the width of its padding box, as scrollWidth gives it in a
+     * browser but not rounded to whole px.
+     */
+    float scroll_width;
+    /** @brief The height of the same area, as scrollHeight gives it. */
+    float scroll_height;
 } rkui_element_layout;
 
 /**
@@ -832,6 +847,25 @@ typedef struct rkui_element_layout {
  */
 RKUI_API rkui_result rkui_element_get_layout(rkui_context* context, rkui_element element,
                                              rkui_element_layout* out_layout);
+
+/**
+ * @brief Scrolls the content of a scroll container, as scrollLeft and
+ * scrollTop do in a browser.
+ *
+ * A scroll container is an element whose overflow-x or overflow-y is hidden,
+ * scroll or auto. The new offset shows at the next rkui_update, which keeps
+ * it between 0 and the scroll size less the size of the padding box. The
+ * content of another element does not move.
+ *
+ * @param context The context of the element.
+ * @param element The element.
+ * @param x_offset How far the content moves to the left, in CSS px.
+ * @param y_offset How far the content moves up, in CSS px.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a value that is
+ * not finite), RKUI_ERROR_INVALID_HANDLE or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_element_set_scroll(rkui_context* context, rkui_element element,
+                                             float x_offset, float y_offset);
 
 /* ------------------------------------------------------------------------
  * Viewport
@@ -1143,6 +1177,45 @@ typedef struct rkui_material_data {
     uint32_t stop_count;
 } rkui_material_data;
 
+/** @brief The kind of the clip of a draw command, in rkui_command_clip.kind. */
+typedef uint32_t rkui_clip_kind;
+enum {
+    /** @brief No clip other than the scissor rectangle. */
+    RKUI_CLIP_NONE = 0,
+    /**
+     * @brief A rectangle with round corners, which can turn with a
+     * transform: the command draws only inside it.
+     */
+    RKUI_CLIP_ROUNDED_RECT = 1
+};
+
+/**
+ * @brief The clip of a draw command that a scissor rectangle cannot give:
+ * the padding box of an element with overflow other than visible, when it
+ * has round corners or a transform that turns it.
+ *
+ * A reference shader moves the position of the pixel in the draw list
+ * (px, not device px) into the space of `shape` with `to_shape`, and
+ * multiplies the alpha by the coverage of the shape there, as for the shape
+ * of RKUI_MATERIAL_ROUNDED_BOX. The scissor rectangle of the command holds
+ * the clip, so a host that does not read the clips gets square corners. When
+ * clips nest, the command gets the nearest one, and the others only give the
+ * scissor rectangle.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_command_clip {
+    /** @brief RKUI_CLIP_NONE or RKUI_CLIP_ROUNDED_RECT. */
+    rkui_clip_kind kind;
+    /** @brief The clip shape, in its own space. */
+    rkui_rounded_rect shape;
+    /**
+     * @brief The 2D matrix from draw list px to the space of the shape: x' =
+     * m[0] x + m[2] y + m[4] and y' = m[1] x + m[3] y + m[5].
+     */
+    float to_shape[6];
+} rkui_command_clip;
+
 /**
  * @brief The draw list of a frame: flat arrays that a host can copy to GPU
  * buffers with no change.
@@ -1184,6 +1257,11 @@ typedef struct rkui_draw_list {
     const rkui_gradient_stop* gradient_stops;
     /** @brief The number of gradient stops. */
     uint32_t gradient_stop_count;
+    /**
+     * @brief The clips of the commands: command_count items, one for each
+     * command, in the same order. Most are RKUI_CLIP_NONE.
+     */
+    const rkui_command_clip* clips;
 } rkui_draw_list;
 
 /**
@@ -1282,6 +1360,29 @@ RKUI_API rkui_result rkui_pointer_button(rkui_context* context, rkui_pointer_but
  * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT or RKUI_ERROR_BUSY.
  */
 RKUI_API rkui_result rkui_pointer_leave(rkui_context* context, uint32_t* out_used);
+
+/**
+ * @brief Gives the library a turn of the mouse wheel, or a move of a stick or
+ * a touch pad that scrolls.
+ *
+ * The scroll container under the pointer, or the nearest one around it that
+ * can still move in the direction of the deltas, scrolls by the deltas, as in
+ * Chrome. When the pointer is not in the viewport (after rkui_pointer_leave),
+ * the scroll containers around the focused element scroll. Only an axis with
+ * overflow scroll or auto scrolls: overflow hidden clips but does not scroll.
+ * The new offset shows at the next rkui_update.
+ *
+ * @param context The context.
+ * @param x_delta How far the content moves to the left, in CSS px. A
+ * negative value moves it to the right.
+ * @param y_delta How far the content moves up, in CSS px. A host gives a
+ * positive value when the player turns the wheel toward them.
+ * @param out_used Gets 1 when a scroll container scrolled, else 0.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a delta that is
+ * not finite) or RKUI_ERROR_BUSY.
+ */
+RKUI_API rkui_result rkui_pointer_wheel(rkui_context* context, float x_delta, float y_delta,
+                                        uint32_t* out_used);
 
 /** @brief A direction of keyboard and gamepad navigation. */
 typedef uint32_t rkui_nav_direction;

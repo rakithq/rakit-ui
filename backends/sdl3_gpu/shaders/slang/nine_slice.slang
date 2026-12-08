@@ -38,5 +38,5 @@ float4 main(Varyings input) : SV_Target0 {
         slice_axis(input.uv.y, rect.y, rect.y + rect.w, widths.x, widths.z, slice.x, slice.z));
     float4 texel = image.Sample(coordinates);
     return straight(texel * float4(input.color.rgb * input.color.a, input.color.a) *
-                    shape_coverage(input.uv));
+                    shape_coverage(input.uv) * clip_coverage(input.point));
 }

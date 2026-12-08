@@ -34,6 +34,18 @@ Texture2D<float4 > image_texture_0 : register(t0);
 
 SamplerState image_sampler_0 : register(s0);
 
+struct Clip_0
+{
+    float4 rect_0;
+    float4  radii_0[2L];
+    float4 matrix_0;
+    float4 offset_kind_0;
+};
+
+cbuffer clip_0 : register(b1)
+{
+    Clip_0 clip_0;
+}
 float slice_axis_0(float place_0, float low_0, float high_0, float start_0, float end_0, float start_texture_0, float end_texture_0)
 {
     float size_0 = high_0 - low_0;
@@ -87,10 +99,10 @@ float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0
     return _S4;
 }
 
-float rounded_rect_distance_0(float2 p_0, float4 rect_0, float4 radii_top_1, float4 radii_bottom_1)
+float rounded_rect_distance_0(float2 p_0, float4 rect_1, float4 radii_top_1, float4 radii_bottom_1)
 {
-    float2 half_size_0 = rect_0.zw * 0.5f;
-    float2 offset_1 = p_0 - (rect_0.xy + half_size_0);
+    float2 half_size_0 = rect_1.zw * 0.5f;
+    float2 offset_1 = p_0 - (rect_1.xy + half_size_0);
     float2 _S5 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
     float2 edge_0 = abs(offset_1) - half_size_0;
     float2 q_0 = edge_0 + _S5;
@@ -132,9 +144,9 @@ float pixel_size_0(float2 p_1)
     return max(0.5f * (length(ddx(p_1)) + length(ddy(p_1))), 9.99999997475242708e-07f);
 }
 
-float rounded_rect_coverage_0(float2 p_2, float4 rect_1, float4 radii_top_2, float4 radii_bottom_2)
+float rounded_rect_coverage_0(float2 p_2, float4 rect_2, float4 radii_top_2, float4 radii_bottom_2)
 {
-    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_1, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
 }
 
 float shape_coverage_0(float2 p_3)
@@ -142,19 +154,30 @@ float shape_coverage_0(float2 p_3)
     return rounded_rect_coverage_0(p_3, material_0.shape_rect_0, material_0.shape_radii_0[int(0)], material_0.shape_radii_0[1L]);
 }
 
+float clip_coverage_0(float2 point_0)
+{
+    if((clip_0.offset_kind_0.z) < 0.5f)
+    {
+        return 1.0f;
+    }
+    float _S7 = point_0.x;
+    float _S8 = point_0.y;
+    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S7 + clip_0.matrix_0.z * _S8 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S7 + clip_0.matrix_0.w * _S8 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
+}
+
 float4 straight_0(float4 premultiplied_0)
 {
-    float _S7 = premultiplied_0.w;
-    float4 _S8;
-    if(_S7 > 0.0f)
+    float _S9 = premultiplied_0.w;
+    float4 _S10;
+    if(_S9 > 0.0f)
     {
-        _S8 = float4(premultiplied_0.xyz / _S7, _S7);
+        _S10 = float4(premultiplied_0.xyz / _S9, _S9);
     }
     else
     {
-        _S8 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        _S10 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return _S8;
+    return _S10;
 }
 
 struct Varyings_0
@@ -162,14 +185,15 @@ struct Varyings_0
     float4 position_0 : SV_Position;
     float4 color_0 : COLOR0;
     float2 uv_0 : TEXCOORD0;
+    float2 point_1 : TEXCOORD1;
 };
 
 float4 main(Varyings_0 input_0) : SV_TARGET
 {
-    float _S9 = material_0.shape_rect_0.x;
-    float _S10 = material_0.shape_rect_0.y;
-    float2 coordinates_0 = float2(slice_axis_0(input_0.uv_0.x, _S9, _S9 + material_0.shape_rect_0.z, material_0.slice_widths_0.w, material_0.slice_widths_0.y, material_0.slice_0.w, material_0.slice_0.y), slice_axis_0(input_0.uv_0.y, _S10, _S10 + material_0.shape_rect_0.w, material_0.slice_widths_0.x, material_0.slice_widths_0.z, material_0.slice_0.x, material_0.slice_0.z));
+    float _S11 = material_0.shape_rect_0.x;
+    float _S12 = material_0.shape_rect_0.y;
+    float2 coordinates_0 = float2(slice_axis_0(input_0.uv_0.x, _S11, _S11 + material_0.shape_rect_0.z, material_0.slice_widths_0.w, material_0.slice_widths_0.y, material_0.slice_0.w, material_0.slice_0.y), slice_axis_0(input_0.uv_0.y, _S12, _S12 + material_0.shape_rect_0.w, material_0.slice_widths_0.x, material_0.slice_widths_0.z, material_0.slice_0.x, material_0.slice_0.z));
     ;
-    return straight_0(image_texture_0.Sample(image_sampler_0, coordinates_0) * float4(input_0.color_0.xyz * input_0.color_0.w, input_0.color_0.w) * shape_coverage_0(input_0.uv_0));
+    return straight_0(image_texture_0.Sample(image_sampler_0, coordinates_0) * float4(input_0.color_0.xyz * input_0.color_0.w, input_0.color_0.w) * shape_coverage_0(input_0.uv_0) * clip_coverage_0(input_0.point_1));
 }
 

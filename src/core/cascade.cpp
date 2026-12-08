@@ -219,15 +219,16 @@ class Cascader {
             styles_[parent].display == Display::flex ? Display::block : Display::inline_level;
     }
 
-    // A flex item and a top-level element are block-level: inline and
-    // inline-block compute to block (CSS Display 3, section 2.7).
+    // A flex item, a top-level element and an absolute box are block-level:
+    // inline and inline-block compute to block (CSS Display 3, section 2.7).
     void blockify(NodeIndex index) noexcept {
         Style& style = styles_[index];
         if (style.display != Display::inline_level && style.display != Display::inline_block) {
             return;
         }
         const NodeIndex parent = node(index).parent;
-        if (parent == no_node || styles_[parent].display == Display::flex) {
+        if (parent == no_node || styles_[parent].display == Display::flex ||
+            style.position == Positioning::absolute) {
             style.display = Display::block;
         }
     }
