@@ -1835,8 +1835,7 @@ std::expected<void, Error> Context::add_transition_ends() noexcept {
     if (count == 0) {
         return {};
     }
-    if (const std::expected<void, Error> reserved =
-            pending_events_.reserve(pending_events_.size() + count);
+    if (const std::expected<void, Error> reserved = pending_events_.reserve_more(count);
         !reserved) {
         return reserved;
     }

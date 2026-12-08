@@ -1332,7 +1332,7 @@ class Expander {
             const auto offset =
                 key.offset + static_cast<std::uint32_t>(key_text.data() - key.text.data());
             const auto size = key_text.size();
-            if (!text_.reserve(text_.size() + size)) {
+            if (!text_.reserve_more(size)) {
                 return std::unexpected(Error::out_of_memory);
             }
             text = std::string_view(text_.data() + offset, size);

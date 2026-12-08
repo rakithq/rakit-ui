@@ -112,7 +112,7 @@ std::expected<bool, Error> Transitions::advance(double seconds) noexcept {
     if (seconds == 0.0 || running_.empty()) {
         return false;
     }
-    if (const std::expected<void, Error> reserved = ended_.reserve(ended_.size() + running_.size());
+    if (const std::expected<void, Error> reserved = ended_.reserve_more(running_.size());
         !reserved) {
         return std::unexpected(reserved.error());
     }
@@ -260,8 +260,7 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
     }
     // Room for its end record now, so that advance() needs no memory and
     // time never stops for a lack of it.
-    if (const std::expected<void, Error> reserved =
-            ended_.reserve(ended_.size() + running_.size() + 1);
+    if (const std::expected<void, Error> reserved = ended_.reserve_more(running_.size() + 1);
         !reserved) {
         return std::unexpected(reserved.error());
     }

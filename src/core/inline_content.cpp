@@ -644,8 +644,7 @@ class InlineBuilder {
         }
         const float size = style.font_size;
         const float spacing = spaced ? style.letter_spacing.value : 0.0F;
-        if (const std::expected<void, Error> reserved =
-                out_->glyphs_.reserve(out_->glyphs_.size() + shaped_.size());
+        if (const std::expected<void, Error> reserved = out_->glyphs_.reserve_more(shaped_.size());
             !reserved) {
             return reserved;
         }

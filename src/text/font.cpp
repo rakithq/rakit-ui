@@ -237,7 +237,7 @@ std::expected<void, Error> Font::shape(std::string_view text, std::size_t start,
     const hb_glyph_position_t* positions = hb_buffer_get_glyph_positions(buffer, nullptr);
     const std::span<const hb_glyph_info_t> info_span(infos, count);
     const std::span<const hb_glyph_position_t> position_span(positions, count);
-    if (const std::expected<void, Error> reserved = out.reserve(out.size() + count); !reserved) {
+    if (const std::expected<void, Error> reserved = out.reserve_more(count); !reserved) {
         return reserved;
     }
     for (std::size_t index = 0; index < count; ++index) {

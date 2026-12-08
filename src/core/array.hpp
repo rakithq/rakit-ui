@@ -67,6 +67,18 @@ template <class T> class Array {
         return reserve(capacity_ == 0 ? minimum_capacity : capacity_ * 2);
     }
 
+    // Makes room for `count` more items. When they do not fit, doubles the
+    // capacity at least, so that a series of calls allocates only a few
+    // times: a reserve() of the exact size each time copies all items again
+    // at each call.
+    std::expected<void, Error> reserve_more(std::size_t count) noexcept {
+        const std::size_t needed = size_ + count;
+        if (needed <= capacity_) {
+            return {};
+        }
+        return reserve(needed > capacity_ * 2 ? needed : capacity_ * 2);
+    }
+
     std::expected<void, Error> push_back(const T& item) noexcept {
         if (const std::expected<void, Error> reserved = reserve_one_more(); !reserved) {
             return reserved;
@@ -81,15 +93,8 @@ template <class T> class Array {
         if (items.empty()) {
             return {};
         }
-        // When the items do not fit, doubles the capacity at least, so that
-        // a series of calls allocates only a few times.
-        const std::size_t needed = size_ + items.size();
-        if (needed > capacity_) {
-            if (const std::expected<void, Error> reserved =
-                    reserve(needed > capacity_ * 2 ? needed : capacity_ * 2);
-                !reserved) {
-                return reserved;
-            }
+        if (const std::expected<void, Error> reserved = reserve_more(items.size()); !reserved) {
+            return reserved;
         }
         std::memcpy(items_ + size_, items.data(), items.size() * sizeof(T));
         size_ += items.size();
