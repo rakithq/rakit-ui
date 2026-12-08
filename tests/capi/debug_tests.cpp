@@ -516,3 +516,28 @@ TEST_CASE("an update with each debug overlay part fails cleanly when the host ha
     check_out_of_memory(RKUI_DEBUG_OVERLAY_TARGET);
     check_out_of_memory(RKUI_DEBUG_OVERLAY_FOCUS);
 }
+
+TEST_CASE("the debug overlay follows a hot reload of the document") {
+    TestHost host;
+    TestContext context(host);
+    REQUIRE(context.ok());
+    focus_button(host, context.get());
+    REQUIRE(rkui_set_debug_overlay(context.get(), RKUI_DEBUG_OVERLAY_ALL) == RKUI_OK);
+    CHECK(rkui_pointer_move(context.get(), 10.0F, 33.0F, nullptr) == RKUI_OK);
+    (void)frame(context.get());
+
+    // The new file has the button and the div in the other order: the
+    // targets of the overlay must come from the new tree.
+    host.files.add("screen.html",
+                   "<body style=\"margin: 0\"><div style=\"width: 30px; height: 10px\"></div>"
+                   "<button id=\"play\" style=\"width: 60px; height: 20px; margin: 4px; padding: "
+                   "3px; border: 1px solid #000\">Play</button></body>");
+    REQUIRE(rkui_file_changed(context.get(), "screen.html", 11) == RKUI_OK);
+    CHECK(matches_golden("debug_overlay_reload", draw_list_text(frame(context.get()))));
+
+    // The memory report counts the new document.
+    rkui_memory_stats stats{};
+    stats.struct_size = sizeof(rkui_memory_stats);
+    REQUIRE(rkui_get_memory_stats(context.get(), RKUI_MEMORY_TAG_DOCUMENT, &stats) == RKUI_OK);
+    CHECK(stats.current_bytes == host.allocator.live_bytes(RKUI_MEMORY_TAG_DOCUMENT));
+}
