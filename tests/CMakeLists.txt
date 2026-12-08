@@ -104,6 +104,7 @@ endif()
 rakit_add_test(rakit_ui_desktop_tests
     SOURCES
         desktop/files_tests.cpp
+        desktop/watch_tests.cpp
     LIBRARIES rakit_ui_desktop rakit_ui_test_host)
 
 # A C program that uses the C API. It checks that the header is valid C11 and
