@@ -133,13 +133,16 @@ class InlineContent {
   public:
     // Builds the inline content of a document. Reports a warning when text
     // has no font. With a cache, it shapes only text that the cache does not
-    // have, and starts a new build of the cache. Gives Error::out_of_memory
-    // when the host has no memory.
-    static std::expected<InlineContent, Error> build(const Dom& dom, std::span<const Style> styles,
-                                                     std::span<const FontFace> faces,
-                                                     const HostAllocator& allocator,
-                                                     const DiagnosticSink& diagnostics,
-                                                     ShapeCache* cache = nullptr) noexcept;
+    // have, and starts a new build of the cache. With `previous`, the content
+    // of the same nodes and styles before a change of text, and `changed`,
+    // one byte for each node that is 1 for a text node whose text changed, it
+    // copies the runs of the containers with no changed text. Gives
+    // Error::out_of_memory when the host has no memory.
+    static std::expected<InlineContent, Error>
+    build(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,
+          const HostAllocator& allocator, const DiagnosticSink& diagnostics,
+          ShapeCache* cache = nullptr, const InlineContent* previous = nullptr,
+          std::span<const std::uint8_t> changed = {}) noexcept;
 
     explicit InlineContent(const HostAllocator& allocator) noexcept
         : runs_(allocator, RKUI_MEMORY_TAG_TEXT), items_(allocator, RKUI_MEMORY_TAG_TEXT),

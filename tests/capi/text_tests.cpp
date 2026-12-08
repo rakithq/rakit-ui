@@ -10,9 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 using rakit::test::read_browser_file;
@@ -1064,5 +1066,52 @@ TEST_CASE("a bound text that changes to other letters of the same length draws t
     CHECK(std::equal(first.begin() + 4, first.end(), second.begin() + 4));
 
     std::snprintf(name.data(), name.size(), "Bo");
+    CHECK(glyph_places(context.get()) == first);
+}
+
+TEST_CASE("bound text in an inline element and in a flex item draws its new glyphs, and the other "
+          "text stays") {
+    // An update copies the lines of the containers with no changed text, and
+    // makes the lines of the others again.
+    TestHost host;
+    add_fonts(host);
+    host.files.add(
+        "hud.html",
+        R"(<link rel="stylesheet" href="hud.css"><div data-model="hud">)"
+        R"(<p>Lv <span>{{level}}</span></p><div class="row">{{gold}}</div><p>Z</p></div>)");
+    host.files.add("hud.css", std::string(noto_face) +
+                                  "p, div { font-family: Noto Sans } .row { display: flex }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_model hud = 0;
+    REQUIRE(rkui_model_create(context.get(), "hud", 3, &hud) == RKUI_OK);
+    std::array<char, 8> level{"1"};
+    std::array<char, 8> gold{"x"};
+    for (const auto& [name, text] :
+         {std::pair{"level", level.data()}, std::pair{"gold", gold.data()}}) {
+        rkui_binding binding{};
+        binding.struct_size = sizeof(rkui_binding);
+        binding.type = RKUI_BINDING_STRING;
+        binding.data = text;
+        REQUIRE(rkui_model_bind(context.get(), hud, name, std::strlen(name), &binding) == RKUI_OK);
+    }
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "hud.html", &document) == RKUI_OK);
+    // "Lv", "1", "x" and "Z": the space has no glyph quad.
+    const std::vector<float> first = glyph_places(context.get());
+    REQUIRE(first.size() == std::size_t{10});
+
+    std::snprintf(level.data(), level.size(), "22");
+    const std::vector<float> second = glyph_places(context.get());
+    CHECK(second.size() == std::size_t{12});
+    // "Lv" stays, and so do "x" and "Z" after the new digit.
+    CHECK(std::equal(first.begin(), first.begin() + 4, second.begin()));
+    CHECK(std::equal(first.begin() + 6, first.end(), second.begin() + 8));
+
+    std::snprintf(gold.data(), gold.size(), "yy");
+    CHECK(glyph_places(context.get()).size() == std::size_t{14});
+
+    std::snprintf(level.data(), level.size(), "1");
+    std::snprintf(gold.data(), gold.size(), "x");
     CHECK(glyph_places(context.get()) == first);
 }

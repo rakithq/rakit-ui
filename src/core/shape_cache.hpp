@@ -28,7 +28,9 @@ class ShapeCache {
     explicit ShapeCache(const HostAllocator& allocator) noexcept
         : generations_{{Generation(allocator), Generation(allocator)}}, allocator_(allocator) {}
 
-    // Starts a new build.
+    // Starts a new build. A build that keeps the generation (it shapes only
+    // changed text) can call shape() many times: when the new generation
+    // gets too large, shape() starts a new one by itself.
     void start() noexcept;
 
     // Appends the glyphs of `length` bytes of `text` from `start`, as
@@ -87,6 +89,10 @@ class ShapeCache {
     // The new generation is generations_[current_].
     std::array<Generation, 2> generations_;
     std::size_t current_ = 0;
+    // The size of the new generation that starts a newer one: twice the
+    // size of the last full one, at least.
+    std::size_t limit_ = minimum_limit;
+    static constexpr std::size_t minimum_limit = 1024;
     HostAllocator allocator_;
 };
 

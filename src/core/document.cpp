@@ -963,10 +963,27 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
 std::expected<void, Error> Document::bind_text(BoundTree tree, const Viewport& viewport) noexcept {
     show_input_texts(tree.dom, [](NodeIndex same) noexcept { return same; });
     // No attribute changed, so no selector and no style attribute gives
-    // other values: only the text needs its fonts and its shape again.
+    // other values: only the runs with changed text need their fonts and
+    // their shape again.
+    const std::span<const Node> old_nodes = tree_.dom.nodes();
+    const std::span<const Node> new_nodes = tree.dom.nodes();
+    Array<std::uint8_t> changed(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = changed.reserve(new_nodes.size()); !reserved) {
+        return reserved;
+    }
+    for (NodeIndex index = 0; index < new_nodes.size(); ++index) {
+        changed.push_back_within_capacity(new_nodes[index].kind == NodeKind::text &&
+                                                  old_nodes[index].name_or_text !=
+                                                      new_nodes[index].name_or_text
+                                              ? 1
+                                              : 0);
+    }
+    // Shown styles from a cascade with transition values give the content
+    // other text styles: then the build makes all runs again.
+    const InlineContent* previous = content_from_shown_ ? nullptr : &inline_content_;
     std::expected<InlineContent, Error> content =
         InlineContent::build(tree.dom, computed_.styles(), font_faces_.span(), allocator_,
-                             DiagnosticSink::none(), &shape_cache_);
+                             DiagnosticSink::none(), &shape_cache_, previous, changed.span());
     if (!content) {
         return std::unexpected(content.error());
     }

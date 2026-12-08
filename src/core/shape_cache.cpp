@@ -5,6 +5,7 @@
 #include "rakit_ui.h"
 #include "text/font.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -42,6 +43,7 @@ std::size_t spread(std::uint64_t hash) noexcept {
 } // namespace
 
 void ShapeCache::start() noexcept {
+    limit_ = std::max(minimum_limit, 2 * std::span(generations_)[current_].entries.size());
     current_ = 1 - current_;
     Generation& fresh = std::span(generations_)[current_];
     fresh.entries.clear();
@@ -73,6 +75,9 @@ const ShapeCache::Entry* ShapeCache::find(const Generation& generation,
 }
 
 void ShapeCache::keep(const Request& request, std::span<const ShapedGlyph> glyphs) noexcept {
+    if (std::span(generations_)[current_].entries.size() >= limit_) {
+        start();
+    }
     Generation& generation = std::span(generations_)[current_];
     // At most half of the places are full, so that a search is short.
     if ((generation.entries.size() + 1) * 2 > generation.slots.size()) {
@@ -142,14 +147,19 @@ std::expected<void, Error> ShapeCache::shape(const Font& font, std::string_view 
     if (const Entry* entry = find(fresh, request); entry != nullptr) {
         return out.append(fresh.glyphs.span().subspan(entry->first_glyph, entry->glyph_count));
     }
+    const std::size_t first = out.size();
     const Generation& old = std::span(generations_)[1 - current_];
     if (const Entry* entry = find(old, request); entry != nullptr) {
-        const std::span<const ShapedGlyph> glyphs =
-            old.glyphs.span().subspan(entry->first_glyph, entry->glyph_count);
-        keep(request, glyphs);
-        return out.append(glyphs);
+        if (const std::expected<void, Error> appended =
+                out.append(old.glyphs.span().subspan(entry->first_glyph, entry->glyph_count));
+            !appended) {
+            return appended;
+        }
+        // From `out`: keep() can start a new generation, which clears the
+        // old one.
+        keep(request, out.span().subspan(first));
+        return {};
     }
-    const std::size_t first = out.size();
     if (const std::expected<void, Error> shaped = font.shape(text, start, length, ligatures, out);
         !shaped) {
         return shaped;
