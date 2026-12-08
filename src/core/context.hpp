@@ -84,7 +84,17 @@ class Context {
           clip_states_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
-          gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
+          gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          run_paints_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          run_paint_starts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_indices16_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_indices32_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_commands_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          patch_marks_(allocator, RKUI_MEMORY_TAG_DRAW_LIST) {}
     ~Context();
     Context(const Context&) = delete;
     Context& operator=(const Context&) = delete;
@@ -485,6 +495,38 @@ class Context {
     find_source_element(std::uint64_t handle) const noexcept;
     void clear_draw_list() noexcept;
     std::expected<void, Error> build_draw_list() noexcept;
+    // After a change of only the lines of some containers (see
+    // Document::paint_full()): paints only their runs again, in the place of
+    // their parts of the last draw list. Gives false when it cannot, and the
+    // draw list must be built again.
+    std::expected<bool, Error> patch_draw_list() noexcept;
+    // True when the parts of the runs of the last full build fit the
+    // documents, and no document changed more than lines.
+    [[nodiscard]] bool can_patch_draw_list() const noexcept;
+    // patch_draw_list() for the document at place `order` of draw_order_.
+    std::expected<bool, Error> patch_document(std::size_t order) noexcept;
+    // The draw list of an update: patch_draw_list() when it can, or else
+    // build_draw_list().
+    std::expected<void, Error> paint_frame() noexcept;
+    // patch_draw_list() for one run, with its part of the last draw list.
+    std::expected<bool, Error> patch_run(const Document& document, std::uint32_t run,
+                                         std::size_t record) noexcept;
+    struct RunPaint;
+    // Paints a run alone into the patch work space, with the paint state of
+    // its part of the last build.
+    std::expected<void, Error> paint_patch(const Document& document, std::uint32_t run,
+                                           const RunPaint& old) noexcept;
+    // True when a full build would put the quads of the patch work space and
+    // the quads next to the part `old` in one command.
+    [[nodiscard]] bool patch_shares_command(const RunPaint& old) const noexcept;
+    // Puts the patch work space in the place of the part `old`, and moves
+    // the commands and the parts after it.
+    std::expected<void, Error> put_patch(const RunPaint& old) noexcept;
+    // Paints a run as paint_run() does, and keeps its part of the draw list
+    // and the paint state for patch_run().
+    std::expected<void, Error> paint_run_kept(const Document& document, std::uint32_t run) noexcept;
+    // Swaps the draw list with the patch work space.
+    void swap_patch_arrays() noexcept;
     // The vertices of a quad of the draw list.
     static constexpr std::size_t vertices_per_quad = 4;
     // A rectangle of the draw list in px, and its texture coordinates.
@@ -1112,6 +1154,52 @@ class Context {
     // One for each command.
     Array<rkui_command_clip> clips_;
     Array<rkui_gradient_stop> gradient_stops_;
+
+    // The part of the draw list that a run painted in the last full build,
+    // with the paint state before it. A part has whole commands: `valid` is
+    // false when the run shared a command with a box before or after it, or
+    // when it did not paint.
+    struct RunPaint {
+        NodeIndex container = no_node;
+        bool valid = false;
+        // The order of the paint of the runs of all documents.
+        std::uint32_t sequence = 0;
+        std::uint32_t command_begin = 0;
+        std::uint32_t command_end = 0;
+        std::uint32_t vertex_begin = 0;
+        std::uint32_t vertex_end = 0;
+        std::uint32_t index_begin = 0;
+        std::uint32_t index_end = 0;
+        Affine transform{};
+        float opacity = 1.0F;
+        bool clipped = false;
+        rkui_rect clip{};
+        rkui_command_clip shape_clip{};
+        NodeIndex canvas_node = no_node;
+    };
+    // The runs of the documents in draw order: the runs of the document at
+    // place `order` of draw_order_ start at run_paint_starts_[order].
+    Array<RunPaint> run_paints_;
+    Array<std::uint32_t> run_paint_starts_;
+    // The document whose runs build_draw_list() paints now, and its first
+    // item in run_paints_.
+    std::uint32_t run_paint_first_ = 0;
+    std::uint32_t run_paint_sequence_ = 0;
+    // True when run_paints_ holds the parts of the current draw list.
+    bool runs_kept_ = false;
+    // True when a change from outside the documents (input, scroll, the
+    // viewport, a new document, an animation) needs a full build of the
+    // draw list.
+    bool full_paint_ = true;
+    // The work space of patch_run(): the draw list of one run.
+    Array<rkui_vertex> patch_vertices_;
+    Array<std::uint16_t> patch_indices16_;
+    Array<std::uint32_t> patch_indices32_;
+    Array<rkui_draw_command> patch_commands_;
+    Array<rkui_material_data> patch_material_data_;
+    Array<rkui_command_clip> patch_clips_;
+    Array<rkui_gradient_stop> patch_gradient_stops_;
+    Array<std::uint8_t> patch_marks_;
 
     // The debug overlay (src/core/debug_overlay.cpp): adds its commands
     // after the commands of all documents.

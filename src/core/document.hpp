@@ -106,7 +106,8 @@ class Document {
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
           shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
-          relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT), shape_cache_(allocator),
+          relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), shape_cache_(allocator),
           allocator_(allocator) {
         // The styles of a new document are from these states. Without
         // memory, the first restyle computes all styles.
@@ -173,7 +174,9 @@ class Document {
     // What a bind changed.
     enum class BindChange : std::uint8_t {
         none,
-        // Text or attributes: the nodes are the same.
+        // Only text: the nodes and the attributes are the same.
+        text,
+        // Attributes, and maybe text: the nodes are the same.
         content,
         // Nodes: remap() gives the new node of an old node.
         nodes,
@@ -384,7 +387,25 @@ class Document {
     // Computes the shown styles again when the last try had no memory.
     // Gives Error::out_of_memory when the host still has none.
     std::expected<void, Error> show_transitions(const Viewport& viewport) noexcept {
-        return needs_shown_ ? refresh_shown(viewport) : std::expected<void, Error>();
+        if (!needs_shown_) {
+            return {};
+        }
+        paint_full_ = true;
+        return refresh_shown(viewport);
+    }
+
+    // What changed for the paint after clear_paint_change(): when
+    // paint_full() is false, only the lines of paint_lines() moved, after a
+    // change of only text, and the rest of the last draw list stays true.
+    // The context also knows the changes from outside (input, scroll, the
+    // viewport): this tells only the changes in the document.
+    [[nodiscard]] bool paint_full() const noexcept { return paint_full_; }
+    [[nodiscard]] std::span<const NodeIndex> paint_lines() const noexcept {
+        return paint_lines_.span();
+    }
+    void clear_paint_change() noexcept {
+        paint_full_ = false;
+        paint_lines_.clear();
     }
 
   private:
@@ -573,6 +594,9 @@ class Document {
     // The containers whose lines the next layout makes again, or empty for a
     // full layout.
     Array<NodeIndex> relayout_;
+    // See paint_full().
+    Array<NodeIndex> paint_lines_;
+    bool paint_full_ = true;
     // The shaped text of the last builds of the inline content. A cache only:
     // present() and the other const steps can fill it.
     mutable ShapeCache shape_cache_;

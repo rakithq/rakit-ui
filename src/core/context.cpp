@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -1214,6 +1215,7 @@ std::expected<std::uint64_t, Error> Context::load_document(std::string_view path
     slot.document = *document;
     draw_order_.push_back_within_capacity(static_cast<std::uint32_t>(index));
     dirty_ = true;
+    full_paint_ = true;
     return make_handle(index, context_tag(this), slot.generation);
 }
 
@@ -1404,6 +1406,7 @@ std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcep
         slot.element_wrapped || (slot.element_generation & element_generation_mask) == 0;
     destroy_document(old);
     dirty_ = true;
+    full_paint_ = true;
     return {};
 }
 
@@ -1443,6 +1446,7 @@ std::expected<void, Error> Context::unload_document(std::uint64_t handle) noexce
         reload_focus_ = ReloadFocus{};
     }
     dirty_ = true;
+    full_paint_ = true;
     return {};
 }
 
@@ -1516,6 +1520,7 @@ std::expected<void, Error> Context::reload_style_sheets(Document& document) noex
     release_fonts(styles->faces.span());
     document.set_sheet_paths(std::move(styles->sheets.paths), std::move(*sheet_paths));
     dirty_ = true;
+    full_paint_ = true;
     return {};
 }
 
@@ -2056,6 +2061,7 @@ std::expected<void, Error> Context::set_scroll(std::uint64_t element, float x_of
     }
     documents_[found->slot].document->scroll_to(found->node, x_offset, y_offset);
     dirty_ = true;
+    full_paint_ = true;
     scrolled_ = true;
     show_focus_ = false;
     return {};
@@ -2072,6 +2078,7 @@ void Context::set_viewport(const Viewport& viewport) noexcept {
     // The bitmap text limit changes only the glyphs of the draw list.
     viewport_changed_ = viewport_changed_ || !same_media;
     dirty_ = true;
+    full_paint_ = true;
 }
 
 std::expected<void, Error> Context::read_models() noexcept {
@@ -2241,10 +2248,15 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
         if (*changed != Document::BindChange::none) {
             changed_any = true;
             dirty_ = true;
+            // A change of only text can patch the draw list.
+            full_paint_ = full_paint_ || *changed != Document::BindChange::text;
         }
     }
     for (const std::uint32_t index : draw_order_.span()) {
-        dirty_ = documents_[index].document->end_pending() || dirty_;
+        if (documents_[index].document->end_pending()) {
+            dirty_ = true;
+            full_paint_ = true;
+        }
     }
     return changed_any;
 }
@@ -2532,7 +2544,10 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
         if (!advanced) {
             return std::unexpected(advanced.error());
         }
-        dirty_ = dirty_ || *advanced;
+        if (*advanced) {
+            dirty_ = true;
+            full_paint_ = true;
+        }
     }
     // The events know their elements before the bindings change the nodes.
     if (const std::expected<void, Error> added = add_transition_ends(); !added) {
@@ -2561,6 +2576,8 @@ std::expected<void, Error> Context::update_frame() noexcept {
     const auto fail = [this](Error error) noexcept {
         const bool had_draw_list = !commands_.empty();
         clear_draw_list();
+        runs_kept_ = false;
+        full_paint_ = true;
         draw_list_changed_ = draw_list_changed_ || had_draw_list;
         return std::unexpected(error);
     };
@@ -2603,14 +2620,38 @@ std::expected<void, Error> Context::update_frame() noexcept {
         }
         document.layout(viewport_);
     }
-    if (const std::expected<void, Error> built = build_draw_list(); !built) {
-        return fail(built.error());
+    if (const std::expected<void, Error> painted = paint_frame(); !painted) {
+        return fail(painted.error());
     }
     // Glyphs that did not fit in a full atlas are missing: the next update
     // draws again with a clear atlas. When the glyphs of one draw list do not
     // fit in a clear atlas, they stay missing.
     dirty_ = atlas_ != nullptr && atlas_->full() && !atlas_cleared_;
+    full_paint_ = dirty_;
     draw_list_changed_ = true;
+    return {};
+}
+
+std::expected<void, Error> Context::paint_frame() noexcept {
+    // After a change of only text, only the runs of its containers paint
+    // again, when nothing else changed.
+    bool patched = false;
+    if (!full_paint_) {
+        const std::expected<bool, Error> done = patch_draw_list();
+        if (!done) {
+            return std::unexpected(done.error());
+        }
+        patched = *done;
+    }
+    if (!patched) {
+        if (const std::expected<void, Error> built = build_draw_list(); !built) {
+            return built;
+        }
+    }
+    for (const std::uint32_t index : draw_order_.span()) {
+        documents_[index].document->clear_paint_change();
+    }
+    full_paint_ = false;
     return {};
 }
 
@@ -2636,7 +2677,10 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
     }
     for (std::size_t order = 0; order < draw_order_.size(); ++order) {
         Document& document = *documents_[draw_order_[order]].document;
-        dirty_ = document.set_hover(order == target_order ? target : no_node) || dirty_;
+        if (document.set_hover(order == target_order ? target : no_node)) {
+            dirty_ = true;
+            full_paint_ = true;
+        }
     }
     hover_target_ = target_order < draw_order_.size()
                         ? PointerTarget{.slot = draw_order_[target_order], .node = target}
@@ -2890,7 +2934,10 @@ void Context::note_key_input() noexcept {
     // element that has the focus now.
     pointer_input_ = false;
     // The draw list then needs the ring.
-    dirty_ = dirty_ || (!focus_visible_ && has_focus());
+    if ((!focus_visible_ && has_focus())) {
+        dirty_ = true;
+        full_paint_ = true;
+    }
     focus_visible_ = true;
 }
 
@@ -2952,6 +2999,7 @@ bool Context::key(std::uint32_t key) noexcept {
         break;
     }
     dirty_ = true;
+    full_paint_ = true;
     return true;
 }
 
@@ -3017,6 +3065,7 @@ void Context::change_input(std::uint32_t slot, NodeIndex node, std::uint32_t car
         return;
     }
     dirty_ = true;
+    full_paint_ = true;
     send_event(RKUI_EVENT_INPUT, HandlerEvent::input, slot, node);
 }
 
@@ -3074,6 +3123,7 @@ Context::PointerTarget Context::change_range(std::uint32_t slot, NodeIndex node,
     }
     document.set_range_value(node, shown, bound);
     dirty_ = true;
+    full_paint_ = true;
     return track_event(RKUI_EVENT_INPUT, HandlerEvent::input,
                        PointerTarget{.slot = slot, .node = node});
 }
@@ -3084,6 +3134,7 @@ bool Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
     if (name.empty()) {
         document.toggle_checked(node);
         dirty_ = true;
+        full_paint_ = true;
         return true;
     }
     const bool checked = (document.states()[node] & element_state_checked) == 0;
@@ -3092,6 +3143,7 @@ bool Context::toggle_checkbox(std::uint32_t slot, NodeIndex node) noexcept {
     }
     document.set_checked(node, checked);
     dirty_ = true;
+    full_paint_ = true;
     return true;
 }
 
@@ -3433,7 +3485,10 @@ void Context::set_target_state(const PointerTarget& target, bool (Document::*set
     if (target.slot == no_slot || documents_[target.slot].document == nullptr) {
         return;
     }
-    dirty_ = (documents_[target.slot].document->*set)(node) || dirty_;
+    if ((documents_[target.slot].document->*set)(node)) {
+        dirty_ = true;
+        full_paint_ = true;
+    }
 }
 
 bool Context::wheel(float x_delta, float y_delta) noexcept {
@@ -3470,6 +3525,7 @@ bool Context::wheel(float x_delta, float y_delta) noexcept {
         const float y_offset = moves_y ? std::clamp(scroll_y + y_delta, 0.0F, room_y) : scroll_y;
         document.scroll_to(node, x_offset, y_offset);
         dirty_ = true;
+        full_paint_ = true;
         scrolled_ = true;
         // A scroll after a focus move wins over the scroll of the focus.
         show_focus_ = false;
@@ -3481,7 +3537,10 @@ bool Context::wheel(float x_delta, float y_delta) noexcept {
 bool Context::pointer_leave() noexcept {
     pointer_inside_ = false;
     for (const std::uint32_t index : draw_order_.span()) {
-        dirty_ = documents_[index].document->set_hover(no_node) || dirty_;
+        if (documents_[index].document->set_hover(no_node)) {
+            dirty_ = true;
+            full_paint_ = true;
+        }
     }
     const bool used = pointer_or_press_used();
     pointer_used_ = false;
@@ -3566,6 +3625,7 @@ bool Context::navigate(std::uint32_t direction) noexcept {
 void Context::show_focus_at_update() noexcept {
     show_focus_ = true;
     dirty_ = true;
+    full_paint_ = true;
 }
 
 void Context::scroll_into_view(const PointerTarget& target) noexcept {
@@ -3622,6 +3682,7 @@ void Context::scroll_into_view(const PointerTarget& target) noexcept {
         }
         document.scroll_to(node, x_offset, y_offset);
         dirty_ = true;
+        full_paint_ = true;
         scrolled_ = true;
     }
 }
@@ -3975,8 +4036,21 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
     if (atlas_cleared_) {
         atlas_->clear();
     }
+    run_paints_.clear();
+    run_paint_starts_.clear();
+    // 0 is for the parts of runs that did not paint.
+    run_paint_sequence_ = 1;
+    runs_kept_ = static_cast<bool>(run_paint_starts_.reserve(draw_order_.size()));
     for (const std::uint32_t index : draw_order_.span()) {
         const Document& document = *documents_[index].document;
+        // A part of the draw list for each run, for patch_draw_list().
+        run_paint_first_ = static_cast<std::uint32_t>(run_paints_.size());
+        run_paint_starts_.push_back_within_capacity(run_paint_first_);
+        const std::size_t run_count = document.inline_content().runs().size();
+        runs_kept_ = runs_kept_ && run_paints_.reserve_more(run_count);
+        for (std::size_t run = 0; runs_kept_ && run < run_count; ++run) {
+            run_paints_.push_back_within_capacity(RunPaint{});
+        }
         // The background color of the root element, or of the body when the
         // root has none, fills the viewport (CSS Backgrounds 3, section 2.11).
         canvas_node_ = canvas_node(document);
@@ -4003,7 +4077,279 @@ std::expected<void, Error> Context::build_draw_list() noexcept {
         }
         canvas_node_ = no_node;
     }
+    // A part is whole commands only when no later box added quads to its last
+    // command.
+    for (RunPaint& paint : run_paints_.span()) {
+        if (paint.valid && paint.command_end > paint.command_begin) {
+            const rkui_draw_command& last = commands_[paint.command_end - 1];
+            paint.valid = last.index_offset + last.index_count == paint.index_end;
+        }
+    }
     return paint_debug_overlay();
+}
+
+std::expected<void, Error> Context::paint_run_kept(const Document& document,
+                                                   std::uint32_t run) noexcept {
+    const std::size_t record = std::size_t{run_paint_first_} + run;
+    if (!runs_kept_ || run == no_run || record >= run_paints_.size()) {
+        return paint_run(document, run);
+    }
+    const auto index_count = [this] noexcept {
+        return static_cast<std::uint32_t>(host_.index_size == 2 ? indices16_.size()
+                                                                : indices32_.size());
+    };
+    RunPaint paint{
+        .container = document.inline_content().runs()[run].container,
+        .valid = false,
+        .sequence = run_paint_sequence_++,
+        .command_begin = static_cast<std::uint32_t>(commands_.size()),
+        .command_end = 0,
+        .vertex_begin = static_cast<std::uint32_t>(vertices_.size()),
+        .vertex_end = 0,
+        .index_begin = index_count(),
+        .index_end = 0,
+        .transform = transform_,
+        .opacity = opacity_,
+        .clipped = clipped_,
+        .clip = clip_,
+        .shape_clip = shape_clip_,
+        .canvas_node = canvas_node_,
+    };
+    if (const std::expected<void, Error> painted = paint_run(document, run); !painted) {
+        return painted;
+    }
+    paint.command_end = static_cast<std::uint32_t>(commands_.size());
+    paint.vertex_end = static_cast<std::uint32_t>(vertices_.size());
+    paint.index_end = index_count();
+    // The run has whole commands when its first quad started a command. A
+    // run that painted nothing has an empty part.
+    const bool empty = paint.vertex_end == paint.vertex_begin;
+    paint.valid = empty ? paint.command_end == paint.command_begin
+                        : paint.command_end > paint.command_begin &&
+                              commands_[paint.command_begin].index_offset == paint.index_begin &&
+                              commands_[paint.command_begin].vertex_offset == paint.vertex_begin;
+    run_paints_[record] = paint;
+    return {};
+}
+
+void Context::swap_patch_arrays() noexcept {
+    std::swap(vertices_, patch_vertices_);
+    std::swap(indices16_, patch_indices16_);
+    std::swap(indices32_, patch_indices32_);
+    std::swap(commands_, patch_commands_);
+    std::swap(material_data_, patch_material_data_);
+    std::swap(clips_, patch_clips_);
+    std::swap(gradient_stops_, patch_gradient_stops_);
+}
+
+namespace {
+
+// True when a full build could put the quads of `second` in the command
+// `first`: the same material, texture and clip. A material with material
+// data never shares a command, but this test is the safe side.
+bool can_share(const rkui_draw_command& first, const rkui_command_clip& first_clip,
+               const rkui_draw_command& second, const rkui_command_clip& second_clip) noexcept {
+    return first.material == second.material && first.texture == second.texture &&
+           first.use_scissor == second.use_scissor && first.scissor.x == second.scissor.x &&
+           first.scissor.y == second.scissor.y && first.scissor.width == second.scissor.width &&
+           first.scissor.height == second.scissor.height && first_clip.kind == second_clip.kind &&
+           (first_clip.kind == RKUI_CLIP_NONE || same_shape(first_clip, second_clip));
+}
+
+} // namespace
+
+bool Context::can_patch_draw_list() const noexcept {
+    if (!runs_kept_ || debug_overlay_ != 0 || run_paint_starts_.size() != draw_order_.size() ||
+        (atlas_ != nullptr && atlas_->full())) {
+        return false;
+    }
+    for (std::size_t order = 0; order < draw_order_.size(); ++order) {
+        const Document& document = *documents_[draw_order_[order]].document;
+        const std::size_t first = run_paint_starts_[order];
+        const std::size_t end =
+            order + 1 < draw_order_.size() ? run_paint_starts_[order + 1] : run_paints_.size();
+        if (document.paint_full() || document.inline_content().runs().size() != end - first) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::expected<bool, Error> Context::patch_draw_list() noexcept {
+    if (!can_patch_draw_list()) {
+        return false;
+    }
+    for (std::size_t order = 0; order < draw_order_.size(); ++order) {
+        const std::expected<bool, Error> patched = patch_document(order);
+        if (!patched || !*patched) {
+            return patched;
+        }
+    }
+    return true;
+}
+
+std::expected<bool, Error> Context::patch_document(std::size_t order) noexcept {
+    const Document& document = *documents_[draw_order_[order]].document;
+    const std::span<const NodeIndex> lines = document.paint_lines();
+    if (lines.empty()) {
+        return true;
+    }
+    // Marks the containers, so that each run is painted once.
+    const std::size_t node_count = document.dom().nodes().size();
+    patch_marks_.clear();
+    if (const std::expected<void, Error> reserved = patch_marks_.reserve(node_count); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    for (std::size_t node = 0; node < node_count; ++node) {
+        patch_marks_.push_back_within_capacity(0);
+    }
+    for (const NodeIndex container : lines) {
+        if (container < node_count) {
+            patch_marks_[container] = 1;
+        }
+    }
+    const std::span<const InlineRun> runs = document.inline_content().runs();
+    for (std::uint32_t run = 0; run < runs.size(); ++run) {
+        if (runs[run].container >= node_count || patch_marks_[runs[run].container] == 0) {
+            continue;
+        }
+        const std::expected<bool, Error> patched =
+            patch_run(document, run, std::size_t{run_paint_starts_[order]} + run);
+        if (!patched || !*patched) {
+            return patched;
+        }
+    }
+    return true;
+}
+
+std::expected<bool, Error> Context::patch_run(const Document& document, std::uint32_t run,
+                                              std::size_t record) noexcept {
+    const RunPaint old = run_paints_[record];
+    if (!old.valid || old.container != document.inline_content().runs()[run].container) {
+        return false;
+    }
+    for (std::uint32_t command = old.command_begin; command < old.command_end; ++command) {
+        if (commands_[command].material == RKUI_MATERIAL_GRADIENT) {
+            return false;
+        }
+    }
+    if (const std::expected<void, Error> painted = paint_patch(document, run, old); !painted) {
+        return std::unexpected(painted.error());
+    }
+    if (!patch_gradient_stops_.empty() || (atlas_ != nullptr && atlas_->full()) ||
+        patch_shares_command(old)) {
+        return false;
+    }
+    if (const std::expected<void, Error> put = put_patch(old); !put) {
+        return std::unexpected(put.error());
+    }
+    return true;
+}
+
+std::expected<void, Error> Context::paint_patch(const Document& document, std::uint32_t run,
+                                                const RunPaint& old) noexcept {
+    // The run alone, in the work space, with the paint state of the last
+    // build.
+    swap_patch_arrays();
+    clear_draw_list();
+    const RestoreValue restore_transform(transform_);
+    const RestoreValue restore_opacity(opacity_);
+    const RestoreValue restore_clipped(clipped_);
+    const RestoreValue restore_clip(clip_);
+    const RestoreValue restore_shape_clip(shape_clip_);
+    const RestoreValue restore_canvas(canvas_node_);
+    transform_ = old.transform;
+    opacity_ = old.opacity;
+    clipped_ = old.clipped;
+    clip_ = old.clip;
+    shape_clip_ = old.shape_clip;
+    canvas_node_ = old.canvas_node;
+    const std::expected<void, Error> painted = paint_run(document, run);
+    swap_patch_arrays();
+    return painted;
+}
+
+bool Context::patch_shares_command(const RunPaint& old) const noexcept {
+    // A full build would put the first or the last new quads in the command
+    // before or after the part when they can share it.
+    const std::span<const rkui_draw_command> fresh = patch_commands_.span();
+    const bool has_before = old.command_begin > 0;
+    const bool has_after = old.command_end < commands_.size();
+    if (fresh.empty()) {
+        return has_before && has_after && old.command_end > old.command_begin &&
+               can_share(commands_[old.command_begin - 1], clips_[old.command_begin - 1],
+                         commands_[old.command_end], clips_[old.command_end]);
+    }
+    return (has_before && can_share(commands_[old.command_begin - 1], clips_[old.command_begin - 1],
+                                    fresh[0], patch_clips_[0])) ||
+           (has_after && can_share(fresh[fresh.size() - 1], patch_clips_[fresh.size() - 1],
+                                   commands_[old.command_end], clips_[old.command_end]));
+}
+
+std::expected<void, Error> Context::put_patch(const RunPaint& old) noexcept {
+    // The new commands point into the new parts of the vertices and the
+    // indices. The indices count from the vertex offset of their command,
+    // so they stay.
+    for (rkui_draw_command& command : patch_commands_.span()) {
+        command.index_offset += old.index_begin;
+        command.vertex_offset += old.vertex_begin;
+    }
+    const bool short_indices = host_.index_size == 2;
+    const std::size_t new_indices =
+        short_indices ? patch_indices16_.size() : patch_indices32_.size();
+    const auto vertex_shift = static_cast<std::int64_t>(patch_vertices_.size()) -
+                              (std::int64_t{old.vertex_end} - old.vertex_begin);
+    const auto index_shift =
+        static_cast<std::int64_t>(new_indices) - (std::int64_t{old.index_end} - old.index_begin);
+    const auto command_shift = static_cast<std::int64_t>(patch_commands_.size()) -
+                               (std::int64_t{old.command_end} - old.command_begin);
+    // Reserves first, so that a failure leaves the draw list as it was.
+    const auto grow = [](std::int64_t shift) noexcept {
+        return shift > 0 ? static_cast<std::size_t>(shift) : std::size_t{0};
+    };
+    if (!vertices_.reserve_more(grow(vertex_shift)) ||
+        !(short_indices ? indices16_.reserve_more(grow(index_shift))
+                        : indices32_.reserve_more(grow(index_shift))) ||
+        !commands_.reserve_more(grow(command_shift)) ||
+        !material_data_.reserve_more(grow(command_shift)) ||
+        !clips_.reserve_more(grow(command_shift))) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    // With the room reserved, these do not fail.
+    const bool replaced =
+        vertices_.replace(old.vertex_begin, old.vertex_end, patch_vertices_.span()) &&
+        (short_indices
+             ? indices16_.replace(old.index_begin, old.index_end, patch_indices16_.span())
+             : indices32_.replace(old.index_begin, old.index_end, patch_indices32_.span())) &&
+        commands_.replace(old.command_begin, old.command_end, patch_commands_.span()) &&
+        material_data_.replace(old.command_begin, old.command_end, patch_material_data_.span()) &&
+        clips_.replace(old.command_begin, old.command_end, patch_clips_.span());
+    if (!replaced) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    const auto moved = [](std::uint32_t value, std::int64_t shift) noexcept {
+        return static_cast<std::uint32_t>(std::int64_t{value} + shift);
+    };
+    for (std::size_t command = old.command_begin + patch_commands_.size();
+         command < commands_.size(); ++command) {
+        commands_[command].index_offset = moved(commands_[command].index_offset, index_shift);
+        commands_[command].vertex_offset = moved(commands_[command].vertex_offset, vertex_shift);
+    }
+    // The parts of the runs that the last build painted after this one move,
+    // and the part of this run gets its new end.
+    for (RunPaint& paint : run_paints_.span()) {
+        if (paint.sequence > old.sequence) {
+            paint.command_begin = moved(paint.command_begin, command_shift);
+            paint.vertex_begin = moved(paint.vertex_begin, vertex_shift);
+            paint.index_begin = moved(paint.index_begin, index_shift);
+        }
+        if (paint.sequence >= old.sequence) {
+            paint.command_end = moved(paint.command_end, command_shift);
+            paint.vertex_end = moved(paint.vertex_end, vertex_shift);
+            paint.index_end = moved(paint.index_end, index_shift);
+        }
+    }
+    return {};
 }
 
 std::expected<void, Error>
@@ -4036,7 +4382,7 @@ class PaintVisitor {
     }
     void run(std::uint32_t run) noexcept {
         if (result_ && context_->opacity_ > 0.0F) {
-            result_ = context_->paint_run(*document_, run);
+            result_ = context_->paint_run_kept(*document_, run);
         }
     }
     void end_box(NodeIndex node) noexcept {
@@ -4470,7 +4816,18 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const float device_size = glyph.size * ratio;
     const float device_x = (x_position + glyph.x_offset) * ratio;
     const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
+    // A page size is a power of two in practice, and then a product with its
+    // inverse is exact. The same is true for a pixel ratio of 1.
     const auto page = static_cast<float>(atlas_->page_size());
+    const bool exact_page = std::has_single_bit(atlas_->page_size());
+    const float inverse_page = 1.0F / page;
+    const auto texture_coordinate = [&](std::uint32_t texel) noexcept {
+        return exact_page ? static_cast<float>(texel) * inverse_page
+                          : static_cast<float>(texel) / page;
+    };
+    const auto css_px = [ratio](float device_px) noexcept {
+        return ratio == 1.0F ? device_px : device_px / ratio;
+    };
     // A scale or a rotation would make coverage images soft, so text under
     // one gets SDF glyphs. A blurred shadow needs a coverage image, which the
     // atlas blurs, also for large text and under a transform: it is soft in
@@ -4508,14 +4865,14 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
         const float top = device_baseline - static_cast<float>(found->top);
         return add_quad(RKUI_MATERIAL_GLYPH_COVERAGE, found->texture,
                         Quad{
-                            .left = left / ratio,
-                            .top = top / ratio,
-                            .right = (left + static_cast<float>(found->width)) / ratio,
-                            .bottom = (top + static_cast<float>(found->height)) / ratio,
-                            .u0 = static_cast<float>(found->x) / page,
-                            .v0 = static_cast<float>(found->y) / page,
-                            .u1 = static_cast<float>(found->x + found->width) / page,
-                            .v1 = static_cast<float>(found->y + found->height) / page,
+                            .left = css_px(left),
+                            .top = css_px(top),
+                            .right = css_px(left + static_cast<float>(found->width)),
+                            .bottom = css_px(top + static_cast<float>(found->height)),
+                            .u0 = texture_coordinate(found->x),
+                            .v0 = texture_coordinate(found->y),
+                            .u1 = texture_coordinate(found->x + found->width),
+                            .v1 = texture_coordinate(found->y + found->height),
                         },
                         color);
     }
@@ -4528,17 +4885,17 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     }
     const float scale = glyph.size / sdf_em_size;
     const float left = x_position + glyph.x_offset + (static_cast<float>(found->left) * scale);
-    const float top = (device_baseline / ratio) - (static_cast<float>(found->top) * scale);
+    const float top = css_px(device_baseline) - (static_cast<float>(found->top) * scale);
     return add_quad(RKUI_MATERIAL_GLYPH, found->texture,
                     Quad{
                         .left = left,
                         .top = top,
                         .right = left + (static_cast<float>(found->width) * scale),
                         .bottom = top + (static_cast<float>(found->height) * scale),
-                        .u0 = static_cast<float>(found->x) / page,
-                        .v0 = static_cast<float>(found->y) / page,
-                        .u1 = static_cast<float>(found->x + found->width) / page,
-                        .v1 = static_cast<float>(found->y + found->height) / page,
+                        .u0 = texture_coordinate(found->x),
+                        .v0 = texture_coordinate(found->y),
+                        .u1 = texture_coordinate(found->x + found->width),
+                        .v1 = texture_coordinate(found->y + found->height),
                     },
                     color);
 }
@@ -5544,23 +5901,30 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     };
     // The transform moves the positions only: u and v stay in local space.
     transform_corners(material, corners);
-    for (const rkui_vertex& corner : corners) {
-        if (const std::expected<void, Error> added = vertices_.push_back(corner); !added) {
-            return added;
-        }
-    }
     // Two triangles: top left, top right, bottom right, and top left, bottom
     // right, bottom left.
     const std::uint32_t first = vertex_count - command.vertex_offset;
     const std::array<std::uint32_t, 6> triangles = {
         first, first + 1, first + 2, first, first + 2, first + 3,
     };
+    if (const std::expected<void, Error> reserved = vertices_.reserve_more(corners.size());
+        !reserved) {
+        return reserved;
+    }
+    if (const std::expected<void, Error> reserved = host_.index_size == 2
+                                                        ? indices16_.reserve_more(triangles.size())
+                                                        : indices32_.reserve_more(triangles.size());
+        !reserved) {
+        return reserved;
+    }
+    for (const rkui_vertex& corner : corners) {
+        vertices_.push_back_within_capacity(corner);
+    }
     for (const std::uint32_t index : triangles) {
-        const std::expected<void, Error> added =
-            host_.index_size == 2 ? indices16_.push_back(static_cast<std::uint16_t>(index))
-                                  : indices32_.push_back(index);
-        if (!added) {
-            return added;
+        if (host_.index_size == 2) {
+            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(index));
+        } else {
+            indices32_.push_back_within_capacity(index);
         }
     }
     command.index_count += static_cast<std::uint32_t>(triangles.size());

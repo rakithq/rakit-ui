@@ -463,6 +463,9 @@ void Document::take(Presentation presentation, const Viewport& viewport) noexcep
     computed_ = std::move(presentation.computed);
     inline_content_ = std::move(presentation.content);
     places_ = std::move(presentation.places);
+    // New glyph places: a layout of only some lines would keep the others
+    // empty.
+    relayout_.clear();
     content_from_shown_ = false;
     needs_layout_ = true;
     needs_restyle_ = false;
@@ -505,6 +508,7 @@ std::expected<void, Error> Document::rebuild_content(std::span<const Style> styl
     }
     inline_content_ = std::move(*content);
     places_ = std::move(*places);
+    relayout_.clear();
     needs_layout_ = true;
     return {};
 }
@@ -540,6 +544,7 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
         }
         inline_content_ = std::move(presentation->content);
         places_ = std::move(presentation->places);
+        relayout_.clear();
         content_from_shown_ = true;
         needs_shown_ = false;
         return {};
@@ -571,6 +576,7 @@ std::expected<bool, Error> Document::advance(double seconds, const Viewport& vie
     if (!*moved && !needs_shown_) {
         return false;
     }
+    paint_full_ = true;
     if (const std::expected<void, Error> refreshed = refresh_shown(viewport); !refreshed) {
         return std::unexpected(refreshed.error());
     }
@@ -623,6 +629,7 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
 }
 
 std::expected<void, Error> Document::restyle(const Viewport& viewport, bool all) noexcept {
+    paint_full_ = true;
     if (!all) {
         const std::expected<bool, Error> changed = restyle_changed(viewport);
         if (!changed) {
@@ -892,8 +899,9 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         bound_once_ = true;
         edits_changed_ = false;
         language_changed_ = false;
-        return BindChange::content;
+        return BindChange::text;
     }
+    paint_full_ = true;
     std::expected<InlineStyles, Error> inline_styles =
         InlineStyles::create(tree->dom, allocator_, DiagnosticSink::none());
     if (!inline_styles) {
@@ -1495,11 +1503,15 @@ void Document::layout(const Viewport& viewport) noexcept {
                                                        : std::span<const ReplacedSize>();
     // After a change of only text, only the lines of its containers when
     // that moves no other box.
-    if (relayout_.empty() ||
-        !relayout_lines(tree_.dom.nodes(), styles(), inline_content_, viewport, boxes_.span(),
-                        scratch_.span(), places_.span(), replaced, relayout_.span())) {
+    if (!relayout_.empty() &&
+        relayout_lines(tree_.dom.nodes(), styles(), inline_content_, viewport, boxes_.span(),
+                       scratch_.span(), places_.span(), replaced, relayout_.span())) {
+        // Without memory for the list, the paint does all again.
+        paint_full_ = paint_full_ || !paint_lines_.append(relayout_.span());
+    } else {
         compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
                        scratch_.span(), places_.span(), replaced);
+        paint_full_ = true;
     }
     relayout_.clear();
     scroll_inputs();

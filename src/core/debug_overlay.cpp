@@ -335,6 +335,7 @@ void Context::set_debug_overlay(std::uint32_t flags) noexcept {
     if (flags != debug_overlay_) {
         debug_overlay_ = flags;
         dirty_ = true;
+        full_paint_ = true;
     }
 }
 

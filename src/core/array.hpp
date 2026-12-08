@@ -132,6 +132,31 @@ template <class T> class Array {
         }
     }
 
+    // Puts `items` in the place of the items from `first` to `last` (not
+    // included), and moves the items after them. On failure, the array stays
+    // as it was.
+    std::expected<void, Error> replace(std::size_t first, std::size_t last,
+                                       std::span<const T> items) noexcept {
+        if (first > last || last > size_) {
+            return std::unexpected(Error::invalid_argument);
+        }
+        const std::size_t removed = last - first;
+        if (items.size() > removed) {
+            if (const std::expected<void, Error> reserved = reserve_more(items.size() - removed);
+                !reserved) {
+                return reserved;
+            }
+        }
+        if (items.size() != removed && last < size_) {
+            std::memmove(items_ + first + items.size(), items_ + last, (size_ - last) * sizeof(T));
+        }
+        if (!items.empty()) {
+            std::memcpy(items_ + first, items.data(), items.size() * sizeof(T));
+        }
+        size_ = size_ - removed + items.size();
+        return {};
+    }
+
     // Removes the items from `size` to the end. Does nothing when `size` is
     // not smaller than the size.
     void truncate(std::size_t size) noexcept { size_ = size < size_ ? size : size_; }
