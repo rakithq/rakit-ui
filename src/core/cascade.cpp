@@ -398,6 +398,7 @@ class Cascader {
                 continue;
             }
             if (const std::expected<void, Error> added = changed.push_back(index); !added) {
+                mark_all_tested(again.span());
                 put_back();
                 return added;
             }
@@ -406,6 +407,7 @@ class Cascader {
             styles_[index] = initial_style();
             if (const std::expected<void, Error> computed_node = compute_node(index);
                 !computed_node) {
+                mark_all_tested(again.span());
                 put_back();
                 return computed_node;
             }
@@ -1096,6 +1098,17 @@ class Cascader {
         style.first_custom = first;
         style.custom_count = kept - first;
         return {};
+    }
+
+    // After a failed recompute(): the old styles come back, but the tested
+    // bits of the nodes in `again` are not all set. Each state counts as
+    // tested, so that the next change of a state computes them again.
+    void mark_all_tested(std::span<const std::uint8_t> again) noexcept {
+        for (std::size_t node = 0; node < again.size(); ++node) {
+            if (again[node] != 0) {
+                tested_[node] = std::numeric_limits<std::uint8_t>::max();
+            }
+        }
     }
 
     // True when the declaration of `declared` sets only the longhand

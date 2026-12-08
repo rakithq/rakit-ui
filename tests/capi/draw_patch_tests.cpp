@@ -222,3 +222,80 @@ TEST_CASE("a text change in two documents gives the draw list of a full build") 
         screen.check_update();
     }
 }
+
+namespace {
+
+// A row with a hover style. The pointer leaves the row in an update in
+// which allocation `fail_at` fails; then the row must still change its
+// style with the hover.
+struct HoverRow {
+    explicit HoverRow(std::size_t fail_at) : context(host), ok(start(fail_at)) {}
+
+    bool start(std::size_t fail_at) {
+        host.files.add("fonts/NotoSans-Regular.ttf",
+                       read_browser_file("fonts/NotoSans-Regular.ttf"));
+        host.files.add("row.css", "@font-face { font-family: Noto Sans; src: "
+                                  "url(fonts/NotoSans-Regular.ttf) }\n"
+                                  "body { margin: 0; font-family: Noto Sans }\n"
+                                  ".row { background-color: #223344; height: 20px }\n"
+                                  ".row:hover { background-color: #445566 }\n");
+        host.files.add("row.html",
+                       R"(<link rel="stylesheet" href="row.css">)"
+                       R"(<body><div class="row" id="row">row</div><p>other</p></body>)");
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(rkui_viewport);
+        viewport.width = 200.0F;
+        viewport.height = 100.0F;
+        rkui_document document = 0;
+        const bool started =
+            rkui_set_viewport(context.get(), &viewport) == RKUI_OK &&
+            rkui_document_load(context.get(), "row.html", 8, &document) == RKUI_OK &&
+            rkui_document_find_element_by_id(context.get(), document, "row", 3, &row) == RKUI_OK &&
+            rkui_update(context.get(), 0.0F) == RKUI_OK && move(10.0F) == RKUI_OK &&
+            rkui_pointer_move(context.get(), 10.0F, 80.0F, nullptr) == RKUI_OK;
+        host.allocator.fail_after(fail_at);
+        failed = rkui_update(context.get(), 0.0F);
+        host.allocator.fail_after(SIZE_MAX);
+        return started && rkui_update(context.get(), 0.0F) == RKUI_OK;
+    }
+
+    // Moves the pointer to `y_position` and updates.
+    [[nodiscard]] rkui_result move(float y_position) const {
+        const rkui_result moved = rkui_pointer_move(context.get(), 10.0F, y_position, nullptr);
+        return moved != RKUI_OK ? moved : rkui_update(context.get(), 0.0F);
+    }
+
+    [[nodiscard]] std::string color() const {
+        std::array<char, 64> text{};
+        std::size_t size = 0;
+        return rkui_element_get_computed_style(context.get(), row, "background-color", 16,
+                                               text.data(), text.size(), &size) == RKUI_OK
+                   ? std::string(text.data(), size)
+                   : std::string("(failed)");
+    }
+
+    TestHost host;
+    TestContext context;
+    rkui_element row = 0;
+    rkui_result failed = RKUI_OK;
+    bool ok = false;
+};
+
+} // namespace
+
+TEST_CASE("a hover change that runs out of memory at each allocation keeps its hover style") {
+    // A restyle of only the changed elements that fails must leave them
+    // ready to restyle again at the next change of their states.
+    for (std::size_t fail_at = 0;; ++fail_at) {
+        const HoverRow row(fail_at);
+        REQUIRE(row.ok);
+        CHECK(row.color() == "rgb(34, 51, 68)");
+        CHECK(row.move(10.0F) == RKUI_OK);
+        CHECK(row.color() == "rgb(68, 85, 102)");
+        CHECK(row.move(80.0F) == RKUI_OK);
+        CHECK(row.color() == "rgb(34, 51, 68)");
+        if (row.failed == RKUI_OK) {
+            break;
+        }
+    }
+}
