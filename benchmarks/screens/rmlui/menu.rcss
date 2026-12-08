@@ -1,0 +1,24 @@
+/* The same rules as html/menu.css, in RCSS: text shadows are font effects,
+ * and transitions name the properties first. The RmlUi SDL GPU renderer
+ * cannot draw gradients and box shadows (they need render layers and
+ * shaders), so the screen has the nearest solid colors and no box shadow
+ * there. */
+body { background-color: #0f1b31; }
+.screen { display: flex; height: 656px; padding: 0 64px; gap: 64px; }
+.side { display: flex; flex-direction: column; width: 360px; padding-top: 72px; }
+.title { font-size: 56px; font-weight: bold; color: #f8fafc; font-effect: shadow(0px 4px #000000); }
+.subtitle { font-size: 18px; color: #94a3b8; margin-bottom: 36px; }
+.menu { display: flex; flex-direction: column; gap: 10px; }
+.item { font-size: 22px; font-weight: bold; padding: 12px 24px; text-align: left; border-radius: 8px;
+        background-color: #1e293b; transition: background-color transform 0.2s linear-in-out; }
+.item:hover { background-color: #334155; transform: translateX(12px); }
+.primary { background-color: #f1661a; color: #111827; }
+.primary:hover { background-color: #fb923c; }
+.news { display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; width: 420px;
+        margin-left: auto; padding-bottom: 48px; }
+.card { padding: 16px 20px; border-radius: 12px; background-color: #111827e6; }
+.card-title { font-size: 18px; font-weight: bold; color: #fdba74; margin-bottom: 4px; }
+.card-text { font-size: 15px; line-height: 1.4; color: #cbd5e1; }
+.footer { display: flex; height: 64px; align-items: center; gap: 32px; padding: 0 64px;
+          background-color: #020617b3; font-size: 15px; color: #94a3b8; }
+.version { margin-left: auto; }

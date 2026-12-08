@@ -1,0 +1,12 @@
+.screen { display: flex; flex-direction: column; height: 720px; padding: 0 96px; }
+.header { display: flex; align-items: center; height: 96px; gap: 24px; }
+.header h1 { font-size: 36px; font-weight: bold; color: #f8fafc; }
+.count { font-size: 16px; color: #94a3b8; }
+.list { height: 592px; overflow-y: auto; border-radius: 12px; background-color: #111827; }
+.entry { display: flex; align-items: center; height: 32px; padding: 0 16px; gap: 16px;
+         transition: background-color 0.15s linear-in-out; }
+.entry:hover { background-color: #1e293b; }
+.rank { width: 64px; color: #64748b; }
+.name { flex-grow: 1; }
+.level { width: 96px; color: #93c5fd; }
+.score { width: 96px; text-align: right; color: #fdba74; font-weight: bold; }
