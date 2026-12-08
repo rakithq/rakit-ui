@@ -37,13 +37,45 @@ read.
    so the values are the same as the values that a host counts in its
    allocator. The meter is always on: it costs two additions for each
    allocation, and a meter that a host turns on later cannot know the peak.
-4. The debug overlay: open until the design questions of round 2 are
-   answered (call shape, colors, sample key).
+4. `rkui_set_debug_overlay(context, flags)` turns the parts of the debug
+   overlay on and off. The parts are bits, so that a host can turn off the
+   outlines of a screen with many elements and keep the other parts:
+   `RKUI_DEBUG_OVERLAY_OUTLINES` (a thin outline on the border box of each
+   element), `RKUI_DEBUG_OVERLAY_TARGET` (the margin, the border, the
+   padding and the content of the target element, each in its own
+   translucent color, as the element highlight of a browser's developer
+   tools), `RKUI_DEBUG_OVERLAY_FOCUS` (an outline around the focused
+   element) and `RKUI_DEBUG_OVERLAY_ALL`. 0 turns the overlay off. A bit
+   that is not a part gives `RKUI_ERROR_INVALID_ARGUMENT`.
+5. The target is the element under the pointer, else the focused element.
+   With a gamepad there is no pointer, so the target follows the focus.
+6. The overlay commands go at the end of the normal draw list, after the
+   commands of all documents, so the host draws them with no change. They
+   are `RKUI_MATERIAL_SOLID` quads: no new material kind and no backend
+   change. The order is outlines, then the target, then the focus outline.
+7. The overlay takes its boxes from the same layout data as
+   `rkui_element_get_layout`. Each box follows the CSS transform of its
+   element, as in the browser, but it has no clip and no opacity of the
+   element, so a box in a scroll container or under `opacity: 0` still
+   shows. A negative margin shows as no margin on that side.
+8. A change of the parts marks the context dirty, so the next
+   `rkui_update` makes a new draw list. The overlay paints only when the
+   draw list is made again, so a frame with no changes still makes no
+   allocations. The same parts again change nothing.
+9. The colors and sizes of the overlay are in one place in
+   `src/core/debug_overlay.cpp`. They are a palette of Rakit, not the colors
+   of a browser.
+10. The styles sample turns the whole overlay on and off with F1, which
+    reaches the program on Windows and Linux (F12 is the default debugger
+    key on Windows).
 
 ## Consequences
 
 - A host can compare the memory report with its own allocator, and the
   tests do this for each tag.
+- The tests check the overlay commands with golden draw lists. A new
+  palette changes the golden files; the test writes the new file next to
+  the build for a person to check and copy.
 - Each allocation of the library makes one more indirect call.
 - A library with more than one header must keep each extra header in the
   C11 check (`tests/capi/c_host.c`) and in the ABI check, which reads all
