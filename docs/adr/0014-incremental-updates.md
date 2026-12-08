@@ -23,8 +23,10 @@ rows took 557 ms. Each element also tested each CSS rule.
      only that element and its descendants is the next step when a
      benchmark shows the need;
    - a change of only the text of text nodes restyles nothing;
-   - a change of the style sheets, the viewport or the language restyles
-     all.
+   - a change of the style sheets or the viewport restyles all, and a
+     change of the language restyles all when it changes attributes (no
+     selector can test the language, so a change of only text restyles
+     nothing).
 2. Each text node keeps its shaped glyphs. It is shaped again only when
    its text or its font style changed. A cache of shaped runs keeps the
    glyphs of the last two generations of runs.
