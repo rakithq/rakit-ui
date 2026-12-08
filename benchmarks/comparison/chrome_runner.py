@@ -166,7 +166,7 @@ class Chrome:
             self.process.kill()
 
 
-def resident_mb(pids):
+def pss_mb(pids):
     """Proportional resident memory (PSS) of the processes, from /proc."""
     total = 0
     for pid in pids:
@@ -181,7 +181,8 @@ def resident_mb(pids):
 
 
 def chrome_pids(chrome):
-    return [process["id"] for process in chrome.processes()] + [chrome.process.pid]
+    # The process list has the browser process too: count it once.
+    return sorted({process["id"] for process in chrome.processes()} | {chrome.process.pid})
 
 
 def renderer_cpu(chrome):
@@ -263,7 +264,7 @@ def main():
             gpu_device = (info.get("gpu", {}).get("devices") or [{}])[0]
             feature_status = info.get("gpu", {}).get("featureStatus", {})
             time.sleep(1.0)
-            before = resident_mb(chrome_pids(chrome))
+            before = pss_mb(chrome_pids(chrome))
             chrome.send("Page.navigate", {"url": url})
             load_ms = 0.0
             deadline = time.perf_counter() + 120
@@ -279,7 +280,7 @@ def main():
             chrome.mouse("mouseMoved", 4, 4)
             run_phase(chrome, warmup, lambda frame: None)
             idle, idle_cpu = run_phase(chrome, seconds, lambda frame: None)
-            steady = resident_mb(chrome_pids(chrome))
+            steady = pss_mb(chrome_pids(chrome))
             path = PATHS[options.screen]
 
             def hover(frame):
@@ -298,7 +299,7 @@ def main():
 
             run_phase(chrome, warmup, lambda frame: None)
             scroll, scroll_cpu = run_phase(chrome, seconds, wheel)
-            end = resident_mb(chrome_pids(chrome))
+            end = pss_mb(chrome_pids(chrome))
         finally:
             chrome.close()
     result = {

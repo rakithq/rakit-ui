@@ -36,6 +36,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -350,6 +351,15 @@ void print(std::string_view name, Result result) {
     std::fflush(stdout);
 }
 
+// Times one sample of `work`, and adds the allocations of `host` in it.
+template <typename Work> void time_sample(Host& host, Result& result, Work&& work) {
+    const std::size_t before = host.allocator().allocations();
+    const double start = now_ms();
+    std::forward<Work>(work)();
+    result.times.push_back(now_ms() - start);
+    result.allocations += host.allocator().allocations() - before;
+}
+
 Files base_files(const Options& options) {
     Files files;
     files.add("fonts/NotoSans-Regular.ttf", read_file(options.fonts + "/NotoSans-Regular.ttf"));
@@ -382,11 +392,7 @@ Result update_changed(const Files& files) {
     }
     for (int sample = 0; sample < 500; ++sample) {
         inventory.gold += 1.0F;
-        const std::size_t before = inventory.host.allocator().allocations();
-        const double start = now_ms();
-        inventory.host.frame();
-        result.times.push_back(now_ms() - start);
-        result.allocations += inventory.host.allocator().allocations() - before;
+        time_sample(inventory.host, result, [&] { inventory.host.frame(); });
     }
     result.peak_bytes = inventory.host.allocator().peak_bytes();
     result.note = "1000 elements, one bound text changes";
@@ -399,13 +405,9 @@ Result update_unchanged(const Files& files) {
     for (int warmup = 0; warmup < 50; ++warmup) {
         inventory.host.frame();
     }
-    const std::size_t before = inventory.host.allocator().allocations();
     for (int sample = 0; sample < 2000; ++sample) {
-        const double start = now_ms();
-        inventory.host.frame();
-        result.times.push_back(now_ms() - start);
+        time_sample(inventory.host, result, [&] { inventory.host.frame(); });
     }
-    result.allocations = inventory.host.allocator().allocations() - before;
     result.peak_bytes = inventory.host.allocator().peak_bytes();
     result.note = "1000 elements, no change";
     return result;
@@ -417,13 +419,11 @@ Result parse(const Files& files, const Options& options) {
     Result result;
     for (int sample = 0; sample < 30 * options.repeat; ++sample) {
         Host host(large);
-        const std::size_t before = host.allocator().allocations();
-        const double start = now_ms();
-        host.load("large.html");
-        const double time = now_ms() - start;
-        if (sample >= 3) {
-            result.times.push_back(time);
-            result.allocations += host.allocator().allocations() - before;
+        // The first loads warm up.
+        if (sample < 3) {
+            host.load("large.html");
+        } else {
+            time_sample(host, result, [&] { host.load("large.html"); });
         }
         result.peak_bytes = std::max(result.peak_bytes, host.allocator().peak_bytes());
     }
@@ -458,12 +458,10 @@ Result list_load(const Files& files, const Options& options) {
     Result result;
     for (int sample = 0; sample < 3 * options.repeat; ++sample) {
         List list(files, true);
-        const std::size_t before = list.host.allocator().allocations();
-        const double start = now_ms();
-        list.host.load("list.html");
-        list.host.frame(0.0F);
-        result.times.push_back(now_ms() - start);
-        result.allocations += list.host.allocator().allocations() - before;
+        time_sample(list.host, result, [&] {
+            list.host.load("list.html");
+            list.host.frame(0.0F);
+        });
         result.peak_bytes = std::max(result.peak_bytes, list.host.allocator().peak_bytes());
     }
     result.note = "2000 rows, 10000 elements: load and first frame";
@@ -478,11 +476,7 @@ Result list_change(const Files& files) {
     for (int sample = 0; sample < 20; ++sample) {
         list.scores.scores[static_cast<std::size_t>(sample)] += 1.0F;
         Host::check(rkui_model_mark_dirty(list.host.context(), list.model, "rows", 4), "dirty");
-        const std::size_t before = list.host.allocator().allocations();
-        const double start = now_ms();
-        list.host.frame();
-        result.times.push_back(now_ms() - start);
-        result.allocations += list.host.allocator().allocations() - before;
+        time_sample(list.host, result, [&] { list.host.frame(); });
     }
     result.peak_bytes = list.host.allocator().peak_bytes();
     result.note = "2000 rows: one score changes";
@@ -499,11 +493,7 @@ Result list_hover(const Files& files) {
         Host::check(rkui_pointer_move(list.host.context(), 400.0F,
                                       40.0F + 32.0F * static_cast<float>(sample % 10), &used),
                     "pointer");
-        const std::size_t before = list.host.allocator().allocations();
-        const double start = now_ms();
-        list.host.frame();
-        result.times.push_back(now_ms() - start);
-        result.allocations += list.host.allocator().allocations() - before;
+        time_sample(list.host, result, [&] { list.host.frame(); });
     }
     result.peak_bytes = list.host.allocator().peak_bytes();
     result.note = "2000 rows: the pointer moves to another row";
@@ -516,11 +506,7 @@ Result list_read(const Files& files) {
     list.host.frame(0.0F);
     Result result;
     for (int sample = 0; sample < 50; ++sample) {
-        const std::size_t before = list.host.allocator().allocations();
-        const double start = now_ms();
-        list.host.frame();
-        result.times.push_back(now_ms() - start);
-        result.allocations += list.host.allocator().allocations() - before;
+        time_sample(list.host, result, [&] { list.host.frame(); });
     }
     result.peak_bytes = list.host.allocator().peak_bytes();
     result.note = "2000 rows, not manual, no change: the update reads each item";

@@ -145,7 +145,9 @@ Chrome and CEF are different, and the results must be read with this:
   GPU process is not in it.
 - Chrome memory is the proportional resident memory (PSS) of all its
   processes: each shared page counts once, divided between the processes
-  that use it. Its peak is the largest of the readings, not a true peak.
+  that use it. Its peak is the larger of two readings (after the idle
+  phase and at the end), not a reading after each frame as for the native
+  libraries: a short peak between them does not show.
 - CEF: each update sends one begin frame and waits for its paint, and the
   draw copies the paint into a GPU texture. A 1 px element changes each frame,
   so that each begin frame gives a paint. CEF runs transitions on its own
@@ -303,4 +305,4 @@ What the results show, slowest first, and the next step for each:
 Where Rakit UI is already good: a frame with no change costs almost nothing
 (0.002 ms, no allocation), so an idle screen with a large list costs 0.08 ms
 where RmlUi takes 9.3 ms; and memory stays below a browser, except for the
-peak of the 2,000-row list (141 MB, Chrome 77 MB).
+2,000-row list (68 MB steady and 141 MB peak; Chrome 57 MB and 77 MB).

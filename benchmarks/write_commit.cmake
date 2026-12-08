@@ -1,4 +1,5 @@
-# Writes OUTPUT: a header with the commit of SOURCE_DIR as RAKIT_BENCH_COMMIT.
+# Writes OUTPUT: a header with the commit of SOURCE_DIR as RAKIT_BENCH_COMMIT,
+# with "-dirty" when the tree has changes that are not committed.
 # The benchmark build runs it at each build, not only at the configure, so
 # that the results name the commit that was built. It writes the file only
 # when the commit changed, so that the programs are not built again for
@@ -6,7 +7,9 @@
 set(_commit "unknown")
 find_package(Git QUIET)
 if(GIT_FOUND)
-    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=12 HEAD
+    # No tag matches the pattern, so the result is the commit, not a tag.
+    execute_process(COMMAND "${GIT_EXECUTABLE}" describe --always --dirty --abbrev=12
+            --match "no-tag-matches-this"
         WORKING_DIRECTORY "${SOURCE_DIR}"
         OUTPUT_VARIABLE _head OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
     if(_head)

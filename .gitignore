@@ -9,3 +9,4 @@ compile_commands.json
 .DS_Store
 /.venv/
 *.actual.txt
+__pycache__/
