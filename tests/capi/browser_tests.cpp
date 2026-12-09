@@ -305,15 +305,23 @@ TEST_CASE("box edges at part pixels move to whole pixels, as in Chrome") {
     }
 }
 
-TEST_CASE("boxes with a scale or a part-pixel move have the soft edges of Chrome") {
-    for (const char* box : {"scaled", "moved"}) {
+TEST_CASE("boxes with a scale, a turn or a part-pixel move have the soft edges of Chrome") {
+    const auto score = [](const char* box) {
         const rakit::test::ImageScore result =
             rakit::test::compare_image_with_browser("shape_edges", box, 6.0F);
         CHECK(result.error.empty());
-        std::fprintf(stderr, "%s", result.error.c_str());
-        std::fprintf(stderr, "shape_edges.html %s: mean %.2f, worst %d\n", box, result.score,
-                     result.worst);
+        std::fprintf(stderr, "%sshape_edges.html %s: mean %.2f, worst %d\n", result.error.c_str(),
+                     box, result.score, result.worst);
+        return result;
+    };
+    for (const char* box : {"scaled", "moved"}) {
+        const rakit::test::ImageScore result = score(box);
         CHECK(result.score <= 0.2);
         CHECK(result.worst <= 4);
     }
+    // At a turned corner, the parts inside the two edges multiplied are
+    // near the area of the pixel, but not the same.
+    const rakit::test::ImageScore turned = score("turned");
+    CHECK(turned.score <= 0.4);
+    CHECK(turned.worst <= 16);
 }
