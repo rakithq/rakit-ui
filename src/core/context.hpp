@@ -550,6 +550,9 @@ class Context {
     // `box` with its edges moved to the nearest whole device px, in the
     // space of the box before its transform, as Chrome snaps boxes.
     [[nodiscard]] LayoutBox snapped(const LayoutBox& box) const noexcept;
+    // `box` moved so that its top left corner is on whole device px, with
+    // its size kept, as Chrome places the look of a form control.
+    [[nodiscard]] LayoutBox snapped_place(const LayoutBox& box) const noexcept;
     // Moves the positions of the corners of a quad by the transform of the
     // box that build_draw_list() paints.
     void transform_corners(rkui_material material,

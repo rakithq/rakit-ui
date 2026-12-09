@@ -14,6 +14,7 @@
 #include <istream>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -509,23 +510,71 @@ void write_gray_image(const std::string& path, const GrayImage& image) {
 } // namespace
 
 ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id,
-                                      float margin) {
+                                      const ImageOptions& options) {
     const LoadedFixture fixture(name);
     if (!fixture.error().empty()) {
         return {.error = fixture.error(), .score = 0.0};
     }
+    std::string image_name(name);
+    if (options.scale != 1.0F) {
+        std::array<char, 32> scale_text{};
+        std::snprintf(scale_text.data(), scale_text.size(), "@%g",
+                      static_cast<double>(options.scale));
+        image_name += scale_text.data();
+    }
     const std::optional<GrayImage> chrome =
-        read_gray_image(fixture.folder() / (std::string(name) + ".chrome.pgm"));
+        read_gray_image(fixture.folder() / (image_name + ".chrome.pgm"));
     if (!chrome) {
         return {.error = "the Chrome image of the fixture is missing\n", .score = 0.0};
+    }
+    if (options.scale != 1.0F) {
+        // The same viewport in CSS px, with the pixel ratio of the image.
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(viewport);
+        std::istringstream boxes(
+            read_file(fixture.folder() / (std::string(name) + ".boxes.txt")).value_or(""));
+        std::string word;
+        boxes >> word >> viewport.width >> viewport.height;
+        viewport.pixel_ratio = options.scale;
+        if (rkui_set_viewport(fixture.context(), &viewport) != RKUI_OK ||
+            rkui_update(fixture.context(), 0.0F) != RKUI_OK) {
+            return {.error = "the pixel ratio does not apply\n", .score = 0.0};
+        }
     }
     rkui_draw_list list{};
     list.struct_size = sizeof(list);
     if (rkui_render(fixture.context(), &list) != RKUI_OK) {
         return {.error = "no draw list\n", .score = 0.0};
     }
+    // The host scales the positions of the draw list, the scissors and the
+    // clips by the pixel ratio. u and v and the material data stay in CSS px.
+    std::vector<rkui_vertex> vertices(list.vertices, list.vertices + list.vertex_count);
+    std::vector<rkui_draw_command> commands(list.commands, list.commands + list.command_count);
+    std::vector<rkui_command_clip> clips;
+    if (list.clips != nullptr) {
+        clips.assign(list.clips, list.clips + list.command_count);
+    }
+    for (rkui_vertex& vertex : vertices) {
+        vertex.x *= options.scale;
+        vertex.y *= options.scale;
+    }
+    for (rkui_draw_command& command : commands) {
+        command.scissor.x *= options.scale;
+        command.scissor.y *= options.scale;
+        command.scissor.width *= options.scale;
+        command.scissor.height *= options.scale;
+    }
+    for (rkui_command_clip& clip : clips) {
+        // The matrix takes draw list px: a device px is 1 / scale of those.
+        for (std::size_t index = 0; index < 4; ++index) {
+            std::span(clip.to_shape)[index] /= options.scale;
+        }
+    }
+    list.vertices = vertices.data();
+    list.commands = commands.data();
+    list.clips = clips.empty() ? nullptr : clips.data();
     const GrayImage image = draw_image(list, fixture.textures(), chrome->width, chrome->height);
-    write_gray_image(std::string(name) + ".rakit.pgm", image);
+    write_gray_image(image_name + ".rakit.pgm", image);
     rkui_element element = 0;
     rkui_element_layout layout{};
     layout.struct_size = sizeof(rkui_element_layout);
@@ -535,12 +584,12 @@ ImageScore compare_image_with_browser(std::string_view name, std::string_view el
         layout.has_box == 0) {
         return {.error = std::string(element_id) + ": not found\n", .score = 0.0};
     }
-    // The pixels that the box and the margin touch.
+    // The device pixels that the box and the margin touch.
     const rkui_rect box{
-        .x = layout.border_box.x - margin,
-        .y = layout.border_box.y - margin,
-        .width = layout.border_box.width + (2.0F * margin),
-        .height = layout.border_box.height + (2.0F * margin),
+        .x = (layout.border_box.x - options.margin) * options.scale,
+        .y = (layout.border_box.y - options.margin) * options.scale,
+        .width = (layout.border_box.width + (2.0F * options.margin)) * options.scale,
+        .height = (layout.border_box.height + (2.0F * options.margin)) * options.scale,
     };
     const auto left = static_cast<std::uint32_t>(std::floor(std::max(box.x, 0.0F)));
     const auto top = static_cast<std::uint32_t>(std::floor(std::max(box.y, 0.0F)));

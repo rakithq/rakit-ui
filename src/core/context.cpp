@@ -5021,7 +5021,7 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
     constexpr float ring_outset = 3.0F;
     constexpr float ring_radius = 3.0F;
     // Chrome draws the look on whole device px, as other boxes.
-    const LayoutBox box = snapped(document.boxes()[node]);
+    const LayoutBox box = snapped_place(document.boxes()[node]);
     const LookState state = look_state(document, node);
     const auto ring = [&] noexcept {
         return paint_focus_ring(document, node, ring_outset, ring_radius);
@@ -5075,7 +5075,7 @@ std::expected<void, Error> Context::paint_focus_ring(const Document& document, N
         return {};
     }
     // Chrome draws the look on whole device px, as other boxes.
-    const LayoutBox box = snapped(document.boxes()[node]);
+    const LayoutBox box = snapped_place(document.boxes()[node]);
     constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
     constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
     constexpr Color dark{.red = 0x10, .green = 0x10, .blue = 0x10, .alpha = 255};
@@ -5221,7 +5221,7 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
     constexpr float track_height = 8.0F;
     constexpr float line = 1.0F;
     // Chrome draws the look on whole device px, as other boxes.
-    const LayoutBox box = snapped(document.boxes()[node]);
+    const LayoutBox box = snapped_place(document.boxes()[node]);
     const Node& element = document.dom().nodes()[node];
     const LookState state = look_state(document, node);
     // The track and its border in each look state. A disabled range has
@@ -5736,6 +5736,15 @@ bool Context::moves_whole_pixels() const noexcept {
     const auto x_pixels = static_cast<float>(transform_.e * ratio);
     const auto y_pixels = static_cast<float>(transform_.f * ratio);
     return nearest_pixels(x_pixels) == x_pixels && nearest_pixels(y_pixels) == y_pixels;
+}
+
+LayoutBox Context::snapped_place(const LayoutBox& box) const noexcept {
+    const float ratio =
+        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    LayoutBox out = box;
+    out.x = nearest_pixels(box.x * ratio) / ratio;
+    out.y = nearest_pixels(box.y * ratio) / ratio;
+    return out;
 }
 
 LayoutBox Context::snapped(const LayoutBox& box) const noexcept {

@@ -7,7 +7,11 @@ of the C API draws the same fixture with the library and compares the pixels
 of the text with this file. Fixtures for this script use gray colors only, so
 one gray channel holds the image.
 
-    scripts/record-browser-images.py NAME...
+    scripts/record-browser-images.py NAME[@SCALE]...
+
+With @SCALE (for example shape_edges@1.5), Chrome draws the window with
+SCALE device pixels in one CSS pixel, and the script writes
+NAME@SCALE.chrome.pgm with 400 x 140 px multiplied by SCALE, rounded.
 
 Run it again after a change to a fixture, and commit the .chrome.pgm files
 with it. CI does not run Chrome.
@@ -107,7 +111,7 @@ def read_png(path):
 
 def main(names):
     if not names:
-        print("usage: record-browser-images.py NAME...", file=sys.stderr)
+        print("usage: record-browser-images.py NAME[@SCALE]...", file=sys.stderr)
         return 2
     chrome = find_chrome()
     if chrome is None:
@@ -127,7 +131,15 @@ def main(names):
             if entry.endswith(".css"):
                 shutil.copy(os.path.join(folder, entry), page)
         shutil.copytree(os.path.join(folder, "fonts"), os.path.join(page, "fonts"))
-        for name in names:
+        for argument in names:
+            name, _, scale_text = argument.partition("@")
+            try:
+                scale = float(scale_text) if scale_text else 1.0
+            except ValueError:
+                scale = 0.0
+            if not scale > 0.0:
+                print(f"record-browser-images: bad scale in {argument}", file=sys.stderr)
+                return 2
             source = os.path.join(folder, name + ".html")
             if not os.path.isfile(source):
                 print(f"record-browser-images: no fixture {name}.html", file=sys.stderr)
@@ -141,7 +153,8 @@ def main(names):
             command = [
                 chrome, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                 "--allow-file-access-from-files", "--virtual-time-budget=10000",
-                f"--window-size={WIDTH},{HEIGHT}", "--user-data-dir=" + os.path.join(work, "profile"),
+                f"--window-size={WIDTH},{HEIGHT}", f"--force-device-scale-factor={scale_text or 1}",
+                "--user-data-dir=" + os.path.join(work, "profile"),
                 "--screenshot=" + shot, "file://" + os.path.join(page, name + ".html"),
             ]
             if subprocess.run(command, capture_output=True).returncode != 0:
@@ -153,15 +166,15 @@ def main(names):
                 status = 1
                 continue
             width, height, gray = read_png(shot)
-            if (width, height) != (WIDTH, HEIGHT):
+            if (width, height) != (round(WIDTH * scale), round(HEIGHT * scale)):
                 print(f"record-browser-images: the image of {name}.html is {width} x {height} px",
                       file=sys.stderr)
                 status = 1
                 continue
-            with open(os.path.join(folder, name + ".chrome.pgm"), "wb") as file:
+            with open(os.path.join(folder, argument + ".chrome.pgm"), "wb") as file:
                 file.write(b"P5\n%d %d\n255\n" % (width, height))
                 file.write(gray)
-            print(f"recorded {name}.chrome.pgm")
+            print(f"recorded {argument}.chrome.pgm")
     return status
 
 

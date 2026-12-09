@@ -3,6 +3,7 @@
 #include "browser_boxes.hpp"
 #include "rakit_test.hpp"
 
+#include <array>
 #include <cstdio>
 #include <string>
 
@@ -277,7 +278,7 @@ TEST_CASE("boxes with round corners and borders give the pixels of Chrome") {
 TEST_CASE("checkboxes and ranges at part pixels are on whole pixels, as in Chrome") {
     const auto score = [](const char* control) {
         const rakit::test::ImageScore result =
-            rakit::test::compare_image_with_browser("shape_controls", control, 2.0F);
+            rakit::test::compare_image_with_browser("shape_controls", control, {.margin = 2.0F});
         CHECK(result.error.empty());
         std::fprintf(stderr, "%sshape_controls.html %s: mean %.2f, worst %d\n",
                      result.error.c_str(), control, result.score, result.worst);
@@ -294,6 +295,53 @@ TEST_CASE("checkboxes and ranges at part pixels are on whole pixels, as in Chrom
     // about 0.4 px lower.
     for (const char* control : {"slider", "moved_slider"}) {
         CHECK(score(control).score <= 3.0);
+    }
+}
+
+TEST_CASE("shape edges stay like Chrome's at pixel ratios 1.5, 2 and 2.5") {
+    // The largest mean and the largest single difference of each element.
+    struct Limit {
+        const char* name;
+        double mean;
+        int worst;
+    };
+    // The elliptical edge of "joined" and the corners of "turned" differ
+    // more (see the tests at pixel ratio 1). The control looks copy
+    // Chrome's at pixel ratio 1 and scale with it, but Chrome draws the
+    // radius and the check mark of its looks with other rounding at other
+    // ratios.
+    constexpr std::array<Limit, 7> boxes = {
+        Limit{.name = "scaled", .mean = 0.2, .worst = 4},
+        Limit{.name = "moved", .mean = 0.2, .worst = 4},
+        Limit{.name = "turned", .mean = 0.4, .worst = 32},
+        Limit{.name = "joined", .mean = 1.0, .worst = 80},
+        Limit{.name = "mitered", .mean = 0.2, .worst = 8},
+        Limit{.name = "half", .mean = 0.2, .worst = 4},
+        Limit{.name = "shifted", .mean = 0.2, .worst = 4},
+    };
+    constexpr std::array<Limit, 5> controls = {
+        Limit{.name = "checked", .mean = 5.0, .worst = 255},
+        Limit{.name = "empty", .mean = 3.0, .worst = 255},
+        Limit{.name = "big", .mean = 5.0, .worst = 255},
+        Limit{.name = "slider", .mean = 3.0, .worst = 255},
+        Limit{.name = "moved_slider", .mean = 3.0, .worst = 255},
+    };
+    const auto check = [](const char* fixture, const Limit& limit, float margin, float scale) {
+        const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
+            fixture, limit.name, {.margin = margin, .scale = scale});
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "%s%s.html @%g %s: mean %.2f, worst %d\n", result.error.c_str(),
+                     fixture, static_cast<double>(scale), limit.name, result.score, result.worst);
+        CHECK(result.score <= limit.mean);
+        CHECK(result.worst <= limit.worst);
+    };
+    for (const float scale : {1.5F, 2.0F, 2.5F}) {
+        for (const Limit& limit : boxes) {
+            check("shape_edges", limit, 6.0F, scale);
+        }
+        for (const Limit& limit : controls) {
+            check("shape_controls", limit, 2.0F, scale);
+        }
     }
 }
 
@@ -319,7 +367,7 @@ TEST_CASE("the colors of two border sides blend at their join, as in Chrome") {
 TEST_CASE("box edges at part pixels move to whole pixels, as in Chrome") {
     for (const char* box : {"half", "shifted"}) {
         const rakit::test::ImageScore result =
-            rakit::test::compare_image_with_browser("shape_edges", box, 4.0F);
+            rakit::test::compare_image_with_browser("shape_edges", box, {.margin = 4.0F});
         CHECK(result.error.empty());
         std::fprintf(stderr, "%sshape_edges.html %s: mean %.2f, worst %d\n", result.error.c_str(),
                      box, result.score, result.worst);
@@ -331,7 +379,7 @@ TEST_CASE("box edges at part pixels move to whole pixels, as in Chrome") {
 TEST_CASE("boxes with a scale, a turn or a part-pixel move have the soft edges of Chrome") {
     const auto score = [](const char* box) {
         const rakit::test::ImageScore result =
-            rakit::test::compare_image_with_browser("shape_edges", box, 6.0F);
+            rakit::test::compare_image_with_browser("shape_edges", box, {.margin = 6.0F});
         CHECK(result.error.empty());
         std::fprintf(stderr, "%sshape_edges.html %s: mean %.2f, worst %d\n", result.error.c_str(),
                      box, result.score, result.worst);
