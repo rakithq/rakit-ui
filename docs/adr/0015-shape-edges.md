@@ -1,0 +1,71 @@
+# 15. Shape edges
+
+Status: accepted (2026-12-09).
+
+## Context
+
+Rakit draws edges with coverage in the shaders, not with MSAA: MSAA needs
+changes to the render target of the host, uses more GPU memory and is often
+off on consoles. The materials of ADR 0005 already gave round corners,
+circles, borders and turned boxes a coverage from the signed distance to the
+shape over one screen pixel. A comparison with Chrome at 8x zoom showed
+three places where Rakit still had hard steps:
+
+- a box with a scale or a move by a part of a pixel used the solid material,
+  so its edges had hard steps at part pixels;
+- the quad of a shape ended at the shape, so an edge at a part pixel lost
+  the outer half of its soft edge (the bottom row of a checkbox);
+- the line where two border sides of different colors meet had hard steps.
+
+Chrome also does not draw a box at its layout place: it moves the edges of
+each box to whole device pixels first. A box at x = 10.5 px is drawn at
+11 px with a sharp edge.
+
+## Decision
+
+1. The edges of each box move to the nearest whole device pixel (the pixel
+   ratio of the viewport) in the space of the box, before its transform, as
+   Chrome does. Halves go up. A box with no transform, or with a transform
+   that moves it by whole device pixels only, then has sharp straight edges
+   at each pixel ratio. The layout values (`rkui_element_get_layout`) do not
+   change.
+2. The look of a checkbox or a range (ADR 0006) moves its top left corner
+   to a whole device pixel and keeps its size, as Chrome places the look of
+   a form control.
+3. A box under another transform draws with the rounded box material and
+   no radius, so its edges get coverage. The quad of each material with a
+   shape gets 1 px more on each side, so the soft edge outside the shape is
+   in the quad.
+4. Near a square corner, the coverage is the part of the pixel inside each
+   of the two edges multiplied, as the area of a pixel at a corner is. The
+   distance to the corner gave that pixel too much coverage. Round corners
+   keep the distance.
+5. The border color of a pixel blends the colors of the two nearest sides by
+   the screen distance to the line from the outer corner to the inner
+   corner, over one pixel. The parts of the sides are linear in the local
+   point, so the shader gets their screen derivatives from the derivatives
+   of the point, not from `ddx` of the blend.
+6. The CPU copy of the shaders in the test support draws each triangle as a
+   GPU does, and image tests compare boxes, borders, turned boxes,
+   checkboxes and ranges with Chrome at pixel ratios 1, 1.5, 2 and 2.5
+   (`scripts/record-browser-images.py NAME@SCALE`).
+
+## Consequences
+
+- Straight edges on whole device pixels stay sharp, and edges at part
+  pixels are soft over one device pixel, at each pixel ratio. The width of
+  the soft edge comes from the screen derivatives, so it stays one device
+  pixel when the host scales the draw list.
+- A box with a transform that is not a move by whole device pixels is one
+  command with material data, so it does not share a command with the boxes
+  next to it.
+- The snap uses `rkui_viewport.pixel_ratio`. A host that scales the draw
+  list by another amount (for example in an animation) gets soft straight
+  edges at part pixels.
+- Known differences from Chrome: Chrome draws an elliptical edge about
+  0.25 px inside the exact ellipse, and Rakit draws the exact ellipse.
+  Chrome draws the radius and the check mark of its control looks with other
+  rounding at pixel ratios other than 1. Overflow clips do not move to whole
+  device pixels.
+- There is no GL 3.3 backend yet. The coverage needs only `ddx`, `ddy` and
+  arithmetic, so a GL backend can use the same shaders.
