@@ -42,8 +42,11 @@
  * text.html, the program finds its elements and adds its listeners again.
  *
  *   text           opens a window; close it to stop
+ *   text --frames N
+ *                  opens a window, draws N frames and stops
  *   text --screenshot FILE [click X Y]... [X Y [press]] [--keys KEYS]
- *                  draws one frame to FILE (BMP) and stops; each "click X Y"
+ *                  draws one frame to FILE and stops (PNG when FILE ends in
+ *                  ".png", else BMP); each "click X Y"
  *                  clicks there first; with X and Y, the pointer is there,
  *                  and "press" holds the button; KEYS is a list such as
  *                  "down,down,hold" of up, down, left, right, next,
@@ -767,6 +770,21 @@ static int apply_pointer(rkui_context* context, const pointer_state* pointer) {
            apply_keys(context, pointer->keys);
 }
 
+/* Saves `surface` to `file`: PNG when the name ends in ".png", else BMP.
+ * Gives 0 on failure. */
+static int save_image(SDL_Surface* surface, const char* file) {
+    const size_t length = SDL_strlen(file);
+    if (length >= 4 && SDL_strcasecmp(file + length - 4, ".png") == 0) {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        return SDL_SavePNG(surface, file);
+#else
+        SDL_SetError("PNG files need SDL 3.4 or later");
+        return 0;
+#endif
+    }
+    return SDL_SaveBMP(surface, file);
+}
+
 /* Draws one frame to an offscreen texture and saves it as a BMP file. */
 static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointer_state* pointer) {
     const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -839,7 +857,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const pointe
              * a little-endian machine and RGBA8888 on a big-endian one. */
             SDL_Surface* surface = SDL_CreateSurfaceFrom(
                 WINDOW_WIDTH, WINDOW_HEIGHT, SDL_PIXELFORMAT_RGBA32, pixels, (int)pitch);
-            ok = surface != NULL && SDL_SaveBMP(surface, file);
+            ok = surface != NULL && save_image(surface, file);
             SDL_DestroySurface(surface);
             SDL_UnmapGPUTransferBuffer(device, transfer);
         }
@@ -1055,8 +1073,9 @@ static void handle_event(rkui_context* context, SDL_Window* window, const SDL_Ev
     }
 }
 
-/* Shows the UI in a window until the window closes. */
-static int run_window(SDL_GPUDevice* device) {
+/* Shows the UI in a window. It stops after `frames` frames, or with `frames`
+ * 0 when the window closes. */
+static int run_window(SDL_GPUDevice* device, int frames) {
     SDL_Window* window;
     rkui_sdl3_gpu_renderer* renderer = NULL;
     rkui_context* context;
@@ -1064,6 +1083,7 @@ static int run_window(SDL_GPUDevice* device) {
     Uint64 last_ticks;
     stick_state stick;
     int running = 1;
+    int drawn = 0;
     int ok = 1;
 
     SDL_zero(stick);
@@ -1114,8 +1134,15 @@ static int run_window(SDL_GPUDevice* device) {
         if (swapchain != NULL) {
             ok =
                 draw_frame(context, renderer, command_buffer, swapchain, width, height, delta_time);
+            ++drawn;
         }
         SDL_SubmitGPUCommandBuffer(command_buffer);
+        if (frames > 0 && drawn >= frames) {
+            running = 0;
+        }
+    }
+    if (frames > 0) {
+        SDL_Log("drew %d frames", drawn);
     }
     destroy_ui(context);
     rkui_sdl3_gpu_renderer_destroy(renderer);
@@ -1155,6 +1182,7 @@ int main(int argc, char** argv) {
     const char* screenshot = NULL;
     pointer_state pointer;
     SDL_GPUDevice* device;
+    int frames = 0;
     int ok;
     SDL_zero(pointer);
     /* The scale and the language come first. */
@@ -1182,11 +1210,18 @@ int main(int argc, char** argv) {
         pointer.keys = argv[argc - 1];
         argc -= 2;
     }
-    if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0 && read_pointer(argc, argv, &pointer)) {
+    if (argc == 3 && strcmp(argv[1], "--frames") == 0 && pointer.keys == NULL) {
+        frames = SDL_atoi(argv[2]);
+        if (frames < 1 || frames > 100000) {
+            SDL_Log("the frames must be from 1 to 100000");
+            return 2;
+        }
+    } else if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0 &&
+               read_pointer(argc, argv, &pointer)) {
         screenshot = argv[2];
     } else if (argc != 1 || pointer.keys != NULL) {
-        SDL_Log("usage: %s [--scale S] [--language L] [--screenshot FILE [click X Y]... "
-                "[X Y [press]] [--keys KEYS]]",
+        SDL_Log("usage: %s [--scale S] [--language L] [--frames N | --screenshot FILE "
+                "[click X Y]... [X Y [press]] [--keys KEYS]]",
                 argv[0]);
         return 2;
     }
@@ -1195,13 +1230,15 @@ int main(int argc, char** argv) {
         SDL_Log("cannot start SDL: %s", SDL_GetError());
         return 1;
     }
-    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, NULL);
+    device =
+        SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, NULL);
     if (device == NULL) {
         SDL_Log("cannot make the GPU device: %s", SDL_GetError());
         SDL_Quit();
         return 1;
     }
-    ok = screenshot != NULL ? save_screenshot(device, screenshot, &pointer) : run_window(device);
+    ok = screenshot != NULL ? save_screenshot(device, screenshot, &pointer)
+                            : run_window(device, frames);
     SDL_free(scaled_copy.vertices);
     SDL_free(scaled_copy.commands);
     SDL_DestroyGPUDevice(device);

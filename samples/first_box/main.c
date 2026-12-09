@@ -3,7 +3,9 @@
  * desktop file interface and draws it with the SDL3 GPU backend.
  *
  *   first_box                       opens a window; close it to stop
- *   first_box --screenshot FILE     draws one frame to FILE (BMP) and stops
+ *   first_box --frames N            opens a window, draws N frames and stops
+ *   first_box --screenshot FILE     draws one frame to FILE and stops: PNG
+ *                                   when FILE ends in ".png", else BMP
  */
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -108,6 +110,21 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
+/* Saves `surface` to `file`: PNG when the name ends in ".png", else BMP.
+ * Gives 0 on failure. */
+static int save_image(SDL_Surface* surface, const char* file) {
+    const size_t length = SDL_strlen(file);
+    if (length >= 4 && SDL_strcasecmp(file + length - 4, ".png") == 0) {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        return SDL_SavePNG(surface, file);
+#else
+        SDL_SetError("PNG files need SDL 3.4 or later");
+        return 0;
+#endif
+    }
+    return SDL_SaveBMP(surface, file);
+}
+
 /* Draws one frame to an offscreen texture and saves it as a BMP file. */
 static int save_screenshot(SDL_GPUDevice* device, rkui_context* context, const char* file) {
     const SDL_GPUTextureFormat format = SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM;
@@ -169,7 +186,7 @@ static int save_screenshot(SDL_GPUDevice* device, rkui_context* context, const c
              * a little-endian machine and RGBA8888 on a big-endian one. */
             SDL_Surface* surface = SDL_CreateSurfaceFrom(
                 WINDOW_WIDTH, WINDOW_HEIGHT, SDL_PIXELFORMAT_RGBA32, pixels, (int)pitch);
-            ok = surface != NULL && SDL_SaveBMP(surface, file);
+            ok = surface != NULL && save_image(surface, file);
             SDL_DestroySurface(surface);
             SDL_UnmapGPUTransferBuffer(device, transfer);
         }
@@ -184,12 +201,14 @@ done:
     return ok;
 }
 
-/* Shows the UI in a window until the window closes. */
-static int run_window(SDL_GPUDevice* device, rkui_context* context) {
+/* Shows the UI in a window. It stops after `frames` frames, or with `frames`
+ * 0 when the window closes. */
+static int run_window(SDL_GPUDevice* device, rkui_context* context, int frames) {
     SDL_Window* window;
     rkui_sdl3_gpu_renderer* renderer = NULL;
     Uint64 last_ticks;
     int running = 1;
+    int drawn = 0;
     int ok = 1;
 
     window =
@@ -227,8 +246,15 @@ static int run_window(SDL_GPUDevice* device, rkui_context* context) {
         if (swapchain != NULL) {
             ok =
                 draw_frame(context, renderer, command_buffer, swapchain, width, height, delta_time);
+            ++drawn;
         }
         SDL_SubmitGPUCommandBuffer(command_buffer);
+        if (frames > 0 && drawn >= frames) {
+            running = 0;
+        }
+    }
+    if (frames > 0) {
+        SDL_Log("drew %d frames", drawn);
     }
     rkui_sdl3_gpu_renderer_destroy(renderer);
     SDL_ReleaseWindowFromGPUDevice(device, window);
@@ -240,11 +266,18 @@ int main(int argc, char** argv) {
     const char* screenshot = NULL;
     SDL_GPUDevice* device;
     rkui_context* context;
+    int frames = 0;
     int ok;
-    if (argc == 3 && strcmp(argv[1], "--screenshot") == 0) {
+    if (argc == 3 && strcmp(argv[1], "--frames") == 0) {
+        frames = SDL_atoi(argv[2]);
+        if (frames < 1 || frames > 100000) {
+            SDL_Log("the frames must be from 1 to 100000");
+            return 2;
+        }
+    } else if (argc == 3 && strcmp(argv[1], "--screenshot") == 0) {
         screenshot = argv[2];
     } else if (argc != 1) {
-        SDL_Log("usage: %s [--screenshot FILE]", argv[0]);
+        SDL_Log("usage: %s [--frames N | --screenshot FILE]", argv[0]);
         return 2;
     }
     /* The GPU device needs the video subsystem, also with no window. */
@@ -252,7 +285,8 @@ int main(int argc, char** argv) {
         SDL_Log("cannot start SDL: %s", SDL_GetError());
         return 1;
     }
-    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, NULL);
+    device =
+        SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, NULL);
     context = create_ui();
     if (device == NULL || context == NULL) {
         if (device == NULL) {
@@ -264,7 +298,7 @@ int main(int argc, char** argv) {
         return 1;
     }
     ok = screenshot != NULL ? save_screenshot(device, context, screenshot)
-                            : run_window(device, context);
+                            : run_window(device, context, frames);
     rkui_context_destroy(context);
     SDL_DestroyGPUDevice(device);
     SDL_Quit();
