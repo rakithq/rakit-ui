@@ -165,6 +165,14 @@ jobs:
             echo "$untracked"
             exit 1
           fi
+          # renderer.c gives "main_0" as the entry point of each MSL shader.
+          # Only the macOS job runs MSL, and it is not a required check.
+          missing=$(grep -L '\bmain_0(' backends/sdl3_gpu/shaders/msl/*.metal || true)
+          if [ -n "$missing" ]; then
+            echo "MSL shaders with no main_0 entry point:"
+            echo "$missing"
+            exit 1
+          fi
 
       # Without SDL3, the configure step only warns and skips the samples.
       - name: Check that the sample was built
