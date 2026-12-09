@@ -44,7 +44,11 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
 4. An overflow clip whose edges can be at part pixels after the transform
    (a round clip, or a transform that is not a move by whole device pixels)
    uses the shape clip, so its children get the soft edge of the clip, and
-   its scissor keeps one device pixel more on each side for that edge.
+   its scissor keeps one device pixel more on each side for that edge. A
+   command has only one shape clip: in nested clips, an outer shape clip
+   that is inside the inner clip stays, and else the inner one takes its
+   place and the outer one cuts with its scissor only, inside its soft
+   edge.
 5. Near a square corner, the coverage is the part of the pixel inside each
    of the two edges multiplied, as the area of a pixel at a corner is. The
    distance to the corner gave that pixel too much coverage. Round corners

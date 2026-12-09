@@ -4376,6 +4376,7 @@ class PaintVisitor {
         bool clipped = false;
         rkui_rect clip{};
         rkui_command_clip shape_clip{};
+        float clip_margin = 0.0F;
     };
 
     PaintVisitor(Context& context, const Document& document) noexcept
@@ -4424,6 +4425,7 @@ class PaintVisitor {
         context_->clipped_ = saved.clipped;
         context_->clip_ = saved.clip;
         context_->shape_clip_ = saved.shape_clip;
+        context_->clip_margin_ = saved.clip_margin;
     }
     [[nodiscard]] const std::expected<void, Error>& result() const noexcept { return result_; }
 
@@ -4435,6 +4437,7 @@ class PaintVisitor {
             .clipped = context_->clipped_,
             .clip = context_->clip_,
             .shape_clip = context_->shape_clip_,
+            .clip_margin = context_->clip_margin_,
         };
     }
 
@@ -4454,6 +4457,7 @@ std::expected<void, Error> Context::paint_document(const Document& document) noe
     opacity_ = 1.0F;
     clipped_ = false;
     shape_clip_ = rkui_command_clip{};
+    clip_margin_ = 0.0F;
     PaintVisitor visitor(*this, document);
     PaintWalk<PaintVisitor>(document.dom(), document.styles(), document.boxes(),
                             document.inline_content(), layers_.span(), visitor)
@@ -4490,6 +4494,7 @@ void Context::set_layer_state(const Document& document, NodeIndex node) noexcept
     clipped_ = state.clipped;
     clip_ = state.clip;
     shape_clip_ = state.shape;
+    clip_margin_ = state.margin;
 }
 
 void Context::add_layer_state(const Document& document, NodeIndex node) noexcept {
@@ -4519,9 +4524,14 @@ void Context::add_layer_state(const Document& document, NodeIndex node) noexcept
         clipped_ = outer.clipped;
         clip_ = outer.clip;
         shape_clip_ = outer.shape;
+        clip_margin_ = outer.margin;
         clip_to(box, style, axes.x, axes.y);
-        clip_states_.push_back_within_capacity(
-            ClipState{.clipped = clipped_, .clip = clip_, .shape = shape_clip_});
+        clip_states_.push_back_within_capacity(ClipState{
+            .clipped = clipped_,
+            .clip = clip_,
+            .shape = shape_clip_,
+            .margin = clip_margin_,
+        });
         clip = static_cast<std::uint32_t>(clip_states_.size() - 1);
     }
     node_clips_.push_back_within_capacity(clip);
@@ -5836,6 +5846,7 @@ void Context::clip_to(const LayoutBox& layout_box, const Style& style, bool clip
                       bool clip_y) noexcept {
     // The clip has the snapped edges of the box, as its background has.
     const LayoutBox box = snapped(layout_box);
+    const rkui_command_clip outer_shape = shape_clip_;
     if (clip_x && clip_y) {
         set_shape_clip(box, style);
     }
@@ -5864,21 +5875,46 @@ void Context::clip_to(const LayoutBox& layout_box, const Style& style, bool clip
     auto new_top = static_cast<float>(*std::ranges::min_element(y_values));
     auto new_right = static_cast<float>(*std::ranges::max_element(x_values));
     auto new_bottom = static_cast<float>(*std::ranges::max_element(y_values));
+    float margin = 0.0F;
     if (clip_x && clip_y && !moves_whole_pixels()) {
         // The shape clip gives the soft edge, which can be out of the
         // bounding box by a part of a px: the scissor keeps one device px
         // more on each side for it.
-        const float device_pixel = 1.0F / device_pixel_ratio();
-        new_left -= device_pixel;
-        new_top -= device_pixel;
-        new_right += device_pixel;
-        new_bottom += device_pixel;
+        margin = 1.0F / device_pixel_ratio();
+        new_left -= margin;
+        new_top -= margin;
+        new_right += margin;
+        new_bottom += margin;
+    }
+    // Each command has only the nearest shape clip.
+    bool replaced = clip_x && clip_y && !same_shape(outer_shape, shape_clip_);
+    rkui_rect outer = clip_;
+    if (clipped_ && replaced && outer_shape.kind != RKUI_CLIP_NONE && new_left <= outer.x &&
+        new_top <= outer.y && new_right >= outer.x + outer.width &&
+        new_bottom >= outer.y + outer.height) {
+        // The outer shape clip is inside this one, so it cuts more: it stays.
+        shape_clip_ = outer_shape;
+        replaced = false;
+    } else if (clipped_ && replaced) {
+        // This clip takes the place of the outer shape clip, which then
+        // limits the quads only with its scissor: the scissor gives up the
+        // margin of the outer soft edge, else the quads would paint over
+        // that edge.
+        outer.x += clip_margin_;
+        outer.y += clip_margin_;
+        outer.width = std::max(outer.width - (both_sides * clip_margin_), 0.0F);
+        outer.height = std::max(outer.height - (both_sides * clip_margin_), 0.0F);
     }
     if (clipped_) {
-        new_left = std::max(new_left, clip_.x);
-        new_top = std::max(new_top, clip_.y);
-        new_right = std::min(new_right, clip_.x + clip_.width);
-        new_bottom = std::min(new_bottom, clip_.y + clip_.height);
+        new_left = std::max(new_left, outer.x);
+        new_top = std::max(new_top, outer.y);
+        new_right = std::min(new_right, outer.x + outer.width);
+        new_bottom = std::min(new_bottom, outer.y + outer.height);
+    }
+    // With no shape clip of its own, the outer shape clip and its margin
+    // stay.
+    if (replaced) {
+        clip_margin_ = margin;
     }
     clipped_ = true;
     clip_ = rkui_rect{

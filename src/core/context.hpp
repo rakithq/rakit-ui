@@ -1133,6 +1133,9 @@ class Context {
     rkui_rect clip_{};
     // The clip of the quads that a scissor cannot give, or RKUI_CLIP_NONE.
     rkui_command_clip shape_clip_{};
+    // How much clip_ is wider than its clip on each side, for the soft edge
+    // of the shape clip (clip_to()).
+    float clip_margin_ = 0.0F;
     // The product of the opacity of the box that build_draw_list() paints
     // and of its parents.
     float opacity_ = 1.0F;
@@ -1151,6 +1154,7 @@ class Context {
         bool clipped = false;
         rkui_rect clip{};
         rkui_command_clip shape{};
+        float margin = 0.0F;
     };
     // For each node of the document that paint draws: the index in
     // transforms_ of the transform of its parents and itself, the product of

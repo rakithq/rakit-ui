@@ -416,6 +416,24 @@ TEST_CASE("stretched, see-through, thin, clipping and half-moved boxes have the 
     }
 }
 
+TEST_CASE("an overflow clip in a transformed overflow clip stops at the outer clip, as in "
+          "Chrome") {
+    // When the inner clip is not inside the outer one, the inner one is
+    // the shape clip, and the outer one cuts only with a hard scissor inside
+    // its soft edge (ADR 0015).
+    constexpr std::array<ImageLimit, 4> boxes = {
+        ImageLimit{.name = "nested_scaled", .mean = 0.6, .worst = 24},
+        ImageLimit{.name = "nested_moved", .mean = 0.2, .worst = 4},
+        ImageLimit{.name = "nested_plain", .mean = 0.2, .worst = 8},
+        ImageLimit{.name = "nested_offset", .mean = 4.0, .worst = 160},
+    };
+    for (const float scale : {1.0F, 1.5F, 2.5F}) {
+        for (const ImageLimit& limit : boxes) {
+            check_image("shape_nested", limit, {.margin = 4.0F, .scale = scale});
+        }
+    }
+}
+
 TEST_CASE("the colors of two border sides blend at their join, as in Chrome") {
     const rakit::test::ImageScore mitered =
         rakit::test::compare_image_with_browser("shape_edges", "mitered");
