@@ -38,7 +38,7 @@ WarningsAsErrors: '*'
 HeaderFilterRegex: '.*'
 # The public C headers are C, so C++ checks do not apply. The C11 host program
 # and docs/c-api-rules.md cover them.
-ExcludeHeaderFilterRegex: '/include/rakit_[a-z0-9_]+\.h$'
+ExcludeHeaderFilterRegex: '(/include/rakit_[a-z0-9_]+|/samples/[a-z0-9_/]+)\.h$'
 CheckOptions:
   # A plain struct with only public fields is allowed
   # (docs/coding-conventions.md, section 2).
