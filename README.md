@@ -181,6 +181,13 @@ a C API test runs it with the same files.
 
 ![The menu sample: main menu and settings screen](docs/images/menu-sample.png)
 
+![Gamepad focus moves on the settings screen in Rakit UI (left) and in Chrome (right)](docs/images/menu-gamepad-rakit-vs-chrome.gif)
+
+*Gamepad focus moves on the settings screen: Rakit UI (left) and the same
+files in Chrome (right). The panel scrolls to the focused row, and the last
+step changes the language. Chrome's focus outline on buttons is hidden in
+this recording, because Rakit UI has no built-in focus ring for buttons.*
+
 ## Layout
 
 - `include/rakit_ui.h`: the public C API. Rules: [docs/c-api-rules.md](docs/c-api-rules.md).
