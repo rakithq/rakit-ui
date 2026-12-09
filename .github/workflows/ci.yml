@@ -117,13 +117,16 @@ jobs:
       CC: gcc-14
       CXX: g++-14
       SDL_TAG: release-3.4.20
-      # find_package(SDL3) looks here.
-      SDL3_ROOT: ${{ github.workspace }}/../sdl3
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
+      # a path with "..", so it is not next to the checkout.
+      - name: Set the SDL3 folder
+        run: echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
 
       # Ubuntu 24.04 has no SDL3 package, so build the pinned release once and
       # keep it in the cache.
@@ -174,13 +177,16 @@ jobs:
     runs-on: macos-15
     env:
       SDL_TAG: release-3.4.20
-      # find_package(SDL3) looks here.
-      SDL3_ROOT: ${{ github.workspace }}/../sdl3
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Ninja
         run: command -v ninja || brew install ninja
+
+      # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
+      # a path with "..", so it is not next to the checkout.
+      - name: Set the SDL3 folder
+        run: echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
 
       - name: Cache SDL3
         id: sdl3-cache
