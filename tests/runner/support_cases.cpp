@@ -7,7 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdio>
-#include <memory>
+#include <new>
 #include <string>
 
 namespace {
@@ -56,10 +56,13 @@ TEST_CASE("golden compare refuses a missing golden file") {
 }
 
 TEST_CASE("new counter counts each call to operator new") {
+    // Direct calls, not new expressions: the compiler can remove a new
+    // expression whose memory nothing reads.
     const std::size_t before = rakit::test::global_new_calls();
-    const auto one = std::make_unique<int>(1);
-    const auto two = std::make_unique<std::array<int, 4>>();
+    void* one = ::operator new(sizeof(int));
+    void* aligned = ::operator new(64, std::align_val_t{64});
     CHECK(rakit::test::global_new_calls() == before + 2);
-    CHECK(*one == 1);
-    CHECK((*two)[0] == 0);
+    ::operator delete(aligned, std::align_val_t{64});
+    ::operator delete(one);
+    CHECK(rakit::test::global_new_calls() == before + 2);
 }
