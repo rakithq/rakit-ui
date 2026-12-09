@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace rakit::test {
@@ -331,19 +332,49 @@ Premultiplied rounded_box_color(const rkui_material_data& material,
     return out;
 }
 
+// The part of the target that a command can draw: the target, cut by the
+// scissor of the command.
+struct DrawArea {
+    float left;
+    float top;
+    float right;
+    float bottom;
+
+    [[nodiscard]] bool has(float x_position, float y_position) const {
+        return x_position >= left && x_position < right && y_position >= top && y_position < bottom;
+    }
+};
+
+DrawArea draw_area(const Target& target, const rkui_draw_command& command) {
+    DrawArea area{
+        .left = 0.0F,
+        .top = 0.0F,
+        .right = static_cast<float>(target.width),
+        .bottom = static_cast<float>(target.height),
+    };
+    if (command.use_scissor != 0) {
+        area.left = std::max(area.left, command.scissor.x);
+        area.top = std::max(area.top, command.scissor.y);
+        area.right = std::min(area.right, command.scissor.x + command.scissor.width);
+        area.bottom = std::min(area.bottom, command.scissor.y + command.scissor.height);
+    }
+    return area;
+}
+
+// Blends a premultiplied color with the coverage of the clip over a pixel
+// of the target, in 8-bit channels.
+void blend_pixel(std::array<float, 3>& pixel, const Premultiplied& shade, float clipped) {
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        float& value = std::span(pixel)[channel];
+        value = quantize((std::span(shade.color)[channel] * clipped) +
+                         (value * (1.0F - (shade.alpha * clipped))));
+    }
+}
+
 // Draws one axis-aligned quad of a glyph command.
 void draw_quad(Target& target, const rkui_draw_command& command, const rkui_command_clip& clip,
                const ScreenQuad& quad, const FakeTextures::Texture* texture) {
-    float clip_left = 0.0F;
-    float clip_top = 0.0F;
-    auto clip_right = static_cast<float>(target.width);
-    auto clip_bottom = static_cast<float>(target.height);
-    if (command.use_scissor != 0) {
-        clip_left = std::max(clip_left, command.scissor.x);
-        clip_top = std::max(clip_top, command.scissor.y);
-        clip_right = std::min(clip_right, command.scissor.x + command.scissor.width);
-        clip_bottom = std::min(clip_bottom, command.scissor.y + command.scissor.height);
-    }
+    const DrawArea area = draw_area(target, command);
     // A pixel belongs to the quad when its center is in it, with the left
     // and top edges in and the right and bottom edges out.
     const auto first_column = static_cast<std::int64_t>(std::ceil(quad.left - 0.5F));
@@ -352,12 +383,9 @@ void draw_quad(Target& target, const rkui_draw_command& command, const rkui_comm
     const auto end_row = static_cast<std::int64_t>(std::ceil(quad.bottom - 0.5F));
     for (std::int64_t row = first_row; row < end_row; ++row) {
         const float center_y = static_cast<float>(row) + 0.5F;
-        if (center_y < clip_top || center_y >= clip_bottom) {
-            continue;
-        }
         for (std::int64_t column = first_column; column < end_column; ++column) {
             const float center_x = static_cast<float>(column) + 0.5F;
-            if (center_x < clip_left || center_x >= clip_right) {
+            if (!area.has(center_x, center_y)) {
                 continue;
             }
             const float clipped = clip_coverage(clip, center_x, center_y);
@@ -389,27 +417,51 @@ struct ScreenVertex {
     float v;
 };
 
-// The edge function of the point (x, y) for the edge from `from` to `to`:
-// twice the signed area of the triangle of the three points. It always
-// computes from the same end of the edge, so the same edge in the other
-// direction gives exactly the negative value, also after rounding.
-float edge_value(const ScreenVertex& from, const ScreenVertex& to, float x_position,
+// The edge function of the point (x, y) for the edge from `tail` to
+// `head`: twice the signed area of the triangle of the three points. It
+// always computes from the same end of the edge, so the same edge in the
+// other direction gives exactly the negative value, also after rounding.
+float edge_value(const ScreenVertex& tail, const ScreenVertex& head, float x_position,
                  float y_position) {
-    const bool swapped = to.y < from.y || (to.y == from.y && to.x < from.x);
-    const ScreenVertex& start = swapped ? to : from;
-    const ScreenVertex& end = swapped ? from : to;
+    const bool swapped = head.y < tail.y || (head.y == tail.y && head.x < tail.x);
+    const ScreenVertex& start = swapped ? head : tail;
+    const ScreenVertex& end = swapped ? tail : head;
     const float value =
         ((end.x - start.x) * (y_position - start.y)) - ((end.y - start.y) * (x_position - start.x));
     return swapped ? -value : value;
 }
 
-// True when a pixel center on the edge from `from` to `to` belongs to the
+// True when a pixel center on the edge from `tail` to `head` belongs to the
 // triangle, as the top-left rule of a GPU gives it: the same edge in the
 // other direction (in the next triangle) does not take it.
-bool takes_edge(const ScreenVertex& from, const ScreenVertex& to) {
-    const float change_x = to.x - from.x;
-    const float change_y = to.y - from.y;
+bool takes_edge(const ScreenVertex& tail, const ScreenVertex& head) {
+    const float change_x = head.x - tail.x;
+    const float change_y = head.y - tail.y;
     return change_y < 0.0F || (change_y == 0.0F && change_x > 0.0F);
+}
+
+// True when a pixel center with the edge functions `weights` is in the
+// triangle: inside each edge, or on an edge that takes it.
+bool inside_triangle(const std::array<float, 3>& weights, const std::array<bool, 3>& takes) {
+    for (std::size_t index = 0; index < 3; ++index) {
+        const float weight = std::span(weights)[index];
+        if (weight < 0.0F || (weight == 0.0F && !std::span(takes)[index])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The vertex color of RKUI_MATERIAL_SOLID, premultiplied.
+Premultiplied solid_color(const std::array<std::uint8_t, 4>& color) {
+    const float alpha = static_cast<float>(color[3]) / color_max;
+    Premultiplied shade{};
+    shade.alpha = alpha;
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        std::span(shade.color)[channel] =
+            static_cast<float>(std::span(color)[channel]) / color_max * alpha;
+    }
+    return shade;
 }
 
 // Draws one triangle of an RKUI_MATERIAL_SOLID or RKUI_MATERIAL_ROUNDED_BOX
@@ -430,16 +482,7 @@ void draw_shape_triangle(Target& target, const rkui_draw_command& command,
         std::swap(corners[1], corners[2]);
         area = -area;
     }
-    float clip_left = 0.0F;
-    float clip_top = 0.0F;
-    auto clip_right = static_cast<float>(target.width);
-    auto clip_bottom = static_cast<float>(target.height);
-    if (command.use_scissor != 0) {
-        clip_left = std::max(clip_left, command.scissor.x);
-        clip_top = std::max(clip_top, command.scissor.y);
-        clip_right = std::min(clip_right, command.scissor.x + command.scissor.width);
-        clip_bottom = std::min(clip_bottom, command.scissor.y + command.scissor.height);
-    }
+    const DrawArea clip_area = draw_area(target, command);
     // u and v as linear functions of x and y: u = a x + b y + c.
     const auto plane = [&corners, area](float ScreenVertex::* value) {
         const float first = corners[0].*value;
@@ -463,14 +506,14 @@ void draw_shape_triangle(Target& target, const rkui_draw_command& command,
     const float right = std::max({corners[0].x, corners[1].x, corners[2].x});
     const float top = std::min({corners[0].y, corners[1].y, corners[2].y});
     const float bottom = std::max({corners[0].y, corners[1].y, corners[2].y});
-    const auto first_column =
-        std::max<std::int64_t>(static_cast<std::int64_t>(std::floor(std::max(left, clip_left))), 0);
+    const auto first_column = std::max<std::int64_t>(
+        static_cast<std::int64_t>(std::floor(std::max(left, clip_area.left))), 0);
     const auto end_column = std::min<std::int64_t>(
-        static_cast<std::int64_t>(std::ceil(std::min(right, clip_right))), target.width);
-    const auto first_row =
-        std::max<std::int64_t>(static_cast<std::int64_t>(std::floor(std::max(top, clip_top))), 0);
+        static_cast<std::int64_t>(std::ceil(std::min(right, clip_area.right))), target.width);
+    const auto first_row = std::max<std::int64_t>(
+        static_cast<std::int64_t>(std::floor(std::max(top, clip_area.top))), 0);
     const auto end_row = std::min<std::int64_t>(
-        static_cast<std::int64_t>(std::ceil(std::min(bottom, clip_bottom))), target.height);
+        static_cast<std::int64_t>(std::ceil(std::min(bottom, clip_area.bottom))), target.height);
     const std::array<bool, 3> takes = {
         takes_edge(corners[1], corners[2]),
         takes_edge(corners[2], corners[0]),
@@ -478,12 +521,9 @@ void draw_shape_triangle(Target& target, const rkui_draw_command& command,
     };
     for (std::int64_t row = first_row; row < end_row; ++row) {
         const float center_y = static_cast<float>(row) + 0.5F;
-        if (center_y < clip_top || center_y >= clip_bottom) {
-            continue;
-        }
         for (std::int64_t column = first_column; column < end_column; ++column) {
             const float center_x = static_cast<float>(column) + 0.5F;
-            if (center_x < clip_left || center_x >= clip_right) {
+            if (!clip_area.has(center_x, center_y)) {
                 continue;
             }
             const std::array<float, 3> weights = {
@@ -491,19 +531,10 @@ void draw_shape_triangle(Target& target, const rkui_draw_command& command,
                 edge_value(corners[2], corners[0], center_x, center_y),
                 edge_value(corners[0], corners[1], center_x, center_y),
             };
-            bool inside = true;
-            for (std::size_t index = 0; index < 3; ++index) {
-                const float weight = std::span(weights)[index];
-                inside = inside && (weight > 0.0F || (weight == 0.0F && std::span(takes)[index]));
-            }
-            if (!inside) {
+            if (!inside_triangle(weights, takes)) {
                 continue;
             }
-            const float clipped = clip_coverage(clip, center_x, center_y);
-            std::array<float, 3>& pixel =
-                target.pixels[(static_cast<std::size_t>(row) * target.width) +
-                              static_cast<std::size_t>(column)];
-            Premultiplied shade{};
+            Premultiplied shade = solid_color(color);
             if (command.material == RKUI_MATERIAL_ROUNDED_BOX) {
                 const float u_position =
                     ((weights[0] * corners[0].u) + (weights[1] * corners[1].u) +
@@ -514,19 +545,10 @@ void draw_shape_triangle(Target& target, const rkui_draw_command& command,
                      (weights[2] * corners[2].v)) /
                     area;
                 shade = rounded_box_color(material, color, u_position, v_position, step);
-            } else {
-                const float alpha = static_cast<float>(color[3]) / color_max;
-                shade.alpha = alpha;
-                for (std::size_t channel = 0; channel < 3; ++channel) {
-                    std::span(shade.color)[channel] =
-                        static_cast<float>(std::span(color)[channel]) / color_max * alpha;
-                }
             }
-            for (std::size_t channel = 0; channel < 3; ++channel) {
-                float& value = std::span(pixel)[channel];
-                value = quantize((std::span(shade.color)[channel] * clipped) +
-                                 (value * (1.0F - (shade.alpha * clipped))));
-            }
+            blend_pixel(target.pixels[(static_cast<std::size_t>(row) * target.width) +
+                                      static_cast<std::size_t>(column)],
+                        shade, clip_coverage(clip, center_x, center_y));
         }
     }
 }
@@ -534,6 +556,29 @@ void draw_shape_triangle(Target& target, const rkui_draw_command& command,
 std::uint32_t index_at(const rkui_draw_list& draw_list, std::uint32_t index) {
     return draw_list.index_size == 2 ? static_cast<const std::uint16_t*>(draw_list.indices)[index]
                                      : static_cast<const std::uint32_t*>(draw_list.indices)[index];
+}
+
+// Draws the triangles of an RKUI_MATERIAL_SOLID or RKUI_MATERIAL_ROUNDED_BOX
+// command.
+void draw_shape_command(Target& target, const rkui_draw_list& draw_list,
+                        const rkui_draw_command& command, const rkui_command_clip& clip,
+                        const rkui_material_data& material) {
+    constexpr std::uint32_t indices_per_triangle = 3;
+    for (std::uint32_t index = command.index_offset;
+         index + indices_per_triangle <= command.index_offset + command.index_count;
+         index += indices_per_triangle) {
+        std::array<ScreenVertex, 3> corners{};
+        for (std::uint32_t corner = 0; corner < indices_per_triangle; ++corner) {
+            const rkui_vertex& vertex =
+                draw_list.vertices[command.vertex_offset + index_at(draw_list, index + corner)];
+            ScreenVertex& screen = std::span(corners)[corner];
+            screen = ScreenVertex{.x = vertex.x, .y = vertex.y, .u = vertex.u, .v = vertex.v};
+        }
+        const rkui_vertex& first =
+            draw_list.vertices[command.vertex_offset + index_at(draw_list, index)];
+        draw_shape_triangle(target, command, clip, material, corners,
+                            {first.color[0], first.color[1], first.color[2], first.color[3]});
+    }
 }
 
 // The rectangle of the quad whose first vertex is `first`: the library
@@ -604,25 +649,7 @@ GrayImage draw_image(const rkui_draw_list& draw_list, const FakeTextures& textur
                                                 : rkui_material_data{};
         if (command.material == RKUI_MATERIAL_SOLID ||
             command.material == RKUI_MATERIAL_ROUNDED_BOX) {
-            constexpr std::uint32_t indices_per_triangle = 3;
-            for (std::uint32_t index = command.index_offset;
-                 index + indices_per_triangle <= command.index_offset + command.index_count;
-                 index += indices_per_triangle) {
-                std::array<ScreenVertex, 3> corners{};
-                for (std::uint32_t corner = 0; corner < indices_per_triangle; ++corner) {
-                    const rkui_vertex& vertex =
-                        draw_list
-                            .vertices[command.vertex_offset + index_at(draw_list, index + corner)];
-                    ScreenVertex& screen = std::span(corners)[corner];
-                    screen =
-                        ScreenVertex{.x = vertex.x, .y = vertex.y, .u = vertex.u, .v = vertex.v};
-                }
-                const rkui_vertex& first =
-                    draw_list.vertices[command.vertex_offset + index_at(draw_list, index)];
-                draw_shape_triangle(
-                    target, command, clip, material, corners,
-                    {first.color[0], first.color[1], first.color[2], first.color[3]});
-            }
+            draw_shape_command(target, draw_list, command, clip, material);
             continue;
         }
         // The library writes each rectangle as 6 indices.

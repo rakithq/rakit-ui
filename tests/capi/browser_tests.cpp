@@ -345,6 +345,42 @@ TEST_CASE("shape edges stay like Chrome's at pixel ratios 1.5, 2 and 2.5") {
     }
 }
 
+TEST_CASE("stretched, see-through and half-moved boxes have the edges of Chrome at each pixel "
+          "ratio") {
+    struct Limit {
+        const char* name;
+        double mean;
+        int worst;
+    };
+    constexpr std::array<Limit, 4> boxes = {
+        Limit{.name = "half_moved", .mean = 0.2, .worst = 4},
+        Limit{.name = "stretched", .mean = 0.5, .worst = 32},
+        Limit{.name = "glass", .mean = 0.2, .worst = 4},
+        Limit{.name = "faded", .mean = 0.3, .worst = 12},
+    };
+    for (const float scale : {1.0F, 1.5F, 2.0F, 2.5F}) {
+        for (const Limit& limit : boxes) {
+            const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
+                "shape_details", limit.name, {.margin = 4.0F, .scale = scale});
+            CHECK(result.error.empty());
+            std::fprintf(stderr, "%sshape_details.html @%g %s: mean %.2f, worst %d\n",
+                         result.error.c_str(), static_cast<double>(scale), limit.name, result.score,
+                         result.worst);
+            CHECK(result.score <= limit.mean);
+            CHECK(result.worst <= limit.worst);
+        }
+    }
+    // The clips and scissors of the draw list scale with the pixel ratio.
+    for (const char* panel : {"round", "ellipse"}) {
+        const rakit::test::ImageScore result =
+            rakit::test::compare_image_with_browser("round_clip", panel, {.scale = 1.5F});
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "%sround_clip.html @1.5 %s: mean %.2f, worst %d\n",
+                     result.error.c_str(), panel, result.score, result.worst);
+        CHECK(result.score <= 0.5);
+    }
+}
+
 TEST_CASE("the colors of two border sides blend at their join, as in Chrome") {
     const rakit::test::ImageScore mitered =
         rakit::test::compare_image_with_browser("shape_edges", "mitered");
