@@ -231,11 +231,12 @@ jobs:
         run: |
           shots="$GITHUB_WORKSPACE/screenshots"
           mkdir -p "$shots"
-          for sample in first_box text styles; do
+          for sample in first_box text styles menu; do
             "./$sample" --frames 60
             "./$sample" --screenshot "$shots/$sample.png"
           done
           ./text --scale 2 --screenshot "$shots/text-scale-2.png"
+          ./menu --screenshot "$shots/menu-settings.png" key down key down key accept
 
       - name: Upload the screenshots
         if: always()

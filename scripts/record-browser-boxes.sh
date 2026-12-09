@@ -22,6 +22,25 @@
 # the template with its name goes in it, and each slot gets the children of
 # the tag that go to it.
 #
+# A fixture can have a file NAME.data.txt with the values of its bindings,
+# one on each line:
+#
+#   page PATH         the page is PATH (from the root of the repository) and
+#                     not NAME.html; the style sheets of its folder go with it
+#   window W H        the size of the Chrome window (default 800 600; the
+#                     viewport is 87 px less high)
+#   model NAME        the name of the model (the browser test binds it)
+#   value NAME JSON   a value of the model: a number, "text", true or false
+#   text KEY TEXT     the text of a data-l10n key
+#
+# TEXT is the rest of the line and cannot have ' or \. After the expansion,
+# the script fills in the bindings as the library does: data-if removes the
+# element when its expression is false, data-l10n replaces the children with
+# the text of the key, data-class-NAME adds NAME, {{ }} in text and in
+# attribute values gives the value, and data-value sets the input. The
+# expressions run as JavaScript, which gives the same result for the
+# expressions of the library. Function calls and data-for are not supported.
+#
 #   scripts/record-browser-boxes.sh [NAME...]
 #
 # With no NAME, it records all fixtures. Run it again after a change to a
@@ -51,11 +70,29 @@ if [ -z "$chrome" ]; then
     exit 2
 fi
 
+# The page of a fixture: PATH of its "page" line, else NAME.html.
+page_of() {
+    page=""
+    if [ -f "$1.data.txt" ]; then
+        page=$(awk '$1 == "page" { print $2; exit }' "$1.data.txt")
+    fi
+    if [ -n "$page" ]; then
+        echo "$root/$page"
+    else
+        echo "$1.html"
+    fi
+}
+
 if [ $# -eq 0 ]; then
-    set -- *.html
     names=""
-    for file in "$@"; do
+    for file in *.html; do
         names="$names ${file%.html}"
+    done
+    for file in *.data.txt; do
+        name=${file%.data.txt}
+        if [ ! -f "$name.html" ] && [ -f "$file" ]; then
+            names="$names $name"
+        fi
     done
     # shellcheck disable=SC2086 # The names have no spaces.
     set -- $names
@@ -195,18 +232,80 @@ document.body.replaceChildren(...children.flatMap(child => build(child, null)));
 </script>
 EOF
 
+# Fills in the bindings after the expansion, from NAME.data.txt (see the top
+# of this file). The script gets the values and the texts first.
+cat >"$work/bind.js" <<'EOF'
+(() => {
+const names = Object.keys(values);
+const run = expression =>
+  Function(...names, '"use strict"; return (' + expression + ');')(...names.map(n => values[n]));
+const fill = source => source.replace(/\{\{(.*?)\}\}/g, (_, expression) => String(run(expression)));
+if (document.querySelector('[data-for]') !== null) throw new Error('data-for is not supported');
+for (const element of [...document.querySelectorAll('[data-if]')]) {
+  if (element.isConnected && !run(element.getAttribute('data-if'))) element.remove();
+}
+for (const element of document.querySelectorAll('[data-l10n]')) {
+  const key = fill(element.getAttribute('data-l10n'));
+  if (key in texts) element.textContent = texts[key];
+}
+for (const element of document.body.querySelectorAll('*')) {
+  for (const attribute of [...element.attributes]) {
+    if (attribute.name.startsWith('data-class-') && run(attribute.value)) {
+      element.classList.add(attribute.name.slice('data-class-'.length));
+    } else if (!attribute.name.startsWith('data-') && attribute.value.includes('{{')) {
+      element.setAttribute(attribute.name, fill(attribute.value));
+    }
+  }
+}
+const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  if (node.textContent.includes('{{')) node.textContent = fill(node.textContent);
+}
+for (const input of document.querySelectorAll('input[data-value]')) {
+  const value = run(input.getAttribute('data-value'));
+  if (input.type === 'checkbox') input.checked = value === true;
+  else input.value = String(value);
+}
+})();
+EOF
+
 status=0
 for name in "$@"; do
-    if [ ! -f "$name.html" ]; then
-        echo "record-browser-boxes: no fixture $name.html" >&2
+    page=$(page_of "$name")
+    if [ ! -f "$page" ]; then
+        echo "record-browser-boxes: no fixture $page" >&2
         exit 2
     fi
-    # The copy is in a new folder with the style sheets of the fixtures, so
-    # that its relative links still work.
+    # The copy is in a new folder with the style sheets of the fixtures (and
+    # of the folder of the page), so that its relative links still work.
     rm -rf "$work/page"
     mkdir "$work/page"
     cp ./*.css "$work/page/" 2>/dev/null || true
+    if [ "$page" != "$name.html" ]; then
+        cp "$(dirname "$page")"/*.css "$work/page/" 2>/dev/null || true
+    fi
     cp -R fonts "$work/page/" 2>/dev/null || true
+    : >"$work/bind.html"
+    window=800,600
+    if [ -f "$name.data.txt" ]; then
+        size=$(awk '$1 == "window" { print $2 "," $3; exit }' "$name.data.txt")
+        window=${size:-$window}
+        awk '
+            BEGIN { print "<script>"; print "const values = {};"; print "const texts = {};" }
+            $1 == "value" {
+                json = $0
+                sub(/^value [^ ]+ /, "", json)
+                print "values[\047" $2 "\047] = " json ";"
+            }
+            $1 == "text" {
+                text = $0
+                sub(/^text [^ ]+ /, "", text)
+                print "texts[\047" $2 "\047] = \047" text "\047;"
+            }
+        ' "$name.data.txt" >"$work/bind.html"
+        cat "$work/bind.js" >>"$work/bind.html"
+        echo "</script>" >>"$work/bind.html"
+    fi
     : >"$work/changes.html"
     if [ -f "$name.changes.txt" ]; then
         awk '
@@ -229,13 +328,13 @@ for name in "$@"; do
             END { print "</script>" }
         ' "$name.changes.txt" >"$work/changes.html"
     fi
-    cat "$name.html" "$work/expand.html" "$work/changes.html" "$work/measure.html" \
+    cat "$page" "$work/expand.html" "$work/bind.html" "$work/changes.html" "$work/measure.html" \
         >"$work/page/$name.html"
     # The fonts load from file URLs, and the virtual time budget lets Chrome
     # finish their load before it gives the DOM.
     if ! "$chrome" --headless --disable-gpu --hide-scrollbars --no-first-run \
         --allow-file-access-from-files --virtual-time-budget=10000 \
-        --window-size=800,600 --user-data-dir="$work/profile" \
+        --window-size="$window" --user-data-dir="$work/profile" \
         --dump-dom "file://$work/page/$name.html" >"$work/dom.html" 2>/dev/null; then
         echo "record-browser-boxes: Chrome failed for $name.html" >&2
         exit 2

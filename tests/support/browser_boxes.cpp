@@ -18,6 +18,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rakit::test {
@@ -54,13 +55,18 @@ bool near(float actual, double expected, float tolerance) {
     return std::fabs(static_cast<double>(actual) - expected) <= static_cast<double>(tolerance);
 }
 
-// Adds the style sheets and the fonts of the fixtures to the files of a host.
-void add_shared_files(const std::filesystem::path& folder, TestHost& host) {
+// Adds the style sheets of a folder to the files of a host.
+void add_style_sheets(const std::filesystem::path& folder, TestHost& host) {
     for (const auto& entry : std::filesystem::directory_iterator(folder)) {
         if (entry.path().extension() == ".css") {
             host.files.add(entry.path().filename().string(), read_file(entry.path()).value_or(""));
         }
     }
+}
+
+// Adds the style sheets and the fonts of the fixtures to the files of a host.
+void add_shared_files(const std::filesystem::path& folder, TestHost& host) {
+    add_style_sheets(folder, host);
     for (const auto& entry : std::filesystem::directory_iterator(folder / "fonts")) {
         if (entry.path().extension() == ".ttf") {
             host.files.add("fonts/" + entry.path().filename().string(),
@@ -253,25 +259,176 @@ std::string read_browser_file(std::string_view path) {
         .value_or("");
 }
 
+std::string read_source_file(std::string_view path) {
+    return read_file(std::filesystem::path(RAKIT_UI_SOURCE_DIR) / std::filesystem::path(path))
+        .value_or("");
+}
+
 namespace {
+
+// The bindings of a fixture from its file <name>.data.txt (see
+// scripts/record-browser-boxes.sh): the page, the model with its values,
+// and the texts of the data-l10n keys.
+class FixtureData {
+  public:
+    FixtureData(const std::filesystem::path& folder, std::string_view name) {
+        const std::optional<std::string> text =
+            read_file(folder / (std::string(name) + ".data.txt"));
+        if (!text) {
+            return;
+        }
+        std::istringstream lines(*text);
+        for (std::string line; std::getline(lines, line);) {
+            std::istringstream words(line);
+            std::string kind;
+            std::string key;
+            words >> kind >> key;
+            std::string rest;
+            std::getline(words >> std::ws, rest);
+            if (kind == "page") {
+                page_ = key;
+            } else if (kind == "window") {
+                // The recorder uses it; the viewport is in the boxes file.
+            } else if (kind == "model") {
+                model_ = key;
+            } else if (kind == "text") {
+                texts_.emplace_back(key, rest);
+            } else if (kind == "value") {
+                values_.push_back(read_value(key, rest));
+            } else if (!kind.empty()) {
+                error_ += "unknown line in the data file: " + line + "\n";
+            }
+        }
+    }
+
+    // The page of the fixture from the root of the repository, or empty for
+    // <name>.html in the fixture folder.
+    [[nodiscard]] const std::string& page() const noexcept { return page_; }
+    [[nodiscard]] const std::string& error() const noexcept { return error_; }
+
+    // The lookup function that gives the texts of the data-l10n keys.
+    rkui_localization localization() noexcept {
+        if (texts_.empty()) {
+            return {};
+        }
+        return {.user_data = this, .lookup = look_up};
+    }
+
+    // Makes the model and binds the values. The values must stay in place
+    // while the context lives.
+    bool bind(rkui_context* context) {
+        if (model_.empty()) {
+            return values_.empty();
+        }
+        rkui_model model = 0;
+        if (rkui_model_create(context, model_.data(), model_.size(), &model) != RKUI_OK) {
+            return false;
+        }
+        for (Value& value : values_) {
+            rkui_binding binding{};
+            binding.struct_size = sizeof(binding);
+            binding.type = value.type;
+            if (value.type == RKUI_BINDING_DOUBLE) {
+                binding.data = &value.number;
+            } else if (value.type == RKUI_BINDING_BOOLEAN) {
+                binding.data = &value.boolean;
+            } else {
+                binding.data = value.text.data();
+            }
+            if (rkui_model_bind(context, model, value.name.data(), value.name.size(), &binding) !=
+                RKUI_OK) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+  private:
+    struct Value {
+        std::string name;
+        rkui_binding_type type = RKUI_BINDING_DOUBLE;
+        double number = 0.0;
+        bool boolean = false;
+        std::string text;
+    };
+
+    // A value from its JSON text: a number, "text", true or false.
+    Value read_value(const std::string& name, const std::string& json) {
+        Value value;
+        value.name = name;
+        if (json == "true" || json == "false") {
+            value.type = RKUI_BINDING_BOOLEAN;
+            value.boolean = json == "true";
+        } else if (json.size() >= 2 && json.front() == '"' && json.back() == '"') {
+            value.type = RKUI_BINDING_STRING;
+            value.text = json.substr(1, json.size() - 2);
+        } else {
+            std::istringstream number(json);
+            if (!(number >> value.number) || !number.eof()) {
+                error_ += "the value of " + name + " is not valid: " + json + "\n";
+            }
+        }
+        return value;
+    }
+
+    static rkui_result look_up(void* user_data, const char* key, std::size_t key_length,
+                               const char* /*language*/, std::size_t /*language_length*/,
+                               const char** out_text, std::size_t* out_text_length) {
+        const auto* data = static_cast<const FixtureData*>(user_data);
+        const std::string_view wanted(key, key_length);
+        for (const auto& [text_key, text] : data->texts_) {
+            if (text_key == wanted) {
+                *out_text = text.data();
+                *out_text_length = text.size();
+                return RKUI_OK;
+            }
+        }
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+
+    std::string page_;
+    std::string model_;
+    std::vector<Value> values_;
+    std::vector<std::pair<std::string, std::string>> texts_;
+    std::string error_;
+};
+
+// Gives `host` the lookup function of `data`, and gives `host` back, so that
+// a context made from it has the lookup.
+TestHost& with_localization(TestHost& host, FixtureData& data) {
+    host.localization = data.localization();
+    return host;
+}
 
 // A fixture loaded into a context, with the viewport of its boxes file (or
 // of another file of Chrome data that starts with the viewport).
 class LoadedFixture {
   public:
     explicit LoadedFixture(std::string_view name, std::string_view data = ".boxes.txt")
-        : folder_(RAKIT_UI_BROWSER_DIR), context_(host_) {
+        : folder_(RAKIT_UI_BROWSER_DIR), data_(folder_, name),
+          context_(with_localization(host_, data_)) {
         const std::optional<std::string> boxes =
             read_file(folder_ / (std::string(name) + std::string(data)));
-        const std::optional<std::string> html = read_file(folder_ / (std::string(name) + ".html"));
+        const std::filesystem::path page =
+            data_.page().empty() ? folder_ / (std::string(name) + ".html")
+                                 : std::filesystem::path(RAKIT_UI_SOURCE_DIR) / data_.page();
+        const std::optional<std::string> html = read_file(page);
         if (!boxes || !html) {
             error_ = "the fixture or its boxes file is missing\n";
             return;
         }
+        error_ = data_.error();
         host_.files.add(std::string(name) + ".html", *html);
         add_shared_files(folder_, host_);
+        if (!data_.page().empty()) {
+            add_style_sheets(page.parent_path(), host_);
+        }
         if (!context_.ok()) {
             error_ = "no context\n";
+            return;
+        }
+        if (!data_.bind(context_.get())) {
+            error_ += "the values of the data file do not bind\n";
             return;
         }
         boxes_.str(*boxes);
@@ -320,6 +477,7 @@ class LoadedFixture {
     }
 
     std::filesystem::path folder_;
+    FixtureData data_;
     TestHost host_;
     TestContext context_;
     std::istringstream boxes_;

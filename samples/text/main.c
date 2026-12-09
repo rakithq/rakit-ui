@@ -907,9 +907,16 @@ static void handle_stick(rkui_context* context, SDL_JoystickID which, stick_stat
         direction = y < 0 ? RKUI_NAV_UP : RKUI_NAV_DOWN;
     }
     if (stick->held) {
-        const int held_horizontal =
-            stick->direction == RKUI_NAV_LEFT || stick->direction == RKUI_NAV_RIGHT;
-        const int held_distance = held_horizontal ? SDL_abs(x) : SDL_abs(y);
+        /* How far the stick points in the held direction: 0 when it points
+         * to the other side, so a flip from one side to the other changes
+         * the direction. */
+        int held_distance = stick->direction == RKUI_NAV_LEFT    ? -x
+                            : stick->direction == RKUI_NAV_RIGHT ? x
+                            : stick->direction == RKUI_NAV_UP    ? -y
+                                                                 : y;
+        if (held_distance < 0) {
+            held_distance = 0;
+        }
         if (stick->direction == direction || distance < held_distance + STICK_MARGIN) {
             return;
         }

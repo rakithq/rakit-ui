@@ -160,6 +160,14 @@ TEST_CASE("small and large text on light and dark gives the boxes of Chrome") {
     CHECK(matches_browser_text("text_sharp"));
 }
 
+TEST_CASE("the main menu of the menu sample gives the boxes of Chrome") {
+    CHECK(matches_browser_text("menu_main"));
+}
+
+TEST_CASE("the settings screen of the menu sample gives the boxes of Chrome") {
+    CHECK(matches_browser_text("menu_settings"));
+}
+
 namespace {
 
 // The mean absolute difference of the pixels of the library and Chrome in the

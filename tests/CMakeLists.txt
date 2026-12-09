@@ -23,6 +23,7 @@ target_include_directories(rakit_ui_test_host PUBLIC support)
 target_compile_definitions(rakit_ui_test_host PRIVATE
     RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
     RAKIT_UI_BROWSER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/browser"
+    RAKIT_UI_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
     # Test code uses the standard C file functions, which MSVC marks as
     # deprecated.
     $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
@@ -61,6 +62,11 @@ add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
 rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
     EXPECT_HEAP_CALLS)
 
+# The game code of the menu sample (samples/menu), for its flow test.
+add_library(rakit_ui_menu_game STATIC "${PROJECT_SOURCE_DIR}/samples/menu/menu_game.c")
+target_include_directories(rakit_ui_menu_game PUBLIC "${PROJECT_SOURCE_DIR}/samples/menu")
+target_link_libraries(rakit_ui_menu_game PUBLIC rakit::ui)
+
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
@@ -77,6 +83,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/input_tests.cpp
         capi/layout_tests.cpp
         capi/localization_tests.cpp
+        capi/menu_sample_tests.cpp
         capi/reload_tests.cpp
         capi/style_tests.cpp
         capi/scroll_tests.cpp
@@ -87,7 +94,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/transition_tests.cpp
         capi/version_tests.cpp
         capi/visual_style_tests.cpp
-    LIBRARIES rakit_ui_test_host)
+    LIBRARIES rakit_ui_test_host rakit_ui_menu_game)
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
 rakit_add_test(rakit_ui_unit_tests

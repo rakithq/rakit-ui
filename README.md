@@ -171,7 +171,22 @@ build/samples/samples/styles                         # each visual style
 build/samples/samples/first_box --screenshot box.png # saves one frame
 build/samples/samples/first_box --frames 60          # draws 60 frames, stops
 build/samples/samples/text                           # text and a bound menu, hot reload
+build/samples/samples/menu                           # main menu and settings screen
 ```
+
+The menu sample is the milestone 1 demo: a main menu and a settings screen
+from one HTML file and one CSS file, with mouse, keyboard and gamepad, and
+hot reload. Its game code (`samples/menu/menu_game.c`) has no SDL code, and
+a C API test runs it with the same files.
+
+![The menu sample: main menu and settings screen](docs/images/menu-sample.png)
+
+![Gamepad focus moves on the settings screen in Rakit UI (left) and in Chrome (right)](docs/images/menu-gamepad-rakit-vs-chrome.gif)
+
+*Gamepad focus moves on the settings screen: Rakit UI (left) and the same
+files in Chrome (right). The panel scrolls to the focused row, and the last
+step changes the language. Chrome's focus outline on buttons is hidden in
+this recording, because Rakit UI has no built-in focus ring for buttons.*
 
 ## Layout
 

@@ -18,7 +18,10 @@ constexpr float text_tolerance = 0.5F;
 // Loads the fixture tests/browser/<name>.html with the style sheets of that
 // folder, sets the viewport of <name>.boxes.txt, runs one update and compares
 // the border box of each element in that file. Gives an empty text when all
-// boxes match, else one line for each difference.
+// boxes match, else one line for each difference. When the fixture has a
+// file <name>.data.txt, the page can be in another folder (its style sheets
+// load too), and the test binds the model values and gives the data-l10n
+// texts of that file before the load.
 std::string compare_with_browser(std::string_view name, float tolerance = browser_tolerance);
 
 // Loads the fixture tests/browser/<name>.html as compare_with_browser() does,
@@ -69,5 +72,9 @@ std::string compare_transitions_with_browser(std::string_view name);
 // The bytes of the file tests/browser/<path>, for example
 // "fonts/NotoSans-Regular.ttf", or an empty text when it cannot be read.
 std::string read_browser_file(std::string_view path);
+
+// The bytes of the file <path> from the root of the repository, for example
+// "samples/menu/menu.html", or an empty text when it cannot be read.
+std::string read_source_file(std::string_view path);
 
 } // namespace rakit::test

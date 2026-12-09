@@ -41,6 +41,22 @@ add_custom_command(TARGET styles POST_BUILD
         "$<TARGET_FILE_DIR:styles>/fonts"
     VERBATIM)
 
+# The menu sample: a main menu and a settings screen from one HTML file and
+# one CSS file, with the fonts of the browser fixtures. menu_game.c is the
+# game side, which the flow test of the C API also uses.
+add_executable(menu menu/main.c menu/menu_game.c)
+target_link_libraries(menu PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
+add_custom_command(TARGET menu POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/menu/menu.html" "${CMAKE_CURRENT_SOURCE_DIR}/menu/menu.css"
+        "$<TARGET_FILE_DIR:menu>"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:menu>/fonts"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Regular.ttf"
+        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Bold.ttf"
+        "$<TARGET_FILE_DIR:menu>/fonts"
+    VERBATIM)
+
 # --frames takes digits only, from 1 to 100000. A sample checks it before it
 # starts SDL, so these tests need no GPU.
 if(RAKIT_UI_BUILD_TESTS)
@@ -49,7 +65,7 @@ if(RAKIT_UI_BUILD_TESTS)
         set_tests_properties(${sample}_frames_rejects_${name} PROPERTIES
             PASS_REGULAR_EXPRESSION "the frames must be from 1 to 100000" TIMEOUT 10)
     endfunction()
-    foreach(sample IN ITEMS first_box text styles)
+    foreach(sample IN ITEMS first_box text styles menu)
         add_frames_test(${sample} zero "0")
         add_frames_test(${sample} too_many "100001")
         add_frames_test(${sample} letter_after "5x")
