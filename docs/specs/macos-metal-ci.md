@@ -48,8 +48,9 @@ decision.
 - The samples (first_box, text, styles) ask for a device with SPIR-V or MSL.
   `--screenshot FILE` writes PNG when FILE ends in `.png` (SDL 3.4 or later)
   and BMP else. `--frames N` (digits only, 1 to 100000) opens the window,
-  draws N frames and stops; it logs the GPU driver. If the window gets no
-  frame in 10 x N tries, the sample stops with an error.
+  draws N frames and stops; it logs the GPU driver. If the window does not
+  get N frames in 10 s plus 0.1 s for each frame, the sample stops with an
+  error.
 - The CI job "macOS SDL3 backend and samples (Metal)" on `macos-15` builds
   SDL3 (the same pinned tag as the Linux job, cached), configures with the
   `ci-samples` preset, runs each sample with `--frames 60`, saves a PNG of

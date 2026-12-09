@@ -167,7 +167,11 @@ jobs:
           fi
           # renderer.c gives "main_0" as the entry point of each MSL shader.
           # Only the macOS job runs MSL, and it is not a required check.
-          missing=$(grep -L '\bmain_0(' backends/sdl3_gpu/shaders/msl/*.metal || true)
+          if ! ls backends/sdl3_gpu/shaders/msl/*.metal >/dev/null 2>&1; then
+            echo "No MSL shaders in backends/sdl3_gpu/shaders/msl"
+            exit 1
+          fi
+          missing=$(grep -L -E '^\[\[(vertex|fragment)\]\] .* main_0\(' backends/sdl3_gpu/shaders/msl/*.metal || true)
           if [ -n "$missing" ]; then
             echo "MSL shaders with no main_0 entry point:"
             echo "$missing"

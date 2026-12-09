@@ -1081,11 +1081,11 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     rkui_sdl3_gpu_renderer* renderer = NULL;
     rkui_context* context;
     game_state game;
+    Uint64 start_ticks;
     Uint64 last_ticks;
     stick_state stick;
     int running = 1;
     int drawn = 0;
-    int loops = 0;
     int ok = 1;
 
     SDL_zero(stick);
@@ -1107,7 +1107,8 @@ static int run_window(SDL_GPUDevice* device, int frames) {
         SDL_DestroyWindow(window);
         return 0;
     }
-    last_ticks = SDL_GetTicksNS();
+    start_ticks = SDL_GetTicksNS();
+    last_ticks = start_ticks;
     while (running && ok) {
         SDL_Event event;
         SDL_GPUCommandBuffer* command_buffer;
@@ -1139,12 +1140,13 @@ static int run_window(SDL_GPUDevice* device, int frames) {
             ++drawn;
         }
         SDL_SubmitGPUCommandBuffer(command_buffer);
-        ++loops;
         if (frames > 0 && drawn >= frames) {
             running = 0;
-        } else if (frames > 0 && loops >= 10 * frames) {
+        } else if (frames > 0 &&
+                   ticks - start_ticks > (Uint64)(10 + frames / 10) * (Uint64)SDL_NS_PER_SECOND) {
             /* The window gets no swapchain texture, for example when it is
-             * hidden: stop with an error, not after a long time. */
+             * hidden: stop with an error after 10 s and 0.1 s for each frame
+             * (60 frames take 1 s at 60 Hz). */
             SDL_Log("drew only %d of %d frames", drawn, frames);
             ok = 0;
         }

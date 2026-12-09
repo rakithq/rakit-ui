@@ -47,7 +47,7 @@ if(RAKIT_UI_BUILD_TESTS)
     function(add_frames_test sample name value)
         add_test(NAME ${sample}_frames_rejects_${name} COMMAND ${sample} --frames "${value}")
         set_tests_properties(${sample}_frames_rejects_${name} PROPERTIES
-            PASS_REGULAR_EXPRESSION "the frames must be from 1 to 100000")
+            PASS_REGULAR_EXPRESSION "the frames must be from 1 to 100000" TIMEOUT 10)
     endfunction()
     foreach(sample IN ITEMS first_box text styles)
         add_frames_test(${sample} zero "0")
