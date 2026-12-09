@@ -5750,14 +5750,30 @@ LayoutBox Context::snapped_place(const LayoutBox& box) const noexcept {
 LayoutBox Context::snapped(const LayoutBox& box) const noexcept {
     const float ratio =
         std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
-    const float left = nearest_pixels(box.x * ratio) / ratio;
-    const float top = nearest_pixels(box.y * ratio) / ratio;
+    // As in Chrome, a size above 1/16 device px that would snap to 0 keeps
+    // one device px, so a thin line does not go away.
+    constexpr float smallest_kept = 1.0F / 16.0F;
+    const auto snap_size = [ratio](float start, float size) noexcept {
+        const float snapped_size =
+            nearest_pixels((start + size) * ratio) - nearest_pixels(start * ratio);
+        return (snapped_size == 0.0F && size * ratio > smallest_kept ? 1.0F : snapped_size) / ratio;
+    };
     LayoutBox out = box;
-    out.x = left;
-    out.y = top;
-    out.width = (nearest_pixels((box.x + box.width) * ratio) / ratio) - left;
-    out.height = (nearest_pixels((box.y + box.height) * ratio) / ratio) - top;
+    out.x = nearest_pixels(box.x * ratio) / ratio;
+    out.y = nearest_pixels(box.y * ratio) / ratio;
+    out.width = snap_size(box.x, box.width);
+    out.height = snap_size(box.y, box.height);
     return out;
+}
+
+bool Context::on_device_pixels(const Quad& quad) const noexcept {
+    const float ratio =
+        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const auto whole = [ratio](float value) noexcept {
+        const float pixels = value * ratio;
+        return nearest_pixels(pixels) == pixels;
+    };
+    return whole(quad.left) && whole(quad.top) && whole(quad.right) && whole(quad.bottom);
 }
 
 void Context::transform_corners(rkui_material material,
@@ -5817,7 +5833,10 @@ void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept 
     }
 }
 
-void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept {
+void Context::clip_to(const LayoutBox& layout_box, const Style& style, bool clip_x,
+                      bool clip_y) noexcept {
+    // The clip has the snapped edges of the box, as its background has.
+    const LayoutBox box = snapped(layout_box);
     if (clip_x && clip_y) {
         set_shape_clip(box, style);
     }
@@ -5919,10 +5938,12 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];
     color = faded(color);
-    // Under a transform, the edge pixels of a shape can be outside the
-    // quad, so the quad of a material with a shape gets 1 px more on each
-    // side.
-    const Quad area = data != nullptr && !moves_whole_pixels() ? widened(quad) : quad;
+    // When a side of the quad is not on whole device px after the
+    // transform, the soft edge of the shape goes out of the quad, so the
+    // quad of a material with a shape gets 1 px more on each side.
+    const Quad area = data != nullptr && (!moves_whole_pixels() || !on_device_pixels(quad))
+                          ? widened(quad)
+                          : quad;
     const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
                                       float v_coordinate) noexcept {
         rkui_vertex vertex{};

@@ -23,19 +23,23 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
 
 ## Decision
 
-1. The edges of each box move to the nearest whole device pixel (the pixel
-   ratio of the viewport) in the space of the box, before its transform, as
-   Chrome does. Halves go up. A box with no transform, or with a transform
-   that moves it by whole device pixels only, then has sharp straight edges
-   at each pixel ratio. The layout values (`rkui_element_get_layout`) do not
+1. The edges of each box and of each overflow clip move to the nearest
+   whole device pixel (the pixel ratio of the viewport) in the space of the
+   box, before its transform, as Chrome does. Halves go up. A size above
+   1/16 device pixel that would snap to 0 keeps one device pixel, as in
+   Chrome, so a thin line stays. A box with no transform, or with a
+   transform that moves it by whole device pixels only, then has sharp
+   straight edges at each pixel ratio. The layout values (`rkui_element_get_layout`) do not
    change.
 2. The look of a checkbox or a range (ADR 0006) moves its top left corner
    to a whole device pixel and keeps its size, as Chrome places the look of
    a form control.
 3. A box under another transform draws with the rounded box material and
    no radius, so its edges get coverage. The quad of each material with a
-   shape gets 1 px more on each side, so the soft edge outside the shape is
-   in the quad.
+   shape gets 1 px more on each side when a side is not on a whole device
+   pixel after the transform, so the soft edge outside the shape is in the
+   quad. The SDL3 GPU renderer rounds each edge of a scissor to the nearest
+   pixel; a cast cut the last column and row.
 4. Near a square corner, the coverage is the part of the pixel inside each
    of the two edges multiplied, as the area of a pixel at a corner is. The
    distance to the corner gave that pixel too much coverage. Round corners
@@ -46,8 +50,10 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
    point, so the shader gets their screen derivatives from the derivatives
    of the point, not from `ddx` of the blend.
 6. The CPU copy of the shaders in the test support draws each triangle as a
-   GPU does, and image tests compare boxes, borders, turned boxes,
-   checkboxes and ranges with Chrome at pixel ratios 1, 1.5, 2 and 2.5
+   GPU does (positions on a grid of 1/256 pixel, the top-left rule, scissors
+   rounded as the renderer rounds them), and image tests compare boxes,
+   borders, turned boxes, clips, thin lines, checkboxes and ranges with
+   Chrome at pixel ratios 1, 1.25, 1.5, 2 and 2.5
    (`scripts/record-browser-images.py NAME@SCALE`).
 
 ## Consequences
@@ -65,7 +71,11 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
 - Known differences from Chrome: Chrome draws an elliptical edge about
   0.25 px inside the exact ellipse, and Rakit draws the exact ellipse.
   Chrome draws the radius and the check mark of its control looks with other
-  rounding at pixel ratios other than 1. Overflow clips do not move to whole
-  device pixels.
+  rounding at pixel ratios other than 1. Chrome snaps the content of a box
+  with a transform from the origin of its layer, and Rakit from the origin
+  of the page, so their edges can be up to 1 device pixel apart. Rakit draws
+  the background of a box with a round overflow clip and its clipped
+  children one after the other, so a thin line of the background shows at
+  the soft edge of the clip; Chrome masks them together.
 - There is no GL 3.3 backend yet. The coverage needs only `ddx`, `ddy` and
   arithmetic, so a GL backend can use the same shaders.

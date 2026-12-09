@@ -550,6 +550,9 @@ class Context {
     // `box` with its edges moved to the nearest whole device px, in the
     // space of the box before its transform, as Chrome snaps boxes.
     [[nodiscard]] LayoutBox snapped(const LayoutBox& box) const noexcept;
+    // True when each side of `quad` is on whole device px (before the
+    // transform).
+    [[nodiscard]] bool on_device_pixels(const Quad& quad) const noexcept;
     // `box` moved so that its top left corner is on whole device px, with
     // its size kept, as Chrome places the look of a form control.
     [[nodiscard]] LayoutBox snapped_place(const LayoutBox& box) const noexcept;

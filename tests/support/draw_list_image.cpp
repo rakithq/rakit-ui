@@ -352,11 +352,12 @@ DrawArea draw_area(const Target& target, const rkui_draw_command& command) {
         .right = static_cast<float>(target.width),
         .bottom = static_cast<float>(target.height),
     };
+    // The renderer rounds each edge of the scissor to the nearest pixel.
     if (command.use_scissor != 0) {
-        area.left = std::max(area.left, command.scissor.x);
-        area.top = std::max(area.top, command.scissor.y);
-        area.right = std::min(area.right, command.scissor.x + command.scissor.width);
-        area.bottom = std::min(area.bottom, command.scissor.y + command.scissor.height);
+        area.left = std::max(area.left, std::round(command.scissor.x));
+        area.top = std::max(area.top, std::round(command.scissor.y));
+        area.right = std::min(area.right, std::round(command.scissor.x + command.scissor.width));
+        area.bottom = std::min(area.bottom, std::round(command.scissor.y + command.scissor.height));
     }
     return area;
 }
@@ -571,8 +572,16 @@ void draw_shape_command(Target& target, const rkui_draw_list& draw_list,
         for (std::uint32_t corner = 0; corner < indices_per_triangle; ++corner) {
             const rkui_vertex& vertex =
                 draw_list.vertices[command.vertex_offset + index_at(draw_list, index + corner)];
+            // A GPU puts the positions on a grid of 1/256 px (8 bits of
+            // subpixel precision) before it tests the pixel centers.
+            constexpr float subpixels = 256.0F;
             ScreenVertex& screen = std::span(corners)[corner];
-            screen = ScreenVertex{.x = vertex.x, .y = vertex.y, .u = vertex.u, .v = vertex.v};
+            screen = ScreenVertex{
+                .x = std::round(vertex.x * subpixels) / subpixels,
+                .y = std::round(vertex.y * subpixels) / subpixels,
+                .u = vertex.u,
+                .v = vertex.v,
+            };
         }
         const rkui_vertex& first =
             draw_list.vertices[command.vertex_offset + index_at(draw_list, index)];

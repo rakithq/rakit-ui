@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdio>
 #include <string>
+#include <string_view>
 
 using rakit::test::compare_with_browser;
 
@@ -320,11 +321,11 @@ TEST_CASE("shape edges stay like Chrome's at pixel ratios 1.5, 2 and 2.5") {
         Limit{.name = "shifted", .mean = 0.2, .worst = 4},
     };
     constexpr std::array<Limit, 5> controls = {
-        Limit{.name = "checked", .mean = 5.0, .worst = 255},
-        Limit{.name = "empty", .mean = 3.0, .worst = 255},
-        Limit{.name = "big", .mean = 5.0, .worst = 255},
-        Limit{.name = "slider", .mean = 3.0, .worst = 255},
-        Limit{.name = "moved_slider", .mean = 3.0, .worst = 255},
+        Limit{.name = "checked", .mean = 2.5, .worst = 128},
+        Limit{.name = "empty", .mean = 1.0, .worst = 48},
+        Limit{.name = "big", .mean = 1.5, .worst = 128},
+        Limit{.name = "slider", .mean = 3.0, .worst = 200},
+        Limit{.name = "moved_slider", .mean = 3.0, .worst = 200},
     };
     const auto check = [](const char* fixture, const Limit& limit, float margin, float scale) {
         const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
@@ -345,29 +346,43 @@ TEST_CASE("shape edges stay like Chrome's at pixel ratios 1.5, 2 and 2.5") {
     }
 }
 
-TEST_CASE("stretched, see-through and half-moved boxes have the edges of Chrome at each pixel "
-          "ratio") {
+TEST_CASE("stretched, see-through, thin, clipping and half-moved boxes have the edges of "
+          "Chrome at each pixel ratio") {
     struct Limit {
         const char* name;
         double mean;
         int worst;
     };
-    constexpr std::array<Limit, 4> boxes = {
+    constexpr std::array<Limit, 7> boxes = {
         Limit{.name = "half_moved", .mean = 0.2, .worst = 4},
         Limit{.name = "stretched", .mean = 0.5, .worst = 32},
         Limit{.name = "glass", .mean = 0.2, .worst = 4},
         Limit{.name = "faded", .mean = 0.3, .worst = 12},
+        Limit{.name = "thin", .mean = 0.5, .worst = 8},
+        Limit{.name = "clipper", .mean = 0.2, .worst = 8},
+        // The page shows a thin dark line where the background and the
+        // clipped child share the soft edge of a round clip: Chrome masks
+        // both together.
+        Limit{.name = "round_clipper", .mean = 1.2, .worst = 80},
     };
-    for (const float scale : {1.0F, 1.5F, 2.0F, 2.5F}) {
+    const auto check = [](const Limit& limit, float scale) {
+        const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
+            "shape_details", limit.name, {.margin = 4.0F, .scale = scale});
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "%sshape_details.html @%g %s: mean %.2f, worst %d\n",
+                     result.error.c_str(), static_cast<double>(scale), limit.name, result.score,
+                     result.worst);
+        // Chrome snaps the content of a turned box from the origin of its
+        // layer, and Rakit from the origin of the page, so their edges can
+        // be 1 device px apart (ADR 0015). At 1.25 this shows in
+        // "stretched".
+        const bool layer_snap = scale == 1.25F && std::string_view(limit.name) == "stretched";
+        CHECK(result.score <= (layer_snap ? 3.0 : limit.mean));
+        CHECK(result.worst <= (layer_snap ? 255 : limit.worst));
+    };
+    for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F, 2.5F}) {
         for (const Limit& limit : boxes) {
-            const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
-                "shape_details", limit.name, {.margin = 4.0F, .scale = scale});
-            CHECK(result.error.empty());
-            std::fprintf(stderr, "%sshape_details.html @%g %s: mean %.2f, worst %d\n",
-                         result.error.c_str(), static_cast<double>(scale), limit.name, result.score,
-                         result.worst);
-            CHECK(result.score <= limit.mean);
-            CHECK(result.worst <= limit.worst);
+            check(limit, scale);
         }
     }
     // The clips and scissors of the draw list scale with the pixel ratio.

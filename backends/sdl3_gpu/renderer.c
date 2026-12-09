@@ -816,11 +816,15 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
             SDL_PushGPUFragmentUniformData(command_buffer, 1, &uniform, sizeof(uniform));
         }
         if (command->use_scissor != 0) {
+            /* Each edge goes to the nearest pixel: a cast would cut the
+             * last column and row of a scissor with a part pixel. */
             SDL_Rect scissor;
-            scissor.x = (int)command->scissor.x;
-            scissor.y = (int)command->scissor.y;
-            scissor.w = (int)command->scissor.width;
-            scissor.h = (int)command->scissor.height;
+            const int left = (int)SDL_floorf(command->scissor.x + 0.5f);
+            const int top = (int)SDL_floorf(command->scissor.y + 0.5f);
+            scissor.x = left;
+            scissor.y = top;
+            scissor.w = (int)SDL_floorf(command->scissor.x + command->scissor.width + 0.5f) - left;
+            scissor.h = (int)SDL_floorf(command->scissor.y + command->scissor.height + 0.5f) - top;
             SDL_SetGPUScissor(render_pass, &scissor);
         } else {
             SDL_SetGPUScissor(render_pass, &full_target);
