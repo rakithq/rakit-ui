@@ -69,7 +69,10 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
   pixel when the host scales the draw list.
 - A box with a transform that is not a move by whole device pixels is one
   command with material data, so it does not share a command with the boxes
-  next to it.
+  next to it. This holds for each box under such a transform: a dialog
+  centered with `translateX(-50%)` and an odd width draws one command for
+  each of its boxes. A later change can let these boxes share commands with
+  shape data for each vertex in a new array at the end of the draw list.
 - The snap uses `rkui_viewport.pixel_ratio`. A host that scales the draw
   list by another amount (for example in an animation) gets soft straight
   edges at part pixels.
