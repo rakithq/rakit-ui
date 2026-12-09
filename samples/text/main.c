@@ -1085,6 +1085,7 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     stick_state stick;
     int running = 1;
     int drawn = 0;
+    int loops = 0;
     int ok = 1;
 
     SDL_zero(stick);
@@ -1138,8 +1139,14 @@ static int run_window(SDL_GPUDevice* device, int frames) {
             ++drawn;
         }
         SDL_SubmitGPUCommandBuffer(command_buffer);
+        ++loops;
         if (frames > 0 && drawn >= frames) {
             running = 0;
+        } else if (frames > 0 && loops >= 10 * frames) {
+            /* The window gets no swapchain texture, for example when it is
+             * hidden: stop with an error, not after a long time. */
+            SDL_Log("drew only %d of %d frames", drawn, frames);
+            ok = 0;
         }
     }
     if (frames > 0) {
@@ -1179,12 +1186,17 @@ static int read_pointer(int argc, char** argv, pointer_state* pointer) {
     return 1;
 }
 
-/* Reads the N of --frames: a whole number from 1 to 100000 with nothing after
- * it. Gives 0 for other text. */
+/* Reads the N of --frames: digits only, from 1 to 100000. Gives 0 for other
+ * text. */
 static int read_frames(const char* text) {
     char* end = NULL;
-    const long value = SDL_strtol(text, &end, 10);
-    if (end == text || *end != '\0' || value < 1 || value > 100000) {
+    long value;
+    /* strtol also accepts spaces and a sign before the digits. */
+    if (text[0] < '0' || text[0] > '9') {
+        return 0;
+    }
+    value = SDL_strtol(text, &end, 10);
+    if (*end != '\0' || value < 1 || value > 100000) {
         return 0;
     }
     return (int)value;

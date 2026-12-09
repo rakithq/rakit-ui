@@ -40,3 +40,23 @@ add_custom_command(TARGET styles POST_BUILD
         "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Bold.ttf"
         "$<TARGET_FILE_DIR:styles>/fonts"
     VERBATIM)
+
+# --frames takes digits only, from 1 to 100000. A sample checks it before it
+# starts SDL, so these tests need no GPU.
+if(RAKIT_UI_BUILD_TESTS)
+    function(add_frames_test sample name value)
+        add_test(NAME ${sample}_frames_rejects_${name} COMMAND ${sample} --frames "${value}")
+        set_tests_properties(${sample}_frames_rejects_${name} PROPERTIES
+            PASS_REGULAR_EXPRESSION "the frames must be from 1 to 100000")
+    endfunction()
+    foreach(sample IN ITEMS first_box text styles)
+        add_frames_test(${sample} zero "0")
+        add_frames_test(${sample} too_many "100001")
+        add_frames_test(${sample} letter_after "5x")
+        add_frames_test(${sample} fraction "3.9")
+        add_frames_test(${sample} plus "+2")
+        add_frames_test(${sample} space " 2")
+        add_frames_test(${sample} wrap "-4294967295")
+        add_frames_test(${sample} empty "")
+    endforeach()
+endif()
