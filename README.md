@@ -12,9 +12,10 @@ draws the draw list that the library returns, with its own renderer.
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: pre-alpha.** Milestone 1 (a main menu and a settings screen) is
-> in progress. The API changes often, and it is not ready for a game yet.
-> See [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for the plan.
+> **Status: 0.1.0.** Milestone 1 (a main menu and a settings screen) is
+> done. Before 1.0, each minor version can break the API. See
+> [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
+> [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
 
 ## Why
 
@@ -236,8 +237,9 @@ It needs Linux, Python 3, and `abidiff` and `abidw` (package
 
 ## Releases
 
-Each release has a tag `vX.Y.Z` on `main`. The steps to make a release are
-in [docs/releasing.md](docs/releasing.md).
+Each release has a tag `vX.Y.Z` on `main`, and
+[CHANGELOG.md](CHANGELOG.md) tells what changed. The steps to make a
+release are in [docs/releasing.md](docs/releasing.md).
 
 ## License
 
