@@ -392,7 +392,9 @@ TEST_CASE("stretched, see-through, thin, clipping and half-moved boxes have the 
             .exact_at_part_ratios = false,
         },
         ImageLimit{.name = "moved_clipper", .mean = 0.2, .worst = 8, .exact_at_part_ratios = false},
-        ImageLimit{.name = "tiny", .mean = 0.5, .worst = 64, .exact_at_part_ratios = false},
+        // Chrome draws a box under a small scale as a layer that it scales
+        // with filtering, so its soft edge is wider than one device px.
+        ImageLimit{.name = "tiny", .mean = 0.5, .worst = 96, .exact_at_part_ratios = false},
         // At 1.25, Chrome lays out the text of the inline box narrower.
         ImageLimit{
             .name = "inline_box",

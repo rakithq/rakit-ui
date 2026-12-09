@@ -38,8 +38,7 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
    no radius, so its edges get coverage. The quad of each material with a
    shape gets 1 px more on each side when a side is not on a whole device
    pixel after the transform, so the soft edge outside the shape is in the
-   quad. Under a scale below one device pixel per pixel of the box, it gets
-   more, so that it still has one device pixel. The SDL3 GPU renderer rounds
+   quad. The SDL3 GPU renderer rounds
    each edge of a scissor to the nearest pixel; a cast cut the last column
    and row.
 4. An overflow clip whose edges can be at part pixels after the transform

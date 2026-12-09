@@ -5715,25 +5715,15 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
 }
 
 // A quad with 1 px more on each side, in its positions and its local u and v.
-Context::Quad Context::widened(Quad quad) const noexcept {
-    // One device px after the transform, and at least 1 px of the box: the
-    // smallest scale of the transform shrinks a px of the box the most.
-    const double smallest_scale =
-        std::min(square_root((transform_.a * transform_.a) + (transform_.b * transform_.b)),
-                 square_root((transform_.c * transform_.c) + (transform_.d * transform_.d)));
-    const double device_scale = smallest_scale * static_cast<double>(device_pixel_ratio());
-    constexpr double tiny_scale = 1.0e-3;
-    const float more = device_scale > tiny_scale && device_scale < 1.0
-                           ? static_cast<float>(1.0 / device_scale)
-                           : 1.0F;
-    quad.left -= more;
-    quad.top -= more;
-    quad.right += more;
-    quad.bottom += more;
-    quad.u0 -= more;
-    quad.v0 -= more;
-    quad.u1 += more;
-    quad.v1 += more;
+Context::Quad Context::widened(Quad quad) noexcept {
+    quad.left -= 1.0F;
+    quad.top -= 1.0F;
+    quad.right += 1.0F;
+    quad.bottom += 1.0F;
+    quad.u0 -= 1.0F;
+    quad.v0 -= 1.0F;
+    quad.u1 += 1.0F;
+    quad.v1 += 1.0F;
     return quad;
 }
 

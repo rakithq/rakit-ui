@@ -540,10 +540,9 @@ class Context {
         float u1;
         float v1;
     };
-    // A quad with more on each side, in its positions and its local u and
-    // v: one device px after the transform of the box that
-    // build_draw_list() paints, and at least 1 px.
-    [[nodiscard]] Quad widened(Quad quad) const noexcept;
+    // A quad with 1 px more on each side, in its positions and its local u
+    // and v.
+    static Quad widened(Quad quad) noexcept;
     // The pixel ratio of the viewport, limited to the ratios that glyphs
     // and box edges use.
     [[nodiscard]] float device_pixel_ratio() const noexcept;
