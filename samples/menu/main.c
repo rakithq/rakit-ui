@@ -857,7 +857,7 @@ int main(int argc, char** argv) {
     } else if (argc >= 3 && strcmp(argv[1], "--screenshot") == 0) {
         screenshot = argv[2];
     } else if (argc != 1) {
-        SDL_Log("usage: %s [--language L] [--size W H] [--frames N | --screenshot FILE [STEP]...]",
+        SDL_Log("usage: %s [--language L] [--frames N | [--size W H] --screenshot FILE [STEP]...]",
                 argv[0]);
         return 2;
     }

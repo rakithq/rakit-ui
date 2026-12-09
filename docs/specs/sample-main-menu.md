@@ -95,7 +95,7 @@ and the browser test binds the same values.
   result). Function calls and `data-for` are not supported. The browser
   test loads the page, binds the values and gives the texts of the same
   file. `menu_main` (English, 1280 x 720 with the news cards) and
-  `menu_settings` (German, 800 x 513 with the panel scrolled) use
+  `menu_settings` (German, 800 x 513, with a panel that scrolls) use
   `samples/menu/menu.html`. The data files have their own values and texts,
   so they do not follow a change of the defaults in `menu_game.c`.
 - **Gamepad stick.** A flip of the stick from one side to the other changes

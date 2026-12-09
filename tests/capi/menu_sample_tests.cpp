@@ -54,13 +54,14 @@ class MenuSample {
         menu_game_reset(&game_, "en");
     }
 
-    // Attaches the game, loads menu.html and runs the first frame. Gives
-    // false on failure, with the diagnostics on the error output.
-    bool load() {
+    // Attaches the game, loads menu.html in a window of `width` x `height`
+    // and runs the first frame. Gives false on failure, with the diagnostics
+    // on the error output.
+    bool load(float width = window_width, float height = window_height) {
         rkui_viewport viewport{};
         viewport.struct_size = sizeof(viewport);
-        viewport.width = window_width;
-        viewport.height = window_height;
+        viewport.width = width;
+        viewport.height = height;
         const bool loaded =
             context_.ok() && menu_game_attach(&game_, context_.get()) != 0 &&
             rkui_set_viewport(context_.get(), &viewport) == RKUI_OK &&
@@ -431,4 +432,15 @@ TEST_CASE("menu sample: the draw list after a screen change shows the new focus"
     const std::string after_screen_change = sample.draw_list();
     REQUIRE(rkui_update(sample.context(), 0.0F) == RKUI_OK);
     CHECK(sample.draw_list() == after_screen_change);
+}
+
+TEST_CASE("menu sample: in a small window the gamepad still reaches each button") {
+    MenuSample sample;
+    REQUIRE(sample.load(500.0F, 300.0F));
+    REQUIRE(sample.navigate(RKUI_NAV_DOWN));
+    REQUIRE(sample.navigate(RKUI_NAV_DOWN));
+    REQUIRE(sample.navigate(RKUI_NAV_DOWN));
+    CHECK(sample.focused("quit"));
+    REQUIRE(sample.accept());
+    CHECK(sample.game().quit);
 }
