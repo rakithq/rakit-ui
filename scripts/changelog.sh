@@ -20,7 +20,8 @@
 # A `(#N)` at the end of a subject becomes a link to pull request N when the
 # `origin` remote is on GitHub. Markdown shows the scope and the subject as
 # they are: the script puts a backslash before *, _, <, \ and a lone `
-# outside `code`.
+# outside `code`. It shows each "@name" as code, so that GitHub does not
+# mention a user in the release text.
 #
 # Without --write, the script writes the section to standard output. With
 # --write, it puts the section into the CHANGELOG.md file of the repository.
@@ -151,6 +152,7 @@ section=$(git -C "$root" log --no-merges --topo-order --format='%s%x1f%b%x1e' "$
         for (i = 1; i <= parts; i++) {
             if (i % 2 == 1 || i == parts) {
                 gsub(/[\\*_<`]/, "\\\\&", pieces[i])
+                pieces[i] = code_names(pieces[i])
             }
             if (i > 1) {
                 result = result (i == parts && i % 2 == 0 ? "\\`" : "`")
@@ -158,6 +160,22 @@ section=$(git -C "$root" log --no-merges --topo-order --format='%s%x1f%b%x1e' "$
             result = result pieces[i]
         }
         return result
+    }
+    # GitHub makes "@name" a mention of a user in a release text, and the
+    # user gets a notification. Show each "@name" as code. "a@b" is not a
+    # mention.
+    function code_names(text,    result, start) {
+        result = ""
+        while (match(text, /@[A-Za-z0-9][A-Za-z0-9-]*/)) {
+            start = substr(text, RSTART - 1, 1)
+            if (RSTART > 1 && start ~ /[A-Za-z0-9]/) {
+                result = result substr(text, 1, RSTART + RLENGTH - 1)
+            } else {
+                result = result substr(text, 1, RSTART - 1) "`" substr(text, RSTART, RLENGTH) "`"
+            }
+            text = substr(text, RSTART + RLENGTH)
+        }
+        return result text
     }
     function group(title, lines, count,    i) {
         if (count == 0) {

@@ -110,6 +110,7 @@ commit "refactor(ui)!: rename the draw list fields"
 commit "feat(text): read the scope (a: b) to the first closing parenthesis"
 commit 'fix(test): show __LINE__, *a*, <slot> and \n as text, but not `a_b <c>`'
 commit 'fix(*_x): escape the scope, and the text after a lone ` such as _a_'
+commit 'feat(ui): show @media and @font-face as code, but not a@b or `@c`'
 
 # Without a tag and without a GitHub remote: all commits, and no links.
 cat >"$work/all.md" <<'EOF'
@@ -125,6 +126,7 @@ cat >"$work/all.md" <<'EOF'
 
 ### Features
 
+- **ui:** show `@media` and `@font-face` as code, but not a@b or `@c`
 - **text:** read the scope (a: b) to the first closing parenthesis
 - **ui:** load an HTML document (#2)
 - no scope
