@@ -26,6 +26,33 @@
 namespace rakit::ui {
 namespace {
 
+// The longhands that inherit, in order, so that a copy of the inherited
+// values tests no other longhand.
+constexpr std::size_t inherited_count = [] {
+    std::size_t count = 0;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        count += inherits(static_cast<Property>(number)) ? std::size_t{1} : std::size_t{0};
+    }
+    return count;
+}();
+constexpr std::array<Property, inherited_count> inherited_properties = [] {
+    std::array<Property, inherited_count> properties{};
+    std::size_t count = 0;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        if (inherits(static_cast<Property>(number))) {
+            properties.at(count++) = static_cast<Property>(number);
+        }
+    }
+    return properties;
+}();
+
+// The initial values of all properties: one copy, so that a default style
+// is not made again for each element and each property.
+const Style& initial_style() noexcept {
+    static constexpr Style initial{};
+    return initial;
+}
+
 // A var() can give a value with many tokens, and the value of a variable can
 // hold more var() calls. These limits stop a small file that makes a very
 // large value or a very deep call chain on the stack: the depth of var()
@@ -144,6 +171,110 @@ std::expected<VarCall, SubstitutionFailure> read_var(std::span<const Token> valu
     return call;
 }
 
+// The key of a selector in the rule index of the cascade: the most
+// selective part of its rightmost compound. An element can match the
+// selector only when it has this id, class or element name.
+enum class KeyKind : std::uint8_t {
+    universal,
+    type,
+    id,
+    class_name,
+};
+
+struct RuleKey {
+    KeyKind kind;
+    // The id, class or element name; empty for universal.
+    std::string_view text;
+    std::uint32_t rule;
+    std::uint32_t selector;
+    // The ancestor bits (key_bit()) of the keys of the other compounds of the
+    // selector: an element can match only when its ancestors have all of
+    // them.
+    std::uint64_t ancestors;
+};
+
+// A rule that matched the element, and the specificity of the selector that
+// matched.
+struct RuleMatch {
+    std::uint32_t rule;
+    std::uint32_t specificity;
+};
+
+// Orders keys by kind, then by text. Element names do not depend on ASCII
+// case, so the text of a type key compares in lower case.
+bool key_less(KeyKind kind, std::string_view text, KeyKind other_kind,
+              std::string_view other_text) noexcept {
+    if (kind != other_kind) {
+        return kind < other_kind;
+    }
+    if (kind != KeyKind::type) {
+        return text < other_text;
+    }
+    return std::ranges::lexicographical_compare(
+        text, other_text, [](char left, char right) noexcept {
+            return to_ascii_lower(left) < to_ascii_lower(right);
+        });
+}
+
+// One of 64 bits for a key, from a hash of its kind and text (element names
+// in lower case). The bits of all ancestors of an element make a small
+// filter: a selector whose other compounds need a key that no ancestor has
+// cannot match, with no walk up the tree.
+std::uint64_t key_bit(KeyKind kind, std::string_view text) noexcept {
+    constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
+    constexpr std::uint64_t prime = 0x100000001B3U;
+    constexpr unsigned bit_mask = 63;
+    std::uint64_t hash = (offset_basis ^ static_cast<std::uint64_t>(kind)) * prime;
+    for (const char character : text) {
+        const char letter = kind == KeyKind::type ? to_ascii_lower(character) : character;
+        hash = (hash ^ static_cast<unsigned char>(letter)) * prime;
+    }
+    constexpr unsigned spread_shift = 32;
+    return std::uint64_t{1} << ((hash ^ (hash >> spread_shift)) & bit_mask);
+}
+
+// The most selective part of a compound: an id, else a class, else an
+// element name, else universal.
+std::pair<KeyKind, std::string_view> compound_key(const StyleSheet& sheet,
+                                                  const Compound& compound) noexcept {
+    std::pair<KeyKind, std::string_view> key{KeyKind::universal, {}};
+    for (const SimpleSelector& simple :
+         sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count)) {
+        if (simple.kind == SimpleSelectorKind::id) {
+            return {KeyKind::id, simple.name};
+        }
+        if (simple.kind == SimpleSelectorKind::class_name && key.first != KeyKind::class_name) {
+            key = {KeyKind::class_name, simple.name};
+        } else if (simple.kind == SimpleSelectorKind::type && key.first == KeyKind::universal) {
+            key = {KeyKind::type, simple.name};
+        }
+    }
+    return key;
+}
+
+RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t rule,
+               std::uint32_t number) noexcept {
+    const std::span<const Compound> compounds =
+        sheet.compounds().subspan(selector.first_compound, selector.compound_count);
+    const auto [kind, text] = compound_key(sheet, compounds[0]);
+    std::uint64_t ancestors = 0;
+    // The other compounds match ancestors, with a child or a descendant
+    // combinator.
+    for (const Compound& compound : compounds.subspan(1)) {
+        const auto [other_kind, other_text] = compound_key(sheet, compound);
+        if (other_kind != KeyKind::universal) {
+            ancestors |= key_bit(other_kind, other_text);
+        }
+    }
+    return RuleKey{
+        .kind = kind,
+        .text = text,
+        .rule = rule,
+        .selector = number,
+        .ancestors = ancestors,
+    };
+}
+
 class Cascader {
   public:
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
@@ -151,17 +282,22 @@ class Cascader {
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
              Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides) noexcept
         : dom_(&dom), overrides_(overrides), inline_styles_(&inline_styles), sheets_(sheets),
-          matcher_(dom, states), inline_diagnostics_(inline_diagnostics), viewport_(viewport),
-          allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          states_(states), matcher_(dom, states), inline_diagnostics_(inline_diagnostics),
+          viewport_(viewport), allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          first_keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          matches_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          ancestor_bits_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
@@ -172,19 +308,149 @@ class Cascader {
         if (const std::expected<void, Error> reserved = styles_.reserve(nodes.size()); !reserved) {
             return std::unexpected(reserved.error());
         }
+        if (const std::expected<void, Error> tested = test_states(nodes.size()); !tested) {
+            return std::unexpected(tested.error());
+        }
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
-            styles_.push_back_within_capacity(Style{});
-            if (nodes[index].kind != NodeKind::element) {
-                style_text(index);
-                continue;
-            }
-            if (const std::expected<void, Error> computed = compute(index); !computed) {
+            styles_.push_back_within_capacity(initial_style());
+            if (const std::expected<void, Error> computed = compute_node(index); !computed) {
                 return std::unexpected(computed.error());
             }
-            blockify(index);
         }
-        // The token list does not move any more: point each substituted
-        // transition value at its tokens, also the inherited copies.
+        point_transitions();
+        const std::size_t custom_count = custom_properties_.size();
+        const std::size_t token_count = tokens_.size();
+        return ComputedStyles(ComputedStyles::Parts{
+            .styles = std::move(styles_),
+            .custom_properties = std::move(custom_properties_),
+            .tokens = std::move(tokens_),
+            .tested = std::move(tested_),
+            .full_custom_count = custom_count,
+            .full_token_count = token_count,
+        });
+    }
+
+    // Computes the styles of the subtrees of `roots` again in `computed`
+    // (see recompute_styles()).
+    std::expected<void, Error> recompute(ComputedStyles& computed,
+                                         std::span<const std::uint8_t> roots,
+                                         Array<NodeIndex>& changed) noexcept {
+        ComputedStyles::Parts parts = computed.release_parts();
+        // The old entries of the custom properties stay: when they are more
+        // than the live ones, a full cascade frees them.
+        constexpr std::size_t slack = 4096;
+        if (parts.custom_properties.size() > (2 * parts.full_custom_count) + slack ||
+            parts.tokens.size() > (2 * parts.full_token_count) + slack) {
+            computed = ComputedStyles(std::move(parts));
+            return std::unexpected(Error::invalid_argument);
+        }
+        const std::size_t full_custom_count = parts.full_custom_count;
+        const std::size_t full_token_count = parts.full_token_count;
+        styles_ = std::move(parts.styles);
+        custom_properties_ = std::move(parts.custom_properties);
+        tokens_ = std::move(parts.tokens);
+        tested_ = std::move(parts.tested);
+        const auto put_back = [&] noexcept {
+            computed = ComputedStyles(ComputedStyles::Parts{
+                .styles = std::move(styles_),
+                .custom_properties = std::move(custom_properties_),
+                .tokens = std::move(tokens_),
+                .tested = std::move(tested_),
+                .full_custom_count = full_custom_count,
+                .full_token_count = full_token_count,
+            });
+        };
+        const std::span<const Node> nodes = dom_->nodes();
+        Array<std::uint8_t> again(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        if (const std::expected<void, Error> prepared = prepare(); !prepared) {
+            put_back();
+            return prepared;
+        }
+        if (const std::expected<void, Error> reserved = again.reserve(nodes.size()); !reserved) {
+            put_back();
+            return reserved;
+        }
+        // A node is computed again when it or a parent is a root. Parents
+        // come before their children.
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            const NodeIndex parent = nodes[index].parent;
+            again.push_back_within_capacity(
+                roots[index] != 0 || (parent != no_node && again[parent] != 0) ? 1 : 0);
+        }
+        // rem uses the font size of the root element: an old one when it
+        // stays.
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            if (nodes[index].parent == no_node && nodes[index].kind == NodeKind::element) {
+                if (again[index] == 0) {
+                    has_root_ = true;
+                    root_font_size_ = styles_[index].font_size;
+                }
+                break;
+            }
+        }
+        matcher_ = SelectorMatcher(*dom_, ElementStates{
+                                              .bits = states_.bits,
+                                              .all = states_.all,
+                                              .tested = tested_.span(),
+                                          });
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            if (again[index] == 0) {
+                continue;
+            }
+            if (const std::expected<void, Error> added = changed.push_back(index); !added) {
+                mark_all_tested(again.span());
+                put_back();
+                return added;
+            }
+            // The children set the bits of their selectors again.
+            tested_[index] = 0;
+            styles_[index] = initial_style();
+            if (const std::expected<void, Error> computed_node = compute_node(index);
+                !computed_node) {
+                mark_all_tested(again.span());
+                put_back();
+                return computed_node;
+            }
+        }
+        point_transitions();
+        put_back();
+        return {};
+    }
+
+  private:
+    // Makes the array of tested states, all zero, and gives it to the
+    // matcher.
+    std::expected<void, Error> test_states(std::size_t count) noexcept {
+        if (const std::expected<void, Error> reserved = tested_.reserve(count); !reserved) {
+            return reserved;
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            tested_.push_back_within_capacity(0);
+        }
+        matcher_ = SelectorMatcher(*dom_, ElementStates{
+                                              .bits = states_.bits,
+                                              .all = states_.all,
+                                              .tested = tested_.span(),
+                                          });
+        return {};
+    }
+
+    std::expected<void, Error> compute_node(NodeIndex index) noexcept {
+        applied_declaration_ = nullptr;
+        if (node(index).kind != NodeKind::element) {
+            style_text(index);
+            return {};
+        }
+        if (const std::expected<void, Error> computed = compute(index); !computed) {
+            return computed;
+        }
+        blockify(index);
+        return {};
+    }
+
+    // The token list does not move any more: points each substituted
+    // transition value at its tokens, also the inherited copies.
+    void point_transitions() noexcept {
         for (Style& style : styles_.span()) {
             for (TransitionTokens& value : style.transitions) {
                 if (value.substituted) {
@@ -192,11 +458,8 @@ class Cascader {
                 }
             }
         }
-        return ComputedStyles(std::move(styles_), std::move(custom_properties_),
-                              std::move(tokens_));
     }
 
-  private:
     // A text node gets the inherited values of its parent, as the anonymous
     // box of a browser does. Text in a flex container is a flex item, a
     // block; other text is inline.
@@ -206,10 +469,8 @@ class Cascader {
             return;
         }
         Style& style = styles_[index];
-        for (std::size_t number = 0; number < longhand_count; ++number) {
-            if (inherits(static_cast<Property>(number))) {
-                copy_value(static_cast<Property>(number), styles_[parent], style);
-            }
+        for (const Property property : inherited_properties) {
+            copy_value(property, styles_[parent], style);
         }
         style.first_custom = styles_[parent].first_custom;
         style.custom_count = styles_[parent].custom_count;
@@ -247,6 +508,9 @@ class Cascader {
             count += static_cast<std::uint32_t>(input.sheet->declarations().size());
         }
         first_declaration_numbers_.push_back_within_capacity(count);
+        if (const std::expected<void, Error> indexed = index_rules(); !indexed) {
+            return indexed;
+        }
         const std::size_t inline_count = inline_styles_->declaration_count();
         // An array of the caller keeps its flags from an earlier call.
         if (flags_->empty()) {
@@ -259,6 +523,164 @@ class Cascader {
             }
         }
         return evaluate_media();
+    }
+
+    // Makes the rule index, so that each element tests only the selectors
+    // that can match it, not all selectors of all sheets.
+    std::expected<void, Error> index_rules() noexcept {
+        std::size_t total = 0;
+        for (const StyleSheetInput& input : sheets_) {
+            total += input.sheet->selectors().size();
+        }
+        if (const std::expected<void, Error> reserved = keys_.reserve(total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = first_keys_.reserve(sheets_.size() + 1);
+            !reserved) {
+            return reserved;
+        }
+        for (const StyleSheetInput& input : sheets_) {
+            const StyleSheet& sheet = *input.sheet;
+            const std::size_t first = keys_.size();
+            first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(first));
+            const std::span<const Rule> rules = sheet.rules();
+            for (std::uint32_t rule = 0; rule < rules.size(); ++rule) {
+                for (std::uint32_t number = rules[rule].first_selector;
+                     number < rules[rule].first_selector + rules[rule].selector_count; ++number) {
+                    keys_.push_back_within_capacity(
+                        key_of(sheet, sheet.selectors()[number], rule, number));
+                }
+            }
+            std::sort(keys_.data() + first, keys_.data() + keys_.size(),
+                      [](const RuleKey& left, const RuleKey& right) noexcept {
+                          return key_less(left.kind, left.text, right.kind, right.text);
+                      });
+        }
+        first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(keys_.size()));
+        return note_ancestors();
+    }
+
+    // The key bits of the ancestors of each node. Parents come first.
+    std::expected<void, Error> note_ancestors() noexcept {
+        const std::span<const Node> nodes = dom_->nodes();
+        if (const std::expected<void, Error> reserved = ancestor_bits_.reserve(nodes.size());
+            !reserved) {
+            return reserved;
+        }
+        for (const Node& entry : nodes) {
+            const NodeIndex parent = entry.parent;
+            ancestor_bits_.push_back_within_capacity(
+                parent == no_node ? 0 : ancestor_bits_[parent] | own_bits(parent));
+        }
+        return {};
+    }
+
+    // The key bits of an element itself: its name, id and classes.
+    [[nodiscard]] std::uint64_t own_bits(NodeIndex index) const noexcept {
+        const Node& element = node(index);
+        if (element.kind != NodeKind::element) {
+            return 0;
+        }
+        std::uint64_t bits = key_bit(KeyKind::type, element.name_or_text);
+        if (const Attribute* id_attribute = dom_->find_attribute(element, "id");
+            id_attribute != nullptr) {
+            bits |= key_bit(KeyKind::id, id_attribute->value);
+        }
+        if (const Attribute* classes = dom_->find_attribute(element, "class"); classes != nullptr) {
+            (void)any_word(classes->value, [&bits](std::string_view word) noexcept {
+                bits |= key_bit(KeyKind::class_name, word);
+                return false;
+            });
+        }
+        return bits;
+    }
+
+    // Adds the rules of the sheet `source` whose selectors with the key
+    // (kind, text) match the element at `index` to matches_.
+    std::expected<void, Error> match_key(std::uint32_t source, KeyKind kind, std::string_view text,
+                                         NodeIndex index) noexcept {
+        const StyleSheet& sheet = *sheets_[source].sheet;
+        const std::span<const RuleKey> keys = keys_.span().subspan(
+            first_keys_[source], first_keys_[source + 1] - first_keys_[source]);
+        // The first key that is not less than (kind, text).
+        std::size_t low = 0;
+        std::size_t high = keys.size();
+        while (low < high) {
+            const std::size_t middle = low + ((high - low) / 2);
+            if (key_less(keys[middle].kind, keys[middle].text, kind, text)) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        // The first key that is greater than (kind, text): many rules can
+        // have the same key, so the loop below compares no text.
+        std::size_t end = low;
+        high = keys.size();
+        while (end < high) {
+            const std::size_t middle = end + ((high - end) / 2);
+            if (key_less(kind, text, keys[middle].kind, keys[middle].text)) {
+                high = middle;
+            } else {
+                end = middle + 1;
+            }
+        }
+        for (std::size_t number = low; number < end; ++number) {
+            const RuleKey& key = keys[number];
+            const Rule& rule = sheet.rules()[key.rule];
+            const Selector& selector = sheet.selectors()[key.selector];
+            if ((key.ancestors & ~ancestor_bits_[index]) != 0 || !media_applies(source, rule) ||
+                !matcher_.matches(sheet, selector, index)) {
+                continue;
+            }
+            if (const std::expected<void, Error> added = matches_.push_back(
+                    RuleMatch{.rule = key.rule, .specificity = selector.specificity});
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
+    // Collects the rules of the sheet `source` that match the element at
+    // `index` in matches_, with the specificity of the selector that
+    // matched.
+    std::expected<void, Error> match_rules(std::uint32_t source, NodeIndex index) noexcept {
+        matches_.clear();
+        const Node& element = node(index);
+        if (const std::expected<void, Error> matched =
+                match_key(source, KeyKind::universal, {}, index);
+            !matched) {
+            return matched;
+        }
+        if (const std::expected<void, Error> matched =
+                match_key(source, KeyKind::type, element.name_or_text, index);
+            !matched) {
+            return matched;
+        }
+        if (const Attribute* id_attribute = dom_->find_attribute(element, "id");
+            id_attribute != nullptr) {
+            if (const std::expected<void, Error> matched =
+                    match_key(source, KeyKind::id, id_attribute->value, index);
+                !matched) {
+                return matched;
+            }
+        }
+        if (const Attribute* classes = dom_->find_attribute(element, "class"); classes != nullptr) {
+            Error failure = Error::out_of_memory;
+            const bool failed = any_word(classes->value, [&](std::string_view word) noexcept {
+                const std::expected<void, Error> matched =
+                    match_key(source, KeyKind::class_name, word, index);
+                if (!matched) {
+                    failure = matched.error();
+                }
+                return !matched;
+            });
+            if (failed) {
+                return std::unexpected(failure);
+            }
+        }
+        return {};
     }
 
     // Evaluates the media query of each sheet and of each @media block once
@@ -297,27 +719,6 @@ class Cascader {
 
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
 
-    // The specificity of the selector list of a rule for an element: the
-    // largest one of the selectors that match. Gives false when no selector
-    // matches.
-    [[nodiscard]] std::expected<std::uint32_t, NoMatch>
-    match_specificity(const StyleSheet& sheet, const Rule& rule, NodeIndex index) const noexcept {
-        bool matched = false;
-        std::uint32_t specificity = 0;
-        for (const Selector& selector :
-             sheet.selectors().subspan(rule.first_selector, rule.selector_count)) {
-            if ((!matched || selector.specificity > specificity) &&
-                matcher_.matches(sheet, selector, index)) {
-                matched = true;
-                specificity = selector.specificity;
-            }
-        }
-        if (!matched) {
-            return std::unexpected(NoMatch::no_selector);
-        }
-        return specificity;
-    }
-
     std::expected<void, Error> collect(NodeIndex index) noexcept {
         candidates_.clear();
         constexpr unsigned important_bit = 63;
@@ -333,15 +734,11 @@ class Cascader {
             if (media_results_[first_media_results_[source]] == 0) {
                 continue;
             }
-            for (const Rule& rule : sheet.rules()) {
-                if (!media_applies(source, rule)) {
-                    continue;
-                }
-                const std::expected<std::uint32_t, NoMatch> specificity =
-                    match_specificity(sheet, rule, index);
-                if (!specificity) {
-                    continue;
-                }
+            if (const std::expected<void, Error> matched = match_rules(source, index); !matched) {
+                return matched;
+            }
+            for (const RuleMatch& match : matches_.span()) {
+                const Rule& rule = sheet.rules()[match.rule];
                 for (std::uint32_t number = rule.first_declaration;
                      number < rule.first_declaration + rule.declaration_count; ++number) {
                     const Declaration& declaration = sheet.declarations()[number];
@@ -354,7 +751,7 @@ class Cascader {
                             .key =
                                 (std::uint64_t{declaration.important} << important_bit) |
                                 (std::uint64_t{declaration.important == user_agent} << origin_bit) |
-                                (std::uint64_t{*specificity} << specificity_shift) | order,
+                                (std::uint64_t{match.specificity} << specificity_shift) | order,
                         });
                         !added) {
                         return added;
@@ -703,10 +1100,62 @@ class Cascader {
         return {};
     }
 
+    // After a failed recompute(): the old styles come back, but the tested
+    // bits of the nodes in `again` are not all set. Each state counts as
+    // tested, so that the next change of a state computes them again.
+    void mark_all_tested(std::span<const std::uint8_t> again) noexcept {
+        for (std::size_t node = 0; node < again.size(); ++node) {
+            if (again[node] != 0) {
+                tested_[node] = std::numeric_limits<std::uint8_t>::max();
+            }
+        }
+    }
+
+    // True when the declaration of `declared` sets only the longhand
+    // `property`, and its value reads and writes no other value of a style:
+    // a longhand of one token or one simple list. Shorthands and the
+    // longhands with lists of their own write more values.
+    static bool own_field_only(Property declared, Property property) noexcept {
+        if (declared != property || is_shorthand(property)) {
+            return false;
+        }
+        switch (property) {
+        case Property::font_family:
+        case Property::text_shadow:
+        case Property::box_shadow:
+        case Property::background_image:
+        case Property::transform:
+        case Property::rk_nine_slice:
+        case Property::transition_property:
+        case Property::transition_duration:
+        case Property::transition_timing_function:
+        case Property::transition_delay:
+            return false;
+        default:
+            return true;
+        }
+    }
+
+    static bool same_value_context(const ValueContext& first, const ValueContext& second) noexcept {
+        const auto same_color = [](Color one, Color two) noexcept {
+            return one.red == two.red && one.green == two.green && one.blue == two.blue &&
+                   one.alpha == two.alpha;
+        };
+        return first.font_size == second.font_size &&
+               first.root_font_size == second.root_font_size &&
+               first.viewport.width == second.viewport.width &&
+               first.viewport.height == second.viewport.height &&
+               first.viewport.pixel_ratio == second.viewport.pixel_ratio &&
+               same_color(first.parent_color, second.parent_color) &&
+               same_color(first.color, second.color) &&
+               first.parent_font_weight == second.parent_font_weight;
+    }
+
     // Gives the longhand `property` its unset value: the value of the
     // parent for a property that inherits, else the initial value.
     static void copy_unset(Property property, const Style* parent, Style& style) noexcept {
-        copy_value(property, parent == nullptr || !inherits(property) ? Style() : *parent, style);
+        copy_value(property, parent == nullptr || !inherits(property) ? initial_style() : *parent,
+                   style);
     }
 
     // Sets the longhand `property` of `style` from its winning declaration,
@@ -717,13 +1166,13 @@ class Cascader {
         std::span<const Token> value = value_of(winner);
         switch (css_wide_keyword(value)) {
         case CssWideKeyword::inherit:
-            copy_value(property, parent == nullptr ? Style{} : *parent, style);
+            copy_value(property, parent == nullptr ? initial_style() : *parent, style);
             return {};
         case CssWideKeyword::unset:
             copy_unset(property, parent, style);
             return {};
         case CssWideKeyword::initial:
-            copy_value(property, Style(), style);
+            copy_value(property, initial_style(), style);
             return {};
         case CssWideKeyword::none:
             break;
@@ -746,10 +1195,25 @@ class Cascader {
             value = trim_white_space(scratch_.span());
         }
         // A shorthand sets all of its longhands in a copy; this longhand
-        // takes its part.
-        Style applied_style = style;
-        const std::expected<void, ValueResult> applied =
-            apply_value(declaration.property, value, context, applied_style);
+        // takes its part. The next longhand of the same shorthand takes its
+        // part from the same copy, when nothing that the value reads
+        // changed: a value with var() or a transition value changes it.
+        if (own_field_only(declaration.property, property)) {
+            // A simple longhand reads and writes only its own value: the
+            // copy needs only that value.
+            copy_value(property, style, applied_style_);
+            applied_result_ = apply_value(property, value, context, applied_style_);
+            applied_declaration_ = nullptr;
+        } else if (declaration.has_var || !overrides_.empty() ||
+                   applied_declaration_ != &declaration ||
+                   !same_value_context(applied_context_, context)) {
+            applied_style_ = style;
+            applied_result_ = apply_value(declaration.property, value, context, applied_style_);
+            applied_declaration_ = declaration.has_var ? nullptr : &declaration;
+            applied_context_ = context;
+        }
+        Style& applied_style = applied_style_;
+        const std::expected<void, ValueResult>& applied = applied_result_;
         if (!applied) {
             // The parser checked each value with no var() and gave its
             // warning.
@@ -829,9 +1293,9 @@ class Cascader {
         find_winners(winners);
         // An inherited property with no declaration gets the value of the
         // parent. em in font-size is a part of the font size of the parent.
-        for (std::size_t number = 0; number < longhand_count; ++number) {
-            if (parent != nullptr && inherits(static_cast<Property>(number))) {
-                copy_value(static_cast<Property>(number), *parent, style);
+        if (parent != nullptr) {
+            for (const Property property : inherited_properties) {
+                copy_value(property, *parent, style);
             }
         }
         ValueContext context{
@@ -866,7 +1330,9 @@ class Cascader {
                     return computed;
                 }
             }
-            apply_overrides(index, static_cast<Property>(number), style);
+            if (!overrides_.empty()) {
+                apply_overrides(index, static_cast<Property>(number), style);
+            }
         }
         mark_from_parent(winners, parent != nullptr, style);
         return {};
@@ -924,6 +1390,7 @@ class Cascader {
     std::size_t next_override_ = 0;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
+    ElementStates states_;
     SelectorMatcher matcher_;
     DiagnosticSink inline_diagnostics_;
     Viewport viewport_;
@@ -932,6 +1399,15 @@ class Cascader {
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
     Array<Candidate> candidates_;
+    // The rule index: the keys of the selectors of each sheet, sorted by
+    // key_less(). The keys of sheet N are from first_keys_[N] to
+    // first_keys_[N + 1].
+    Array<RuleKey> keys_;
+    Array<std::uint32_t> first_keys_;
+    // The rules that match the current element in the current sheet.
+    Array<RuleMatch> matches_;
+    // For each node, the key bits of all of its ancestors.
+    Array<std::uint64_t> ancestor_bits_;
     Array<CustomWinner> custom_winners_;
     Array<Token> scratch_;
     Array<std::uint32_t> first_declaration_numbers_;
@@ -940,6 +1416,8 @@ class Cascader {
     Array<std::uint32_t> first_media_results_;
     // 1 when the viewport matches a sheet or an @media block, else 0.
     Array<std::uint8_t> media_results_;
+    // For each node, the states that a selector tested on it.
+    Array<std::uint8_t> tested_;
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.
@@ -960,6 +1438,13 @@ class Cascader {
     // it.
     float root_font_size_ = initial_font_size;
     bool has_root_ = false;
+    // The last value that compute_property() applied, for the next longhand
+    // of the same declaration (a shorthand gives all of its longhands at
+    // once): the declaration, the value context, and the result.
+    const Declaration* applied_declaration_ = nullptr;
+    ValueContext applied_context_{};
+    Style applied_style_{};
+    std::expected<void, ValueResult> applied_result_;
 };
 
 } // namespace
@@ -1039,6 +1524,9 @@ bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
 }
 
 bool SelectorMatcher::has_state(NodeIndex index, std::uint8_t state) const noexcept {
+    if (!states_.tested.empty()) {
+        states_.tested[index] = static_cast<std::uint8_t>(states_.tested[index] | state);
+    }
     return (states_.all & state) != 0 ||
            (!states_.bits.empty() && (states_.bits[index] & state) != 0);
 }
@@ -1127,6 +1615,16 @@ compute_styles(const Dom& dom, const InlineStyles& inline_styles,
     return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
                     reported, overrides)
         .run();
+}
+
+std::expected<void, Error>
+recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
+                 std::span<const StyleSheetInput> sheets, const Viewport& viewport,
+                 const HostAllocator& allocator, const ElementStates& states,
+                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed) noexcept {
+    return Cascader(dom, inline_styles, sheets, DiagnosticSink::none(), viewport, allocator, states,
+                    nullptr, {})
+        .recompute(computed, roots, changed);
 }
 
 } // namespace rakit::ui

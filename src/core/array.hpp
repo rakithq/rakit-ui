@@ -67,6 +67,18 @@ template <class T> class Array {
         return reserve(capacity_ == 0 ? minimum_capacity : capacity_ * 2);
     }
 
+    // Makes room for `count` more items. When they do not fit, doubles the
+    // capacity at least, so that a series of calls allocates only a few
+    // times: a reserve() of the exact size each time copies all items again
+    // at each call.
+    std::expected<void, Error> reserve_more(std::size_t count) noexcept {
+        const std::size_t needed = size_ + count;
+        if (needed <= capacity_) {
+            return {};
+        }
+        return reserve(needed > capacity_ * 2 ? needed : capacity_ * 2);
+    }
+
     std::expected<void, Error> push_back(const T& item) noexcept {
         if (const std::expected<void, Error> reserved = reserve_one_more(); !reserved) {
             return reserved;
@@ -81,15 +93,8 @@ template <class T> class Array {
         if (items.empty()) {
             return {};
         }
-        // When the items do not fit, doubles the capacity at least, so that
-        // a series of calls allocates only a few times.
-        const std::size_t needed = size_ + items.size();
-        if (needed > capacity_) {
-            if (const std::expected<void, Error> reserved =
-                    reserve(needed > capacity_ * 2 ? needed : capacity_ * 2);
-                !reserved) {
-                return reserved;
-            }
+        if (const std::expected<void, Error> reserved = reserve_more(items.size()); !reserved) {
+            return reserved;
         }
         std::memcpy(items_ + size_, items.data(), items.size() * sizeof(T));
         size_ += items.size();
@@ -125,6 +130,31 @@ template <class T> class Array {
                 return;
             }
         }
+    }
+
+    // Puts `items` in the place of the items from `first` to `last` (not
+    // included), and moves the items after them. On failure, the array stays
+    // as it was.
+    std::expected<void, Error> replace(std::size_t first, std::size_t last,
+                                       std::span<const T> items) noexcept {
+        if (first > last || last > size_) {
+            return std::unexpected(Error::invalid_argument);
+        }
+        const std::size_t removed = last - first;
+        if (items.size() > removed) {
+            if (const std::expected<void, Error> reserved = reserve_more(items.size() - removed);
+                !reserved) {
+                return reserved;
+            }
+        }
+        if (items.size() != removed && last < size_) {
+            std::memmove(items_ + first + items.size(), items_ + last, (size_ - last) * sizeof(T));
+        }
+        if (!items.empty()) {
+            std::memcpy(items_ + first, items.data(), items.size() * sizeof(T));
+        }
+        size_ = size_ - removed + items.size();
+        return {};
     }
 
     // Removes the items from `size` to the end. Does nothing when `size` is

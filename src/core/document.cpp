@@ -27,6 +27,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -244,6 +245,56 @@ bool same_content(const BoundTree& left, const BoundTree& right) noexcept {
     return true;
 }
 
+// True when two bound trees with the same structure have the same
+// attributes: they can differ only in the text of text nodes.
+bool same_attributes(const BoundTree& left, const BoundTree& right) noexcept {
+    const std::span<const Node> left_nodes = left.dom.nodes();
+    const std::span<const Node> right_nodes = right.dom.nodes();
+    for (std::size_t index = 0; index < left_nodes.size(); ++index) {
+        const Node& mine = left_nodes[index];
+        const Node& theirs = right_nodes[index];
+        if (mine.kind == NodeKind::element && mine.name_or_text != theirs.name_or_text) {
+            return false;
+        }
+        const std::span<const Attribute> my_attributes = left.dom.attributes(mine);
+        const std::span<const Attribute> their_attributes = right.dom.attributes(theirs);
+        if (my_attributes.size() != their_attributes.size()) {
+            return false;
+        }
+        for (std::size_t number = 0; number < my_attributes.size(); ++number) {
+            if (my_attributes[number].name != their_attributes[number].name ||
+                my_attributes[number].value != their_attributes[number].value) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// True when two styles of a node give the same layout: they can differ
+// only in properties that change the look of the boxes, such as colors,
+// opacity, shadows and transforms.
+bool same_layout(const Style& before, const Style& after) noexcept {
+    Style looks = after;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        const auto property = static_cast<Property>(number);
+        if (is_animatable(property) && !changes_layout(property)) {
+            copy_value(property, before, looks);
+        }
+    }
+    // The settings of the transitions and the custom properties point into
+    // the token and property lists of each cascade: the values that they give
+    // are in the other fields.
+    looks.transitions = before.transitions;
+    looks.first_custom = before.first_custom;
+    looks.custom_count = before.custom_count;
+    // The bytes after the last field are padding, which a copy need not
+    // keep. Bytes between fields can still differ: then this gives false,
+    // and the caller only lays out again.
+    constexpr std::size_t size = offsetof(Style, custom_count) + sizeof(Style::custom_count);
+    return std::memcmp(&looks, &before, size) == 0;
+}
+
 // Computes the styles of `dom` with `sheets` and the states `states`, and
 // reports the warnings of the cascade to the sink of each sheet, and the
 // warnings of the style attributes to `inline_diagnostics`. The
@@ -258,7 +309,7 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     std::expected<ComputedStyles, Error> computed =
         compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
-                       ElementStates{.bits = states, .all = 0}, &reported);
+                       ElementStates{.bits = states, .all = 0, .tested = {}}, &reported);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -266,10 +317,14 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
     // combination of the states that the sheets use gets a cascade.
     const unsigned used = used_states(sheets);
     for (unsigned combination = used; combination != 0; combination = (combination - 1) & used) {
-        if (const std::expected<ComputedStyles, Error> checked = compute_styles(
-                dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
-                ElementStates{.bits = {}, .all = static_cast<std::uint8_t>(combination)},
-                &reported);
+        if (const std::expected<ComputedStyles, Error> checked =
+                compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
+                               ElementStates{
+                                   .bits = {},
+                                   .all = static_cast<std::uint8_t>(combination),
+                                   .tested = {},
+                               },
+                               &reported);
             !checked) {
             return std::unexpected(checked.error());
         }
@@ -379,16 +434,17 @@ std::expected<Document::Presentation, Error>
 Document::present(const Dom& dom, const InlineStyles& inline_styles,
                   std::span<const std::uint8_t> states, const Viewport& viewport,
                   std::span<const StyleOverride> overrides) const noexcept {
-    std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport,
-                       allocator_, ElementStates{.bits = states, .all = 0}, nullptr, overrides);
+    std::expected<ComputedStyles, Error> computed = compute_styles(
+        dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport, allocator_,
+        ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr, overrides);
     if (!computed) {
         return std::unexpected(computed.error());
     }
     // The text depends on the styles, so it gets its fonts and its shape
     // again.
-    std::expected<InlineContent, Error> content = InlineContent::build(
-        dom, computed->styles(), font_faces_.span(), allocator_, DiagnosticSink::none());
+    std::expected<InlineContent, Error> content =
+        InlineContent::build(dom, computed->styles(), font_faces_.span(), allocator_,
+                             DiagnosticSink::none(), &shape_cache_);
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -407,9 +463,13 @@ void Document::take(Presentation presentation, const Viewport& viewport) noexcep
     computed_ = std::move(presentation.computed);
     inline_content_ = std::move(presentation.content);
     places_ = std::move(presentation.places);
+    // New glyph places: a layout of only some lines would keep the others
+    // empty.
+    relayout_.clear();
     content_from_shown_ = false;
     needs_layout_ = true;
     needs_restyle_ = false;
+    note_styled_states();
     // The document has its new styles now. A failure only leaves the
     // values of the transitions out until the next advance(), which tries
     // again and gives the error.
@@ -428,6 +488,7 @@ std::expected<void, Error> Document::change_transitions(std::span<const Style> a
         .remap = remap,
         .dom = &dom,
         .boxes = boxes,
+        .nodes = {},
     });
     if (!changed) {
         return std::unexpected(changed.error());
@@ -437,7 +498,7 @@ std::expected<void, Error> Document::change_transitions(std::span<const Style> a
 
 std::expected<void, Error> Document::rebuild_content(std::span<const Style> styles) noexcept {
     std::expected<InlineContent, Error> content = InlineContent::build(
-        tree_.dom, styles, font_faces_.span(), allocator_, DiagnosticSink::none());
+        tree_.dom, styles, font_faces_.span(), allocator_, DiagnosticSink::none(), &shape_cache_);
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -447,6 +508,7 @@ std::expected<void, Error> Document::rebuild_content(std::span<const Style> styl
     }
     inline_content_ = std::move(*content);
     places_ = std::move(*places);
+    relayout_.clear();
     needs_layout_ = true;
     return {};
 }
@@ -482,6 +544,7 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
         }
         inline_content_ = std::move(presentation->content);
         places_ = std::move(presentation->places);
+        relayout_.clear();
         content_from_shown_ = true;
         needs_shown_ = false;
         return {};
@@ -513,6 +576,7 @@ std::expected<bool, Error> Document::advance(double seconds, const Viewport& vie
     if (!*moved && !needs_shown_) {
         return false;
     }
+    paint_full_ = true;
     if (const std::expected<void, Error> refreshed = refresh_shown(viewport); !refreshed) {
         return std::unexpected(refreshed.error());
     }
@@ -534,8 +598,9 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     if (!quiet_sheets) {
         return std::unexpected(quiet_sheets.error());
     }
-    std::expected<InlineContent, Error> content = InlineContent::build(
-        tree_.dom, computed->styles(), faces.span(), allocator_, DiagnosticSink::none());
+    std::expected<InlineContent, Error> content =
+        InlineContent::build(tree_.dom, computed->styles(), faces.span(), allocator_,
+                             DiagnosticSink::none(), &shape_cache_);
     if (!content) {
         return std::unexpected(content.error());
     }
@@ -563,7 +628,17 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     return {};
 }
 
-std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept {
+std::expected<void, Error> Document::restyle(const Viewport& viewport, bool all) noexcept {
+    paint_full_ = true;
+    if (!all) {
+        const std::expected<bool, Error> changed = restyle_changed(viewport);
+        if (!changed) {
+            return std::unexpected(changed.error());
+        }
+        if (*changed) {
+            return {};
+        }
+    }
     std::expected<Presentation, Error> presentation =
         present(tree_.dom, inline_styles_, states_.span(), viewport);
     if (!presentation) {
@@ -576,6 +651,139 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport) noexcept 
     }
     take(std::move(*presentation), viewport);
     return {};
+}
+
+void Document::note_styled_states() noexcept {
+    styled_states_.clear();
+    // Without memory, the next restyle computes all styles.
+    if (!styled_states_.append(states_.span())) {
+        styled_states_.clear();
+    }
+}
+
+std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    const std::span<const std::uint8_t> tested = computed_.tested_states();
+    if (tested.size() != nodes.size() || styled_states_.size() != nodes.size()) {
+        return false;
+    }
+    Array<std::uint8_t> roots(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    Array<std::uint8_t> again(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!roots.reserve(nodes.size()) || !again.reserve(nodes.size())) {
+        return false;
+    }
+    const std::size_t count = mark_restyle(roots, again);
+    if (count == 0) {
+        // No style changes. A restyle without them is for new text, for
+        // example the text of an input.
+        if (const std::expected<void, Error> rebuilt = rebuild_content(computed_.styles());
+            !rebuilt) {
+            return std::unexpected(rebuilt.error());
+        }
+        finish_restyle(viewport);
+        return true;
+    }
+    std::expected<StyleBackup, Error> backup = back_up_styles(again.span(), count);
+    if (!backup) {
+        return false;
+    }
+    Array<NodeIndex> changed(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!changed.reserve(count) ||
+        !recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport,
+                          allocator_, ElementStates{.bits = states_.span(), .all = 0, .tested = {}},
+                          roots.span(), changed)) {
+        // The full cascade makes all styles again.
+        put_back(*backup);
+        return false;
+    }
+    const std::expected<bool, Error> transitions =
+        transitions_.change_styles(Transitions::StyleChange{
+            .before = backup->shown.span(),
+            .after = computed_.styles(),
+            .remap = {},
+            .dom = &tree_.dom,
+            .boxes = boxes_.span(),
+            .nodes = backup->nodes.span(),
+        });
+    if (!transitions) {
+        put_back(*backup);
+        return std::unexpected(transitions.error());
+    }
+    const std::span<const Style> after = computed_.styles();
+    const auto same = [&](std::size_t number) noexcept {
+        return same_layout(backup->computed[number], after[backup->nodes[number]]);
+    };
+    for (std::size_t number = 0; number < backup->nodes.size(); ++number) {
+        if (!same(number)) {
+            if (const std::expected<void, Error> rebuilt = rebuild_content(after); !rebuilt) {
+                return std::unexpected(rebuilt.error());
+            }
+            break;
+        }
+    }
+    finish_restyle(viewport);
+    return true;
+}
+
+std::size_t Document::mark_restyle(Array<std::uint8_t>& roots,
+                                   Array<std::uint8_t>& again) const noexcept {
+    const std::span<const Node> nodes = tree_.dom.nodes();
+    const std::span<const std::uint8_t> tested = computed_.tested_states();
+    std::size_t count = 0;
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        const auto moved = static_cast<unsigned>(states_[index] ^ styled_states_[index]);
+        const bool root = (moved & tested[index]) != 0;
+        const NodeIndex parent = nodes[index].parent;
+        const bool computed = root || (parent != no_node && again[parent] != 0);
+        roots.push_back_within_capacity(root ? 1 : 0);
+        again.push_back_within_capacity(computed ? 1 : 0);
+        count += computed ? 1 : 0;
+    }
+    return count;
+}
+
+std::expected<Document::StyleBackup, Error>
+Document::back_up_styles(std::span<const std::uint8_t> again, std::size_t count) const noexcept {
+    StyleBackup backup{
+        .shown = Array<Style>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+        .computed = Array<Style>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+        .nodes = Array<NodeIndex>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
+    };
+    if (!backup.shown.reserve(count) || !backup.computed.reserve(count) ||
+        !backup.nodes.reserve(count)) {
+        return std::unexpected(Error::out_of_memory);
+    }
+    const std::span<const Style> shown = styles();
+    for (NodeIndex index = 0; index < again.size(); ++index) {
+        if (again[index] != 0) {
+            backup.shown.push_back_within_capacity(shown[index]);
+            backup.computed.push_back_within_capacity(computed_.styles()[index]);
+            backup.nodes.push_back_within_capacity(index);
+        }
+    }
+    return backup;
+}
+
+void Document::put_back(const StyleBackup& backup) noexcept {
+    ComputedStyles::Parts parts = computed_.release_parts();
+    for (std::size_t number = 0; number < backup.nodes.size(); ++number) {
+        parts.styles[backup.nodes[number]] = backup.computed[number];
+    }
+    computed_ = ComputedStyles(std::move(parts));
+}
+
+void Document::finish_restyle(const Viewport& viewport) noexcept {
+    note_styled_states();
+    needs_restyle_ = false;
+    show_after_change(viewport);
+}
+
+void Document::show_after_change(const Viewport& viewport) noexcept {
+    // A failure leaves out only the values of the transitions until the
+    // next advance(), which tries again and gives the error.
+    if (!refresh_shown(viewport)) {
+        needs_shown_ = true;
+    }
 }
 
 namespace {
@@ -682,6 +890,18 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         language_changed_ = false;
         return BindChange::none;
     }
+    if (structure && same_attributes(tree_, *tree)) {
+        if (const std::expected<void, Error> bound = bind_text(std::move(*tree), viewport);
+            !bound) {
+            return std::unexpected(bound.error());
+        }
+        bound_version_ = version;
+        bound_once_ = true;
+        edits_changed_ = false;
+        language_changed_ = false;
+        return BindChange::text;
+    }
+    paint_full_ = true;
     std::expected<InlineStyles, Error> inline_styles =
         InlineStyles::create(tree->dom, allocator_, DiagnosticSink::none());
     if (!inline_styles) {
@@ -736,6 +956,8 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     }
     tree_ = std::move(*tree);
     inline_styles_ = std::move(*inline_styles);
+    // The new styles point into the new tree.
+    styled_tree_ = empty_tree(allocator_);
     bound_of_source_ = std::move(*bound_of_source);
     take(std::move(*presentation), viewport);
     follow_host_texts();
@@ -744,6 +966,136 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     edits_changed_ = false;
     language_changed_ = false;
     return structure ? BindChange::content : BindChange::nodes;
+}
+
+std::expected<void, Error> Document::bind_text(BoundTree tree, const Viewport& viewport) noexcept {
+    show_input_texts(tree.dom, [](NodeIndex same) noexcept { return same; });
+    // No attribute changed, so no selector and no style attribute gives
+    // other values: only the runs with changed text need their fonts and
+    // their shape again.
+    const std::span<const Node> old_nodes = tree_.dom.nodes();
+    const std::span<const Node> new_nodes = tree.dom.nodes();
+    Array<std::uint8_t> changed(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = changed.reserve(new_nodes.size()); !reserved) {
+        return reserved;
+    }
+    for (NodeIndex index = 0; index < new_nodes.size(); ++index) {
+        changed.push_back_within_capacity(new_nodes[index].kind == NodeKind::text &&
+                                                  old_nodes[index].name_or_text !=
+                                                      new_nodes[index].name_or_text
+                                              ? 1
+                                              : 0);
+    }
+    // Shown styles from a cascade with transition values give the content
+    // other text styles: then the build makes all runs again.
+    const InlineContent* previous = content_from_shown_ ? nullptr : &inline_content_;
+    std::expected<InlineContent, Error> content =
+        InlineContent::build(tree.dom, computed_.styles(), font_faces_.span(), allocator_,
+                             DiagnosticSink::none(), &shape_cache_, previous, changed.span());
+    if (!content) {
+        return std::unexpected(content.error());
+    }
+    std::expected<Array<GlyphPlace>, Error> places = make_places(*content, allocator_);
+    if (!places) {
+        return std::unexpected(places.error());
+    }
+    // When the boxes are up to date, the next layout can lay out only the
+    // lines of the containers with changed text.
+    relayout_.clear();
+    if (previous != nullptr && !needs_layout_ && !layout_animated_ &&
+        !note_relayout(tree.dom, changed.span(), *content, places->span())) {
+        relayout_.clear();
+    }
+    // The styles and the style attributes point into the attributes of the
+    // tree of the last cascade: keep that tree.
+    if (styled_tree_.dom.nodes().empty()) {
+        styled_tree_ = std::move(tree_);
+    }
+    tree_ = std::move(tree);
+    inline_content_ = std::move(*content);
+    places_ = std::move(*places);
+    content_from_shown_ = false;
+    needs_layout_ = true;
+    follow_host_texts();
+    // The shown styles and their inline content follow the new text.
+    show_after_change(viewport);
+    if (content_from_shown_) {
+        // The shown styles gave other inline content.
+        relayout_.clear();
+    }
+    return {};
+}
+
+bool Document::note_relayout_containers(const Dom& dom, std::span<const std::uint8_t> changed,
+                                        Array<std::uint8_t>& dirty) noexcept {
+    const std::span<const Style> styles = computed_.styles();
+    if (!dirty.reserve(changed.size())) {
+        return false;
+    }
+    for (std::size_t index = 0; index < changed.size(); ++index) {
+        dirty.push_back_within_capacity(0);
+    }
+    for (NodeIndex index = 0; index < changed.size(); ++index) {
+        if (changed[index] == 0) {
+            continue;
+        }
+        const NodeIndex container = run_container(dom, styles, index);
+        if (container == no_node) {
+            return false;
+        }
+        if (dirty[container] == 0 && !relayout_.push_back(container)) {
+            return false;
+        }
+        dirty[container] = 1;
+    }
+    return true;
+}
+
+bool Document::note_relayout(const Dom& dom, std::span<const std::uint8_t> changed,
+                             const InlineContent& content, std::span<GlyphPlace> places) noexcept {
+    Array<std::uint8_t> dirty(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if (!note_relayout_containers(dom, changed, dirty)) {
+        return false;
+    }
+    // The other runs are copies: their glyphs keep the places of the last
+    // layout, which the copies of their items find at other indices.
+    const std::span<const InlineRun> old_runs = inline_content_.runs();
+    const std::span<const InlineRun> new_runs = content.runs();
+    std::size_t old_run = 0;
+    std::size_t new_run = 0;
+    while (old_run < old_runs.size() || new_run < new_runs.size()) {
+        const bool old_dirty = old_run < old_runs.size() && dirty[old_runs[old_run].container] != 0;
+        const bool new_dirty = new_run < new_runs.size() && dirty[new_runs[new_run].container] != 0;
+        if (old_dirty || new_dirty) {
+            old_run += old_dirty ? 1 : 0;
+            new_run += new_dirty ? 1 : 0;
+            continue;
+        }
+        if (old_run == old_runs.size() || new_run == new_runs.size() ||
+            old_runs[old_run].container != new_runs[new_run].container) {
+            return false;
+        }
+        copy_run_places(inline_content_, old_runs[old_run], content, new_runs[new_run], places);
+        ++old_run;
+        ++new_run;
+    }
+    return true;
+}
+
+void Document::copy_run_places(const InlineContent& old_content, const InlineRun& old_run,
+                               const InlineContent& content, const InlineRun& run,
+                               std::span<GlyphPlace> places) const noexcept {
+    const std::span<const InlineItem> old_items = old_content.items(old_run);
+    const std::span<const InlineItem> items = content.items(run);
+    for (std::size_t number = 0; number < items.size() && number < old_items.size(); ++number) {
+        for (std::uint32_t glyph = 0; glyph < items[number].glyph_count; ++glyph) {
+            places[items[number].first_glyph + glyph] =
+                places_[old_items[number].first_glyph + glyph];
+        }
+    }
+    for (std::uint32_t glyph = 0; glyph < run.ellipsis_glyph_count; ++glyph) {
+        places[run.first_ellipsis_glyph + glyph] = places_[old_run.first_ellipsis_glyph + glyph];
+    }
 }
 
 std::expected<void, Error> Document::set_path(std::string_view path) noexcept {
@@ -1149,8 +1501,19 @@ void Document::layout(const Viewport& viewport) noexcept {
     const std::span<const ReplacedSize> replaced = replaced_.size() == tree_.dom.nodes().size()
                                                        ? replaced_.span()
                                                        : std::span<const ReplacedSize>();
-    compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
-                   scratch_.span(), places_.span(), replaced);
+    // After a change of only text, only the lines of its containers when
+    // that moves no other box.
+    if (!relayout_.empty() &&
+        relayout_lines(tree_.dom.nodes(), styles(), inline_content_, viewport, boxes_.span(),
+                       scratch_.span(), places_.span(), replaced, relayout_.span())) {
+        // Without memory for the list, the paint does all again.
+        paint_full_ = paint_full_ || !paint_lines_.append(relayout_.span());
+    } else {
+        compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
+                       scratch_.span(), places_.span(), replaced);
+        paint_full_ = true;
+    }
+    relayout_.clear();
     scroll_inputs();
     needs_layout_ = false;
 }

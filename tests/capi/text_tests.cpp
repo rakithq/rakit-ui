@@ -1,16 +1,22 @@
 // Tests of text through the C API: fonts, inline layout and glyphs.
 #include "browser_boxes.hpp"
+#include "draw_list_text.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 using rakit::test::read_browser_file;
 using rakit::test::TestContext;
@@ -356,6 +362,23 @@ const rkui_vertex* quad_vertex(const rkui_draw_list& list, rkui_material materia
         quad -= count;
     }
     return nullptr;
+}
+
+// The texture coordinates of the first vertex of each glyph quad: they
+// name the glyph images that the draw list shows.
+std::vector<float> glyph_places(rkui_context* context) {
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    std::vector<float> places;
+    if (rkui_update(context, 0.0F) != RKUI_OK || rkui_render(context, &list) != RKUI_OK) {
+        return places;
+    }
+    for (std::size_t quad = 0; quad < quads_of(list, RKUI_MATERIAL_GLYPH_COVERAGE); ++quad) {
+        const rkui_vertex* vertex = quad_vertex(list, RKUI_MATERIAL_GLYPH_COVERAGE, quad);
+        places.push_back(vertex->u);
+        places.push_back(vertex->v);
+    }
+    return places;
 }
 
 } // namespace
@@ -1010,4 +1033,187 @@ TEST_CASE("the tab stops of a line come from the font of its block") {
     const rkui_rect big = box_of(screen, "big");
     const rkui_rect small = box_of(screen, "small");
     CHECK(big.x + big.width == small.x + small.width);
+}
+
+TEST_CASE("a bound text that changes to other letters of the same length draws the new glyphs") {
+    // The shapes of unchanged text are kept between updates: a text of the
+    // same length and place must still get its own glyphs.
+    TestHost host;
+    add_fonts(host);
+    host.files.add("hud.html", R"(<link rel="stylesheet" href="hud.css">)"
+                               R"(<p data-model="hud">{{name}}</p><p>Score</p>)");
+    host.files.add("hud.css", std::string(noto_face) + "p { font-family: Noto Sans }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_model hud = 0;
+    REQUIRE(rkui_model_create(context.get(), "hud", 3, &hud) == RKUI_OK);
+    std::array<char, 8> name{"Bo"};
+    rkui_binding binding{};
+    binding.struct_size = sizeof(rkui_binding);
+    binding.type = RKUI_BINDING_STRING;
+    binding.data = name.data();
+    REQUIRE(rkui_model_bind(context.get(), hud, "name", 4, &binding) == RKUI_OK);
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "hud.html", &document) == RKUI_OK);
+    const std::vector<float> first = glyph_places(context.get());
+    // Two texture coordinates for each of the 7 letters.
+    REQUIRE(first.size() == std::size_t{14});
+
+    std::snprintf(name.data(), name.size(), "Cy");
+    const std::vector<float> second = glyph_places(context.get());
+    REQUIRE(second.size() == first.size());
+    // "Bo" changed to "Cy"; "Score" stays.
+    CHECK(!std::equal(first.begin(), first.begin() + 4, second.begin()));
+    CHECK(std::equal(first.begin() + 4, first.end(), second.begin() + 4));
+
+    std::snprintf(name.data(), name.size(), "Bo");
+    CHECK(glyph_places(context.get()) == first);
+}
+
+TEST_CASE("bound text in an inline element and in a flex item draws its new glyphs, and the other "
+          "text stays") {
+    // An update copies the lines of the containers with no changed text, and
+    // makes the lines of the others again.
+    TestHost host;
+    add_fonts(host);
+    host.files.add(
+        "hud.html",
+        R"(<link rel="stylesheet" href="hud.css"><div data-model="hud">)"
+        R"(<p>Lv <span>{{level}}</span></p><div class="row">{{gold}}</div><p>Z</p></div>)");
+    host.files.add("hud.css", std::string(noto_face) +
+                                  "p, div { font-family: Noto Sans } .row { display: flex }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_model hud = 0;
+    REQUIRE(rkui_model_create(context.get(), "hud", 3, &hud) == RKUI_OK);
+    std::array<char, 8> level{"1"};
+    std::array<char, 8> gold{"x"};
+    for (const auto& [name, text] :
+         {std::pair{"level", level.data()}, std::pair{"gold", gold.data()}}) {
+        rkui_binding binding{};
+        binding.struct_size = sizeof(rkui_binding);
+        binding.type = RKUI_BINDING_STRING;
+        binding.data = text;
+        REQUIRE(rkui_model_bind(context.get(), hud, name, std::strlen(name), &binding) == RKUI_OK);
+    }
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "hud.html", &document) == RKUI_OK);
+    // "Lv", "1", "x" and "Z": the space has no glyph quad.
+    const std::vector<float> first = glyph_places(context.get());
+    REQUIRE(first.size() == std::size_t{10});
+
+    std::snprintf(level.data(), level.size(), "22");
+    const std::vector<float> second = glyph_places(context.get());
+    CHECK(second.size() == std::size_t{12});
+    // "Lv" stays, and so do "x" and "Z" after the new digit.
+    CHECK(std::equal(first.begin(), first.begin() + 4, second.begin()));
+    CHECK(std::equal(first.begin() + 6, first.end(), second.begin() + 8));
+
+    std::snprintf(gold.data(), gold.size(), "yy");
+    CHECK(glyph_places(context.get()).size() == std::size_t{14});
+
+    std::snprintf(level.data(), level.size(), "1");
+    std::snprintf(gold.data(), gold.size(), "x");
+    CHECK(glyph_places(context.get()) == first);
+}
+
+namespace {
+
+// A document with one bound text "{{label}}" in `html`, its draw list as
+// text after an update that changes the text from `before` to `after`, and
+// the draw list of the same document loaded with `after`.
+struct TextChange {
+    std::string updated;
+    std::string loaded;
+};
+
+TextChange change_text(std::string_view html, std::string_view css, const char* before,
+                       const char* after) {
+    const auto draw = [&](const char* first, const char* second) {
+        TestHost host;
+        add_fonts(host);
+        host.files.add("hud.html", std::string(R"(<link rel="stylesheet" href="hud.css">)") +
+                                       R"(<div data-model="hud">)" + std::string(html) + "</div>");
+        host.files.add("hud.css", std::string(noto_face) +
+                                      "div, p, span { font-family: Noto Sans; margin: 0 }\n" +
+                                      std::string(css));
+        const TestContext context(host);
+        rkui_model hud = 0;
+        std::array<char, 128> label{};
+        std::snprintf(label.data(), label.size(), "%s", first);
+        rkui_binding binding{};
+        binding.struct_size = sizeof(rkui_binding);
+        binding.type = RKUI_BINDING_STRING;
+        binding.data = label.data();
+        rkui_document document = 0;
+        rkui_draw_list list{};
+        list.struct_size = sizeof(rkui_draw_list);
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(rkui_viewport);
+        viewport.width = 400.0F;
+        viewport.height = 300.0F;
+        if (!context.ok() || rkui_set_viewport(context.get(), &viewport) != RKUI_OK ||
+            rkui_model_create(context.get(), "hud", 3, &hud) != RKUI_OK ||
+            rkui_model_bind(context.get(), hud, "label", 5, &binding) != RKUI_OK ||
+            load(context.get(), "hud.html", &document) != RKUI_OK ||
+            rkui_update(context.get(), 0.0F) != RKUI_OK) {
+            return std::string("(failed)");
+        }
+        if (second != nullptr) {
+            std::snprintf(label.data(), label.size(), "%s", second);
+            if (rkui_update(context.get(), 0.0F) != RKUI_OK) {
+                return std::string("(failed)");
+            }
+        }
+        if (rkui_render(context.get(), &list) != RKUI_OK) {
+            return std::string("(failed)");
+        }
+        // Without the first line ("changed 0" or "changed 1"), and without
+        // the texture coordinates: the atlas puts glyphs in the order that
+        // they first show.
+        const std::string text = rakit::test::draw_list_text(list);
+        std::string kept;
+        std::size_t start = text.find('\n') + 1;
+        while (start < text.size()) {
+            const std::size_t end = std::min(text.find('\n', start), text.size());
+            std::string line = text.substr(start, end - start);
+            if (const std::size_t texture = line.find(" uv "); texture != std::string::npos) {
+                line.erase(texture, line.find(" rgba") - texture);
+            }
+            kept += line + "\n";
+            start = end + 1;
+        }
+        return kept;
+    };
+    return TextChange{.updated = draw(before, after), .loaded = draw(after, nullptr)};
+}
+
+} // namespace
+
+TEST_CASE("a text change gives the draw list of a document loaded with the new text") {
+    // The lines of a block in block flow are laid out again on their own
+    // when the block keeps its size; other changes lay out all boxes.
+    const std::array<const char*, 4> layouts = {
+        R"(<p id="label">{{label}}</p><p>After</p>)",
+        R"(<p class="lead">Gold: <span class="value">{{label}}</span></p><p>After</p>)",
+        R"(<div class="row"><p>{{label}}</p><p>After</p></div>)",
+        R"(<div class="panel"><p>{{label}}</p></div><p>After</p>)",
+    };
+    const char* css = ".row { display: flex } .panel { width: 60px } .lead { margin: 10px 20px }"
+                      " .value { background-color: #f80 }";
+    for (const char* layout : layouts) {
+        for (const auto& [before, after] : {
+                 std::pair{"100", "250"},
+                 std::pair{"1", "a much longer text that wraps"},
+                 std::pair{"a much longer text that wraps", "1"},
+                 std::pair{"Iron", ""},
+             }) {
+            const TextChange result = change_text(layout, css, before, after);
+            CHECK(result.updated != "(failed)");
+            if (result.updated != result.loaded) {
+                std::printf("  layout %s: %s -> %s\n", layout, before, after);
+            }
+            CHECK(result.updated == result.loaded);
+        }
+    }
 }

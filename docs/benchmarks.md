@@ -227,7 +227,50 @@ with GPU compositing the paints followed a 60 Hz clock, and some begin
 frames gave no paint. The 1000 ms animate p99 of the list is such a paint
 that did not come in time.
 
-### Laptop (quick check)
+### Windows PC, after the speed work
+
+The same PC and programs, with Rakit UI at commit e6953c0 (the speed work
+of ADR 0014). 3 runs, 1,000 frames for each phase. 2026-12-09. The remote
+desktop program ran during the runs.
+
+| Screen | Library | Load ms | Memory MB | Peak MB | Idle CPU ms | Animate CPU ms | Scroll CPU ms | Idle frame ms | Animate frame ms | Scroll frame ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| menu | rakit | 18.4 | 24.5 | 25.8 | 0.059 / 0.114 | 0.138 / 0.438 | 0.060 / 0.123 | 0.82 / 1.12 | 0.85 / 1.19 | 0.82 / 1.13 |
+| menu | rmlui | 18.0 | 22.4 | 23.9 | 0.114 / 0.241 | 0.144 / 0.487 | 0.101 / 0.193 | 0.83 / 1.15 | 0.82 / 1.10 | 0.81 / 1.15 |
+| menu | cef | 232.7 | 111.0 | 120.0 | 2.477 / 3.217 | 2.533 / 2.949 | 1.885 / 7.817 | 2.68 / 3.41 | 2.72 / 3.16 | 2.29 / 8.24 |
+| menu | imgui | 6.7 | 22.0 | 23.3 | 0.072 / 0.145 | 0.073 / 0.124 | 0.072 / 0.148 | 0.81 / 1.16 | 0.77 / 1.03 | 0.81 / 1.12 |
+| settings | rakit | 20.3 | 25.7 | 27.1 | 0.196 / 0.282 | 0.743 / 1.501 | 0.979 / 1.609 | 0.82 / 1.13 | 0.95 / 1.92 | 1.17 / 1.88 |
+| settings | rmlui | 50.4 | 24.9 | 26.2 | 0.426 / 1.050 | 0.646 / 1.319 | 0.657 / 1.555 | 0.84 / 1.42 | 0.85 / 1.59 | 0.87 / 1.80 |
+| settings | cef | 230.0 | 55.0 | 118.5 | 2.819 / 3.205 | 2.956 / 3.567 | 3.256 / 3.653 | 3.00 / 3.41 | 3.14 / 5.44 | 3.55 / 3.98 |
+| settings | imgui | 6.1 | 21.9 | 23.2 | 0.108 / 0.179 | 0.118 / 0.233 | 0.118 / 0.429 | 0.81 / 1.10 | 0.81 / 1.22 | 0.80 / 1.25 |
+| list | rakit | 164.9 | 86.5 | 136.3 | 0.134 / 0.269 | 14.848 / 17.208 | 31.682 / 55.650 | 0.82 / 1.16 | 15.03 / 21.73 | 34.43 / 58.44 |
+| list | rmlui | 175.4 | 66.8 | 68.9 | 12.470 / 13.208 | 12.373 / 14.569 | 13.000 / 15.371 | 12.64 / 13.42 | 12.54 / 15.91 | 14.95 / 17.53 |
+| list | cef | 1278.7 | 120.9 | 121.4 | 3.669 / 4.264 | 3.056 / 1000.085 | 3.083 / 3.630 | 3.84 / 4.46 | 4.98 / 1000.30 | 3.40 / 3.94 |
+| list | imgui | 8.9 | 22.0 | 23.3 | 2.837 / 3.216 | 2.841 / 3.106 | 2.839 / 3.216 | 2.94 / 3.33 | 2.94 / 3.24 | 2.94 / 3.89 |
+| nested | rakit | 37.5 | 34.0 | 42.2 | 0.090 / 0.145 | 2.836 / 5.468 | 4.732 / 8.100 | 0.81 / 1.08 | 2.97 / 6.02 | 5.06 / 8.43 |
+| nested | rmlui | 40.1 | 27.1 | 28.6 | 1.236 / 1.468 | 1.297 / 1.627 | 1.261 / 1.983 | 1.36 / 1.64 | 1.43 / 1.92 | 1.47 / 2.21 |
+| nested | cef | 216.5 | 108.7 | 115.4 | 3.365 / 3.924 | 4.251 / 5.318 | 4.367 / 9.341 | 3.54 / 4.12 | 4.51 / 5.57 | 4.66 / 9.68 |
+| nested | imgui | 6.3 | 22.0 | 23.3 | 0.333 / 0.517 | 0.334 / 0.585 | 0.336 / 0.860 | 0.79 / 1.12 | 0.80 / 1.06 | 0.79 / 1.45 |
+
+C API benchmarks on the PC, the median of 3 program runs, before (develop
+544f4e8) and after (e6953c0):
+
+| Benchmark | Before ms | After ms | After p99 ms |
+| --- | ---: | ---: | ---: |
+| `update_changed` | 6.20 | 0.43 | 0.63 |
+| `update_unchanged` | 0.0014 | 0.0014 | 0.0015 |
+| `parse` (51,349 bytes) | 11.45 | 5.17 | 5.46 |
+| `list_load` | 2102 | 134 | |
+| `list_change` | 1030 | 45.2 | 46.1 |
+| `list_hover` | 1077 | 10.3 | 35.1 |
+| `list_read` | 7.17 | 6.74 | 6.95 |
+
+The targets are for the reference machine, the laptop (below). On the PC,
+`parse` is 5.2 ms, above the 5 ms of the target.
+
+![Library CPU time per frame on the Windows PC after the speed work, median, log scale](images/benchmarks-cpu-windows-after.png)
+
+### Laptop, before the speed work (quick check)
 
 Intel Core Ultra 5 225U with its integrated GPU (Intel Graphics, Arrow Lake),
 Mesa 26.2.7, Vulkan, Manjaro Linux (kernel 7.1.9), 16 GB. Rakit UI at commit
@@ -271,38 +314,80 @@ C API benchmarks on the same laptop (release build, no GPU):
 | `list_hover` | 533 | 568 | 8,047 in each update | |
 | `list_read` | 11.7 | 13.4 | 0 | |
 
+### Laptop, after the speed work
+
+The same laptop and programs, with Rakit UI at commit e6953c0 (the speed
+work of ADR 0014). 3 runs, 1,000 frames for each phase. 2026-12-09.
+
+| Screen | Library | Load ms | Memory MB | Peak MB | Idle CPU ms | Animate CPU ms | Scroll CPU ms | Idle frame ms | Animate frame ms | Scroll frame ms |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| menu | rakit | 35.2 | 5.7 | 6.0 | 0.145 / 0.357 | 0.201 / 0.586 | 0.120 / 0.286 | 1.18 / 17.08 | 1.12 / 11.23 | 1.08 / 9.06 |
+| menu | rmlui | 26.5 | 4.6 | 4.6 | 0.143 / 0.418 | 0.173 / 0.408 | 0.129 / 0.317 | 0.57 / 16.92 | 0.62 / 12.42 | 0.56 / 10.19 |
+| menu | chrome | 74.5 | 22.1 | 22.1 | 0.557 / n/a | 1.141 / n/a | 1.363 / n/a | 17.50 / 17.80 | 0.70 / 17.10 | 17.60 / 17.90 |
+| menu | imgui | 7.6 | 1.9 | 2.6 | 0.059 / 0.157 | 0.063 / 0.162 | 0.053 / 0.130 | 0.62 / 17.22 | 0.67 / 12.70 | 0.65 / 10.30 |
+| settings | rakit | 36.5 | 6.6 | 7.5 | 0.416 / 0.891 | 0.741 / 1.538 | 1.141 / 1.977 | 0.83 / 16.85 | 0.95 / 11.56 | 1.45 / 9.39 |
+| settings | rmlui | 38.0 | 6.0 | 6.2 | 0.520 / 1.268 | 0.748 / 1.609 | 0.561 / 1.004 | 0.91 / 17.12 | 1.35 / 11.47 | 0.97 / 8.98 |
+| settings | chrome | 80.3 | 23.5 | 41.1 | 0.547 / n/a | 1.010 / n/a | 0.453 / n/a | 17.50 / 17.80 | 0.70 / 17.50 | 0.20 / 1.00 |
+| settings | imgui | 9.1 | 2.0 | 2.7 | 0.088 / 0.218 | 0.075 / 0.182 | 0.071 / 0.188 | 0.56 / 17.65 | 0.60 / 12.76 | 0.57 / 10.58 |
+| list | rakit | 253.3 | 67.8 | 109.5 | 0.108 / 0.238 | 15.366 / 21.287 | 32.847 / 56.549 | 0.96 / 17.05 | 15.88 / 24.57 | 35.86 / 60.41 |
+| list | rmlui | 169.6 | 46.2 | 46.6 | 9.561 / 14.790 | 9.515 / 15.557 | 10.080 / 18.221 | 10.25 / 17.01 | 10.19 / 16.72 | 12.74 / 21.65 |
+| list | chrome | 283.4 | 55.5 | 62.0 | 0.609 / n/a | 1.242 / n/a | 0.807 / n/a | 17.50 / 17.80 | 0.80 / 17.50 | 0.30 / 3.90 |
+| list | imgui | 8.4 | 2.0 | 2.4 | 1.377 / 2.160 | 1.338 / 2.091 | 1.337 / 2.110 | 1.88 / 17.14 | 1.57 / 10.12 | 1.61 / 7.78 |
+| nested | rakit | 59.2 | 14.8 | 19.7 | 0.191 / 0.448 | 2.962 / 5.184 | 4.067 / 7.065 | 0.98 / 16.92 | 3.50 / 11.60 | 4.96 / 7.99 |
+| nested | rmlui | 36.2 | 8.3 | 8.5 | 0.994 / 2.061 | 0.987 / 1.762 | 0.996 / 1.802 | 1.54 / 17.45 | 1.39 / 10.77 | 1.48 / 8.42 |
+| nested | chrome | 89.0 | 27.0 | 51.3 | 0.515 / n/a | 1.345 / n/a | 0.702 / n/a | 17.50 / 17.80 | 1.00 / 17.60 | 0.30 / 3.10 |
+| nested | imgui | 7.0 | 2.1 | 2.8 | 0.203 / 0.384 | 0.184 / 0.391 | 0.181 / 0.350 | 0.63 / 16.90 | 0.63 / 12.30 | 0.62 / 10.02 |
+
+C API benchmarks, the median of 3 program runs:
+
+| Benchmark | Before ms | After ms | After p99 ms | Allocations after | Target |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `update_changed` | 6.04 | 0.45 | 0.49 | 100 in each update | less than 0.5 ms: met |
+| `update_unchanged` | 0.002 | 0.002 | 0.002 | 0 in 2,000 updates | close to 0 ms, no allocation: met |
+| `parse` (51,349 bytes) | 14.4 | 4.9 | 5.3 | 432 in each load | less than 5 ms: met, with a small margin |
+| `list_load` | 1198 | 212 | | 927 in each load | |
+| `list_change` | 555 | 50 | 52 | 172 in each update | |
+| `list_hover` | 533 | 11.3 | 11.7 | 16 in each update | |
+| `list_read` | 11.7 | 11.9 | 12.1 | 0 | |
+
+The time of `parse` changes with the heat of the laptop: a run after the
+other benchmarks gave 5.4 ms.
+
 ## Slow spots
 
-What the results show, slowest first, and the next step for each:
+What the results show after the speed work, slowest first, and the next
+step for each. ADR 0014 tells what the speed work changed.
 
-1. **A change in a large document does all the work again.** A change of
-   one bound value, a hover or a scroll rebinds the whole tree, computes all
-   styles again, shapes all text again with HarfBuzz, lays out all boxes and
-   makes the whole draw list. One change in the 2,000-row list takes 555 ms,
-   and the 1,000-element screen takes 6.0 ms. Next: rebind only the changed
-   subtrees, compute styles only for elements whose state or classes changed
-   (and their children), keep the shaped text of nodes whose text and style
-   did not change, and make a frame that only scrolls or animates skip the
-   cascade.
-2. **Load time of large documents.** The 2,000-row list loads in 2.2 s
-   (RmlUi 0.16 s, Chrome 0.26 s), and a 50 KB screen in 14 ms. About a third
-   of the time is in memory allocation and copies. Each element tests every
-   CSS rule (no rule index by id, class and tag), and the first frame after a
-   load computes all styles a second time. Next: index the rules, remove the
-   second style pass, and cut the allocations per node.
-3. **Nested scroll panels.** Scroll and hover in the nested screen take 3.1
-   to 4.2 ms (RmlUi and Chrome about 1 ms): each scroll step restyles and lays
+1. **Hover and scroll in a large list.** In the 2,000-row list, a hover
+   takes 11 ms (C API) and a scroll step 33 ms of CPU time (RmlUi about
+   10 ms for both). A hover restyles only the rows whose state changed and
+   keeps the boxes, but the update still builds the whole draw list again;
+   a scroll restyles and lays out all. Next: patch the draw list after a
+   change of only looks, as after a change of only text, and move the boxes
+   of a scroll panel without a new layout.
+2. **A change in a list.** One changed value in the 2,000-row list takes
+   50 ms: the binding expands all copies of the list again (a quarter of
+   the time), and the change is not a change of only text for the steps of
+   ADR 0014. Next: compare the items of a list and bind only the changed
+   copies.
+3. **Load time of large documents.** The 2,000-row list loads in 253 ms
+   with its first frame on the GPU (RmlUi 170 ms, Chrome 283 ms on the
+   laptop), and in 212 ms in the C API benchmark. Next: share the computed
+   styles of copies of the same template.
+4. **Nested scroll panels.** Scroll and hover in the nested screen take 3 to
+   4 ms (RmlUi and Chrome about 1 ms): each scroll step restyles and lays
    out the whole document (slow spot 1).
-4. **List bindings read each item at each update.** A list binding that is
+5. **List bindings read each item at each update.** A list binding that is
    not manual reads all items at each update, also when no document uses it:
-   11.7 ms for 2,000 rows of 4 values. Next: compare the items faster, or
+   11.9 ms for 2,000 rows of 4 values. Next: compare the items faster, or
    read a list only when a document shows it.
-5. **Many data-for elements.** 2,000 elements that each have a data-for of
-   50 rows (100,000 copies) load in 195 s; with 3 rows each they load in
-   0.45 s. The copy count grows faster than linear. Next: find the quadratic
-   step in the expansion and the restyle of the copies.
+6. **Many data-for elements.** 2,000 elements that each have a data-for of
+   50 rows (100,000 copies) loaded in 195 s before the speed work; this case
+   is not measured again. The copy count grows faster than linear. Next:
+   find the quadratic step in the expansion and the restyle of the copies.
 
-Where Rakit UI is already good: a frame with no change costs almost nothing
-(0.002 ms, no allocation), so an idle screen with a large list costs 0.08 ms
-where RmlUi takes 9.3 ms; and memory stays below a browser, except for the
-2,000-row list (68 MB steady and 141 MB peak; Chrome 57 MB and 77 MB).
+Where Rakit UI is good now: a frame with no change costs almost nothing
+(0.002 ms, no allocation); a change of one text in a large screen paints
+only that text again (0.45 ms for 1,000 elements); and memory stays below a
+browser, except for the 2,000-row list (68 MB steady and 110 MB peak;
+Chrome 56 MB and 62 MB).

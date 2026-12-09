@@ -1196,3 +1196,55 @@ TEST_CASE("a :hover:active rule gives its var() warning at load") {
     REQUIRE(screen.ok());
     CHECK(host.diagnostics.text().contains("'--both' in the value of 'color' has no value"));
 }
+
+TEST_CASE("a :hover on a parent gives its descendants their styles, and other rows keep theirs") {
+    // Only the rows test :hover, so a move restyles only the rows that gain
+    // or lose it, with their children.
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"(<div id="list"><div id="one" class="row"><span id="label-one">a</span></div>)"
+        R"(<div id="two" class="row"><span id="label-two">b</span></div></div>)",
+        ".row { height: 40px } .row span { color: #000 }\n"
+        ".row:hover span { color: #f00 }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 20.0F) == 1);
+    CHECK(screen.computed("label-one", "color") == "rgb(255, 0, 0)");
+    CHECK(screen.computed("label-two", "color") == "rgb(0, 0, 0)");
+
+    CHECK(screen.move(20.0F, 60.0F) == 1);
+    CHECK(screen.computed("label-one", "color") == "rgb(0, 0, 0)");
+    CHECK(screen.computed("label-two", "color") == "rgb(255, 0, 0)");
+}
+
+TEST_CASE("a :hover style that changes the size lays out again, and one that changes only the "
+          "color keeps the boxes") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="wide"></div><div id="tint"></div><div id="next"></div>)",
+                              "div { height: 20px; width: 100px; background-color: #000 }\n"
+                              "#wide:hover { width: 300px; height: 50px }\n"
+                              "#tint:hover { background-color: #fff }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 10.0F) == 1);
+    CHECK(screen.computed("wide", "width") == "300px");
+    CHECK(screen.layout("wide").border_box.width == 300.0F);
+    CHECK(screen.layout("next").border_box.y == 70.0F);
+
+    CHECK(screen.move(20.0F, 60.0F) == 1);
+    CHECK(screen.computed("tint", "background-color") == "rgb(255, 255, 255)");
+    CHECK(screen.layout("wide").border_box.width == 100.0F);
+    CHECK(screen.layout("tint").border_box.y == 20.0F);
+    CHECK(screen.layout("next").border_box.y == 40.0F);
+}
+
+TEST_CASE("a :hover on a parent that changes the size of a child lays out again") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="row" class="row"><div id="box"></div></div>)",
+                              ".row { width: 400px } #box { width: 100px; height: 20px }\n"
+                              ".row:hover #box { width: 200px; transition: background-color 1s }");
+    REQUIRE(screen.ok());
+    CHECK(screen.move(20.0F, 10.0F) == 1);
+    CHECK(screen.computed("box", "width") == "200px");
+    CHECK(screen.layout("box").border_box.width == 200.0F);
+}

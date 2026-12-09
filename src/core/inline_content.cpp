@@ -8,6 +8,7 @@
 #include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "core/utf8.hpp"
 #include "rakit_ui.h"
@@ -131,16 +132,22 @@ class InlineBuilder {
   public:
     InlineBuilder(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,
                   const HostAllocator& allocator, const DiagnosticSink& diagnostics,
-                  InlineContent& out) noexcept
+                  InlineContent& out, ShapeCache* cache, const InlineContent* previous,
+                  std::span<const std::uint8_t> changed) noexcept
         : dom_(&dom), styles_(styles), faces_(faces), allocator_(allocator),
-          diagnostics_(diagnostics), out_(&out), lists_(allocator, RKUI_MEMORY_TAG_TEXT),
-          boxed_(allocator, RKUI_MEMORY_TAG_TEXT), text_(allocator, RKUI_MEMORY_TAG_TEXT),
-          flags_(allocator, RKUI_MEMORY_TAG_TEXT), shaped_(allocator, RKUI_MEMORY_TAG_TEXT) {}
+          diagnostics_(diagnostics), out_(&out), cache_(cache), previous_(previous),
+          changed_(changed), lists_(allocator, RKUI_MEMORY_TAG_TEXT),
+          dirty_(allocator, RKUI_MEMORY_TAG_TEXT), boxed_(allocator, RKUI_MEMORY_TAG_TEXT),
+          text_(allocator, RKUI_MEMORY_TAG_TEXT), flags_(allocator, RKUI_MEMORY_TAG_TEXT),
+          shaped_(allocator, RKUI_MEMORY_TAG_TEXT) {}
 
     std::expected<void, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
         if (const std::expected<void, Error> prepared = prepare_nodes(); !prepared) {
             return prepared;
+        }
+        if (const std::expected<void, Error> marked = mark_dirty(); !marked) {
+            return marked;
         }
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             if (boxed_[index] == 0) {
@@ -148,11 +155,22 @@ class InlineBuilder {
             }
             const Node& node = nodes[index];
             const Display display = styles_[index].display;
+            const bool container = node.kind == NodeKind::element &&
+                                   (display == Display::block || display == Display::inline_block);
+            const bool text_item = node.kind == NodeKind::text && display == Display::block;
+            if ((container || text_item) && !dirty_.empty() && dirty_[index] == 0) {
+                if (const std::expected<void, Error> copied = copy_runs(index); !copied) {
+                    return copied;
+                }
+                continue;
+            }
+            if (container || text_item) {
+                skip_previous_runs(index);
+            }
             std::expected<void, Error> built;
-            if (node.kind == NodeKind::element &&
-                (display == Display::block || display == Display::inline_block)) {
+            if (container) {
                 built = build_container(index);
-            } else if (node.kind == NodeKind::text && display == Display::block) {
+            } else if (text_item) {
                 built = build_text_item(index);
             }
             if (!built) {
@@ -163,6 +181,78 @@ class InlineBuilder {
     }
 
   private:
+    // With a previous content: marks the containers whose runs hold changed
+    // text. The runs of the other containers are the same as before.
+    std::expected<void, Error> mark_dirty() noexcept {
+        if (previous_ == nullptr) {
+            return {};
+        }
+        const std::span<const Node> nodes = dom_->nodes();
+        if (const std::expected<void, Error> reserved = dirty_.reserve(nodes.size()); !reserved) {
+            return reserved;
+        }
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            dirty_.push_back_within_capacity(0);
+        }
+        for (NodeIndex index = 0; index < nodes.size() && index < changed_.size(); ++index) {
+            if (changed_[index] == 0) {
+                continue;
+            }
+            const NodeIndex container = run_container(*dom_, styles_, index);
+            if (container != no_node) {
+                dirty_[container] = 1;
+            }
+        }
+        return {};
+    }
+
+    // Copies the runs of `container` from the previous content.
+    std::expected<void, Error> copy_runs(NodeIndex container) noexcept {
+        const InlineContent& old = *previous_;
+        while (previous_run_ < old.runs_.size() &&
+               old.runs_[previous_run_].container == container) {
+            const InlineRun& source = old.runs_[previous_run_];
+            InlineRun run = source;
+            run.first_item = static_cast<std::uint32_t>(out_->items_.size());
+            for (const InlineItem& item : old.items(source)) {
+                InlineItem copy = item;
+                copy.first_glyph = static_cast<std::uint32_t>(out_->glyphs_.size());
+                if (const std::expected<void, Error> glyphs =
+                        out_->glyphs_.append(old.glyphs(item));
+                    !glyphs) {
+                    return glyphs;
+                }
+                if (const std::expected<void, Error> added = out_->items_.push_back(copy); !added) {
+                    return added;
+                }
+            }
+            run.first_ellipsis_glyph = static_cast<std::uint32_t>(out_->glyphs_.size());
+            if (const std::expected<void, Error> glyphs =
+                    out_->glyphs_.append(old.ellipsis(source));
+                !glyphs) {
+                return glyphs;
+            }
+            if (const std::expected<void, Error> added = out_->runs_.push_back(run); !added) {
+                return added;
+            }
+            out_->run_starts_[run.first_node] = static_cast<std::uint32_t>(out_->runs_.size() - 1);
+            ++previous_run_;
+        }
+        return {};
+    }
+
+    // Steps over the runs of `container` in the previous content: the build
+    // makes them again.
+    void skip_previous_runs(NodeIndex container) noexcept {
+        if (previous_ == nullptr) {
+            return;
+        }
+        const std::span<const InlineRun> runs = previous_->runs();
+        while (previous_run_ < runs.size() && runs[previous_run_].container == container) {
+            ++previous_run_;
+        }
+    }
+
     // Finds the nodes with a box, as the layout does, and the font faces and
     // the font metrics of each element.
     std::expected<void, Error> prepare_nodes() noexcept {
@@ -208,14 +298,54 @@ class InlineBuilder {
                 out_->intrinsic_.push_back_within_capacity(IntrinsicSize{});
                 continue;
             }
-            const FaceList list = match_faces(styles_[index]);
-            lists_.push_back_within_capacity(list);
-            const FontBoxMetrics metrics = metrics_of(list, styles_[index].font_size);
-            out_->metrics_.push_back_within_capacity(metrics);
-            out_->intrinsic_.push_back_within_capacity(
-                control_intrinsic_size(*dom_, node, styles_[index], metrics));
+            prepare_element(index);
         }
         return {};
+    }
+
+    // prepare_nodes() for an element: its font faces, its font metrics and
+    // the intrinsic size of a control.
+    void prepare_element(NodeIndex index) noexcept {
+        const Node& node = dom_->nodes()[index];
+        // Most elements inherit the font of their parent: they get its faces
+        // and metrics again.
+        const bool parent_font = node.parent != no_node &&
+                                 dom_->nodes()[node.parent].kind == NodeKind::element &&
+                                 same_font(styles_[index], styles_[node.parent]);
+        const FaceList list = parent_font ? lists_[node.parent] : match_faces(styles_[index]);
+        lists_.push_back_within_capacity(list);
+        const FontBoxMetrics metrics =
+            parent_font ? out_->metrics_[node.parent] : metrics_of(list, styles_[index].font_size);
+        out_->metrics_.push_back_within_capacity(metrics);
+        out_->intrinsic_.push_back_within_capacity(
+            control_intrinsic_size(*dom_, node, styles_[index], metrics));
+    }
+
+    // True when `style` has the font of `other` for sure: the same size,
+    // weight and style, and families with the same text. An inherited family
+    // points to the same text, so a family with other pointers gives false,
+    // also when its words are the same.
+    [[nodiscard]] static bool same_font(const Style& style, const Style& other) noexcept {
+        if (style.font_size != other.font_size || style.font_weight != other.font_weight ||
+            style.font_style != other.font_style ||
+            style.font_family_count != other.font_family_count) {
+            return false;
+        }
+        for (std::size_t number = 0; number < style.font_family_count; ++number) {
+            const FontFamily& family = std::span(style.font_families)[number];
+            const FontFamily& parent = std::span(other.font_families)[number];
+            if (family.word_count != parent.word_count || family.quoted != parent.quoted) {
+                return false;
+            }
+            for (std::size_t word = 0; word < family.word_count; ++word) {
+                const std::string_view text = std::span(family.words)[word];
+                const std::string_view parent_text = std::span(parent.words)[word];
+                if (text.data() != parent_text.data() || text.size() != parent_text.size()) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     // The best face of each family of the font-family of `style`.
@@ -638,14 +768,15 @@ class InlineBuilder {
         const bool spaced =
             style.letter_spacing.type == LengthType::pixels && style.letter_spacing.value != 0.0F;
         if (const std::expected<void, Error> shaped =
-                font.shape(content, start, end - start, !spaced, shaped_);
+                cache_ != nullptr
+                    ? cache_->shape(font, content, start, end - start, !spaced, shaped_)
+                    : font.shape(content, start, end - start, !spaced, shaped_);
             !shaped) {
             return shaped;
         }
         const float size = style.font_size;
         const float spacing = spaced ? style.letter_spacing.value : 0.0F;
-        if (const std::expected<void, Error> reserved =
-                out_->glyphs_.reserve(out_->glyphs_.size() + shaped_.size());
+        if (const std::expected<void, Error> reserved = out_->glyphs_.reserve_more(shaped_.size());
             !reserved) {
             return reserved;
         }
@@ -761,7 +892,17 @@ class InlineBuilder {
     HostAllocator allocator_;
     DiagnosticSink diagnostics_;
     InlineContent* out_;
+    // The shapes of earlier builds, or null.
+    ShapeCache* cache_;
+    // The content of the same nodes and styles before a change of text, or
+    // null, and for each node 1 when its text changed.
+    const InlineContent* previous_;
+    std::span<const std::uint8_t> changed_;
+    // The next run of previous_ to copy or step over.
+    std::size_t previous_run_ = 0;
     Array<FaceList> lists_;
+    // With previous_: 1 for a container whose runs the build makes again.
+    Array<std::uint8_t> dirty_;
     // 1 for a node with a box, as the layout gives it.
     Array<std::uint8_t> boxed_;
     // The text of the current text item after white space processing.
@@ -778,12 +919,36 @@ class InlineBuilder {
     bool warned_block_ = false;
 };
 
+NodeIndex run_container(const Dom& dom, std::span<const Style> styles, NodeIndex text) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    NodeIndex container = text;
+    while (container != no_node) {
+        const Display display = styles[container].display;
+        const bool element = nodes[container].kind == NodeKind::element;
+        if ((element && (display == Display::block || display == Display::inline_block)) ||
+            (!element && display == Display::block)) {
+            return container;
+        }
+        container = nodes[container].parent;
+    }
+    return no_node;
+}
+
 std::expected<InlineContent, Error>
 InlineContent::build(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,
-                     const HostAllocator& allocator, const DiagnosticSink& diagnostics) noexcept {
+                     const HostAllocator& allocator, const DiagnosticSink& diagnostics,
+                     ShapeCache* cache, const InlineContent* previous,
+                     std::span<const std::uint8_t> changed) noexcept {
     InlineContent content(allocator);
+    // A build that copies runs looks up only the changed text: it keeps the
+    // generation of the cache, so that a later full build finds the rest.
+    if (cache != nullptr && previous == nullptr) {
+        cache->start();
+    }
     if (const std::expected<void, Error> built =
-            InlineBuilder(dom, styles, faces, allocator, diagnostics, content).run();
+            InlineBuilder(dom, styles, faces, allocator, diagnostics, content, cache, previous,
+                          changed)
+                .run();
         !built) {
         return std::unexpected(built.error());
     }

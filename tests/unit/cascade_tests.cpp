@@ -1,5 +1,6 @@
 // Unit tests of the CSS parser and cascade module: style sheets and a DOM
 // in, computed styles and diagnostics out.
+#include "core/array.hpp"
 #include "core/cascade.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
@@ -14,6 +15,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <expected>
 #include <initializer_list>
@@ -125,6 +127,59 @@ class Cascade {
 
     [[nodiscard]] bool ok() const noexcept { return computed_.has_value(); }
     [[nodiscard]] std::optional<Error> error() const noexcept { return error_; }
+
+    // The node of the element with the id `element_id`.
+    [[nodiscard]] NodeIndex node_of(std::string_view element_id) const {
+        if (!dom_.has_value()) {
+            return 0;
+        }
+        const std::span<const rakit::ui::Node> nodes = dom_->nodes();
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            const rakit::ui::Attribute* attribute = dom_->find_attribute(nodes[index], "id");
+            if (nodes[index].kind == rakit::ui::NodeKind::element && attribute != nullptr &&
+                attribute->value == element_id) {
+                return index;
+            }
+        }
+        const bool found = false;
+        CHECK(found);
+        return 0;
+    }
+
+    // The state bits that the selectors tested on the element.
+    [[nodiscard]] unsigned tested(std::string_view element_id) const {
+        return computed_.has_value() ? computed_->tested_states()[node_of(element_id)] : 0U;
+    }
+
+    // Gives the element the state bits `bits` for the next recompute().
+    void set_state(std::string_view element_id, std::uint8_t bits) {
+        if (!dom_.has_value()) {
+            return;
+        }
+        states_.resize(dom_->nodes().size());
+        states_[node_of(element_id)] = bits;
+    }
+
+    // Computes the styles of the subtrees of the elements again, with the
+    // states of set_state(), and gives the nodes that it computed again.
+    [[nodiscard]] std::vector<NodeIndex> recompute(std::initializer_list<std::string_view> ids) {
+        if (!dom_.has_value() || !inline_.has_value() || !computed_.has_value()) {
+            return {};
+        }
+        const HostAllocator allocator(counting_.interface());
+        states_.resize(dom_->nodes().size());
+        std::vector<std::uint8_t> roots(dom_->nodes().size());
+        for (const std::string_view element_id : ids) {
+            roots[node_of(element_id)] = 1;
+        }
+        rakit::ui::Array<NodeIndex> changed(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+        const std::expected<void, Error> done = rakit::ui::recompute_styles(
+            *computed_, *dom_, *inline_, inputs_,
+            Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator,
+            rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed);
+        CHECK(done.has_value());
+        return {changed.span().begin(), changed.span().end()};
+    }
     [[nodiscard]] const std::string& diagnostics() const noexcept { return diagnostics_; }
 
     // The computed value of `property` of the element with the id
@@ -165,6 +220,7 @@ class Cascade {
     std::optional<InlineStyles> inline_;
     std::optional<ComputedStyles> computed_;
     std::optional<Error> error_;
+    std::vector<std::uint8_t> states_;
 };
 
 } // namespace
@@ -1563,4 +1619,60 @@ TEST_CASE("cascade makes top-level elements and flex items block-level") {
     CHECK(cascade.value("d", "display") == "block");
     CHECK(cascade.value("e", "display") == "block");
     CHECK(cascade.value("f", "display") == "none");
+}
+
+TEST_CASE("cascade keeps the states that the selectors test on each element") {
+    const Cascade cascade(
+        R"(<div id="list"><p id="a" class="item"><span id="a1">x</span></p><p id="b">y</p></div>)",
+        {".item:hover span { color: #ff0000 } #b:focus { color: #00ff00 }"});
+    REQUIRE(cascade.ok());
+    // .item:hover is tested only on the elements with the class item, as the
+    // class comes first in the compound.
+    CHECK(cascade.tested("a") == rakit::ui::element_state_hover);
+    CHECK(cascade.tested("list") == 0);
+    CHECK(cascade.tested("a1") == 0);
+    CHECK(cascade.tested("b") == rakit::ui::element_state_focus);
+}
+
+TEST_CASE("cascade computes again the styles of the subtrees of the roots with the new states, "
+          "and keeps the other styles") {
+    Cascade cascade(
+        R"(<div id="list"><p id="a" class="item"><span id="a1">x</span></p><p id="b">y</p></div>)",
+        {".item:hover span { color: #ff0000 } #list:hover { color: #0000ff }"});
+    REQUIRE(cascade.ok());
+    cascade.set_state("a", rakit::ui::element_state_hover);
+    cascade.set_state("list", rakit::ui::element_state_hover);
+    const std::vector<NodeIndex> changed = cascade.recompute({"a"});
+    CHECK(cascade.value("a1", "color") == "rgb(255, 0, 0)");
+    // The list is not a root, so it keeps its style.
+    CHECK(cascade.value("list", "color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("b", "color") == "rgb(0, 0, 0)");
+    // The p, the span and the text.
+    CHECK(changed.size() == 3);
+    CHECK(changed.front() == cascade.node_of("a"));
+}
+
+TEST_CASE("cascade computes rem with the font size of the root also when the root stays") {
+    Cascade cascade(R"(<html><body><p id="a" class="item">x</p></body></html>)",
+                    {"html { font-size: 20px } .item:hover { width: 2rem }"});
+    REQUIRE(cascade.ok());
+    cascade.set_state("a", rakit::ui::element_state_hover);
+    (void)cascade.recompute({"a"});
+    CHECK(cascade.value("a", "width") == "40px");
+}
+
+TEST_CASE("cascade matches ancestor compounds by element name in any ASCII case, and by id and "
+          "class") {
+    const Cascade cascade(
+        R"(<div id="panel" class="dark"><section><p id="text">x</p></section></div>)",
+        {
+            "DIV P { width: 10px } #panel p { height: 20px } .dark > section > p { margin-top: 3px "
+            "}"
+            ".light p { margin-left: 4px }",
+        });
+    REQUIRE(cascade.ok());
+    CHECK(cascade.value("text", "width") == "10px");
+    CHECK(cascade.value("text", "height") == "20px");
+    CHECK(cascade.value("text", "margin-top") == "3px");
+    CHECK(cascade.value("text", "margin-left") == "0px");
 }

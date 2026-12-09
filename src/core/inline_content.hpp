@@ -6,6 +6,7 @@
 #include "core/error.hpp"
 #include "core/font_face.hpp"
 #include "core/host_allocator.hpp"
+#include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -128,14 +129,26 @@ struct InlineRun {
 
 constexpr std::uint32_t no_run = std::numeric_limits<std::uint32_t>::max();
 
+// The node whose run holds the text node `text`: its nearest block or
+// inline-block parent, or the text itself when it is a flex item. no_node
+// when there is none.
+[[nodiscard]] NodeIndex run_container(const Dom& dom, std::span<const Style> styles,
+                                      NodeIndex text) noexcept;
+
 class InlineContent {
   public:
     // Builds the inline content of a document. Reports a warning when text
-    // has no font. Gives Error::out_of_memory when the host has no memory.
-    static std::expected<InlineContent, Error> build(const Dom& dom, std::span<const Style> styles,
-                                                     std::span<const FontFace> faces,
-                                                     const HostAllocator& allocator,
-                                                     const DiagnosticSink& diagnostics) noexcept;
+    // has no font. With a cache, it shapes only text that the cache does not
+    // have, and starts a new build of the cache. With `previous`, the content
+    // of the same nodes and styles before a change of text, and `changed`,
+    // one byte for each node that is 1 for a text node whose text changed, it
+    // copies the runs of the containers with no changed text. Gives
+    // Error::out_of_memory when the host has no memory.
+    static std::expected<InlineContent, Error>
+    build(const Dom& dom, std::span<const Style> styles, std::span<const FontFace> faces,
+          const HostAllocator& allocator, const DiagnosticSink& diagnostics,
+          ShapeCache* cache = nullptr, const InlineContent* previous = nullptr,
+          std::span<const std::uint8_t> changed = {}) noexcept;
 
     explicit InlineContent(const HostAllocator& allocator) noexcept
         : runs_(allocator, RKUI_MEMORY_TAG_TEXT), items_(allocator, RKUI_MEMORY_TAG_TEXT),

@@ -1,8 +1,12 @@
 # The commit of the benchmark build, for the results: a header that
-# write_commit.cmake writes again at each build.
+# write_commit.cmake writes again at each build. The script gets the git that
+# the configure found: in script mode, CMake does not search the places of a
+# Git for Windows install, only PATH.
+find_package(Git QUIET)
 set(RAKIT_BENCH_COMMIT_DIR "${CMAKE_CURRENT_BINARY_DIR}/commit")
 add_custom_target(rakit_bench_commit
     COMMAND "${CMAKE_COMMAND}" -DSOURCE_DIR=${PROJECT_SOURCE_DIR}
+        -DGIT_EXECUTABLE=${GIT_EXECUTABLE}
         -DOUTPUT=${RAKIT_BENCH_COMMIT_DIR}/bench_commit.hpp
         -P "${CMAKE_CURRENT_SOURCE_DIR}/write_commit.cmake"
     BYPRODUCTS "${RAKIT_BENCH_COMMIT_DIR}/bench_commit.hpp"

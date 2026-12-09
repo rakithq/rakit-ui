@@ -115,6 +115,41 @@ class="panel {{theme}}" style="width: {{width}}px"></div></div>)",
     CHECK(same(screen.style("box", "width"), "64px"));
 }
 
+TEST_CASE("text changes keep the values of a bound style attribute, and an attribute change "
+          "after them takes effect") {
+    // The bound style attribute has its text in the bound tree, so the
+    // style must stay valid when only text changes make new trees.
+    TestHost host;
+    BindingFixture screen(host,
+                          R"(<div data-model="ui"><p id="label" style="font-family: {{family}};
+width: {{width}}px">{{name}}</p></div>)",
+                          "", Show::boxes);
+    REQUIRE(screen.ok());
+    const rkui_model model = screen.model("ui");
+    const char* family = "Gamer Sans";
+    std::array<char, 32> name{"Bo"};
+    double width = 120.0;
+    bind_text(screen.get(), model, "family", family);
+    bind_text(screen.get(), model, "name", name.data());
+    bind(screen.get(), model, "width", RKUI_BINDING_DOUBLE, &width);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    const auto show = [&](const char* next) {
+        std::snprintf(name.data(), name.size(), "%s", next);
+        CHECK(screen.update());
+        CHECK(same(screen.text("label"), next));
+        CHECK(same(screen.style("label", "font-family"), "\"Gamer Sans\""));
+        CHECK(same(screen.style("label", "width"), "120px"));
+    };
+    show("Cy");
+    show("Dee");
+    show("Bartholomew");
+    width = 64.0;
+    REQUIRE(screen.update());
+    CHECK(same(screen.style("label", "width"), "64px"));
+    CHECK(same(screen.style("label", "font-family"), "\"Gamer Sans\""));
+}
+
 TEST_CASE("a number shows in the form of JavaScript, and a float as its shortest text") {
     TestHost host;
     BindingFixture screen(host, R"(<div data-model="n">

@@ -135,8 +135,7 @@ std::expected<bool, Error> DomEdits::add(NodeIndex node, DomEditKind kind, std::
     if (const std::expected<void, Error> reserved = edits_.reserve_one_more(); !reserved) {
         return std::unexpected(reserved.error());
     }
-    if (const std::expected<void, Error> reserved =
-            text_.reserve(text_.size() + name.size() + value.size());
+    if (const std::expected<void, Error> reserved = text_.reserve_more(name.size() + value.size());
         !reserved) {
         return std::unexpected(reserved.error());
     }

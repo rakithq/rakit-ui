@@ -112,7 +112,7 @@ std::expected<bool, Error> Transitions::advance(double seconds) noexcept {
     if (seconds == 0.0 || running_.empty()) {
         return false;
     }
-    if (const std::expected<void, Error> reserved = ended_.reserve(ended_.size() + running_.size());
+    if (const std::expected<void, Error> reserved = ended_.reserve_more(running_.size());
         !reserved) {
         return std::unexpected(reserved.error());
     }
@@ -157,12 +157,12 @@ bool Transitions::follow_nodes(std::span<const NodeIndex> remap) noexcept {
 }
 
 Transitions::ElementChange Transitions::element_change(const StyleChange& change,
-                                                       NodeIndex old_node,
+                                                       const Style& before,
                                                        NodeIndex node) noexcept {
     const bool has_box = node < change.boxes.size();
     return ElementChange{
         .node = node,
-        .before = &change.before[old_node],
+        .before = &before,
         .after = &change.after[node],
         .rendered =
             has_box && change.boxes[node].displayed && is_rendered(*change.dom, change.after, node),
@@ -181,32 +181,57 @@ std::expected<bool, Error> Transitions::change(const StyleChange& change) noexce
     // that each step is quick also with many transitions.
     searchable_ = running_.size();
     const std::span<const Node> nodes = change.dom->nodes();
-    for (NodeIndex old_node = 0; old_node < change.before.size(); ++old_node) {
+    if (!change.nodes.empty()) {
+        for (std::size_t number = 0; number < change.nodes.size(); ++number) {
+            const NodeIndex node = change.nodes[number];
+            if (node >= change.after.size() || nodes[node].kind != NodeKind::element) {
+                continue;
+            }
+            const std::expected<bool, Error> element_changed =
+                change_element(element_change(change, change.before[number], node));
+            if (!element_changed) {
+                return std::unexpected(element_changed.error());
+            }
+            changed = changed || *element_changed;
+        }
+    }
+    for (NodeIndex old_node = 0; change.nodes.empty() && old_node < change.before.size();
+         ++old_node) {
         const NodeIndex node = change.remap.empty() ? old_node : change.remap[old_node];
         if (node == no_node || node >= change.after.size() ||
             nodes[node].kind != NodeKind::element) {
             continue;
         }
-        const ElementChange element = element_change(change, old_node, node);
-        if (first_of(node) == searchable_ && !has_settings(*element.after)) {
-            continue;
+        const std::expected<bool, Error> element_changed =
+            change_element(element_change(change, change.before[old_node], node));
+        if (!element_changed) {
+            return std::unexpected(element_changed.error());
         }
-        for (std::size_t number = 0; number < longhand_count; ++number) {
-            const auto property = static_cast<Property>(number);
-            if (!is_animatable(property)) {
-                continue;
-            }
-            const std::expected<bool, Error> property_changed = change_property(element, property);
-            if (!property_changed) {
-                return std::unexpected(property_changed.error());
-            }
-            changed = changed || *property_changed;
-        }
+        changed = changed || *element_changed;
     }
     for (Running& running : running_.span()) {
         running.node = running.stopped ? no_node : running.node;
     }
     remove_marked();
+    return changed;
+}
+
+std::expected<bool, Error> Transitions::change_element(const ElementChange& element) noexcept {
+    if (first_of(element.node) == searchable_ && !has_settings(*element.after)) {
+        return false;
+    }
+    bool changed = false;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        const auto property = static_cast<Property>(number);
+        if (!is_animatable(property)) {
+            continue;
+        }
+        const std::expected<bool, Error> property_changed = change_property(element, property);
+        if (!property_changed) {
+            return std::unexpected(property_changed.error());
+        }
+        changed = changed || *property_changed;
+    }
     return changed;
 }
 
@@ -260,8 +285,7 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
     }
     // Room for its end record now, so that advance() needs no memory and
     // time never stops for a lack of it.
-    if (const std::expected<void, Error> reserved =
-            ended_.reserve(ended_.size() + running_.size() + 1);
+    if (const std::expected<void, Error> reserved = ended_.reserve_more(running_.size() + 1);
         !reserved) {
         return std::unexpected(reserved.error());
     }

@@ -16,10 +16,12 @@
 #include "core/layout.hpp"
 #include "core/math.hpp"
 #include "core/paint_order.hpp"
+#include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "core/transitions.hpp"
 #include "rakit_ui.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -95,14 +97,24 @@ class Document {
           inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
           inline_content_(std::move(inline_content)), places_(std::move(places)),
           boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
-          remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
+          styled_states_(allocator, RKUI_MEMORY_TAG_DOCUMENT), controls_(std::move(controls)),
+          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
+          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
           sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
-          shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), allocator_(allocator) {}
+          shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
+          relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), shape_cache_(allocator),
+          allocator_(allocator) {
+        // The styles of a new document are from these states. Without
+        // memory, the first restyle computes all styles.
+        if (!styled_states_.append(states_.span())) {
+            styled_states_.clear();
+        }
+    }
 
     // The bound tree: the tree that the document shows.
     [[nodiscard]] const Dom& dom() const noexcept { return tree_.dom; }
@@ -162,7 +174,9 @@ class Document {
     // What a bind changed.
     enum class BindChange : std::uint8_t {
         none,
-        // Text or attributes: the nodes are the same.
+        // Only text: the nodes and the attributes are the same.
+        text,
+        // Attributes, and maybe text: the nodes are the same.
         content,
         // Nodes: remap() gives the new node of an old node.
         nodes,
@@ -350,10 +364,12 @@ class Document {
                                                     Array<FontFace>& faces,
                                                     const Viewport& viewport) noexcept;
 
-    // Computes the styles again for a new viewport, with no diagnostics:
-    // the load gave them. Gives Error::out_of_memory, and keeps the old
-    // styles, when the host has no memory.
-    std::expected<void, Error> restyle(const Viewport& viewport) noexcept;
+    // Computes the styles again, with no diagnostics: the load gave them.
+    // With `all`, computes all styles (for a new viewport). Else computes
+    // only the styles that the changed states of elements change, or all
+    // when it cannot know them. Gives Error::out_of_memory, and keeps the
+    // old styles, when the host has no memory.
+    std::expected<void, Error> restyle(const Viewport& viewport, bool all = false) noexcept;
 
     // Computes the box of each element. Needs no memory.
     void layout(const Viewport& viewport) noexcept;
@@ -371,7 +387,25 @@ class Document {
     // Computes the shown styles again when the last try had no memory.
     // Gives Error::out_of_memory when the host still has none.
     std::expected<void, Error> show_transitions(const Viewport& viewport) noexcept {
-        return needs_shown_ ? refresh_shown(viewport) : std::expected<void, Error>();
+        if (!needs_shown_) {
+            return {};
+        }
+        paint_full_ = true;
+        return refresh_shown(viewport);
+    }
+
+    // What changed for the paint after clear_paint_change(): when
+    // paint_full() is false, only the lines of paint_lines() moved, after a
+    // change of only text, and the rest of the last draw list stays true.
+    // The context also knows the changes from outside (input, scroll, the
+    // viewport): this tells only the changes in the document.
+    [[nodiscard]] bool paint_full() const noexcept { return paint_full_; }
+    [[nodiscard]] std::span<const NodeIndex> paint_lines() const noexcept {
+        return paint_lines_.span();
+    }
+    void clear_paint_change() noexcept {
+        paint_full_ = false;
+        paint_lines_.clear();
     }
 
   private:
@@ -401,6 +435,34 @@ class Document {
     std::expected<void, Error> refresh_shown(const Viewport& viewport) noexcept;
     // Makes the inline content and the glyph places again from `styles`.
     std::expected<void, Error> rebuild_content(std::span<const Style> styles) noexcept;
+    // Computes again only the styles of the elements whose states changed
+    // after the last cascade and that a selector tests, and of their
+    // children. Gives false when it cannot, so that the caller computes all
+    // styles again.
+    std::expected<bool, Error> restyle_changed(const Viewport& viewport) noexcept;
+    // Notes the states of the last cascade, for restyle_changed().
+    void note_styled_states() noexcept;
+    // The styles of the nodes that restyle_changed() computes again, from
+    // before it: the shown ones for the transitions, and the computed ones to
+    // put back after a failure, so that the next update starts the
+    // transitions.
+    struct StyleBackup {
+        Array<Style> shown;
+        Array<Style> computed;
+        Array<NodeIndex> nodes;
+    };
+    // Marks the roots of restyle_changed(): the nodes whose changed states a
+    // selector tests, and in `again` these and their children. Gives the
+    // number of nodes in `again`. The arrays have room for all nodes.
+    std::size_t mark_restyle(Array<std::uint8_t>& roots, Array<std::uint8_t>& again) const noexcept;
+    std::expected<StyleBackup, Error> back_up_styles(std::span<const std::uint8_t> again,
+                                                     std::size_t count) const noexcept;
+    void put_back(const StyleBackup& backup) noexcept;
+    // Ends a restyle: notes the states and shows the new styles.
+    void finish_restyle(const Viewport& viewport) noexcept;
+    // Makes the shown styles again after a change of the styles or the
+    // text.
+    void show_after_change(const Viewport& viewport) noexcept;
 
     // The arrays of a new bound tree with other nodes, and the pointer and
     // focus states on its nodes. With `same_nodes`, the arrays of the
@@ -442,6 +504,36 @@ class Document {
     // parents, and sets `current` to `node`. Gives true when it changed.
     bool move_state(NodeIndex& current, NodeIndex node, std::uint8_t state) noexcept;
 
+    // A bound tree with no nodes.
+    static BoundTree empty_tree(const HostAllocator& allocator) noexcept {
+        return BoundTree{
+            .dom = Dom(Array<Node>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+                       Array<Attribute>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+                       Array<char>(allocator, RKUI_MEMORY_TAG_DOCUMENT)),
+            .source = Array<NodeIndex>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+            .scope = Array<std::uint32_t>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+            .copy = Array<std::uint8_t>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+            .scopes = Array<BindingScope>(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+        };
+    }
+
+    // A bind that changed only the text of text nodes: the styles stay, and
+    // only the inline content is made again.
+    std::expected<void, Error> bind_text(BoundTree tree, const Viewport& viewport) noexcept;
+    // Notes the containers of the changed text for a layout of only their
+    // lines, and gives the glyphs of the other runs of `content` their
+    // places of the last layout. Gives false when the runs do not match.
+    bool note_relayout(const Dom& dom, std::span<const std::uint8_t> changed,
+                       const InlineContent& content, std::span<GlyphPlace> places) noexcept;
+    // Adds the containers of the changed text nodes to relayout_, and marks
+    // them in `dirty` (one byte for each node). Gives false when a text has
+    // no such container.
+    bool note_relayout_containers(const Dom& dom, std::span<const std::uint8_t> changed,
+                                  Array<std::uint8_t>& dirty) noexcept;
+    void copy_run_places(const InlineContent& old_content, const InlineRun& old_run,
+                         const InlineContent& content, const InlineRun& run,
+                         std::span<GlyphPlace> places) const noexcept;
+
     // The parsed tree. The plan and the bound tree point into it.
     Dom source_;
     BindingPlan plan_;
@@ -459,6 +551,8 @@ class Document {
     Array<LayoutScratch> scratch_;
     // The state bits of each node, for the pseudo-classes.
     Array<std::uint8_t> states_;
+    // The state bits of the last cascade, or empty when it is not known.
+    Array<std::uint8_t> styled_states_;
     // The state of each node that is a form control.
     Array<ControlState> controls_;
     Array<NodeIndex> bound_of_source_;
@@ -492,6 +586,20 @@ class Document {
     bool layout_animated_ = false;
     // True when the shown styles are not up to date after a failure.
     bool needs_shown_ = false;
+    // The bound tree that the style attributes (inline_styles_) and so the
+    // computed styles point into, after binds that changed only text: their
+    // trees have the same attributes, so the styles stay the same. Empty
+    // when they point into tree_.
+    BoundTree styled_tree_;
+    // The containers whose lines the next layout makes again, or empty for a
+    // full layout.
+    Array<NodeIndex> relayout_;
+    // See paint_full().
+    Array<NodeIndex> paint_lines_;
+    bool paint_full_ = true;
+    // The shaped text of the last builds of the inline content. A cache only:
+    // present() and the other const steps can fill it.
+    mutable ShapeCache shape_cache_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;

@@ -212,4 +212,18 @@ void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
                     std::span<GlyphPlace> places,
                     std::span<const ReplacedSize> replaced = {}) noexcept;
 
+// After a change of only the text in the runs of `containers`, with the
+// same nodes and styles, and boxes, scratch and places from compute_layout()
+// (the places of the other runs kept): lays out again only the lines of the
+// containers, when that cannot move another box. Each container must be a
+// block in block flow up to the top, with no scroll container around or in
+// it, and only text and plain inline elements as children; its content must
+// keep its size. Gives false when this does not hold: then the boxes can be
+// changed, and the caller runs compute_layout().
+bool relayout_lines(std::span<const Node> nodes, std::span<const Style> styles,
+                    const InlineContent& content, const Viewport& viewport,
+                    std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
+                    std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced,
+                    std::span<const NodeIndex> containers) noexcept;
+
 } // namespace rakit::ui
