@@ -34,7 +34,9 @@
  *                  runs the steps with no window and draws the last frame to
  *                  FILE (PNG when FILE ends in ".png", else BMP)
  *
- * The steps of --screenshot, each one followed by an update:
+ * The steps of --screenshot, each one followed by an update. Each update
+ * also reads the saved files, so a file saved during a wait shows in the
+ * next frames:
  *
  *   move X Y       moves the pointer to X, Y (CSS px)
  *   press, release presses or releases the primary button
@@ -209,8 +211,10 @@ static int set_viewport(rkui_context* context, Uint32 width, Uint32 height) {
     return rkui_set_viewport(context, &viewport) == RKUI_OK;
 }
 
-/* Runs an update of the UI and the focus after a screen change. */
+/* Gives the saved files to the context, then runs an update of the UI and
+ * the focus after a screen change. */
 static int update(menu_game* game, Uint32 width, Uint32 height, float delta_time) {
+    reload_files(game);
     return set_viewport(game->context, width, height) &&
            rkui_update(game->context, delta_time) == RKUI_OK && menu_game_after_update(game);
 }
@@ -734,7 +738,6 @@ static int run_window(SDL_GPUDevice* device, int frames) {
             }
         }
         repeat_stick(context, &stick, delta_time);
-        reload_files(&game);
         if (game.fullscreen != fullscreen) {
             fullscreen = game.fullscreen;
             if (!SDL_SetWindowFullscreen(window, fullscreen)) {
