@@ -1,9 +1,15 @@
 /*
  * Rakit UI SDL3 GPU backend.
  *
- * Draws a Rakit UI draw list with the SDL3 GPU API. The shaders are SPIR-V,
- * so the device must accept SDL_GPU_SHADERFORMAT_SPIRV (Vulkan on Linux and
- * Windows). It must compile as C11 and as C++.
+ * Draws a Rakit UI draw list with the SDL3 GPU API. The backend has its
+ * shaders in SPIR-V (Vulkan on Linux and Windows) and in MSL (Metal on
+ * macOS). It uses SPIR-V when the device accepts it, else MSL. Make the device
+ * with both formats:
+ *
+ *   SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL,
+ *                       debug_mode, NULL);
+ *
+ * It must compile as C11 and as C++.
  *
  * Make the renderer before the context: give its texture interface in
  * rkui_context_desc.textures, so that the glyph atlas uses its textures.
@@ -33,12 +39,13 @@ typedef struct rkui_sdl3_gpu_renderer rkui_sdl3_gpu_renderer;
 /**
  * @brief Makes a renderer.
  *
- * @param device The GPU device. It must accept SPIR-V shaders.
+ * @param device The GPU device. It must accept SPIR-V or MSL shaders.
  * @param color_format The format of the color target of the render pass, for
  * example from SDL_GetGPUSwapchainTextureFormat.
  * @param out_renderer Gets the new renderer on success, and null on failure.
- * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a device that does
- * not accept SPIR-V) or RKUI_ERROR_OUT_OF_MEMORY. SDL_GetError tells more.
+ * @return RKUI_OK, or RKUI_ERROR_INVALID_ARGUMENT (also for a device that
+ * accepts neither SPIR-V nor MSL) or RKUI_ERROR_OUT_OF_MEMORY. SDL_GetError
+ * tells more.
  */
 rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureFormat color_format,
                                           rkui_sdl3_gpu_renderer** out_renderer);
@@ -88,9 +95,9 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
  * @brief Draws the last uploaded draw list.
  *
  * It draws the commands of each material of this header version with the
- * reference shaders in shaders/ (GLSL) or shaders/hlsl/ (HLSL), and skips
- * commands of an unknown material. A command with material data gets it as a
- * uniform block of its fragment shader.
+ * reference shaders in shaders/ (GLSL), shaders/hlsl/ (HLSL) or shaders/msl/
+ * (MSL), and skips commands of an unknown material. A command with material
+ * data gets it as a uniform block of its fragment shader.
  *
  * @param renderer The renderer.
  * @param command_buffer The command buffer of the render pass.

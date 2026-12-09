@@ -1,9 +1,12 @@
 #!/bin/sh
-# Makes the GLSL and HLSL reference shaders of the SDL3 GPU backend from their
-# Slang sources (backends/sdl3_gpu/shaders/slang): GLSL in shaders/ and HLSL
-# in shaders/hlsl/. The generated files are in the repository, so that an
-# engine developer can read and copy them; CI runs this script and fails when
-# a file changes.
+# Makes the GLSL, HLSL and MSL reference shaders of the SDL3 GPU backend from
+# their Slang sources (backends/sdl3_gpu/shaders/slang): GLSL in shaders/, HLSL
+# in shaders/hlsl/ and MSL (Metal) in shaders/msl/. The generated files are in
+# the repository, so that an engine developer can read and copy them; CI runs
+# this script and fails when a file changes.
+#
+# Metal does not accept "main" as a function name, so the entry point of each
+# MSL shader is "main_0".
 #
 #   scripts/generate-reference-shaders.sh SLANGC
 #
@@ -24,18 +27,18 @@ shaders="$root/backends/sdl3_gpu/shaders"
 # NAME STAGE OUTPUT: each shader, its stage and the base name of its output.
 while read -r name stage output; do
     source="$shaders/slang/$name.slang"
-    for target in glsl hlsl; do
-        if [ "$target" = glsl ]; then
-            file="$shaders/$output"
-        else
-            file="$shaders/hlsl/$output.hlsl"
-        fi
+    for target in glsl hlsl metal; do
+        case $target in
+            glsl) file="$shaders/$output" ;;
+            hlsl) file="$shaders/hlsl/$output.hlsl" ;;
+            metal) file="$shaders/msl/$output.metal" ;;
+        esac
         {
             echo "// Generated from slang/$name.slang by scripts/generate-reference-shaders.sh."
             echo "// Do not change this file: change the Slang source and run the script."
         } > "$file"
         "$slangc" "$source" -I "$shaders/slang" -line-directive-mode none -target "$target" \
-            -entry main -stage "$stage" -o "$file.part" || exit 2
+            -entry main -stage "$stage" -warnings-disable 40100 -o "$file.part" || exit 2
         cat "$file.part" >> "$file"
         rm "$file.part"
     done
