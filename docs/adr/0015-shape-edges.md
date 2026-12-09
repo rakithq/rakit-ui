@@ -29,8 +29,8 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
    1/16 device pixel that would snap to 0 keeps one device pixel, as in
    Chrome, so a thin line stays. A box with no transform, or with a
    transform that moves it by whole device pixels only, then has sharp
-   straight edges at each pixel ratio. The layout values (`rkui_element_get_layout`) do not
-   change.
+   straight edges at each pixel ratio. The layout values
+   (`rkui_element_get_layout`) do not change.
 2. The look of a checkbox or a range (ADR 0006) moves its top left corner
    to a whole device pixel and keeps its size, as Chrome places the look of
    a form control.
@@ -38,9 +38,8 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
    no radius, so its edges get coverage. The quad of each material with a
    shape gets 1 px more on each side when a side is not on a whole device
    pixel after the transform, so the soft edge outside the shape is in the
-   quad. The SDL3 GPU renderer rounds
-   each edge of a scissor to the nearest pixel; a cast cut the last column
-   and row.
+   quad. The SDL3 GPU renderer rounds each edge of a scissor to the nearest
+   pixel; a cast cut the last column and row.
 4. An overflow clip whose edges can be at part pixels after the transform
    (a round clip, or a transform that is not a move by whole device pixels)
    uses the shape clip, so its children get the soft edge of the clip, and
