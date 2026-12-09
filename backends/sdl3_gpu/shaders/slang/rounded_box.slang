@@ -40,10 +40,11 @@ float4 border_color(float2 p) {
     float2 gradient = gradients[second] - gradients[first];
     float2 screen = float2(dot(gradient, along_x), dot(gradient, along_y));
     float pixels = (parts[second] - parts[first]) / max(length(screen), 1e-6);
-    float own = saturate(0.5 + pixels);
+    float near_weight = saturate(0.5 + pixels);
     float4 near = material.border_colors[first];
     float4 far = material.border_colors[second];
-    return float4(near.rgb * near.a, near.a) * own + float4(far.rgb * far.a, far.a) * (1.0 - own);
+    return float4(near.rgb * near.a, near.a) * near_weight +
+           float4(far.rgb * far.a, far.a) * (1.0 - near_weight);
 }
 
 [shader("fragment")]

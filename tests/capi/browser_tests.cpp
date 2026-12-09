@@ -21,6 +21,45 @@ bool matches_browser(const char* name) {
     return differences.empty();
 }
 
+// The largest mean and the largest single difference of the image of an
+// element of a shape fixture, from 0 to 255.
+struct ImageLimit {
+    const char* name = "";
+    double mean = 0.0;
+    int worst = 0;
+    // False when the element has a transform or text: at pixel ratios that
+    // are not whole numbers, Chrome lays out text and snaps the content of a
+    // transformed box from the origin of its layer (ADR 0015), so its edges
+    // can be 1 device px from Rakit's. Then only a mean of 4 counts, which
+    // still catches a lost shape or a hard edge.
+    bool exact_at_part_ratios = true;
+    // A pixel ratio at which Chrome lays out or draws the element in its own
+    // way, so the image does not count there, or 0.
+    float skipped_ratio = 0.0F;
+};
+
+// Compares one element of `fixture` with Chrome and checks it against
+// `limit`.
+void check_image(const char* fixture, const ImageLimit& limit,
+                 const rakit::test::ImageOptions& options) {
+    if (options.scale == limit.skipped_ratio) {
+        return;
+    }
+    const rakit::test::ImageScore result =
+        rakit::test::compare_image_with_browser(fixture, limit.name, options);
+    CHECK(result.error.empty());
+    std::fprintf(stderr, "%s%s.html @%g %s: mean %.2f, worst %d\n", result.error.c_str(), fixture,
+                 static_cast<double>(options.scale), limit.name, result.score, result.worst);
+    const bool part_ratio = options.scale != 1.0F && options.scale != 2.0F;
+    if (part_ratio && !limit.exact_at_part_ratios) {
+        constexpr double part_ratio_mean = 4.0;
+        CHECK(result.score <= part_ratio_mean);
+        return;
+    }
+    CHECK(result.score <= limit.mean);
+    CHECK(result.worst <= limit.worst);
+}
+
 } // namespace
 
 TEST_CASE("block flow gives the boxes of Chrome") {
@@ -299,100 +338,79 @@ TEST_CASE("checkboxes and ranges at part pixels are on whole pixels, as in Chrom
     }
 }
 
-TEST_CASE("shape edges stay like Chrome's at pixel ratios 1.5, 2 and 2.5") {
-    // The largest mean and the largest single difference of each element.
-    struct Limit {
-        const char* name;
-        double mean;
-        int worst;
-    };
+TEST_CASE("shape edges stay like Chrome's at pixel ratios 1.25, 1.5, 2 and 2.5") {
     // The elliptical edge of "joined" and the corners of "turned" differ
     // more (see the tests at pixel ratio 1). The control looks copy
     // Chrome's at pixel ratio 1 and scale with it, but Chrome draws the
     // radius and the check mark of its looks with other rounding at other
     // ratios.
-    constexpr std::array<Limit, 7> boxes = {
-        Limit{.name = "scaled", .mean = 0.2, .worst = 4},
-        Limit{.name = "moved", .mean = 0.2, .worst = 4},
-        Limit{.name = "turned", .mean = 0.4, .worst = 32},
-        Limit{.name = "joined", .mean = 1.0, .worst = 80},
-        Limit{.name = "mitered", .mean = 0.2, .worst = 8},
-        Limit{.name = "half", .mean = 0.2, .worst = 4},
-        Limit{.name = "shifted", .mean = 0.2, .worst = 4},
+    constexpr std::array<ImageLimit, 7> boxes = {
+        ImageLimit{.name = "scaled", .mean = 0.2, .worst = 4, .exact_at_part_ratios = false},
+        ImageLimit{.name = "moved", .mean = 0.2, .worst = 4, .exact_at_part_ratios = false},
+        ImageLimit{.name = "turned", .mean = 0.4, .worst = 32, .exact_at_part_ratios = false},
+        ImageLimit{.name = "joined", .mean = 1.0, .worst = 80},
+        ImageLimit{.name = "mitered", .mean = 0.2, .worst = 8},
+        ImageLimit{.name = "half", .mean = 0.2, .worst = 4},
+        ImageLimit{.name = "shifted", .mean = 0.2, .worst = 4},
     };
-    constexpr std::array<Limit, 5> controls = {
-        Limit{.name = "checked", .mean = 2.5, .worst = 128},
-        Limit{.name = "empty", .mean = 1.0, .worst = 48},
-        Limit{.name = "big", .mean = 1.5, .worst = 128},
-        Limit{.name = "slider", .mean = 3.0, .worst = 200},
-        Limit{.name = "moved_slider", .mean = 3.0, .worst = 200},
+    // At 1.25, Chrome draws its small checkbox look about 2 device px lower
+    // and smaller than its box.
+    constexpr std::array<ImageLimit, 5> controls = {
+        ImageLimit{.name = "checked", .mean = 2.5, .worst = 128, .skipped_ratio = 1.25F},
+        ImageLimit{.name = "empty", .mean = 1.0, .worst = 48, .skipped_ratio = 1.25F},
+        ImageLimit{.name = "big", .mean = 1.5, .worst = 128},
+        ImageLimit{.name = "slider", .mean = 3.0, .worst = 200},
+        ImageLimit{.name = "moved_slider", .mean = 3.0, .worst = 200},
     };
-    const auto check = [](const char* fixture, const Limit& limit, float margin, float scale) {
-        const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
-            fixture, limit.name, {.margin = margin, .scale = scale});
-        CHECK(result.error.empty());
-        std::fprintf(stderr, "%s%s.html @%g %s: mean %.2f, worst %d\n", result.error.c_str(),
-                     fixture, static_cast<double>(scale), limit.name, result.score, result.worst);
-        CHECK(result.score <= limit.mean);
-        CHECK(result.worst <= limit.worst);
-    };
-    for (const float scale : {1.5F, 2.0F, 2.5F}) {
-        for (const Limit& limit : boxes) {
-            check("shape_edges", limit, 6.0F, scale);
+    for (const float scale : {1.25F, 1.5F, 2.0F, 2.5F}) {
+        for (const ImageLimit& limit : boxes) {
+            check_image("shape_edges", limit, {.margin = 6.0F, .scale = scale});
         }
-        for (const Limit& limit : controls) {
-            check("shape_controls", limit, 2.0F, scale);
+        for (const ImageLimit& limit : controls) {
+            check_image("shape_controls", limit, {.margin = 2.0F, .scale = scale});
         }
     }
 }
 
 TEST_CASE("stretched, see-through, thin, clipping and half-moved boxes have the edges of "
           "Chrome at each pixel ratio") {
-    struct Limit {
-        const char* name;
-        double mean;
-        int worst;
-    };
-    constexpr std::array<Limit, 7> boxes = {
-        Limit{.name = "half_moved", .mean = 0.2, .worst = 4},
-        Limit{.name = "stretched", .mean = 0.5, .worst = 32},
-        Limit{.name = "glass", .mean = 0.2, .worst = 4},
-        Limit{.name = "faded", .mean = 0.3, .worst = 12},
-        Limit{.name = "thin", .mean = 0.5, .worst = 8},
-        Limit{.name = "clipper", .mean = 0.2, .worst = 8},
+    constexpr std::array<ImageLimit, 11> boxes = {
+        ImageLimit{.name = "half_moved", .mean = 0.2, .worst = 4},
+        ImageLimit{.name = "stretched", .mean = 0.5, .worst = 32, .exact_at_part_ratios = false},
+        ImageLimit{.name = "glass", .mean = 0.2, .worst = 4},
+        ImageLimit{.name = "faded", .mean = 0.3, .worst = 12},
+        ImageLimit{.name = "thin", .mean = 0.5, .worst = 8},
+        ImageLimit{.name = "clipper", .mean = 0.2, .worst = 8},
         // The page shows a thin dark line where the background and the
         // clipped child share the soft edge of a round clip: Chrome masks
-        // both together.
-        Limit{.name = "round_clipper", .mean = 1.2, .worst = 80},
-    };
-    const auto check = [](const Limit& limit, float scale) {
-        const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
-            "shape_details", limit.name, {.margin = 4.0F, .scale = scale});
-        CHECK(result.error.empty());
-        std::fprintf(stderr, "%sshape_details.html @%g %s: mean %.2f, worst %d\n",
-                     result.error.c_str(), static_cast<double>(scale), limit.name, result.score,
-                     result.worst);
-        // Chrome snaps the content of a turned box from the origin of its
-        // layer, and Rakit from the origin of the page, so their edges can
-        // be 1 device px apart (ADR 0015). At 1.25 this shows in
-        // "stretched".
-        const bool layer_snap = scale == 1.25F && std::string_view(limit.name) == "stretched";
-        CHECK(result.score <= (layer_snap ? 3.0 : limit.mean));
-        CHECK(result.worst <= (layer_snap ? 255 : limit.worst));
+        // both together (ADR 0015).
+        ImageLimit{.name = "round_clipper", .mean = 1.2, .worst = 80},
+        ImageLimit{
+            .name = "scaled_clipper",
+            .mean = 0.4,
+            .worst = 16,
+            .exact_at_part_ratios = false,
+        },
+        ImageLimit{.name = "moved_clipper", .mean = 0.2, .worst = 8, .exact_at_part_ratios = false},
+        ImageLimit{.name = "tiny", .mean = 0.5, .worst = 64, .exact_at_part_ratios = false},
+        // At 1.25, Chrome lays out the text of the inline box narrower.
+        ImageLimit{
+            .name = "inline_box",
+            .mean = 0.2,
+            .worst = 8,
+            .exact_at_part_ratios = false,
+            .skipped_ratio = 1.25F,
+        },
     };
     for (const float scale : {1.0F, 1.25F, 1.5F, 2.0F, 2.5F}) {
-        for (const Limit& limit : boxes) {
-            check(limit, scale);
+        for (const ImageLimit& limit : boxes) {
+            check_image("shape_details", limit, {.margin = 4.0F, .scale = scale});
         }
     }
     // The clips and scissors of the draw list scale with the pixel ratio.
     for (const char* panel : {"round", "ellipse"}) {
-        const rakit::test::ImageScore result =
-            rakit::test::compare_image_with_browser("round_clip", panel, {.scale = 1.5F});
-        CHECK(result.error.empty());
-        std::fprintf(stderr, "%sround_clip.html @1.5 %s: mean %.2f, worst %d\n",
-                     result.error.c_str(), panel, result.score, result.worst);
-        CHECK(result.score <= 0.5);
+        check_image("round_clip", ImageLimit{.name = panel, .mean = 0.5, .worst = 255},
+                    {.scale = 1.5F});
     }
 }
 

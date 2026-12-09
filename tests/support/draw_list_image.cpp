@@ -269,7 +269,7 @@ Premultiplied border_color(const rkui_material_data& material, float x_position,
     const float screen_y = (gradient_x * step.along_y[0]) + (gradient_y * step.along_y[1]);
     const float pixels = (std::span(parts)[second] - std::span(parts)[first]) /
                          std::max(std::hypot(screen_x, screen_y), 1e-6F);
-    const float own = std::clamp(0.5F + pixels, 0.0F, 1.0F);
+    const float near_weight = std::clamp(0.5F + pixels, 0.0F, 1.0F);
     const std::span<const std::uint8_t, 4> near(std::span(material.border_colors)[first]);
     const std::span<const std::uint8_t, 4> far(std::span(material.border_colors)[second]);
     const float near_alpha = static_cast<float>(near[3]) / color_max;
@@ -277,10 +277,10 @@ Premultiplied border_color(const rkui_material_data& material, float x_position,
     Premultiplied out{};
     for (std::size_t channel = 0; channel < 3; ++channel) {
         std::span(out.color)[channel] =
-            (static_cast<float>(near[channel]) / color_max * near_alpha * own) +
-            (static_cast<float>(far[channel]) / color_max * far_alpha * (1.0F - own));
+            (static_cast<float>(near[channel]) / color_max * near_alpha * near_weight) +
+            (static_cast<float>(far[channel]) / color_max * far_alpha * (1.0F - near_weight));
     }
-    out.alpha = (near_alpha * own) + (far_alpha * (1.0F - own));
+    out.alpha = (near_alpha * near_weight) + (far_alpha * (1.0F - near_weight));
     return out;
 }
 
@@ -352,12 +352,14 @@ DrawArea draw_area(const Target& target, const rkui_draw_command& command) {
         .right = static_cast<float>(target.width),
         .bottom = static_cast<float>(target.height),
     };
-    // The renderer rounds each edge of the scissor to the nearest pixel.
+    // The renderer rounds each edge of the scissor to the nearest pixel,
+    // with halves up (floor(x + 0.5)).
+    const auto nearest = [](float value) { return std::floor(value + 0.5F); };
     if (command.use_scissor != 0) {
-        area.left = std::max(area.left, std::round(command.scissor.x));
-        area.top = std::max(area.top, std::round(command.scissor.y));
-        area.right = std::min(area.right, std::round(command.scissor.x + command.scissor.width));
-        area.bottom = std::min(area.bottom, std::round(command.scissor.y + command.scissor.height));
+        area.left = std::max(area.left, nearest(command.scissor.x));
+        area.top = std::max(area.top, nearest(command.scissor.y));
+        area.right = std::min(area.right, nearest(command.scissor.x + command.scissor.width));
+        area.bottom = std::min(area.bottom, nearest(command.scissor.y + command.scissor.height));
     }
     return area;
 }

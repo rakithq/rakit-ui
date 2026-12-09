@@ -226,10 +226,10 @@ vec4 border_color_0(vec2 p_4)
         index_0 = index_0 + 1;
     }
     vec2 gradient_0 = gradients_0[second_0] - gradients_0[first_0];
-    float own_0 = saturate_0(0.5 + (parts_0[second_0] - parts_0[first_0]) / max(length(vec2(dot(gradient_0, along_x_0), dot(gradient_0, along_y_0))), 9.99999997475242708e-07));
+    float near_weight_0 = saturate_0(0.5 + (parts_0[second_0] - parts_0[first_0]) / max(length(vec2(dot(gradient_0, along_x_0), dot(gradient_0, along_y_0))), 9.99999997475242708e-07));
     float _S15 = material_0.border_colors_0[first_0].w;
     float _S16 = material_0.border_colors_0[second_0].w;
-    return vec4(material_0.border_colors_0[first_0].xyz * _S15, _S15) * own_0 + vec4(material_0.border_colors_0[second_0].xyz * _S16, _S16) * (1.0 - own_0);
+    return vec4(material_0.border_colors_0[first_0].xyz * _S15, _S15) * near_weight_0 + vec4(material_0.border_colors_0[second_0].xyz * _S16, _S16) * (1.0 - near_weight_0);
 }
 
 float clip_coverage_0(vec2 point_0)

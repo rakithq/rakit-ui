@@ -38,18 +38,24 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
    no radius, so its edges get coverage. The quad of each material with a
    shape gets 1 px more on each side when a side is not on a whole device
    pixel after the transform, so the soft edge outside the shape is in the
-   quad. The SDL3 GPU renderer rounds each edge of a scissor to the nearest
-   pixel; a cast cut the last column and row.
-4. Near a square corner, the coverage is the part of the pixel inside each
+   quad. Under a scale below one device pixel per pixel of the box, it gets
+   more, so that it still has one device pixel. The SDL3 GPU renderer rounds
+   each edge of a scissor to the nearest pixel; a cast cut the last column
+   and row.
+4. An overflow clip whose edges can be at part pixels after the transform
+   (a round clip, or a transform that is not a move by whole device pixels)
+   uses the shape clip, so its children get the soft edge of the clip, and
+   its scissor keeps one device pixel more on each side for that edge.
+5. Near a square corner, the coverage is the part of the pixel inside each
    of the two edges multiplied, as the area of a pixel at a corner is. The
    distance to the corner gave that pixel too much coverage. Round corners
    keep the distance.
-5. The border color of a pixel blends the colors of the two nearest sides by
+6. The border color of a pixel blends the colors of the two nearest sides by
    the screen distance to the line from the outer corner to the inner
    corner, over one pixel. The parts of the sides are linear in the local
    point, so the shader gets their screen derivatives from the derivatives
    of the point, not from `ddx` of the blend.
-6. The CPU copy of the shaders in the test support draws each triangle as a
+7. The CPU copy of the shaders in the test support draws each triangle as a
    GPU does (positions on a grid of 1/256 pixel, the top-left rule, scissors
    rounded as the renderer rounds them), and image tests compare boxes,
    borders, turned boxes, clips, thin lines, checkboxes and ranges with
@@ -74,8 +80,14 @@ each box to whole device pixels first. A box at x = 10.5 px is drawn at
   rounding at pixel ratios other than 1. Chrome snaps the content of a box
   with a transform from the origin of its layer, and Rakit from the origin
   of the page, so their edges can be up to 1 device pixel apart. Rakit draws
-  the background of a box with a round overflow clip and its clipped
+  the background of a box with a soft overflow clip and its clipped
   children one after the other, so a thin line of the background shows at
-  the soft edge of the clip; Chrome masks them together.
+  the soft edge of the clip; Chrome masks them together. At pixel ratios
+  that are not whole numbers, Chrome also lays out text and draws its small
+  checkbox look in other ways, so the image tests do not compare those
+  there.
+- The image tests check the renderer through the CPU copy of the shaders.
+  No test runs the SDL3 GPU renderer itself: a change to its scissor rule
+  must change the CPU copy too.
 - There is no GL 3.3 backend yet. The coverage needs only `ddx`, `ddy` and
   arithmetic, so a GL backend can use the same shaders.

@@ -51,10 +51,11 @@ namespace {
 // The largest font size in device px with coverage glyphs: the image of a
 // larger glyph can be too large for an atlas page.
 constexpr float max_bitmap_text_size = 256.0F;
-// The pixel ratios that glyphs use. A larger ratio would make device px
-// positions overflow, and a smaller one would put all text on one baseline.
-constexpr float min_glyph_pixel_ratio = 0.25F;
-constexpr float max_glyph_pixel_ratio = 256.0F;
+// The pixel ratios that glyphs and box edges use. A larger ratio would make
+// device px positions overflow, and a smaller one would put all text on one
+// baseline.
+constexpr float min_pixel_ratio = 0.25F;
+constexpr float max_pixel_ratio = 256.0F;
 
 // A spread or a margin changes a box on both sides of each axis.
 constexpr float both_sides = 2.0F;
@@ -4624,8 +4625,8 @@ std::expected<void, Error> Context::paint_run(const Document& document,
             }
             opacity_ *= document.styles()[item.node].opacity;
             if (const std::expected<void, Error> painted =
-                    paint_background(document.boxes()[item.node], document.styles()[item.node],
-                                     images_of(document, item.node));
+                    paint_background(snapped(document.boxes()[item.node]),
+                                     document.styles()[item.node], images_of(document, item.node));
                 !painted) {
                 return painted;
             }
@@ -4816,8 +4817,7 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const Font& font = *document.font_faces()[glyph.face].font;
     // Glyph images and their places use device px. The baseline is on a
     // whole device px, so that all lines are as sharp as each other.
-    const float ratio =
-        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float ratio = device_pixel_ratio();
     const float device_size = glyph.size * ratio;
     const float device_x = (x_position + glyph.x_offset) * ratio;
     const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
@@ -5715,32 +5715,44 @@ std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color co
 }
 
 // A quad with 1 px more on each side, in its positions and its local u and v.
-Context::Quad Context::widened(Quad quad) noexcept {
-    quad.left -= 1.0F;
-    quad.top -= 1.0F;
-    quad.right += 1.0F;
-    quad.bottom += 1.0F;
-    quad.u0 -= 1.0F;
-    quad.v0 -= 1.0F;
-    quad.u1 += 1.0F;
-    quad.v1 += 1.0F;
+Context::Quad Context::widened(Quad quad) const noexcept {
+    // One device px after the transform, and at least 1 px of the box: the
+    // smallest scale of the transform shrinks a px of the box the most.
+    const double smallest_scale =
+        std::min(square_root((transform_.a * transform_.a) + (transform_.b * transform_.b)),
+                 square_root((transform_.c * transform_.c) + (transform_.d * transform_.d)));
+    const double device_scale = smallest_scale * static_cast<double>(device_pixel_ratio());
+    constexpr double tiny_scale = 1.0e-3;
+    const float more = device_scale > tiny_scale && device_scale < 1.0
+                           ? static_cast<float>(1.0 / device_scale)
+                           : 1.0F;
+    quad.left -= more;
+    quad.top -= more;
+    quad.right += more;
+    quad.bottom += more;
+    quad.u0 -= more;
+    quad.v0 -= more;
+    quad.u1 += more;
+    quad.v1 += more;
     return quad;
+}
+
+float Context::device_pixel_ratio() const noexcept {
+    return std::clamp(viewport_.pixel_ratio, min_pixel_ratio, max_pixel_ratio);
 }
 
 bool Context::moves_whole_pixels() const noexcept {
     if (!transform_.is_translation()) {
         return false;
     }
-    const auto ratio = static_cast<double>(
-        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio));
+    const auto ratio = static_cast<double>(device_pixel_ratio());
     const auto x_pixels = static_cast<float>(transform_.e * ratio);
     const auto y_pixels = static_cast<float>(transform_.f * ratio);
     return nearest_pixels(x_pixels) == x_pixels && nearest_pixels(y_pixels) == y_pixels;
 }
 
 LayoutBox Context::snapped_place(const LayoutBox& box) const noexcept {
-    const float ratio =
-        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float ratio = device_pixel_ratio();
     LayoutBox out = box;
     out.x = nearest_pixels(box.x * ratio) / ratio;
     out.y = nearest_pixels(box.y * ratio) / ratio;
@@ -5748,8 +5760,7 @@ LayoutBox Context::snapped_place(const LayoutBox& box) const noexcept {
 }
 
 LayoutBox Context::snapped(const LayoutBox& box) const noexcept {
-    const float ratio =
-        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float ratio = device_pixel_ratio();
     // As in Chrome, a size above 1/16 device px that would snap to 0 keeps
     // one device px, so a thin line does not go away.
     constexpr float smallest_kept = 1.0F / 16.0F;
@@ -5758,17 +5769,14 @@ LayoutBox Context::snapped(const LayoutBox& box) const noexcept {
             nearest_pixels((start + size) * ratio) - nearest_pixels(start * ratio);
         return (snapped_size == 0.0F && size * ratio > smallest_kept ? 1.0F : snapped_size) / ratio;
     };
-    LayoutBox out = box;
-    out.x = nearest_pixels(box.x * ratio) / ratio;
-    out.y = nearest_pixels(box.y * ratio) / ratio;
+    LayoutBox out = snapped_place(box);
     out.width = snap_size(box.x, box.width);
     out.height = snap_size(box.y, box.height);
     return out;
 }
 
 bool Context::on_device_pixels(const Quad& quad) const noexcept {
-    const float ratio =
-        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float ratio = device_pixel_ratio();
     const auto whole = [ratio](float value) noexcept {
         const float pixels = value * ratio;
         return nearest_pixels(pixels) == pixels;
@@ -5784,8 +5792,7 @@ void Context::transform_corners(rkui_material material,
     Affine transform = transform_;
     if (material == RKUI_MATERIAL_GLYPH_COVERAGE) {
         // Coverage glyphs stay on whole device px.
-        const auto ratio = static_cast<double>(
-            std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio));
+        const auto ratio = static_cast<double>(device_pixel_ratio());
         transform.e =
             static_cast<double>(nearest_pixels(static_cast<float>(transform.e * ratio))) / ratio;
         transform.f =
@@ -5812,7 +5819,9 @@ void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept 
     const std::array<float, radius_count> radii = padding_radii(box, style);
     const bool round =
         std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
-    if (round || !transform_.is_axis_aligned()) {
+    // A scissor has hard edges on whole px, so the clip of a box whose
+    // edges can be at part px after its transform needs the shape clip too.
+    if (round || !moves_whole_pixels()) {
         const std::expected<Affine, NoInverse> back = inverse(transform_);
         const Affine to_shape = back ? *back : Affine{};
         shape_clip_ = rkui_command_clip{};
@@ -5865,6 +5874,16 @@ void Context::clip_to(const LayoutBox& layout_box, const Style& style, bool clip
     auto new_top = static_cast<float>(*std::ranges::min_element(y_values));
     auto new_right = static_cast<float>(*std::ranges::max_element(x_values));
     auto new_bottom = static_cast<float>(*std::ranges::max_element(y_values));
+    if (clip_x && clip_y && !moves_whole_pixels()) {
+        // The shape clip gives the soft edge, which can be out of the
+        // bounding box by a part of a px: the scissor keeps one device px
+        // more on each side for it.
+        const float device_pixel = 1.0F / device_pixel_ratio();
+        new_left -= device_pixel;
+        new_top -= device_pixel;
+        new_right += device_pixel;
+        new_bottom += device_pixel;
+    }
     if (clipped_) {
         new_left = std::max(new_left, clip_.x);
         new_top = std::max(new_top, clip_.y);

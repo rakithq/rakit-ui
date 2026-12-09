@@ -11,7 +11,8 @@ one gray channel holds the image.
 
 With @SCALE (for example shape_edges@1.5), Chrome draws the window with
 SCALE device pixels in one CSS pixel, and the script writes
-NAME@SCALE.chrome.pgm with 400 x 140 px multiplied by SCALE, rounded.
+NAME@SCALE.chrome.pgm (SCALE in its shortest form, for example 2 for 2.0;
+no @SCALE for 1) with 400 x 140 px multiplied by SCALE, rounded.
 
 Run it again after a change to a fixture, and commit the .chrome.pgm files
 with it. CI does not run Chrome.
@@ -153,7 +154,7 @@ def main(names):
             command = [
                 chrome, "--headless", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
                 "--allow-file-access-from-files", "--virtual-time-budget=10000",
-                f"--window-size={WIDTH},{HEIGHT}", f"--force-device-scale-factor={scale_text or 1}",
+                f"--window-size={WIDTH},{HEIGHT}", f"--force-device-scale-factor={scale:g}",
                 "--user-data-dir=" + os.path.join(work, "profile"),
                 "--screenshot=" + shot, "file://" + os.path.join(page, name + ".html"),
             ]
@@ -171,10 +172,13 @@ def main(names):
                       file=sys.stderr)
                 status = 1
                 continue
-            with open(os.path.join(folder, argument + ".chrome.pgm"), "wb") as file:
+            # The image test names the file with the shortest form of the
+            # scale (2, not 2.0) and with no scale at 1.
+            output = name if scale == 1.0 else f"{name}@{scale:g}"
+            with open(os.path.join(folder, output + ".chrome.pgm"), "wb") as file:
                 file.write(b"P5\n%d %d\n255\n" % (width, height))
                 file.write(gray)
-            print(f"recorded {argument}.chrome.pgm")
+            print(f"recorded {output}.chrome.pgm")
     return status
 
 
