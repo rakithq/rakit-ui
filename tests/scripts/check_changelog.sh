@@ -174,10 +174,11 @@ for attempt in 1 2; do
 done
 
 # After a tag: only the commits that the tag does not have. A tag that is not
-# a version does not count.
+# a version, or a pre-release tag, does not count.
 git -C "$repo" tag -a v0.1.0 -m "Version 0.1.0"
 commit "feat(ui): add a slider"
 git -C "$repo" tag not-a-version
+git -C "$repo" tag -a v0.2.0-rc1 -m "Version 0.2.0-rc1"
 commit "fix(ui): keep the focus after a reload (#41)"
 commit "ci: scan the code"
 cat >"$work/after-tag.md" <<'EOF'

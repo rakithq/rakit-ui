@@ -33,7 +33,7 @@ expect() {
     expected_status=$2
     expected_output=$3
     shift 3
-    output=$(sh "$library/scripts/check-family-files.sh" "$@" 2>"$work/errors")
+    output=$(cd "$library" && sh scripts/check-family-files.sh "$@" 2>"$work/errors")
     status=$?
     if [ "$status" -ne "$expected_status" ]; then
         echo "FAILED: $name: exit status $status, expected $expected_status" >&2
@@ -72,6 +72,39 @@ echo 'BasedOnStyle: Google' >"$template/.clang-format"
 echo 'int c;' >"$template/tests/a.cpp"
 expect "a list with no line end at the end" 1 "different: .clang-format
 different: tests/a.cpp" "$template"
+
+# Spaces around a path, a CR line end and an indented comment do not count.
+printf '# Family files\r\n  # an indented comment\n .clang-format \r\n\ttests/a.cpp\t\n' \
+    >"$template/scripts/family-files.txt"
+echo 'BasedOnStyle: Google' >"$library/.clang-format"
+echo 'int c;' >"$library/tests/a.cpp"
+expect "spaces, CR line ends and indented comments" 0 \
+    "check-family-files: all family files are the same as in the template" "$template"
+
+# The script compares the library in the current folder, also when it is the
+# copy of the template: it must not compare the template with itself.
+echo 'int d;' >"$library/tests/a.cpp"
+command cp "$library/scripts/check-family-files.sh" "$template/scripts/"
+output=$(cd "$library" && sh "$template/scripts/check-family-files.sh" "$template" 2>/dev/null)
+status=$?
+if [ "$status" -ne 1 ] || [ "$output" != "different: tests/a.cpp" ]; then
+    echo "FAILED: the copy of the template compares the wrong library: status $status" >&2
+    printf '%s\n' "$output" | sed 's/^/    /' >&2
+    failures=$((failures + 1))
+fi
+echo 'int c;' >"$library/tests/a.cpp"
+
+# A path out of the repository, and a list with no path, are errors.
+printf '../library/tests/a.cpp\n' >"$template/scripts/family-files.txt"
+expect "a path with .." 2 "" "$template"
+printf '# Only a comment\n' >"$template/scripts/family-files.txt"
+expect "a list with no path" 2 "" "$template"
+(cd "$work" && sh "$library/scripts/check-family-files.sh" "$template") >/dev/null 2>&1
+status=$?
+if [ "$status" -ne 2 ]; then
+    echo "FAILED: outside the root of a library: exit status $status, expected 2" >&2
+    failures=$((failures + 1))
+fi
 
 # Usage errors.
 expect "no template" 2 ""

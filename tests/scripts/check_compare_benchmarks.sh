@@ -99,6 +99,14 @@ check "with no base, a new build with no update_unchanged fails" 1 "| missing |"
 check "a line with no allocations is a tool error" 2 "allocations" "$work/base" "$work/no_allocations"
 check "a second benchmark with no allocation must be there" 1 "| \`parse\` | | | | missing |" --no-allocation parse "$work/base" "$work/same"
 check "a second benchmark with no allocation passes" 0 "| ok |" --no-allocation parse "$work/added" "$work/added"
+rows=$(python3 "$script" --rounds 1 --no-allocation update_unchanged --no-allocation update_unchanged \
+    "$work/base" "$work/allocating" 2>/dev/null | grep -c "must be 0")
+if [ "$rows" -ne 1 ]; then
+    echo "FAIL: a --no-allocation name given twice gives $rows rows"
+    failures=$((failures + 1))
+else
+    echo "ok: a --no-allocation name given twice gives one row"
+fi
 
 # Without --no-allocation, allocations do not count.
 output=$(python3 "$script" --rounds 1 "$work/base" "$work/allocating" 2>&1)

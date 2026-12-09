@@ -67,9 +67,10 @@ if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
     exit 2
 fi
 
+# A pre-release tag (vX.Y.Z-rc1) is not a release.
 last_tag=$(git -C "$root" describe --tags --abbrev=0 \
-    --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)
-unmerged=$(git -C "$root" tag -l --no-merged HEAD 'v[0-9]*.[0-9]*.[0-9]*')
+    --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD 2>/dev/null || true)
+unmerged=$(git -C "$root" tag -l --no-merged HEAD 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -e - || true)
 if [ -n "$unmerged" ]; then
     echo "changelog: HEAD does not contain the version tag(s):" $unmerged >&2
     echo "changelog: merge main into this branch with a merge commit first" >&2

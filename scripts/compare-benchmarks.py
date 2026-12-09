@@ -83,6 +83,8 @@ def main():
         parser.error("give BASE and NEW, or --no-base and NEW")
     if options.rounds < 1:
         parser.error("--rounds must be 1 or more")
+    # A name given twice counts once.
+    options.no_allocation = list(dict.fromkeys(options.no_allocation))
     new_program = options.programs[-1]
     base_medians = {}
     new_medians = {}
