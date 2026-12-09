@@ -73,4 +73,8 @@ std::string compare_transitions_with_browser(std::string_view name);
 // "fonts/NotoSans-Regular.ttf", or an empty text when it cannot be read.
 std::string read_browser_file(std::string_view path);
 
+// The bytes of the file <path> from the root of the repository, for example
+// "samples/menu/menu.html", or an empty text when it cannot be read.
+std::string read_source_file(std::string_view path);
+
 } // namespace rakit::test

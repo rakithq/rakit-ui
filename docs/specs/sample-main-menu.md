@@ -62,8 +62,14 @@ and the browser test binds the same values.
   Brightness ranges, Fullscreen, Vertical sync, Subtitles and Vibration
   checkboxes, the player name text input, and three language buttons. Each
   input has `data-value` with a writable binding; `data-on-change` logs the
-  settings. Fullscreen changes the window. The Back button and
-  `data-on-back` call `close_settings()`.
+  settings. The language buttons call `set_language(...)`, which sets the
+  bound `language` value and calls `rkui_set_language`; `data-class-selected`
+  marks the button of the current language. Fullscreen changes the window,
+  and the checkbox follows the window when the window manager changes it.
+  The Back button and `data-on-back` call `close_settings()`; Escape,
+  Backspace and gamepad B send back (a focused text input uses Backspace
+  first). Vertical sync and Brightness are extra rows, so that the panel
+  scrolls also at 1280 x 720.
 - **Focus.** After a screen change, `menu_game_after_update()` gives the
   focus to the first control of the new screen (the Volume range, or the
   Settings button after Back) with `rkui_set_focus`, then updates again so
@@ -75,20 +81,26 @@ and the browser test binds the same values.
   as the text sample does.
 - **Screenshot steps.** `menu --screenshot FILE [STEP]...` runs steps with no
   window: `move X Y`, `press`, `release`, `click X Y`, `wheel DY`,
-  `key KEY`, `type TEXT`, `wait SECONDS` and `shot FILE`, each followed by an
-  update. `--size W H` sets the size of the screenshots; `--language L`
+  `key KEY`, `type TEXT`, `wait SECONDS` (UI time, as fast as it can),
+  `sleep SECONDS` (real time, so that a file saved meanwhile reloads) and
+  `shot FILE`, each followed by an update. `--size W H` sets the size of the screenshots; `--language L`
   sets the first language.
 - **Browser fixtures with bindings.** A fixture can have
   `tests/browser/NAME.data.txt` with a `page` line (a page from the root of
-  the repository), a `model` line, `value NAME JSON` lines and
+  the repository), a `window W H` line (the Chrome window), a `model` line, `value NAME JSON` lines and
   `text KEY TEXT` lines. `scripts/record-browser-boxes.sh` fills in the
   bindings in Chrome after the template expansion: `data-if`, `data-l10n`,
   `data-class-NAME`, `{{ }}` in text and attributes, and `data-value`.
   Expressions run as JavaScript (the expressions of the sample give the same
   result). Function calls and `data-for` are not supported. The browser
   test loads the page, binds the values and gives the texts of the same
-  file. `menu_main` (English) and `menu_settings` (German, with the panel)
-  use `samples/menu/menu.html`.
+  file. `menu_main` (English, 1280 x 720 with the news cards) and
+  `menu_settings` (German, 800 x 513 with the panel scrolled) use
+  `samples/menu/menu.html`. The data files have their own values and texts,
+  so they do not follow a change of the defaults in `menu_game.c`.
+- **Gamepad stick.** A flip of the stick from one side to the other changes
+  the direction at once. The text sample had the same fault in the same
+  code and gets the same fix.
 - **CI.** The macOS samples job runs the menu sample and keeps a screenshot
   of the main menu and of the settings screen.
 
@@ -99,8 +111,10 @@ and the browser test binds the same values.
   (Play, Settings, a range click, a checkbox, a label, the wheel, a language,
   Back, Quit) and with navigate, accept and back only (the same flow, with
   the focus moves and the scroll to a focused row). It checks the host
-  values, the bound texts, the focus and the scroll offset. A keyboard test
-  types into the name input.
+  values, the bound texts, the focus, the scroll offset and the
+  `setting_changed()` log line. A keyboard test types into the name input.
+  A test checks that the draw list right after a screen change already
+  shows the new focus.
 - The browser test compares the boxes of both screens with Chrome, with the
   text tolerance.
 - The sample rejects bad `--frames` values (CTest, no GPU needed).

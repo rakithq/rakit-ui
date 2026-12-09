@@ -259,6 +259,11 @@ std::string read_browser_file(std::string_view path) {
         .value_or("");
 }
 
+std::string read_source_file(std::string_view path) {
+    return read_file(std::filesystem::path(RAKIT_UI_SOURCE_DIR) / std::filesystem::path(path))
+        .value_or("");
+}
+
 namespace {
 
 // The bindings of a fixture from its file <name>.data.txt (see
@@ -282,6 +287,8 @@ class FixtureData {
             std::getline(words >> std::ws, rest);
             if (kind == "page") {
                 page_ = key;
+            } else if (kind == "window") {
+                // The recorder uses it; the viewport is in the boxes file.
             } else if (kind == "model") {
                 model_ = key;
             } else if (kind == "text") {

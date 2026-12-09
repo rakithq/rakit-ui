@@ -1,40 +1,30 @@
 // Tests of the menu sample through the C API: the files of samples/menu and
 // its game code (menu_game.c), driven once with the pointer only and once
 // with the gamepad events only, as the program sends them.
+#include "browser_boxes.hpp"
+#include "draw_list_text.hpp"
 #include "menu_game.h"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
-#include <filesystem>
 #include <initializer_list>
-#include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
+using rakit::test::draw_list_text;
+using rakit::test::read_browser_file;
+using rakit::test::read_source_file;
 using rakit::test::TestContext;
 using rakit::test::TestHost;
 
 namespace {
-
-std::optional<std::string> read_file(const std::filesystem::path& path) {
-    std::FILE* file = std::fopen(path.string().c_str(), "rb");
-    if (file == nullptr) {
-        return std::nullopt;
-    }
-    std::string text;
-    std::array<char, 4096> block{};
-    std::size_t count = 0;
-    while ((count = std::fread(block.data(), 1, block.size(), file)) > 0) {
-        text.append(block.data(), count);
-    }
-    std::fclose(file);
-    return text;
-}
 
 // The window size of the sample.
 constexpr float window_width = 1280.0F;
@@ -52,16 +42,15 @@ TestHost& with_sample_texts(TestHost& host) {
 class MenuSample {
   public:
     MenuSample() : context_(with_sample_texts(host_)) {
-        const std::filesystem::path folder = std::filesystem::path(RAKIT_UI_SOURCE_DIR) / "samples";
         for (const char* name : {"menu.html", "menu.css"}) {
-            host_.files.add(name, read_file(folder / "menu" / name).value_or(""));
+            host_.files.add(name, read_source_file(std::string("samples/menu/") + name));
         }
-        const std::filesystem::path fonts =
-            std::filesystem::path(RAKIT_UI_SOURCE_DIR) / "tests" / "browser" / "fonts";
         for (const char* name : {"NotoSans-Regular.ttf", "NotoSans-Bold.ttf"}) {
-            host_.files.add(std::string("fonts/") + name, read_file(fonts / name).value_or(""));
+            host_.files.add(std::string("fonts/") + name,
+                            read_browser_file(std::string("fonts/") + name));
         }
-        game_.log = nullptr;
+        game_.log = record_log;
+        game_.log_user_data = &log_;
         menu_game_reset(&game_, "en");
     }
 
@@ -91,6 +80,13 @@ class MenuSample {
     }
 
     [[nodiscard]] menu_game& game() noexcept { return game_; }
+    // The lines that the game wrote to its log.
+    [[nodiscard]] const std::vector<std::string>& log() const noexcept { return log_; }
+    // True when a line of the log starts with `start`.
+    [[nodiscard]] bool logged(std::string_view start) const {
+        return std::ranges::any_of(
+            log_, [start](const std::string& line) { return line.starts_with(start); });
+    }
     // The text values of the game, which are C arrays.
     [[nodiscard]] std::string_view screen() const { return &game_.screen[0]; }
     [[nodiscard]] std::string_view language() const { return &game_.language[0]; }
@@ -211,7 +207,23 @@ class MenuSample {
         return find(element_id) != 0 && focus() == find(element_id);
     }
 
+    // The draw list of the last update, as text, with no "changed" line.
+    [[nodiscard]] std::string draw_list() const {
+        rkui_draw_list list{};
+        list.struct_size = sizeof(list);
+        if (rkui_render(context_.get(), &list) != RKUI_OK) {
+            return "(no draw list)";
+        }
+        const std::string text = draw_list_text(list);
+        return text.substr(text.find('\n') + 1);
+    }
+
   private:
+    static void record_log(void* user_data, const char* text) {
+        static_cast<std::vector<std::string>*>(user_data)->emplace_back(text);
+    }
+
+    std::vector<std::string> log_;
     TestHost host_;
     TestContext context_;
     menu_game game_{};
@@ -252,7 +264,10 @@ TEST_CASE("menu sample: the main menu shows the bound version and player") {
     MenuSample sample;
     REQUIRE(sample.load());
     CHECK(sample.screen() == "main");
-    CHECK(sample.text(sample.find("version")) == "Rakit UI 0.1.0");
+    const std::string version = "Rakit UI " + std::to_string(RKUI_VERSION_MAJOR) + "." +
+                                std::to_string(RKUI_VERSION_MINOR) + "." +
+                                std::to_string(RKUI_VERSION_PATCH);
+    CHECK(sample.text(sample.find("version")) == version);
     CHECK(sample.text(sample.find("player")) == "Player: Player One");
     CHECK(sample.find("settings") == 0);
     CHECK(sample.find("status") == 0);
@@ -273,8 +288,12 @@ TEST_CASE("menu sample: the pointer changes the range and the checkboxes") {
     CHECK(sample.game().volume >= 20);
     CHECK(sample.game().volume <= 30);
     CHECK(sample.text(sample.find("volume-value")) == std::to_string(sample.game().volume));
+    // The range gives a change event, which calls setting_changed().
+    CHECK(sample.logged("settings: volume " + std::to_string(sample.game().volume) + ","));
     REQUIRE(sample.click("fullscreen"));
     CHECK(sample.game().fullscreen);
+    CHECK(sample.logged("settings: volume " + std::to_string(sample.game().volume) +
+                        ", music 50, effects 80, brightness 50, fullscreen 1,"));
     // A click on the label of a checkbox toggles it.
     REQUIRE(sample.click(sample.query("label[for=subtitles]")));
     CHECK(!sample.game().subtitles);
@@ -395,4 +414,21 @@ TEST_CASE("menu sample: back with no focus closes the settings, and does nothing
     REQUIRE(rkui_set_focus(sample.context(), 0) == RKUI_OK);
     REQUIRE(sample.back());
     CHECK(sample.screen() == "main");
+}
+
+TEST_CASE("menu sample: the draw list after a screen change shows the new focus") {
+    MenuSample sample;
+    REQUIRE(sample.load());
+    REQUIRE(sample.navigate(RKUI_NAV_DOWN));
+    REQUIRE(sample.navigate(RKUI_NAV_DOWN));
+    REQUIRE(rkui_accept(sample.context(), 1, nullptr) == RKUI_OK);
+    REQUIRE(rkui_accept(sample.context(), 0, nullptr) == RKUI_OK);
+    REQUIRE(sample.frame());
+    REQUIRE(sample.focused("volume"));
+    // The game updates again after it sets the focus, so another update
+    // with no time and no input changes nothing: the focus ring of the
+    // range is in the draw list already.
+    const std::string after_screen_change = sample.draw_list();
+    REQUIRE(rkui_update(sample.context(), 0.0F) == RKUI_OK);
+    CHECK(sample.draw_list() == after_screen_change);
 }

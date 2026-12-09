@@ -35,8 +35,7 @@
  *                  FILE (PNG when FILE ends in ".png", else BMP)
  *
  * The steps of --screenshot, each one followed by an update. Each update
- * also reads the saved files, so a file saved during a wait shows in the
- * next frames:
+ * also reads the saved files:
  *
  *   move X Y       moves the pointer to X, Y (CSS px)
  *   press, release presses or releases the primary button
@@ -45,7 +44,10 @@
  *   key KEY        up, down, left, right, next, previous, accept (a press
  *                  and a release), hold (a press only), back, end
  *   type TEXT      gives TEXT to a focused text input
- *   wait SECONDS   runs updates of 1/60 s for SECONDS
+ *   wait SECONDS   runs updates of 1/60 s for SECONDS of UI time, as fast
+ *                  as it can
+ *   sleep SECONDS  runs updates of 0 s for SECONDS of real time, one each
+ *                  1/60 s, so that a file saved meanwhile shows
  *   shot FILE      draws the frame to FILE now (for a series of frames)
  *
  * Put "--language L" first to start in the language L: en (the default),
@@ -417,6 +419,13 @@ static int run_steps(const offscreen* target, menu_game* game, char** steps, int
             for (; ok && x > 1.0f / 60.0f; x -= 1.0f / 60.0f) {
                 ok = update(game, width, height, 1.0f / 60.0f);
             }
+        } else if (SDL_strcmp(step, "sleep") == 0) {
+            used = 2;
+            ok = arguments >= 1 && read_number(steps[index + 1], &x) && x >= 0.0f && x <= 60.0f;
+            for (; ok && x > 0.0f; x -= 1.0f / 60.0f) {
+                SDL_DelayNS(SDL_NS_PER_SECOND / 60);
+                ok = update(game, width, height, 0.0f);
+            }
         } else if (SDL_strcmp(step, "shot") == 0) {
             used = 2;
             ok = arguments >= 1 && save_frame(target, game->context, steps[index + 1]);
@@ -515,9 +524,16 @@ static void handle_stick(rkui_context* context, SDL_JoystickID which, stick_stat
         direction = y < 0 ? RKUI_NAV_UP : RKUI_NAV_DOWN;
     }
     if (stick->held) {
-        const int held_horizontal =
-            stick->direction == RKUI_NAV_LEFT || stick->direction == RKUI_NAV_RIGHT;
-        const int held_distance = held_horizontal ? SDL_abs(x) : SDL_abs(y);
+        /* How far the stick points in the held direction: 0 when it points
+         * to the other side, so a flip from one side to the other changes
+         * the direction. */
+        int held_distance = stick->direction == RKUI_NAV_LEFT    ? -x
+                            : stick->direction == RKUI_NAV_RIGHT ? x
+                            : stick->direction == RKUI_NAV_UP    ? -y
+                                                                 : y;
+        if (held_distance < 0) {
+            held_distance = 0;
+        }
         if (stick->direction == direction || distance < held_distance + STICK_MARGIN) {
             return;
         }
@@ -668,6 +684,12 @@ static void handle_event(menu_game* game, SDL_Window* window, const SDL_Event* e
         rkui_pointer_button(context, button, event->button.down ? 1 : 0, NULL);
         break;
     }
+    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
+    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
+        /* The window can change without the setting, for example with a key
+         * of the window manager: the checkbox follows the window. */
+        game->fullscreen = event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
+        break;
     case SDL_EVENT_WINDOW_MOUSE_LEAVE:
         rkui_pointer_leave(context, NULL);
         break;
@@ -739,9 +761,11 @@ static int run_window(SDL_GPUDevice* device, int frames) {
         }
         repeat_stick(context, &stick, delta_time);
         if (game.fullscreen != fullscreen) {
-            fullscreen = game.fullscreen;
-            if (!SDL_SetWindowFullscreen(window, fullscreen)) {
+            if (SDL_SetWindowFullscreen(window, game.fullscreen)) {
+                fullscreen = game.fullscreen;
+            } else {
                 SDL_Log("cannot change the window: %s", SDL_GetError());
+                game.fullscreen = fullscreen;
             }
         }
         command_buffer = SDL_AcquireGPUCommandBuffer(device);
@@ -779,9 +803,9 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     return ok;
 }
 
-/* Reads the N of --frames: digits only, from 1 to 100000. Gives 0 for other
+/* Reads a whole number: digits only, from 1 to `limit`. Gives 0 for other
  * text. */
-static int read_frames(const char* text) {
+static int read_whole_number(const char* text, long limit) {
     char* end = NULL;
     long value;
     /* strtol also accepts spaces and a sign before the digits. */
@@ -789,7 +813,7 @@ static int read_frames(const char* text) {
         return 0;
     }
     value = SDL_strtol(text, &end, 10);
-    if (*end != '\0' || value < 1 || value > 100000) {
+    if (*end != '\0' || value < 1 || value > limit) {
         return 0;
     }
     return (int)value;
@@ -812,8 +836,8 @@ int main(int argc, char** argv) {
                 return 2;
             }
         } else {
-            shot_width = read_frames(argv[2]);
-            shot_height = read_frames(argv[3]);
+            shot_width = read_whole_number(argv[2], 4096);
+            shot_height = read_whole_number(argv[3], 4096);
             if (shot_width < 64 || shot_width > 4096 || shot_height < 64 || shot_height > 4096) {
                 SDL_Log("the size must be from 64 to 4096");
                 return 2;
@@ -825,7 +849,7 @@ int main(int argc, char** argv) {
         argc -= used;
     }
     if (argc == 3 && strcmp(argv[1], "--frames") == 0) {
-        frames = read_frames(argv[2]);
+        frames = read_whole_number(argv[2], 100000);
         if (frames == 0) {
             SDL_Log("the frames must be from 1 to 100000");
             return 2;

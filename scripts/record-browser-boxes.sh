@@ -27,6 +27,8 @@
 #
 #   page PATH         the page is PATH (from the root of the repository) and
 #                     not NAME.html; the style sheets of its folder go with it
+#   window W H        the size of the Chrome window (default 800 600; the
+#                     viewport is 87 px less high)
 #   model NAME        the name of the model (the browser test binds it)
 #   value NAME JSON   a value of the model: a number, "text", true or false
 #   text KEY TEXT     the text of a data-l10n key
@@ -284,7 +286,10 @@ for name in "$@"; do
     fi
     cp -R fonts "$work/page/" 2>/dev/null || true
     : >"$work/bind.html"
+    window=800,600
     if [ -f "$name.data.txt" ]; then
+        size=$(awk '$1 == "window" { print $2 "," $3; exit }' "$name.data.txt")
+        window=${size:-$window}
         awk '
             BEGIN { print "<script>"; print "const values = {};"; print "const texts = {};" }
             $1 == "value" {
@@ -329,7 +334,7 @@ for name in "$@"; do
     # finish their load before it gives the DOM.
     if ! "$chrome" --headless --disable-gpu --hide-scrollbars --no-first-run \
         --allow-file-access-from-files --virtual-time-budget=10000 \
-        --window-size=800,600 --user-data-dir="$work/profile" \
+        --window-size="$window" --user-data-dir="$work/profile" \
         --dump-dom "file://$work/page/$name.html" >"$work/dom.html" 2>/dev/null; then
         echo "record-browser-boxes: Chrome failed for $name.html" >&2
         exit 2

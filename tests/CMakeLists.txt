@@ -95,7 +95,6 @@ rakit_add_test(rakit_ui_capi_tests
         capi/version_tests.cpp
         capi/visual_style_tests.cpp
     LIBRARIES rakit_ui_test_host rakit_ui_menu_game)
-target_compile_definitions(rakit_ui_capi_tests PRIVATE RAKIT_UI_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
 rakit_add_test(rakit_ui_unit_tests
