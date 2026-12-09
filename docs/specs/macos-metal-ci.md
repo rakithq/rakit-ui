@@ -47,7 +47,9 @@ decision.
   the device with `SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL`.
 - The samples (first_box, text, styles) ask for a device with SPIR-V or MSL.
   `--screenshot FILE` writes PNG when FILE ends in `.png` (SDL 3.4 or later)
-  and BMP else. `--frames N` opens the window, draws N frames and stops.
+  and BMP else. `--frames N` (digits only, 1 to 100000) opens the window,
+  draws N frames and stops; it logs the GPU driver. If the window gets no
+  frame in 10 x N tries, the sample stops with an error.
 - The CI job "macOS SDL3 backend and samples (Metal)" on `macos-15` builds
   SDL3 (the same pinned tag as the Linux job, cached), configures with the
   `ci-samples` preset, runs each sample with `--frames 60`, saves a PNG of
@@ -65,6 +67,9 @@ decision.
   does not compare pixels.
 - The Linux SDL3 job runs the shader script and fails when a generated file
   changes or is not in the repository.
+- CTest checks that each sample stops with an error for a bad `--frames`
+  value (0, 100001, 5x, 3.9, +2, " 2", -4294967295, empty). The samples
+  check the value before they start SDL, so these tests need no GPU.
 - On a Linux machine with a GPU (Vulkan), the screenshots of each sample
   must be byte for byte the same before and after the change, so the SPIR-V
   path does not change.

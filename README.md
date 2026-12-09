@@ -155,9 +155,9 @@ Other presets: `debug`, `release`, `sanitize`, `abi`, `samples`. Use
 The `samples` preset also builds the SDL3 GPU backend and the sample
 programs. It needs SDL3 3.2 or later (3.4 for PNG screenshots). The backend
 uses SPIR-V shaders on Vulkan (Linux and Windows) and MSL shaders on Metal
-(macOS). macOS is built and run in CI, not tested by hand
-([ADR 0016](docs/adr/0016-macos-through-ci.md)); the CI job keeps a
-screenshot of each sample. The build downloads the pinned Slang compiler,
+(macOS). CI builds and runs the samples on macOS, and keeps a screenshot of
+each sample; nobody tests on a Mac by hand
+([ADR 0016](docs/adr/0016-macos-through-ci.md)). The build downloads the pinned Slang compiler,
 which compiles the shaders in `backends/sdl3_gpu/shaders/slang`. The GLSL,
 HLSL and MSL reference shaders next to them come from the same sources: after
 a change to a Slang file, run `scripts/generate-reference-shaders.sh` with
