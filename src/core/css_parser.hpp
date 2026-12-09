@@ -1,0 +1,279 @@
+#pragma once
+
+#include "core/array.hpp"
+#include "core/css_tokenizer.hpp"
+#include "core/diagnostics.hpp"
+#include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/media_query.hpp"
+#include "core/style.hpp"
+#include "rakit_ui.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <span>
+#include <string_view>
+#include <utility>
+
+namespace rakit::ui {
+
+// One declaration that the parser accepted, such as "width: 10px".
+struct Declaration {
+    // True for a custom property ("--name"). Then `property` has no meaning.
+    bool is_custom;
+    Property property;
+    // The property name as the author wrote it.
+    std::string_view name;
+    // The tokens of the value, in the token list of the sheet: no white space
+    // at the start and the end, and no "!important".
+    std::uint32_t first_token;
+    std::uint32_t token_count;
+    bool important;
+    // True when the value has a var() function. The cascade then checks the
+    // value after it puts in the variables.
+    bool has_var;
+    // The place of the value, or of the ':' when the value is empty.
+    SourcePosition position;
+};
+
+enum class SimpleSelectorKind : std::uint8_t {
+    universal,
+    type,
+    id,
+    class_name,
+    pseudo_class,
+    attribute,
+};
+
+// The pseudo-classes that the library supports.
+enum class PseudoClass : std::uint8_t {
+    hover,
+    active,
+    disabled,
+    enabled,
+    focus,
+    checked,
+};
+
+// How an attribute selector compares the value of its attribute.
+enum class AttributeMatch : std::uint8_t {
+    // [name]: the element has the attribute.
+    exists,
+    // [name=value]: the value is the same text.
+    equals,
+    // [name=value i]: the value is the same text in any ASCII case.
+    equals_ignoring_case,
+};
+
+struct SimpleSelector {
+    SimpleSelectorKind kind;
+    // For the kind attribute: the attribute name, in any ASCII case.
+    std::string_view name;
+    // The pseudo-class, for the kind pseudo_class.
+    PseudoClass pseudo_class = PseudoClass::hover;
+    // For the kind attribute: the value to compare and how.
+    std::string_view value;
+    AttributeMatch attribute_match = AttributeMatch::exists;
+};
+
+// How a compound selector relates to the compound on its left.
+enum class Combinator : std::uint8_t {
+    // The leftmost compound.
+    none,
+    descendant,
+    child,
+};
+
+// Simple selectors that all match one element, such as "div.menu#start".
+struct Compound {
+    std::uint32_t first_simple;
+    std::uint32_t simple_count;
+    Combinator combinator;
+};
+
+// A complex selector such as "ul.menu > li". The compounds are stored from
+// right to left: the first compound matches the element itself.
+struct Selector {
+    std::uint32_t first_compound;
+    std::uint32_t compound_count;
+    // (ids, classes, types), 10 bits each, ids in the high bits.
+    std::uint32_t specificity;
+};
+
+// A style rule: a selector list and a declaration block.
+struct Rule {
+    std::uint32_t first_selector;
+    std::uint32_t selector_count;
+    std::uint32_t first_declaration;
+    std::uint32_t declaration_count;
+    // The @media block of the rule (its index plus one), or 0 for a rule
+    // that applies at all viewport sizes.
+    std::uint32_t media_block;
+};
+
+// The query list of an @media rule, inside the @media block `parent` (its
+// index plus one, or 0).
+struct MediaBlock {
+    std::uint32_t root;
+    std::uint32_t parent;
+};
+
+// One source of an @font-face rule that the library can use: a url() with no
+// format(), or with the format truetype or opentype.
+struct FontSource {
+    // The path in the url(), relative to the style sheet.
+    std::string_view url;
+    // The place of the url() in the style sheet.
+    SourcePosition position;
+};
+
+// An @font-face rule: a font file for a family, a weight range and a style.
+struct FontFaceRule {
+    FontFamily family{};
+    float min_weight = normal_font_weight;
+    float max_weight = normal_font_weight;
+    FontStyle style = FontStyle::normal;
+    // The sources of the rule, in the source list of the sheet. A rule with
+    // no source that the library can use has a count of 0.
+    std::uint32_t first_source = 0;
+    std::uint32_t source_count = 0;
+    // The place of the @font-face keyword.
+    SourcePosition position{};
+};
+
+// The keywords that each property accepts as its full value.
+enum class CssWideKeyword : std::uint8_t {
+    none,
+    inherit,
+    initial,
+    unset,
+};
+
+CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept;
+
+// Writes the warning for a value that `property` does not accept, or that is
+// too large.
+void append_value_warning(MessageBuilder& message, std::span<const Token> value,
+                          std::string_view name, Property property, ValueResult result) noexcept;
+
+// A parsed CSS file. It has its own copy of the text, so the file can go
+// back to the host after the parse.
+class StyleSheet {
+  public:
+    // Parses a style sheet. Reports a warning for each part that the library
+    // does not use, and skips that part as a browser does. All memory of the
+    // sheet has the memory tag `tag`: destroy the sheet with the same tag.
+    // Gives Error::out_of_memory when the host has no memory.
+    static std::expected<StyleSheet*, Error>
+    create(std::string_view source, const HostAllocator& allocator,
+           const DiagnosticSink& diagnostics,
+           rkui_memory_tag tag = RKUI_MEMORY_TAG_DOCUMENT) noexcept;
+
+    // Parses `text` as one selector list, for a query: a sheet with one
+    // rule that has the selectors and no declarations. Gives
+    // Error::invalid_argument when the text is not UTF-8, or the list is
+    // empty, not valid or not supported, and Error::out_of_memory when the
+    // host has no memory. Destroy the sheet with the tag `tag`.
+    static std::expected<StyleSheet*, Error> create_selector_query(std::string_view text,
+                                                                   const HostAllocator& allocator,
+                                                                   rkui_memory_tag tag) noexcept;
+
+    StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept;
+
+    [[nodiscard]] std::span<const Rule> rules() const noexcept { return rules_.span(); }
+    [[nodiscard]] std::span<const Selector> selectors() const noexcept { return selectors_.span(); }
+    [[nodiscard]] std::span<const Compound> compounds() const noexcept { return compounds_.span(); }
+    [[nodiscard]] std::span<const SimpleSelector> simple_selectors() const noexcept {
+        return simple_selectors_.span();
+    }
+    [[nodiscard]] std::span<const Declaration> declarations() const noexcept {
+        return declarations_.span();
+    }
+    [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+    [[nodiscard]] std::span<const FontFaceRule> font_faces() const noexcept {
+        return font_faces_.span();
+    }
+    [[nodiscard]] std::span<const FontSource> sources(const FontFaceRule& face) const noexcept {
+        return font_sources_.span().subspan(face.first_source, face.source_count);
+    }
+
+    // True when the viewport matches the media block `block` (its index plus
+    // one) and the blocks around it. Block 0 matches all viewports.
+    [[nodiscard]] bool block_matches(std::uint32_t block, const Viewport& viewport) const noexcept;
+    [[nodiscard]] std::size_t media_block_count() const noexcept { return media_blocks_.size(); }
+
+    // True when the viewport matches the media query of the link of the
+    // sheet. A sheet with no query matches all viewports.
+    [[nodiscard]] bool link_media_matches(const Viewport& viewport) const noexcept;
+
+    // Parses the media attribute of the link of the sheet, as the tokenizer
+    // takes text and positions (tokenize_css()). Reports a warning for each
+    // query that is not valid. Gives Error::out_of_memory when the host has
+    // no memory.
+    std::expected<void, Error> set_link_media(std::string_view text, SourcePosition position,
+                                              bool exact_positions,
+                                              const DiagnosticSink& diagnostics) noexcept;
+
+  private:
+    friend class StyleSheetParser;
+
+    Array<char> text_;
+    // The decoded values of names and strings with escapes.
+    Array<char> decoded_;
+    Array<Token> tokens_;
+    Array<SimpleSelector> simple_selectors_;
+    Array<Compound> compounds_;
+    Array<Selector> selectors_;
+    Array<Declaration> declarations_;
+    Array<Rule> rules_;
+    Array<MediaNode> media_nodes_;
+    Array<MediaBlock> media_blocks_;
+    Array<FontFaceRule> font_faces_;
+    Array<FontSource> font_sources_;
+    Array<char> link_media_text_;
+    Array<char> link_media_decoded_;
+    Array<Token> link_media_tokens_;
+    std::uint32_t link_media_ = no_media_node;
+};
+
+// The declarations of the style attributes of a DOM.
+class InlineStyles {
+  public:
+    // Parses the style attribute of each element. Reports a warning for each
+    // declaration that the library does not use. Gives Error::out_of_memory
+    // when the host has no memory.
+    static std::expected<InlineStyles, Error> create(const Dom& dom, const HostAllocator& allocator,
+                                                     const DiagnosticSink& diagnostics) noexcept;
+
+    InlineStyles(Array<char> decoded, Array<Token> tokens, Array<Declaration> declarations,
+                 Array<std::uint32_t> first_declarations) noexcept
+        : decoded_(std::move(decoded)), tokens_(std::move(tokens)),
+          declarations_(std::move(declarations)),
+          first_declarations_(std::move(first_declarations)) {}
+
+    // The declarations of the node at `index`.
+    [[nodiscard]] std::span<const Declaration> declarations(NodeIndex index) const noexcept {
+        const std::uint32_t first = first_declarations_[index];
+        return declarations_.span().subspan(first, first_declarations_[index + 1] - first);
+    }
+    // The index of the first declaration of the node at `index` in all
+    // declarations.
+    [[nodiscard]] std::uint32_t first_declaration(NodeIndex index) const noexcept {
+        return first_declarations_[index];
+    }
+    [[nodiscard]] std::size_t declaration_count() const noexcept { return declarations_.size(); }
+    [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+
+  private:
+    // The decoded values of names and strings with escapes.
+    Array<char> decoded_;
+    Array<Token> tokens_;
+    Array<Declaration> declarations_;
+    // For each node, the index of its first declaration, and one more item
+    // at the end with the declaration count.
+    Array<std::uint32_t> first_declarations_;
+};
+
+} // namespace rakit::ui

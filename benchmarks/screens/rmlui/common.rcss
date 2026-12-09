@@ -1,0 +1,22 @@
+/* RmlUi has no default style sheet: these rules give the elements of the
+ * screens the display and look that a browser gives them. */
+body, div, p, h1, h2 { display: block; }
+span { display: inline; }
+button { display: inline-block; text-align: center; }
+
+body { margin: 0; width: 1280px; height: 720px; font-family: Noto Sans; font-size: 16px; line-height: 1.4;
+       color: #e5e7eb; background-color: #0b1220; }
+p, h1, h2 { margin: 0; }
+
+/* Scroll bars take no room, as the Rakit screens show none. */
+scrollbarvertical { width: 0px; }
+scrollbarhorizontal { height: 0px; }
+
+/* Form controls in the look of Chrome. */
+input.checkbox { width: 13px; height: 13px; border-radius: 2px; background-color: #ffffff; }
+input.checkbox:checked { background-color: #0075ff; }
+input.range { height: 16px; }
+input.range slidertrack { margin-top: 6px; height: 4px; border-radius: 2px; background-color: #efefef; }
+input.range sliderbar { width: 16px; height: 16px; border-radius: 8px; background-color: #0075ff; }
+input.range sliderarrowdec, input.range sliderarrowinc { width: 0px; height: 0px; }
+input.text { display: inline-block; }

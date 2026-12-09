@@ -1,0 +1,16 @@
+.screen { display: flex; flex-direction: column; height: 720px; padding: 0 96px; }
+.header { display: flex; align-items: center; height: 96px; gap: 24px; }
+.header h1 { font-size: 36px; font-weight: bold; color: #f8fafc; }
+.tab { font-size: 16px; padding: 8px 16px; border-radius: 6px; background-color: #1e293b; color: #cbd5e1; }
+.tab.selected { background-color: #f97316; color: #111827; font-weight: bold; }
+.panel { height: 560px; overflow-y: scroll; padding: 0 16px; border-radius: 12px; background-color: #111827; }
+.section { font-size: 20px; font-weight: bold; color: #fdba74; padding: 20px 0 8px 0; }
+.row { display: flex; align-items: center; height: 44px; padding: 0 12px; border-radius: 6px;
+       transition: background-color 0.15s; }
+.row:hover { background-color: #1e293b; }
+.label { flex-grow: 1; font-size: 16px; }
+.value { width: 48px; text-align: right; color: #94a3b8; }
+.row input { font-family: inherit; }
+.range { width: 240px; }
+.text { width: 240px; padding: 4px 8px; font-size: 15px; color: #e5e7eb; background-color: #1e293b; border: 0; }
+.footer { display: flex; align-items: center; height: 64px; gap: 32px; font-size: 15px; color: #94a3b8; }

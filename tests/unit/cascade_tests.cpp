@@ -1,0 +1,1678 @@
+// Unit tests of the CSS parser and cascade module: style sheets and a DOM
+// in, computed styles and diagnostics out.
+#include "core/array.hpp"
+#include "core/cascade.hpp"
+#include "core/css_parser.hpp"
+#include "core/diagnostics.hpp"
+#include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/host_allocator.hpp"
+#include "core/html_parser.hpp"
+#include "core/style.hpp"
+#include "rakit_test.hpp"
+#include "rakit_ui.h"
+#include "test_host.hpp"
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <expected>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+using rakit::ui::ComputedStyles;
+using rakit::ui::Diagnostic;
+using rakit::ui::DiagnosticSink;
+using rakit::ui::Dom;
+using rakit::ui::Error;
+using rakit::ui::HostAllocator;
+using rakit::ui::InlineStyles;
+using rakit::ui::NodeIndex;
+using rakit::ui::Severity;
+using rakit::ui::StyleSheet;
+using rakit::ui::StyleSheetInput;
+using rakit::ui::Viewport;
+
+namespace {
+
+// Records the diagnostics of one file as lines of text:
+// "<severity> <file> <line>:<column> <message>".
+struct FileRecorder {
+    std::string file;
+    std::string* out = nullptr;
+
+    static void report(void* user_data, const Diagnostic& diagnostic) noexcept {
+        const auto* self = static_cast<const FileRecorder*>(user_data);
+        std::array<char, 32> position{};
+        std::snprintf(position.data(), position.size(), " %u:%u ", diagnostic.position.line,
+                      diagnostic.position.column);
+        *self->out += diagnostic.severity == Severity::error ? "error " : "warning ";
+        *self->out += self->file;
+        *self->out += position.data();
+        *self->out += diagnostic.message;
+        *self->out += '\n';
+    }
+};
+
+// Parses an HTML text and style sheets ("a.css", "b.css", ...), and
+// computes the styles. The objects of the core live as long as this object.
+class Cascade {
+  public:
+    Cascade(std::string_view html, std::initializer_list<std::string_view> sheets,
+            std::optional<std::size_t> fail_after = std::nullopt,
+            Viewport viewport = Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}) {
+        html_recorder_ = FileRecorder{.file = "screen.html", .out = &diagnostics_};
+        const HostAllocator allocator(counting_.interface());
+        const DiagnosticSink html_sink(&FileRecorder::report, &html_recorder_);
+        std::expected<Dom, Error> dom = rakit::ui::parse_html(html, allocator, html_sink);
+        REQUIRE(dom.has_value());
+        dom_.emplace(std::move(*dom));
+        if (fail_after) {
+            counting_.fail_after(*fail_after);
+        }
+        sheet_recorders_.reserve(sheets.size());
+        for (const std::string_view text : sheets) {
+            std::string name = "a.css";
+            name[0] = static_cast<char>('a' + sheet_recorders_.size());
+            sheet_recorders_.push_back(FileRecorder{.file = name, .out = &diagnostics_});
+            const DiagnosticSink sink(&FileRecorder::report, &sheet_recorders_.back());
+            const std::expected<StyleSheet*, Error> sheet =
+                StyleSheet::create(text, allocator, sink);
+            if (!sheet) {
+                error_ = sheet.error();
+                return;
+            }
+            sheets_.push_back(*sheet);
+            inputs_.push_back(
+                StyleSheetInput{.sheet = *sheet, .diagnostics = sink, .user_agent = false});
+        }
+        std::expected<InlineStyles, Error> inline_styles =
+            InlineStyles::create(*dom_, allocator, html_sink);
+        if (!inline_styles) {
+            error_ = inline_styles.error();
+            return;
+        }
+        inline_.emplace(std::move(*inline_styles));
+        std::expected<ComputedStyles, Error> computed =
+            rakit::ui::compute_styles(*dom_, *inline_, inputs_, html_sink, viewport, allocator);
+        if (!computed) {
+            error_ = computed.error();
+            return;
+        }
+        computed_.emplace(std::move(*computed));
+    }
+
+    ~Cascade() {
+        computed_.reset();
+        inline_.reset();
+        const HostAllocator allocator(counting_.interface());
+        for (StyleSheet* sheet : sheets_) {
+            allocator.destroy(sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        }
+        dom_.reset();
+        CHECK(counting_.live_allocations() == 0);
+        CHECK(counting_.errors() == 0);
+    }
+
+    Cascade(const Cascade&) = delete;
+    Cascade& operator=(const Cascade&) = delete;
+    Cascade(Cascade&&) = delete;
+    Cascade& operator=(Cascade&&) = delete;
+
+    [[nodiscard]] bool ok() const noexcept { return computed_.has_value(); }
+    [[nodiscard]] std::optional<Error> error() const noexcept { return error_; }
+
+    // The node of the element with the id `element_id`.
+    [[nodiscard]] NodeIndex node_of(std::string_view element_id) const {
+        if (!dom_.has_value()) {
+            return 0;
+        }
+        const std::span<const rakit::ui::Node> nodes = dom_->nodes();
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            const rakit::ui::Attribute* attribute = dom_->find_attribute(nodes[index], "id");
+            if (nodes[index].kind == rakit::ui::NodeKind::element && attribute != nullptr &&
+                attribute->value == element_id) {
+                return index;
+            }
+        }
+        const bool found = false;
+        CHECK(found);
+        return 0;
+    }
+
+    // The state bits that the selectors tested on the element.
+    [[nodiscard]] unsigned tested(std::string_view element_id) const {
+        return computed_.has_value() ? computed_->tested_states()[node_of(element_id)] : 0U;
+    }
+
+    // Gives the element the state bits `bits` for the next recompute().
+    void set_state(std::string_view element_id, std::uint8_t bits) {
+        if (!dom_.has_value()) {
+            return;
+        }
+        states_.resize(dom_->nodes().size());
+        states_[node_of(element_id)] = bits;
+    }
+
+    // Computes the styles of the subtrees of the elements again, with the
+    // states of set_state(), and gives the nodes that it computed again.
+    [[nodiscard]] std::vector<NodeIndex> recompute(std::initializer_list<std::string_view> ids) {
+        if (!dom_.has_value() || !inline_.has_value() || !computed_.has_value()) {
+            return {};
+        }
+        const HostAllocator allocator(counting_.interface());
+        states_.resize(dom_->nodes().size());
+        std::vector<std::uint8_t> roots(dom_->nodes().size());
+        for (const std::string_view element_id : ids) {
+            roots[node_of(element_id)] = 1;
+        }
+        rakit::ui::Array<NodeIndex> changed(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+        const std::expected<void, Error> done = rakit::ui::recompute_styles(
+            *computed_, *dom_, *inline_, inputs_,
+            Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator,
+            rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed);
+        CHECK(done.has_value());
+        return {changed.span().begin(), changed.span().end()};
+    }
+    [[nodiscard]] const std::string& diagnostics() const noexcept { return diagnostics_; }
+
+    // The computed value of `property` of the element with the id
+    // `element_id`, or "<no element>" or "<not supported>".
+    [[nodiscard]] std::string value(std::string_view element_id, std::string_view property) const {
+        if (!dom_.has_value() || !computed_.has_value()) {
+            return "<no styles>";
+        }
+        const std::span<const rakit::ui::Node> nodes = dom_->nodes();
+        for (NodeIndex index = 0; index < nodes.size(); ++index) {
+            const rakit::ui::Attribute* attribute = dom_->find_attribute(nodes[index], "id");
+            if (nodes[index].kind != rakit::ui::NodeKind::element || attribute == nullptr ||
+                attribute->value != element_id) {
+                continue;
+            }
+            Writer writer;
+            if (!computed_->write_property(index, property, writer).has_value()) {
+                return "<not supported>";
+            }
+            return writer.text;
+        }
+        return "<no element>";
+    }
+
+  private:
+    struct Writer {
+        std::string text;
+        void append(std::string_view part) { text += part; }
+    };
+
+    rakit::test::CountingAllocator counting_;
+    std::string diagnostics_;
+    FileRecorder html_recorder_;
+    std::vector<FileRecorder> sheet_recorders_;
+    std::optional<Dom> dom_;
+    std::vector<StyleSheet*> sheets_;
+    std::vector<StyleSheetInput> inputs_;
+    std::optional<InlineStyles> inline_;
+    std::optional<ComputedStyles> computed_;
+    std::optional<Error> error_;
+    std::vector<std::uint8_t> states_;
+};
+
+} // namespace
+
+TEST_CASE("cascade gives the declarations of a type selector to each element of that type") {
+    const Cascade cascade(R"(<div id="a"></div><p id="b"></p>)", {"div { width: 10px }"});
+
+    CHECK(cascade.value("a", "width") == "10px");
+    CHECK(cascade.value("b", "width") == "auto");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade matches class, id, universal and compound selectors") {
+    const Cascade cascade(
+        "<div id=\"a\" class=\"menu big\"></div><div id=\"b\" class=\"menu\"></div>"
+        "<p id=\"c\" class=\"big\"></p>",
+        {"* { height: 1px } .big { width: 2px } #b { width: 3px } div.menu.big { height: 4px }"});
+
+    CHECK(cascade.value("a", "width") == "2px");
+    CHECK(cascade.value("a", "height") == "4px");
+    CHECK(cascade.value("b", "width") == "3px");
+    CHECK(cascade.value("b", "height") == "1px");
+    CHECK(cascade.value("c", "width") == "2px");
+    CHECK(cascade.value("c", "height") == "1px");
+}
+
+TEST_CASE("cascade matches a class only when the class list has the full name") {
+    const Cascade cascade(R"(<div id="a" class="menubar  big"></div>)",
+                          {".menu { width: 1px } .bar { width: 2px } .big { height: 3px }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "3px");
+}
+
+TEST_CASE("cascade matches attribute selectors with and without a value, as in a browser") {
+    const Cascade cascade(R"(<input id="a" type="checkbox"><input id="b" type="Range">)"
+                          R"(<div id="c" title=""></div><div id="d"></div>)"
+                          R"(<div id="e" lang="Range"></div>)",
+                          {
+                              "[TITLE] { width: 1px } input[type=checkbox] { height: 2px }\n"
+                              "[ lang = \"range\" i ] { height: 3px } [lang=range] { width: 4px }\n"
+                              "[type=range] { width: 5px }",
+                          });
+
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.value("a", "width") == "auto");
+    // HTML compares the value of type in any case.
+    CHECK(cascade.value("b", "width") == "5px");
+    CHECK(cascade.value("e", "height") == "3px");
+    CHECK(cascade.value("e", "width") == "auto");
+    CHECK(cascade.value("c", "width") == "1px");
+    CHECK(cascade.value("d", "width") == "auto");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade compares an attribute value with the i flag in any ASCII case on both sides") {
+    const Cascade cascade(R"(<input id="a" type="rAnge"><input id="b" type="text">)",
+                          {"[type=\"RANGE\" i] { width: 1px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "auto");
+}
+
+TEST_CASE("cascade gives an attribute selector the specificity of a class") {
+    const Cascade cascade(R"(<div id="a" title="x" class="c"></div>)",
+                          {
+                              "[title] { width: 1px } div { width: 2px }\n"
+                              "[title] { height: 3px } .c { height: 4px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "4px");
+}
+
+TEST_CASE("cascade compares type selectors in any ASCII case and classes and ids exactly") {
+    const Cascade cascade(R"(<div id="a" class="Menu"></div>)",
+                          {"DIV { width: 1px } .menu { height: 2px } #A { height: 3px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "auto");
+}
+
+TEST_CASE("cascade matches a descendant selector at any depth and a child selector one level up") {
+    const Cascade cascade(R"(<section><div><p id="a"></p></div><p id="b"></p></section>)",
+                          {"section p { width: 1px } section > p { height: 2px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.value("b", "width") == "1px");
+    CHECK(cascade.value("b", "height") == "2px");
+}
+
+TEST_CASE("cascade tries a higher ancestor when a child combinator fails after a descendant") {
+    // The nearest div has no section parent, but the div above it has one.
+    const Cascade cascade("<section><div><div><span id=\"a\"></span></div></div></section>"
+                          "<div><div><span id=\"b\"></span></div></div>",
+                          {"section > div span { width: 1px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "auto");
+}
+
+TEST_CASE("cascade orders declarations by specificity, then by place in the sheet") {
+    const Cascade cascade(R"(<div id="a" class="c"></div>)",
+                          {
+                              "#a { width: 1px } .c { width: 2px } div { width: 3px }"
+                              "div { height: 4px } div { height: 5px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "5px");
+}
+
+TEST_CASE("cascade gives a selector list the specificity of its most specific matching selector") {
+    const Cascade cascade(R"(<div id="a" class="c"></div>)",
+                          {
+                              "div, #a, p { width: 1px } .c { width: 2px }"
+                              "p#a, .c { height: 3px } div { height: 4px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "3px");
+}
+
+TEST_CASE("cascade uses later style sheets over earlier ones at the same specificity") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {"div { width: 1px; height: 1px }", "div { width: 2px }"});
+
+    CHECK(cascade.value("a", "width") == "2px");
+    CHECK(cascade.value("a", "height") == "1px");
+}
+
+TEST_CASE("cascade puts a style attribute over each selector, and important over all normal") {
+    const Cascade cascade("<div id=\"a\" style=\"width: 1px; height: 1px !important; "
+                          "background-color: #111 !important\"></div>",
+                          {
+                              "#a { width: 2px; height: 2px !important; "
+                              "background-color: #222 } div { background-color: #333 !IMPORTANT }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "1px");
+    CHECK(cascade.value("a", "background-color") == "rgb(17, 17, 17)");
+}
+
+TEST_CASE("cascade puts an important declaration over a style attribute") {
+    const Cascade cascade(R"(<div id="a" style="width: 1px"></div>)",
+                          {"div { width: 2px ! important }"});
+
+    CHECK(cascade.value("a", "width") == "2px");
+}
+
+TEST_CASE("cascade gives inherit the value of the parent, and initial and unset the initial "
+          "value") {
+    const Cascade cascade(
+        "<div style=\"width: 5px; height: 6px\"><p id=\"a\"></p><p id=\"b\"></p>"
+        "<p id=\"c\"></p></div><p id=\"d\"></p>",
+        {
+            "p { width: 9px; height: 9px } #a { width: inherit } #b { width: initial }"
+            "#c { width: unset; height: INHERIT } #d { width: inherit }",
+        });
+
+    CHECK(cascade.value("a", "width") == "5px");
+    CHECK(cascade.value("a", "height") == "9px");
+    CHECK(cascade.value("b", "width") == "auto");
+    CHECK(cascade.value("c", "width") == "auto");
+    CHECK(cascade.value("c", "height") == "6px");
+    CHECK(cascade.value("d", "width") == "auto");
+}
+
+TEST_CASE("cascade does not inherit a property that does not inherit") {
+    const Cascade cascade(R"(<div style="width: 5px"><p id="a"></p></div>)", {});
+
+    CHECK(cascade.value("a", "width") == "auto");
+}
+
+TEST_CASE("cascade reads comments, a byte order mark and a block that the file does not close") {
+    const Cascade cascade(
+        R"(<div id="a"></div><p id="b"></p>)",
+        {"\xEF\xBB\xBF/* one */ div/**/{ /* two */ width: 1px } p { height: 2px"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "height") == "2px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade drops a rule with a selector that it does not support, with a warning") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {
+                              "div { width: 1px }\n"
+                              "div, a:first-child { width: 2px }\n"
+                              "  [title~=x] { width: 3px }\n"
+                              "p + div, div ~ p { width: 4px }\n"
+                              "> div { width: 5px } div > { width: 6px } div, { width: 7px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(
+        cascade.diagnostics() ==
+        "warning a.css 2:6 the selector 'a:first-child' is not supported: the rule has no effect\n"
+        "warning a.css 3:3 the selector '[title~=x]' is not supported: the rule has no effect\n"
+        "warning a.css 4:1 the selector 'p + div' is not supported: the rule has no effect\n"
+        "warning a.css 5:1 the selector '> div' is not supported: the rule has no effect\n"
+        "warning a.css 5:22 the selector 'div >' is not supported: the rule has no effect\n"
+        "warning a.css 5:43 the selector 'div,' is not supported: the rule has no effect\n");
+}
+
+TEST_CASE("cascade gives a warning for a rule with no selector and for a rule with no block") {
+    const Cascade cascade("<div id=\"a\"></div>", {"{ width: 1px }\ndiv { width: 2px }\ndiv"});
+
+    CHECK(cascade.value("a", "width") == "2px");
+    CHECK(cascade.diagnostics() == "warning a.css 1:1 expected a selector before '{'\n"
+                                   "warning a.css 3:1 expected '{' after 'div'\n");
+}
+
+TEST_CASE("cascade gives a warning for each declaration that it does not support") {
+    const Cascade cascade("<div id=\"a\"></div>", {
+                                                      "div {\n"
+                                                      "  width: 10dpi;\n"
+                                                      "  colour: red;\n"
+                                                      "  -rk-glow: 4px;\n"
+                                                      "  height 4px;\n"
+                                                      "  background-color: #ff0000;\n"
+                                                      "}",
+                                                  });
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:10 the value '10dpi' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n"
+          "warning a.css 3:3 the property 'colour' is not supported\n"
+          "warning a.css 4:3 the property '-rk-glow' is not supported\n"
+          "warning a.css 5:3 expected ':' after 'height 4px'\n");
+}
+
+TEST_CASE("cascade skips at-rules with a warning, and a charset rule with no warning") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {
+                              "@charset \"utf-8\";\n@import \"other.css\";\n"
+                              "@supports (display: flex) { div { width: 1px } }\n"
+                              "div { @apply --x; height: 2px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.diagnostics() == "warning a.css 2:1 the at-rule '@import' is not supported\n"
+                                   "warning a.css 3:1 the at-rule '@supports' is not supported\n"
+                                   "warning a.css 4:7 the at-rule '@apply' is not supported\n");
+}
+
+TEST_CASE("cascade decodes CSS escapes in names, as a browser does") {
+    const Cascade cascade(
+        R"(<div id="123" class="x a:b"></div><p id="b" class="&#x1F600; &#xFFFD;"></p>)",
+        {
+            R"(.\78 { width: 1px } #\31 23 { height: 2px } .a\:b { background-color: #f00 } )"
+            R"(.\1F600 { w\idth: 3px } .\0 { height: 4px } .\110000 { height: 5px } )"
+            R"(#b { --s: "a\"b\
+c"; --t: \0; })",
+        });
+
+    CHECK(cascade.value("123", "width") == "1px");
+    CHECK(cascade.value("123", "height") == "2px");
+    CHECK(cascade.value("123", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "width") == "3px");
+    // A zero or a code point above U+10FFFF is the replacement character.
+    CHECK(cascade.value("b", "height") == "5px");
+    // A custom property keeps the text of its value as the author wrote it.
+    CHECK(cascade.value("b", "--s") == "\"a\\\"b\\\nc\"");
+    CHECK(cascade.value("b", "--t") == "\\0");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives an error for a style sheet that is not UTF-8") {
+    const Cascade cascade("<div></div>", {"div {}\n  \xFF"});
+
+    CHECK(cascade.error() == Error::parse);
+    CHECK(cascade.diagnostics() == "error a.css 2:3 the file is not valid UTF-8\n");
+}
+
+TEST_CASE("cascade gives out_of_memory and keeps no memory when the host has no memory") {
+    // Each allocation of the sheet, the style attributes and the cascade
+    // fails in turn. The destructor of Cascade checks that no memory stays.
+    std::size_t failures = 0;
+    for (std::size_t count = 0; count < 200; ++count) {
+        const Cascade cascade("<div id=\"a\" style=\"--y: var(--x)\"><p></p></div>",
+                              {":root, div { --x: 1px } div p { width: var(--y) }"}, count);
+        if (cascade.ok()) {
+            break;
+        }
+        CHECK(cascade.error() == Error::out_of_memory);
+        ++failures;
+    }
+    CHECK(failures > 5);
+}
+
+TEST_CASE("cascade puts the value of a custom property in each var() that names it") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {
+                              "div { --size: 12px; --Size: 13px; width: var(--size); "
+                              "height: VAR( --Size ) }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "12px");
+    CHECK(cascade.value("a", "height") == "13px");
+    CHECK(cascade.value("a", "--size") == "12px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives custom properties to the children of an element") {
+    const Cascade cascade(
+        "<div id=\"a\" style=\"--accent: #f80; --gap: 2px\"><p id=\"b\"><span id=\"c\">"
+        "</span></p></div><p id=\"d\"></p>",
+        {"p { --gap: 3px } span, #d { background-color: var(--accent, #fff); width: var(--gap) }"});
+
+    CHECK(cascade.value("c", "background-color") == "rgb(255, 136, 0)");
+    CHECK(cascade.value("c", "width") == "3px");
+    CHECK(cascade.value("b", "--accent") == "#f80");
+    CHECK(cascade.value("d", "background-color") == "rgb(255, 255, 255)");
+    CHECK(cascade.value("d", "--accent").empty());
+}
+
+TEST_CASE("cascade uses the fallback of a var() when the variable has no value") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {
+                              "div { --x: initial; width: var(--x, 4px); "
+                              "height: var(--missing, var(--also-missing, 5px)) }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "4px");
+    CHECK(cascade.value("a", "height") == "5px");
+    CHECK(cascade.value("a", "--x").empty());
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade makes a property unset when its var() has no value and no fallback") {
+    const Cascade cascade(R"(<div style="width: 7px"><p id="a"></p><p id="b"></p></div>)",
+                          {
+                              "p { width: 1px; height: 1px }\n"
+                              "#a { width: var(--missing) }\n"
+                              "p { height: var(--size) }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.value("b", "width") == "1px");
+    // One warning for each declaration, not one for each element.
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:13 the variable '--missing' in the value of 'width' has no value\n"
+          "warning a.css 3:13 the variable '--size' in the value of 'height' has no value\n");
+}
+
+TEST_CASE("cascade checks the value of a property after var() substitution") {
+    const Cascade cascade(
+        "<div id=\"a\"></div>",
+        {"div { --big: 99999999px; --two: 1px 2px; width: var(--big); height: var(--two) }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:49 the value '99999999px' of 'width' is too large: the largest length "
+          "is 16777216px\n"
+          "warning a.css 1:69 the value '1px 2px' of 'height' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
+}
+
+TEST_CASE("cascade puts in the variables of a custom property that the element has") {
+    const Cascade cascade(R"(<div id="a"><p id="b"></p></div>)",
+                          {
+                              "div { --c: var(--b); --b: var(--a); --a: 3px; width: var(--c) }"
+                              "p { --a: 4px; height: var(--c) }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("a", "--c") == "3px");
+    // A custom property inherits its computed value, with the variables of
+    // the parent already in it.
+    CHECK(cascade.value("b", "height") == "3px");
+}
+
+TEST_CASE("cascade gives no value to custom properties in a cycle") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {
+                              "div { --a: var(--b); --b: var(--a); --c: var(--c, 1px); --d: 2px; "
+                              "width: var(--a, var(--d)); --e: var(--b, 5px); --g: var(--h); "
+                              "--h: 3px }",
+                          });
+
+    CHECK(cascade.value("a", "--a").empty());
+    CHECK(cascade.value("a", "--b").empty());
+    CHECK(cascade.value("a", "--c").empty());
+    CHECK(cascade.value("a", "width") == "2px");
+    // --e uses a property of the cycle, but it is not in the cycle.
+    CHECK(cascade.value("a", "--e") == "5px");
+    // A property after the cycle resolves as usual.
+    CHECK(cascade.value("a", "--g") == "3px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:27 the value of '--b' depends on itself through var()\n"
+          "warning a.css 1:12 the value of '--a' depends on itself through var()\n"
+          "warning a.css 1:42 the value of '--c' depends on itself through var()\n");
+}
+
+TEST_CASE("cascade gives a warning for a var() that is not valid") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {"div { width: var(size); height: var(--x 1px) }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the value of 'width' has a var() that is not valid: use "
+          "var(--name) or var(--name, fallback)\n"
+          "warning a.css 1:33 the value of 'height' has a var() that is not valid: use "
+          "var(--name) or var(--name, fallback)\n");
+}
+
+TEST_CASE("cascade stops a var() substitution that makes a very large value") {
+    // Each level doubles the value: 2^20 tokens at the end.
+    std::string sheet = "div { --v0: 1px";
+    for (int level = 1; level <= 20; ++level) {
+        const std::string previous = "var(--v" + std::to_string(level - 1) + ")";
+        sheet += "; --v";
+        sheet += std::to_string(level);
+        sheet += ": ";
+        sheet += previous;
+        sheet += ' ';
+        sheet += previous;
+    }
+    sheet += "; width: var(--v20) }";
+    const Cascade cascade("<div id=\"a\"></div>", {sheet});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics().contains("is too large after var() substitution"));
+}
+
+TEST_CASE("cascade stops a var() fallback chain that is too deep") {
+    std::string value = "1px";
+    for (int level = 0; level < 100; ++level) {
+        value.insert(0, "var(--none, ");
+        value += ')';
+    }
+    const Cascade cascade("<div id=\"a\"></div>", {"div { width: " + value + " }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the value of 'width' is too large after var() substitution\n");
+}
+
+TEST_CASE("cascade keeps the tokens of a custom property value as the author wrote them") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {"div { --list:  a ,  b(  1 )  !important; --empty:; --s: 'x y' }"});
+
+    CHECK(cascade.value("a", "--list") == "a , b( 1 )");
+    CHECK(cascade.value("a", "--empty").empty());
+    CHECK(cascade.value("a", "--s") == "'x y'");
+}
+
+TEST_CASE("cascade gives the -rk-nav properties an id or auto") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+                          {
+                              "#a { -rk-nav-up: #start; -RK-NAV-DOWN: auto; -rk-nav-left: #b; "
+                              "-rk-nav-right: .x; -rk-nav-sideways: #a } #b { -rk-nav-up: #1x }",
+                          });
+
+    CHECK(cascade.value("a", "-rk-nav-up") == "#start");
+    CHECK(cascade.value("a", "-rk-nav-down") == "auto");
+    CHECK(cascade.value("a", "-rk-nav-left") == "#b");
+    CHECK(cascade.value("a", "-rk-nav-right") == "auto");
+    CHECK(cascade.value("b", "-rk-nav-up") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:79 the value '.x' of '-rk-nav-right' is not supported: use auto or an "
+          "id such as #start\n"
+          "warning a.css 1:83 the property '-rk-nav-sideways' is not supported\n"
+          "warning a.css 1:123 the value '#1x' of '-rk-nav-up' is not supported: use auto or an "
+          "id such as #start\n");
+}
+
+TEST_CASE("cascade gives computed values in the form of a browser") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>)",
+        {
+            "#a { width: 10.5px; height: 0; background-color: #00000080 }"
+            "#b { width: 0.333333333px; height: 123456.7px; background-color: #ff000001 }"
+            "#c { width: 1e3px; height: .0001234567px; background-color: transparent }"
+            "#d { width: 99.9999999px; background-color: #12345678 }",
+        });
+
+    CHECK(cascade.value("a", "width") == "10.5px");
+    CHECK(cascade.value("a", "height") == "0px");
+    CHECK(cascade.value("a", "background-color") == "rgba(0, 0, 0, 0.5)");
+    CHECK(cascade.value("b", "width") == "0.333333px");
+    CHECK(cascade.value("b", "height") == "123457px");
+    CHECK(cascade.value("b", "background-color") == "rgba(255, 0, 0, 0.004)");
+    CHECK(cascade.value("c", "width") == "1000px");
+    CHECK(cascade.value("c", "height") == "0.000123457px");
+    CHECK(cascade.value("c", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(cascade.value("d", "width") == "100px");
+    CHECK(cascade.value("d", "background-color") == "rgba(18, 52, 86, 0.47)");
+    CHECK(cascade.value("d", "float") == "<not supported>");
+}
+
+TEST_CASE("cascade accepts important only after a '!' and rejects a negative length") {
+    const Cascade cascade(R"(<div id="a" style="width: 1px; height: 1px"></div>)",
+                          {"div { width: 2px important; height: -0.5px !important }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "1px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the value '2px important' of 'width' is not supported: use auto, or "
+          "a length or percentage of 0 or more\n"
+          "warning a.css 1:37 the value '-0.5px' of 'height' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
+}
+
+TEST_CASE("cascade removes an inherited custom property for initial") {
+    const Cascade cascade(R"(<div id="a" style="--x: 1px"><p id="b"></p></div>)",
+                          {"p { --x: initial; width: var(--x, 2px) }"});
+
+    CHECK(cascade.value("a", "--x") == "1px");
+    CHECK(cascade.value("b", "--x").empty());
+    CHECK(cascade.value("b", "width") == "2px");
+}
+
+TEST_CASE("cascade drops a rule with a type selector after another simple selector") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"*div { width: 1px } .x div { height: 2px }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:1 the selector '*div' is not supported: the rule has no effect\n");
+}
+
+TEST_CASE("cascade ends a block only at the close of its own type") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {"#a { --x: [ ) }; width: 1px ]; height: 2px }"});
+
+    CHECK(cascade.value("a", "--x") == "[ ) }; width: 1px ]");
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "2px");
+}
+
+TEST_CASE("cascade resolves a long var() chain in any order of the declarations") {
+    std::string sheet = "#a { width: var(--v99)";
+    for (int level = 99; level > 0; --level) {
+        sheet += "; --v";
+        sheet += std::to_string(level);
+        sheet += ": var(--v";
+        sheet += std::to_string(level - 1);
+        sheet += ')';
+    }
+    sheet += "; --v0: 5px }";
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet});
+
+    CHECK(cascade.value("a", "width") == "5px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade stops a var() chain that is too long for the stack, with a warning") {
+    std::string sheet = "#a { width: var(--v199, 1px)";
+    for (int level = 199; level > 0; --level) {
+        sheet += "; --v";
+        sheet += std::to_string(level);
+        sheet += ": var(--v";
+        sheet += std::to_string(level - 1);
+        sheet += ')';
+    }
+    sheet += "; --v0: 5px }";
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.diagnostics().contains(
+        "the value of '--v71' has a var() chain of more than 128 variables\n"));
+}
+
+TEST_CASE("cascade keeps the custom property of the parent for inherit and unset") {
+    const Cascade cascade(R"(<div style="--x: 1px; --y: 2px"><p id="b"></p></div>)",
+                          {"p { --x: inherit; --y: unset; --z: inherit }"});
+
+    CHECK(cascade.value("b", "--x") == "1px");
+    CHECK(cascade.value("b", "--y") == "2px");
+    CHECK(cascade.value("b", "--z").empty());
+}
+
+TEST_CASE("cascade orders declarations of the same custom property as other properties") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { --x: 1px } div { --x: 2px !important } div { --y: 1px } "
+                              "div { --y: 2px } div { --z: 1px } #a { --z: 3px } #a { --w: 4px } "
+                              "div { --w: 5px }",
+                          });
+
+    CHECK(cascade.value("a", "--x") == "2px");
+    CHECK(cascade.value("a", "--y") == "2px");
+    CHECK(cascade.value("a", "--z") == "3px");
+    CHECK(cascade.value("a", "--w") == "4px");
+}
+
+TEST_CASE("cascade stops var() values that are too large in total for a document") {
+    // Each --w has about 8000 tokens, and each element has 20 of them.
+    std::string sheet = "* { --v0: x x x x x x x x x x; --v1: ";
+    for (int index = 0; index < 10; ++index) {
+        sheet += "var(--v0) ";
+    }
+    sheet += "; --v2: ";
+    for (int index = 0; index < 10; ++index) {
+        sheet += "var(--v1) ";
+    }
+    for (int index = 0; index < 20; ++index) {
+        sheet += "; --w";
+        sheet += std::to_string(index);
+        sheet += ": var(--v2) var(--v2) var(--v2) var(--v2)";
+    }
+    sheet += " }";
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)", {sheet});
+
+    CHECK(!cascade.value("a", "--w19").empty());
+    CHECK(cascade.value("c", "--w19").empty());
+    CHECK(cascade.diagnostics().contains("is too large after var() substitution"));
+}
+
+TEST_CASE("cascade computes the box model properties in px, as a browser does") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { box-sizing: border-box; min-width: 10px; max-width: 50%;"
+                              " min-height: 2px; max-height: none; margin-top: -4px;"
+                              " margin-right: auto; margin-bottom: 25%; margin-left: 1.5px;"
+                              " padding-top: 3px; padding-right: 10%; border-left-width: thick;"
+                              " border-left-style: solid; border-top-style: dashed;"
+                              " border-top-width: thin }",
+                          });
+
+    CHECK(cascade.value("a", "box-sizing") == "border-box");
+    CHECK(cascade.value("a", "min-width") == "10px");
+    CHECK(cascade.value("a", "max-width") == "50%");
+    CHECK(cascade.value("a", "min-height") == "2px");
+    CHECK(cascade.value("a", "max-height") == "none");
+    CHECK(cascade.value("a", "margin-top") == "-4px");
+    CHECK(cascade.value("a", "margin-right") == "auto");
+    CHECK(cascade.value("a", "margin-bottom") == "25%");
+    CHECK(cascade.value("a", "margin-left") == "1.5px");
+    CHECK(cascade.value("a", "padding-top") == "3px");
+    CHECK(cascade.value("a", "padding-right") == "10%");
+    CHECK(cascade.value("a", "padding-bottom") == "0px");
+    CHECK(cascade.value("a", "border-left-width") == "5px");
+    CHECK(cascade.value("a", "border-left-style") == "solid");
+    CHECK(cascade.value("a", "border-top-width") == "1px");
+    CHECK(cascade.value("a", "border-top-style") == "dashed");
+    CHECK(cascade.diagnostics() == "warning a.css 1:284 the border style 'dashed' is not supported "
+                                   "yet: the border is solid\n");
+}
+
+TEST_CASE("cascade gives the initial values of the box model properties") {
+    const Cascade cascade(R"(<div><div id="a"></div></div>)", {});
+
+    // With no user agent sheet, a div in another element has the initial
+    // display of CSS.
+    CHECK(cascade.value("a", "display") == "inline");
+    CHECK(cascade.value("a", "box-sizing") == "content-box");
+    CHECK(cascade.value("a", "min-width") == "0px");
+    CHECK(cascade.value("a", "max-height") == "none");
+    CHECK(cascade.value("a", "margin-left") == "0px");
+    CHECK(cascade.value("a", "padding-left") == "0px");
+    // The initial width is medium, but a border with no style has no width.
+    CHECK(cascade.value("a", "border-right-width") == "0px");
+    CHECK(cascade.value("a", "border-right-style") == "none");
+    CHECK(cascade.value("a", "border-right-color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("a", "font-size") == "16px");
+}
+
+TEST_CASE("cascade changes em, rem, vw, vh, vmin and vmax to px") {
+    const Cascade cascade(R"(<html style="font-size: 20px"><body><div id="a"></div></body></html>)",
+                          {
+                              "div { font-size: 10px; width: 2em; height: 1.5rem; min-width: 10vw;"
+                              " min-height: 10vh; max-width: 10vmin; max-height: 10vmax;"
+                              " margin-top: 1em; padding-top: 0.5rem }",
+                          },
+                          std::nullopt,
+                          Viewport{.width = 1000.0F, .height = 500.0F, .pixel_ratio = 1.0F});
+
+    CHECK(cascade.value("a", "width") == "20px");
+    CHECK(cascade.value("a", "height") == "30px");
+    CHECK(cascade.value("a", "min-width") == "100px");
+    CHECK(cascade.value("a", "min-height") == "50px");
+    CHECK(cascade.value("a", "max-width") == "50px");
+    CHECK(cascade.value("a", "max-height") == "100px");
+    CHECK(cascade.value("a", "margin-top") == "10px");
+    CHECK(cascade.value("a", "padding-top") == "10px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade inherits font-size and resolves its em, percentages and keywords") {
+    const Cascade cascade(
+        "<div style=\"font-size: 20px\"><p id=\"a\"><span id=\"b\"></span></p>"
+        "<p id=\"c\"></p><p id=\"d\"></p><p id=\"e\"></p><p id=\"f\"></p></div>",
+        {
+            "#a { font-size: 1.5em } #c { font-size: 50% } #d { font-size: small }"
+            " #e { font-size: smaller } #f { font-size: 2rem }",
+        });
+
+    CHECK(cascade.value("a", "font-size") == "30px");
+    CHECK(cascade.value("b", "font-size") == "30px");
+    CHECK(cascade.value("c", "font-size") == "10px");
+    CHECK(cascade.value("d", "font-size") == "13px");
+    CHECK(cascade.value("e", "font-size") == "16.6667px");
+    // The div is the root element here.
+    CHECK(cascade.value("f", "font-size") == "40px");
+}
+
+TEST_CASE("cascade expands the margin and padding shorthands to their sides") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="d"></div>)",
+                          {
+                              "#a { margin: 1px; padding: 1px 2px }"
+                              "#b { margin: 1px 2px 3px; padding: 1px 2px 3px 4px }"
+                              "#d { margin: 5px; margin-left: auto }",
+                          });
+
+    CHECK(cascade.value("a", "margin-top") == "1px");
+    CHECK(cascade.value("a", "margin-left") == "1px");
+    CHECK(cascade.value("a", "padding-top") == "1px");
+    CHECK(cascade.value("a", "padding-right") == "2px");
+    CHECK(cascade.value("a", "padding-bottom") == "1px");
+    CHECK(cascade.value("a", "padding-left") == "2px");
+    CHECK(cascade.value("b", "margin-right") == "2px");
+    CHECK(cascade.value("b", "margin-bottom") == "3px");
+    CHECK(cascade.value("b", "margin-left") == "2px");
+    CHECK(cascade.value("b", "padding-left") == "4px");
+    CHECK(cascade.value("d", "margin-top") == "5px");
+    CHECK(cascade.value("d", "margin-left") == "auto");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade expands the border shorthands to the width, style and color of each side") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>)",
+        {
+            "#a { border: 2px solid red }"
+            "#b { border-width: 1px 2px; border-style: solid dotted;"
+            " border-color: #00f transparent currentcolor }"
+            "#c { border: dashed; border-top: 4px double; border-left-color: rebeccapurple }"
+            "#d { border: solid; border-width: 0 }",
+        });
+
+    CHECK(cascade.value("a", "border-bottom-width") == "2px");
+    CHECK(cascade.value("a", "border-bottom-style") == "solid");
+    CHECK(cascade.value("a", "border-bottom-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "border-top-width") == "1px");
+    CHECK(cascade.value("b", "border-left-width") == "2px");
+    CHECK(cascade.value("b", "border-bottom-style") == "solid");
+    CHECK(cascade.value("b", "border-left-style") == "dotted");
+    CHECK(cascade.value("b", "border-top-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.value("b", "border-left-color") == "rgba(0, 0, 0, 0)");
+    CHECK(cascade.value("b", "border-bottom-color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("c", "border-top-width") == "4px");
+    CHECK(cascade.value("c", "border-top-style") == "double");
+    CHECK(cascade.value("c", "border-right-width") == "3px");
+    CHECK(cascade.value("c", "border-right-style") == "dashed");
+    CHECK(cascade.value("c", "border-left-color") == "rgb(102, 51, 153)");
+    CHECK(cascade.value("d", "border-top-width") == "0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:71 the border style 'dotted' is not supported yet: the border is solid\n"
+          "warning a.css 1:143 the border style 'dashed' is not supported yet: the border is "
+          "solid\n"
+          "warning a.css 1:163 the border style 'double' is not supported yet: the border is "
+          "solid\n");
+}
+
+TEST_CASE("cascade computes the display and flex longhands") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="d"></div>)",
+        {
+            "#a { display: flex; flex-direction: column-reverse; flex-wrap: wrap;"
+            " flex-grow: 0.5; flex-shrink: 2; flex-basis: 10%; row-gap: 4px; column-gap: 5%;"
+            " justify-content: space-between; align-items: center; align-self: last baseline;"
+            " align-content: flex-end }",
+        });
+
+    CHECK(cascade.value("a", "display") == "flex");
+    CHECK(cascade.value("a", "flex-direction") == "column-reverse");
+    CHECK(cascade.value("a", "flex-wrap") == "wrap");
+    CHECK(cascade.value("a", "flex-grow") == "0.5");
+    CHECK(cascade.value("a", "flex-shrink") == "2");
+    CHECK(cascade.value("a", "flex-basis") == "10%");
+    CHECK(cascade.value("a", "row-gap") == "4px");
+    CHECK(cascade.value("a", "column-gap") == "5%");
+    CHECK(cascade.value("a", "justify-content") == "space-between");
+    CHECK(cascade.value("a", "align-items") == "center");
+    CHECK(cascade.value("a", "align-self") == "last baseline");
+    CHECK(cascade.value("a", "align-content") == "flex-end");
+    CHECK(cascade.value("d", "justify-content") == "normal");
+    CHECK(cascade.value("d", "align-self") == "auto");
+    CHECK(cascade.value("d", "row-gap") == "normal");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade expands the flex, flex-flow and gap shorthands") {
+    const Cascade cascade(R"(<div id="b"></div><div id="c"></div><div id="d"></div>)",
+                          {
+                              "#b { display: none; flex: 1; flex-flow: wrap-reverse row; gap: 3px;"
+                              " align-items: first baseline }"
+                              "#c { flex: none; gap: 1px 2px } #d { flex: 2 3 4px }",
+                          });
+
+    CHECK(cascade.value("b", "display") == "none");
+    CHECK(cascade.value("b", "flex-grow") == "1");
+    CHECK(cascade.value("b", "flex-shrink") == "1");
+    CHECK(cascade.value("b", "flex-basis") == "0%");
+    CHECK(cascade.value("b", "flex-direction") == "row");
+    CHECK(cascade.value("b", "flex-wrap") == "wrap-reverse");
+    CHECK(cascade.value("b", "row-gap") == "3px");
+    CHECK(cascade.value("b", "column-gap") == "3px");
+    CHECK(cascade.value("b", "align-items") == "baseline");
+    CHECK(cascade.value("c", "flex-grow") == "0");
+    CHECK(cascade.value("c", "flex-shrink") == "0");
+    CHECK(cascade.value("c", "flex-basis") == "auto");
+    CHECK(cascade.value("c", "row-gap") == "1px");
+    CHECK(cascade.value("c", "column-gap") == "2px");
+    CHECK(cascade.value("d", "flex-grow") == "2");
+    CHECK(cascade.value("d", "flex-shrink") == "3");
+    CHECK(cascade.value("d", "flex-basis") == "4px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives a warning for a display value that it does not support, and uses "
+          "block") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+                          {"#a { display: inline-flex } #b { display: grid; display: flex }"});
+
+    CHECK(cascade.value("a", "display") == "block");
+    CHECK(cascade.value("b", "display") == "flex");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:15 the display value 'inline-flex' is not supported yet: the "
+          "element is a block\n"
+          "warning a.css 1:43 the display value 'grid' is not supported yet: the element is a "
+          "block\n");
+}
+
+TEST_CASE("cascade rejects shorthand and box model values that are not valid, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { margin: 1px 2px 3px 4px 5px; padding: -1px; border: 1px 2px;"
+                              " flex: 1 2 3 4; flex-grow: -1; gap: auto; width: 10% 10% }",
+                          });
+
+    CHECK(cascade.value("a", "margin-top") == "0px");
+    CHECK(cascade.value("a", "padding-top") == "0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the value '1px 2px 3px 4px 5px' of 'margin' is not supported: use "
+          "1 to 4 lengths, percentages or auto\n"
+          "warning a.css 1:44 the value '-1px' of 'padding' is not supported: use 1 to 4 lengths "
+          "or percentages of 0 or more\n"
+          "warning a.css 1:58 the value '1px 2px' of 'border' is not supported: use a width, a "
+          "style and a color, each one at most once\n"
+          "warning a.css 1:73 the value '1 2 3 4' of 'flex' is not supported: use none, auto, or "
+          "a grow factor, a shrink factor and a basis\n"
+          "warning a.css 1:93 the value '-1' of 'flex-grow' is not supported: use a number of 0 "
+          "or more\n"
+          "warning a.css 1:102 the value 'auto' of 'gap' is not supported: use normal, or 1 or 2 "
+          "lengths or percentages of 0 or more\n"
+          "warning a.css 1:115 the value '10% 10%' of 'width' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
+}
+
+TEST_CASE("cascade uses a shorthand and a longhand in the order of the cascade") {
+    const Cascade cascade(R"(<div id="a" class="c"></div>)",
+                          {
+                              "#a { margin-left: 3px } .c { margin: 1px } div { padding: 1px }"
+                              " div { padding-top: 2px }",
+                          });
+
+    CHECK(cascade.value("a", "margin-left") == "3px");
+    CHECK(cascade.value("a", "margin-top") == "1px");
+    CHECK(cascade.value("a", "padding-top") == "2px");
+    CHECK(cascade.value("a", "padding-left") == "1px");
+}
+
+TEST_CASE("cascade puts var() values into a shorthand before it reads the parts") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div>)",
+        {
+            "div { --space: 2px 4px }"
+            " #a { padding: var(--space) } #b { margin: var(--space) 1px 1px 1px }",
+        });
+
+    CHECK(cascade.value("a", "padding-top") == "2px");
+    CHECK(cascade.value("a", "padding-right") == "4px");
+    CHECK(cascade.value("b", "margin-top") == "0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:68 the value '2px 4px 1px 1px 1px' of 'margin' is not supported: use "
+          "1 to 4 lengths, percentages or auto\n");
+}
+
+TEST_CASE("cascade puts user agent declarations below all author declarations") {
+    rakit::test::CountingAllocator counting;
+    const HostAllocator allocator(counting.interface());
+    std::string diagnostics;
+    FileRecorder recorder{.file = "screen.html", .out = &diagnostics};
+    const DiagnosticSink sink(&FileRecorder::report, &recorder);
+    {
+        std::expected<Dom, Error> dom =
+            rakit::ui::parse_html(R"(<p id="a" class="c"></p>)", allocator, sink);
+        REQUIRE(dom.has_value());
+        const std::expected<StyleSheet*, Error> user_agent = StyleSheet::create(
+            "#a { margin-top: 1px; padding-top: 1px !important }", allocator, sink);
+        const std::expected<StyleSheet*, Error> author = StyleSheet::create(
+            "p { margin-top: 2px; padding-top: 2px !important }", allocator, sink);
+        REQUIRE(user_agent.has_value());
+        REQUIRE(author.has_value());
+        const std::array<StyleSheetInput, 2> inputs = {
+            StyleSheetInput{.sheet = *author, .diagnostics = sink, .user_agent = false},
+            StyleSheetInput{.sheet = *user_agent, .diagnostics = sink, .user_agent = true},
+        };
+        std::expected<InlineStyles, Error> inline_styles =
+            InlineStyles::create(*dom, allocator, sink);
+        REQUIRE(inline_styles.has_value());
+        const std::expected<ComputedStyles, Error> computed = rakit::ui::compute_styles(
+            *dom, *inline_styles, inputs, sink,
+            Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator);
+        REQUIRE(computed.has_value());
+        struct Writer {
+            std::string text;
+            void append(std::string_view part) { text += part; }
+        };
+        Writer margin;
+        Writer padding;
+        CHECK(computed->write_property(0, "margin-top", margin).has_value());
+        CHECK(computed->write_property(0, "padding-top", padding).has_value());
+        // A user agent declaration wins over an author one only when both are
+        // important.
+        CHECK(margin.text == "2px");
+        CHECK(padding.text == "1px");
+        allocator.destroy(*user_agent, RKUI_MEMORY_TAG_DOCUMENT);
+        allocator.destroy(*author, RKUI_MEMORY_TAG_DOCUMENT);
+    }
+    CHECK(counting.live_allocations() == 0);
+    CHECK(diagnostics.empty());
+}
+
+namespace {
+
+// The value of `property` of the element "a" in a viewport of `width` x
+// `height` px, for one style sheet.
+std::string value_at(std::string_view sheet, float width, float height,
+                     std::string_view property = "width", float pixel_ratio = 1.0F) {
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet}, std::nullopt,
+                          Viewport{.width = width, .height = height, .pixel_ratio = pixel_ratio});
+    return cascade.value("a", property);
+}
+
+} // namespace
+
+TEST_CASE("cascade applies the rules of @media when the viewport matches the query") {
+    constexpr std::string_view sheet = "div { width: 1px }"
+                                       "@media (min-width: 600px) { div { width: 2px } }"
+                                       "@media screen and (max-width: 300px) { div { width: 3px } }"
+                                       "@media print { div { width: 4px } }";
+
+    CHECK(value_at(sheet, 800.0F, 600.0F) == "2px");
+    CHECK(value_at(sheet, 600.0F, 600.0F) == "2px");
+    CHECK(value_at(sheet, 599.0F, 600.0F) == "1px");
+    CHECK(value_at(sheet, 300.0F, 600.0F) == "3px");
+}
+
+TEST_CASE("cascade reads the range form, and, or, not, only and comma lists in @media") {
+    CHECK(value_at("@media (width >= 500px) { div { width: 1px } }", 500.0F, 10.0F) == "1px");
+    CHECK(value_at("@media (width > 500px) { div { width: 1px } }", 500.0F, 10.0F) == "auto");
+    CHECK(value_at("@media (400px < width <= 500px) { div { width: 1px } }", 500.0F, 10.0F) ==
+          "1px");
+    CHECK(value_at("@media (400px < width <= 500px) { div { width: 1px } }", 400.0F, 10.0F) ==
+          "auto");
+    CHECK(value_at("@media (500px = width) { div { width: 1px } }", 500.0F, 10.0F) == "1px");
+    CHECK(value_at("@media (height < 50px) or (width < 50px) { div { width: 1px } }", 10.0F,
+                   100.0F) == "1px");
+    CHECK(value_at("@media not (width < 50px) { div { width: 1px } }", 10.0F, 10.0F) == "auto");
+    CHECK(value_at("@media not print { div { width: 1px } }", 10.0F, 10.0F) == "1px");
+    CHECK(value_at("@media not screen and (width < 50px) { div { width: 1px } }", 10.0F, 10.0F) ==
+          "auto");
+    CHECK(value_at("@media only screen and (width: 10px) { div { width: 1px } }", 10.0F, 10.0F) ==
+          "1px");
+    CHECK(value_at("@media print, (max-height: 20px) { div { width: 1px } }", 10.0F, 10.0F) ==
+          "1px");
+    CHECK(value_at("@media ((width) and (not (height > 5em))) { div { width: 1px } }", 10.0F,
+                   80.0F) == "1px");
+    CHECK(value_at("@media (min-width: 50vh) { div { width: 1px } }", 50.0F, 100.0F) == "1px");
+}
+
+TEST_CASE("cascade compares the aspect ratio and the resolution in @media") {
+    constexpr std::string_view sheet = "@media (min-aspect-ratio: 16/9) { div { width: 1px } }"
+                                       "@media (resolution >= 2dppx) { div { height: 2px } }"
+                                       "@media (max-resolution: 96dpi) { div { height: 3px } }";
+
+    CHECK(value_at(sheet, 1920.0F, 1080.0F) == "1px");
+    CHECK(value_at(sheet, 1919.0F, 1080.0F) == "auto");
+    CHECK(value_at(sheet, 10.0F, 10.0F, "height", 2.0F) == "2px");
+    CHECK(value_at(sheet, 10.0F, 10.0F, "height", 1.0F) == "3px");
+    CHECK(value_at("@media (aspect-ratio: 2) { div { width: 1px } }", 20.0F, 10.0F) == "1px");
+}
+
+TEST_CASE("cascade applies @media inside @media only when both queries match") {
+    constexpr std::string_view sheet = "@media (min-width: 100px) { div { width: 1px }"
+                                       " @media (min-height: 100px) { div { width: 2px } } }";
+
+    CHECK(value_at(sheet, 200.0F, 200.0F) == "2px");
+    CHECK(value_at(sheet, 200.0F, 50.0F) == "1px");
+    CHECK(value_at(sheet, 50.0F, 200.0F) == "auto");
+}
+
+TEST_CASE("cascade makes a media query with an unknown feature or a bad syntax false, with a "
+          "warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "@media (orientation: landscape) { div { width: 1px } }\n"
+                              "@media screen and and (width) { div { width: 2px } }\n"
+                              "@media (width: red), (width > 1px) { div { height: 3px } }\n"
+                              "@media (width) { @page { margin: 0 } div { min-width: 4px } }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "3px");
+    CHECK(cascade.value("a", "min-width") == "4px");
+    CHECK(
+        cascade.diagnostics() ==
+        "warning a.css 1:8 the media feature 'orientation' is not supported: it never matches\n"
+        "warning a.css 2:8 the media query 'screen and and (width)' is not valid: it never "
+        "matches\n"
+        "warning a.css 3:8 the value of the media feature 'width' is not valid: it never matches\n"
+        "warning a.css 4:18 the at-rule '@page' is not supported\n");
+}
+
+TEST_CASE("cascade gives a warning for an empty query in a media query list") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "@media screen, { div { width: 1px } }\n"
+                              "@media , print { div { height: 2px } }\n"
+                              "@media print , , { div { min-width: 3px } }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.value("a", "min-width") == "0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:14 the media query list has an empty query: it never matches\n"
+          "warning a.css 2:8 the media query list has an empty query: it never matches\n"
+          "warning a.css 3:14 the media query list has an empty query: it never matches\n"
+          "warning a.css 3:16 the media query list has an empty query: it never matches\n");
+}
+
+TEST_CASE("cascade makes a boolean media feature false when its value is zero") {
+    constexpr std::string_view sheet = "@media (width) { div { width: 1px } }";
+
+    CHECK(value_at(sheet, 0.0F, 10.0F) == "auto");
+    CHECK(value_at(sheet, 1.0F, 10.0F) == "1px");
+}
+
+TEST_CASE("cascade gives flex with only a basis a grow factor of 1") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"#a { flex: 10px }"});
+
+    CHECK(cascade.value("a", "flex-grow") == "1");
+    CHECK(cascade.value("a", "flex-shrink") == "1");
+    CHECK(cascade.value("a", "flex-basis") == "10px");
+}
+
+TEST_CASE("cascade gives font-size the value of the parent for inherit, unset and a var() with "
+          "no value") {
+    const Cascade cascade(
+        "<div style=\"font-size: 20px\"><p id=\"a\"></p><p id=\"b\"></p><p id=\"c\"></p>"
+        "<p id=\"d\"></p></div>",
+        {
+            "p { font-size: 30px } #a { font-size: inherit } #b { font-size: unset }"
+            " #c { font-size: var(--missing) } #d { font-size: initial }",
+        });
+
+    CHECK(cascade.value("a", "font-size") == "20px");
+    CHECK(cascade.value("b", "font-size") == "20px");
+    CHECK(cascade.value("c", "font-size") == "20px");
+    CHECK(cascade.value("d", "font-size") == "16px");
+}
+
+TEST_CASE("cascade skips an @media rule with no block and one that is nested too deep, with a "
+          "warning") {
+    std::string deep;
+    for (int level = 0; level < 17; ++level) {
+        deep += "@media all { ";
+    }
+    deep += "div { height: 1px }";
+    for (int level = 0; level < 17; ++level) {
+        deep += " }";
+    }
+    const Cascade cascade(R"(<div id="a"></div>)", {"@media screen;\ndiv { width: 1px }\n", deep});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:1 the @media rule has no block: it has no effect\n"
+          "warning b.css 1:209 the @media rule is nested too deep: it has no effect\n");
+}
+
+TEST_CASE("cascade gives the initial values of the text properties") {
+    const Cascade cascade(R"(<div id="a"></div>)", {});
+
+    CHECK(cascade.value("a", "color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("a", "font-family").empty());
+    CHECK(cascade.value("a", "font-weight") == "400");
+    CHECK(cascade.value("a", "font-style") == "normal");
+    CHECK(cascade.value("a", "line-height") == "normal");
+    CHECK(cascade.value("a", "letter-spacing") == "normal");
+    CHECK(cascade.value("a", "text-align") == "start");
+    CHECK(cascade.value("a", "white-space") == "normal");
+    CHECK(cascade.value("a", "text-overflow") == "clip");
+    CHECK(cascade.value("a", "text-shadow") == "none");
+    CHECK(cascade.value("a", "overflow-x") == "visible");
+    CHECK(cascade.value("a", "overflow-y") == "visible");
+}
+
+TEST_CASE("cascade computes the text properties and children inherit them") {
+    const Cascade cascade(R"(<div id="a"><div id="b"></div></div><div id="c"></div>)",
+                          {
+                              "#a { color: #f80; font-family: 'Noto Sans',  Fancy   Serif , serif;"
+                              "  font-weight: bold; font-style: oblique 10deg; line-height: 1.5;"
+                              "  letter-spacing: 0.5em; text-align: center; white-space: pre-wrap;"
+                              "  text-overflow: ellipsis; overflow: hidden;"
+                              "  text-shadow: 1px 2px red, #00f -1px 0 }"
+                              "#b { font-size: 20px }",
+                          });
+
+    CHECK(cascade.value("a", "color") == "rgb(255, 136, 0)");
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", \"Fancy Serif\", serif");
+    CHECK(cascade.value("a", "font-weight") == "700");
+    CHECK(cascade.value("a", "font-style") == "oblique");
+    CHECK(cascade.value("a", "line-height") == "24px");
+    CHECK(cascade.value("a", "letter-spacing") == "8px");
+    CHECK(cascade.value("a", "text-align") == "center");
+    CHECK(cascade.value("a", "white-space") == "pre-wrap");
+    CHECK(cascade.value("a", "text-overflow") == "ellipsis");
+    CHECK(cascade.value("a", "overflow-x") == "hidden");
+    CHECK(cascade.value("a", "text-shadow") ==
+          "rgb(255, 0, 0) 1px 2px 0px, rgb(0, 0, 255) -1px 0px 0px");
+    // A factor inherits as a factor; a length in em inherits in px.
+    CHECK(cascade.value("b", "color") == "rgb(255, 136, 0)");
+    CHECK(cascade.value("b", "font-family") == "\"Noto Sans\", \"Fancy Serif\", serif");
+    CHECK(cascade.value("b", "line-height") == "30px");
+    CHECK(cascade.value("b", "letter-spacing") == "8px");
+    CHECK(cascade.value("b", "text-shadow") ==
+          "rgb(255, 0, 0) 1px 2px 0px, rgb(0, 0, 255) -1px 0px 0px");
+    CHECK(cascade.value("b", "text-overflow") == "clip");
+    CHECK(cascade.value("b", "overflow-x") == "visible");
+    CHECK(cascade.value("c", "color") == "rgb(0, 0, 0)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade resolves currentcolor to the color of the element") {
+    const Cascade cascade(
+        R"(<div id="a"><div id="b"></div></div>)",
+        {
+            "#a { color: red; border-top-style: solid; background-color: currentcolor }"
+            "#b { color: currentcolor; text-shadow: 1px 1px; border-left-color: blue; color: lime "
+            "}",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("a", "border-top-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("b", "text-shadow") == "rgb(0, 255, 0) 1px 1px 0px");
+    CHECK(cascade.value("b", "border-left-color") == "rgb(0, 0, 255)");
+}
+
+TEST_CASE("cascade gives bolder and lighter weights from the weight of the parent") {
+    const Cascade cascade(R"(<div id="a"><div id="b"><div id="c"></div></div></div>)"
+                          R"(<div id="d"><div id="e"></div></div>)",
+                          {
+                              "#a { font-weight: 300 } #b, #c { font-weight: bolder }"
+                              "#d { font-weight: 600 } #e { font-weight: lighter }",
+                          });
+
+    CHECK(cascade.value("b", "font-weight") == "400");
+    CHECK(cascade.value("c", "font-weight") == "700");
+    CHECK(cascade.value("e", "font-weight") == "400");
+}
+
+TEST_CASE("cascade sets the font longhands from the font shorthand") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                          {
+                              "#a { font: italic bold 20px/1.25 Noto Sans, sans-serif }"
+                              "#b { font-weight: 900; line-height: 3; font: 12px serif }"
+                              "#c { font-style: italic; font: 12px }",
+                          });
+
+    CHECK(cascade.value("a", "font-style") == "italic");
+    CHECK(cascade.value("a", "font-weight") == "700");
+    CHECK(cascade.value("a", "font-size") == "20px");
+    CHECK(cascade.value("a", "line-height") == "25px");
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", sans-serif");
+    // The shorthand resets the longhands that it does not give.
+    CHECK(cascade.value("b", "font-weight") == "400");
+    CHECK(cascade.value("b", "line-height") == "normal");
+    CHECK(cascade.value("b", "font-size") == "12px");
+    // A font with no family is not valid, so the longhands stay.
+    CHECK(cascade.value("c", "font-style") == "italic");
+    CHECK(cascade.value("c", "font-size") == "16px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:145 the value '12px' of 'font' is not supported: use a style and a "
+          "weight, a size, '/' and a line height, and font families\n");
+}
+
+TEST_CASE("cascade writes font family names as Chrome does") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-family: 'Arial', 'serif', My  Font, x_1 }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "Arial, \"serif\", \"My Font\", x_1");
+}
+
+TEST_CASE("cascade reads a family name from its identifiers, not from the source text") {
+    // The identifiers of the name in #b come from two style sheets.
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                          {
+                              "#b { --first: Noto }",
+                              "#b { --second: Sans }\n"
+                              "#a { font-family: Noto /* a comment */ Sans, Big\\ Font }\n"
+                              "#b { font-family: var(--second) var(--first) }\n"
+                              "#c { font-family: \"inherit\", \"My\\ Font\", A B C D E F G }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "\"Noto Sans\", \"Big Font\"");
+    CHECK(cascade.value("b", "font-family") == "\"Sans Noto\"");
+    CHECK(cascade.value("c", "font-family").empty());
+    CHECK(cascade.diagnostics() ==
+          "warning b.css 4:19 the value '\"inherit\", \"My\\ Font\", A B C D E F G' of "
+          "'font-family' is not supported: use font family names, as strings or up to 6 "
+          "identifiers, separated by commas\n");
+}
+
+TEST_CASE("cascade writes a family name in quotes that is a CSS-wide keyword with its quotes") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"#a { font-family: \"inherit\", 'unset' }"});
+
+    CHECK(cascade.value("a", "font-family") == "\"inherit\", \"unset\"");
+}
+
+TEST_CASE("cascade keeps the first font families and shadows of a long list, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-family: a, b, c, d, e; text-shadow: 1px 1px, 2px 2px, "
+                              "3px 3px, 4px 4px, 5px 5px }",
+                          });
+
+    CHECK(cascade.value("a", "font-family") == "a, b, c, d");
+    CHECK(cascade.value("a", "text-shadow") ==
+          "rgb(0, 0, 0) 1px 1px 0px, rgb(0, 0, 0) 2px 2px 0px, rgb(0, 0, 0) 3px 3px 0px, "
+          "rgb(0, 0, 0) 4px 4px 0px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:19 the value of 'font-family' has more than 4 font families: the "
+          "library uses only the first ones\n"
+          "warning a.css 1:47 the value of 'text-shadow' has more than 4 shadows: the library "
+          "uses only the first ones\n");
+}
+
+TEST_CASE("cascade keeps the blur of a text shadow, with no warning") {
+    const Cascade cascade(R"(<div id="a"></div>)", {
+                                                       "#a { text-shadow: 1px 1px 3px red }",
+                                                   });
+
+    CHECK(cascade.value("a", "text-shadow") == "rgb(255, 0, 0) 1px 1px 3px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade rejects text property values that are not valid, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { font-weight: 1001; font-weight: 0; font-family: inherit, a;"
+                              " font-family: a,, b; line-height: -1; text-align: middle;"
+                              " text-shadow: 1px; text-shadow: red 1px 1px blue;"
+                              " text-shadow: 1px 1px -2px; overflow: hidden scroll auto }",
+                          });
+
+    CHECK(cascade.value("a", "font-weight") == "400");
+    CHECK(cascade.value("a", "font-family").empty());
+    CHECK(cascade.value("a", "line-height") == "normal");
+    CHECK(cascade.value("a", "text-shadow") == "none");
+    CHECK(cascade.value("a", "overflow-x") == "visible");
+    // One warning for each declaration.
+    std::size_t count = 0;
+    for (const char letter : cascade.diagnostics()) {
+        count += letter == '\n' ? 1 : 0;
+    }
+    CHECK(count == 10);
+}
+
+TEST_CASE("cascade gives auto for visible overflow next to a scrolling axis") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+                          {
+                              "#a { overflow-x: scroll } #b { overflow: clip visible }",
+                          });
+
+    CHECK(cascade.value("a", "overflow-x") == "scroll");
+    CHECK(cascade.value("a", "overflow-y") == "auto");
+    CHECK(cascade.value("b", "overflow-x") == "clip");
+    CHECK(cascade.value("b", "overflow-y") == "visible");
+}
+
+TEST_CASE("cascade accepts inline and inline-block display values") {
+    const Cascade cascade(R"(<div><div id="a"></div><div id="b"></div></div>)",
+                          {
+                              "#a { display: inline-block } #b { display: block; display: inline }",
+                          });
+
+    CHECK(cascade.value("a", "display") == "inline-block");
+    CHECK(cascade.value("b", "display") == "inline");
+    CHECK(cascade.diagnostics().empty());
+}
+
+namespace {
+
+// Parses one style sheet and records its warnings.
+struct ParsedSheet {
+    explicit ParsedSheet(std::string_view text) {
+        recorder = FileRecorder{.file = "a.css", .out = &diagnostics};
+        const HostAllocator allocator(counting.interface());
+        const DiagnosticSink sink(&FileRecorder::report, &recorder);
+        const std::expected<StyleSheet*, Error> created = StyleSheet::create(text, allocator, sink);
+        REQUIRE(created.has_value());
+        sheet = *created;
+    }
+    ~ParsedSheet() {
+        if (sheet != nullptr) {
+            HostAllocator(counting.interface()).destroy(sheet, RKUI_MEMORY_TAG_DOCUMENT);
+        }
+    }
+    ParsedSheet(const ParsedSheet&) = delete;
+    ParsedSheet& operator=(const ParsedSheet&) = delete;
+    ParsedSheet(ParsedSheet&&) = delete;
+    ParsedSheet& operator=(ParsedSheet&&) = delete;
+
+    rakit::test::CountingAllocator counting;
+    std::string diagnostics;
+    FileRecorder recorder;
+    StyleSheet* sheet = nullptr;
+};
+
+} // namespace
+
+TEST_CASE("the CSS parser reads the descriptors of @font-face rules") {
+    const ParsedSheet parsed(
+        "@font-face { font-family: 'Noto Sans'; src: url(fonts/a.woff2) format('woff2'),"
+        "  local(Arial), url(\"fonts/a.ttf\") format(truetype), url(b.otf);"
+        "  font-weight: 300 700; font-style: italic; font-display: swap }\n"
+        "@font-face { font-family: Menu Font; src: url(c.ttf) }");
+
+    REQUIRE(parsed.sheet->font_faces().size() == 2);
+    const rakit::ui::FontFaceRule& first = parsed.sheet->font_faces()[0];
+    CHECK(rakit::ui::same_family_name(first.family, "noto sans"));
+    CHECK(first.min_weight == 300.0F);
+    CHECK(first.max_weight == 700.0F);
+    CHECK(first.style == rakit::ui::FontStyle::italic);
+    const std::span<const rakit::ui::FontSource> sources = parsed.sheet->sources(first);
+    REQUIRE(sources.size() == 2);
+    CHECK(sources[0].url == "fonts/a.ttf");
+    CHECK(sources[1].url == "b.otf");
+    const rakit::ui::FontFaceRule& second = parsed.sheet->font_faces()[1];
+    CHECK(rakit::ui::same_family_name(second.family, "Menu  Font") == false);
+    CHECK(rakit::ui::same_family_name(second.family, "menu font"));
+    CHECK(second.min_weight == 400.0F);
+    CHECK(second.style == rakit::ui::FontStyle::normal);
+    CHECK(parsed.diagnostics.empty());
+}
+
+TEST_CASE("the CSS parser warns about @font-face rules that it cannot use") {
+    const ParsedSheet parsed(
+        "@font-face { src: url(a.ttf) }\n"
+        "@font-face { font-family: a, b; unicode-range: U+0-7F; font-weight: heavy; src: x }\n"
+        "@media (width) { @font-face { font-family: c; src: url(c.ttf) } }\n"
+        "@font-face;\n");
+
+    CHECK(parsed.sheet->font_faces().empty());
+    CHECK(parsed.diagnostics ==
+          "warning a.css 1:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 2:27 the value 'a, b' of the @font-face descriptor 'font-family' is not "
+          "valid\n"
+          "warning a.css 2:33 the @font-face descriptor 'unicode-range' is not supported\n"
+          "warning a.css 2:69 the value 'heavy' of the @font-face descriptor 'font-weight' is not "
+          "valid\n"
+          "warning a.css 2:81 an src entry of the @font-face rule must start with url()\n"
+          "warning a.css 2:1 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 3:18 an @font-face rule in an @media rule is not supported: put it at "
+          "the top of the style sheet\n"
+          "warning a.css 4:1 the @font-face rule has no block: it has no effect\n");
+}
+
+TEST_CASE("cascade makes top-level elements and flex items block-level") {
+    const Cascade cascade(
+        R"(<span id="a"><span id="b"></span></span><div id="c"><span id="d"></span>)"
+        R"(<span id="e"></span><span id="f"></span></div>)",
+        {
+            "#c { display: flex } #e { display: inline-block } #f { display: none }",
+        });
+
+    CHECK(cascade.value("a", "display") == "block");
+    CHECK(cascade.value("b", "display") == "inline");
+    CHECK(cascade.value("d", "display") == "block");
+    CHECK(cascade.value("e", "display") == "block");
+    CHECK(cascade.value("f", "display") == "none");
+}
+
+TEST_CASE("cascade keeps the states that the selectors test on each element") {
+    const Cascade cascade(
+        R"(<div id="list"><p id="a" class="item"><span id="a1">x</span></p><p id="b">y</p></div>)",
+        {".item:hover span { color: #ff0000 } #b:focus { color: #00ff00 }"});
+    REQUIRE(cascade.ok());
+    // .item:hover is tested only on the elements with the class item, as the
+    // class comes first in the compound.
+    CHECK(cascade.tested("a") == rakit::ui::element_state_hover);
+    CHECK(cascade.tested("list") == 0);
+    CHECK(cascade.tested("a1") == 0);
+    CHECK(cascade.tested("b") == rakit::ui::element_state_focus);
+}
+
+TEST_CASE("cascade computes again the styles of the subtrees of the roots with the new states, "
+          "and keeps the other styles") {
+    Cascade cascade(
+        R"(<div id="list"><p id="a" class="item"><span id="a1">x</span></p><p id="b">y</p></div>)",
+        {".item:hover span { color: #ff0000 } #list:hover { color: #0000ff }"});
+    REQUIRE(cascade.ok());
+    cascade.set_state("a", rakit::ui::element_state_hover);
+    cascade.set_state("list", rakit::ui::element_state_hover);
+    const std::vector<NodeIndex> changed = cascade.recompute({"a"});
+    CHECK(cascade.value("a1", "color") == "rgb(255, 0, 0)");
+    // The list is not a root, so it keeps its style.
+    CHECK(cascade.value("list", "color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("b", "color") == "rgb(0, 0, 0)");
+    // The p, the span and the text.
+    CHECK(changed.size() == 3);
+    CHECK(changed.front() == cascade.node_of("a"));
+}
+
+TEST_CASE("cascade computes rem with the font size of the root also when the root stays") {
+    Cascade cascade(R"(<html><body><p id="a" class="item">x</p></body></html>)",
+                    {"html { font-size: 20px } .item:hover { width: 2rem }"});
+    REQUIRE(cascade.ok());
+    cascade.set_state("a", rakit::ui::element_state_hover);
+    (void)cascade.recompute({"a"});
+    CHECK(cascade.value("a", "width") == "40px");
+}
+
+TEST_CASE("cascade matches ancestor compounds by element name in any ASCII case, and by id and "
+          "class") {
+    const Cascade cascade(
+        R"(<div id="panel" class="dark"><section><p id="text">x</p></section></div>)",
+        {
+            "DIV P { width: 10px } #panel p { height: 20px } .dark > section > p { margin-top: 3px "
+            "}"
+            ".light p { margin-left: 4px }",
+        });
+    REQUIRE(cascade.ok());
+    CHECK(cascade.value("text", "width") == "10px");
+    CHECK(cascade.value("text", "height") == "20px");
+    CHECK(cascade.value("text", "margin-top") == "3px");
+    CHECK(cascade.value("text", "margin-left") == "0px");
+}

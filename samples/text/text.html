@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Text</title>
+  <link rel="stylesheet" href="text.css">
+  <template id="menu-item"><button class="item"><slot></slot></button></template>
+  <template id="setting-row">
+    <label class="setting"><slot name="control"></slot> <slot>Setting</slot></label>
+  </template>
+</head>
+<body data-on-back="go_back()">
+  <div class="sizes">
+    <p class="huge">Rakit 96</p>
+    <p class="large">Sharp text at 32 px, with <b>bold</b> and <i>italic</i></p>
+    <p class="small">Small text at 14 px stays sharp too: the quick brown fox jumps over the lazy dog.</p>
+  </div>
+  <div class="menu" data-model="game">
+    <p class="hello"><span data-l10n="menu.hello">Hello</span>, {{player}}</p>
+    <menu-item data-on-click="start_game('new', plays)"><span data-l10n="menu.play">Play</span> ({{plays}})</menu-item>
+    <menu-item data-on-click="save_game()"><span data-l10n="menu.save">Save game</span></menu-item>
+    <menu-item data-on-click="clear_saves()"><span data-l10n="menu.clear">Clear saves</span></menu-item>
+    <button class="item" disabled data-on-click="play_online()" data-l10n="menu.online">Play online</button>
+    <div class="levels">
+      <button class="level" data-on-click="set_level(1)" data-l10n="level.easy">Easy</button>
+      <button class="level" data-on-click="set_level(2)" data-l10n="level.normal">Normal</button>
+      <button class="level" data-on-click="set_level(3)" data-l10n="level.hard">Hard</button>
+    </div>
+    <p class="status" id="status" data-l10n="status.choose">Choose a level</p>
+    <p class="count"><span data-l10n="menu.saves">Saves</span>: {{slot_count}}</p>
+    <p class="empty" data-if="slot_count == 0" data-l10n="menu.no_saves">No saves yet</p>
+    <button class="slot" data-for="slot in slots" data-class-selected="slot.id == selected"
+            data-on-click="select_slot(slot.id)">{{slot.name}} · {{format_time(slot.seconds)}}</button>
+  </div>
+  <div class="panel">
+    <p class="shadow">Text with a shadow</p>
+    <p class="wrap">A long paragraph wraps at the edge of its panel, and text-align: justify
+      shares the free space of each line between its words.</p>
+    <p class="cut">An ellipsis cuts this long line at the edge of the panel</p>
+    <p class="fallback">Room 101: the digits come from the fallback font</p>
+    <div class="settings" data-model="game" data-on-change="setting_changed()">
+      <setting-row><input slot="control" type="checkbox" data-value="subtitles"><span data-l10n="settings.subtitles">Subtitles</span></setting-row>
+      <setting-row><input slot="control" type="checkbox" data-value="vibration"><span data-l10n="settings.vibration">Vibration</span></setting-row>
+      <div class="setting"><label for="volume" data-l10n="settings.volume">Volume</label>
+        <input id="volume" type="range" data-value="volume"> {{volume}}</div>
+      <div class="setting"><label for="name" data-l10n="settings.name">Name</label>
+        <input id="name" data-value="player"></div>
+      <div class="setting languages"><span data-l10n="settings.language">Language</span>
+        <button class="language" data-class-selected="language == 'en'"
+                data-on-click="set_language('en')">English</button>
+        <button class="language" data-class-selected="language == 'id'"
+                data-on-click="set_language('id')">Bahasa Indonesia</button>
+        <button class="language" data-class-selected="language == 'de'"
+                data-on-click="set_language('de')">Deutsch</button></div>
+    </div>
+  </div>
+</body>
+</html>

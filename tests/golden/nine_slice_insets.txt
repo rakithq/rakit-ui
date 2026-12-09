@@ -1,0 +1,40 @@
+changed 1
+vertices 16
+  0: xy 0 0 uv 0 0 rgba 255 255 255 255
+  1: xy 10 0 uv 10 0 rgba 255 255 255 255
+  2: xy 10 10 uv 10 10 rgba 255 255 255 255
+  3: xy 0 10 uv 0 10 rgba 255 255 255 255
+  4: xy 0 10 uv 0 10 rgba 255 255 255 255
+  5: xy 10 10 uv 10 10 rgba 255 255 255 255
+  6: xy 10 20 uv 10 20 rgba 255 255 255 255
+  7: xy 0 20 uv 0 20 rgba 255 255 255 255
+  8: xy 0 20 uv 0 20 rgba 255 255 255 255
+  9: xy 10 20 uv 10 20 rgba 255 255 255 255
+  10: xy 10 30 uv 10 30 rgba 255 255 255 255
+  11: xy 0 30 uv 0 30 rgba 255 255 255 255
+  12: xy 0 20 uv 0 20 rgba 255 255 255 255
+  13: xy 10 20 uv 10 20 rgba 255 255 255 255
+  14: xy 10 30 uv 10 30 rgba 255 255 255 255
+  15: xy 0 30 uv 0 30 rgba 255 255 255 255
+indices 24 (16-bit)
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+  0 1 2
+  0 2 3
+commands 4
+  0: nine_slice texture 1 indices 0+6 vertex_offset 0 no scissor
+     shape 0 0 10 10 radii 0 0 0 0 0 0 0 0
+     slice 1 1 1 1 widths 3 3 3 3
+  1: nine_slice texture 2 indices 6+6 vertex_offset 4 no scissor
+     shape 0 10 10 10 radii 0 0 0 0 0 0 0 0
+     slice 0.2 0.1 0.2 0.1 widths 4 4 4 4
+  2: gradient texture 0 indices 12+6 vertex_offset 8 no scissor
+     shape 0 20 10 10 radii 0 0 0 0 0 0 0 0
+     flags 0 geometry 5 20 5 30 stops 0 255 0 0 255, 1 0 0 255 255
+  3: nine_slice texture 1 indices 18+6 vertex_offset 12 no scissor
+     shape 0 20 10 10 radii 0 0 0 0 0 0 0 0
+     slice 0.5 0.5 0.5 0.5 widths 1 1 1 1

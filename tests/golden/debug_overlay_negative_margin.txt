@@ -1,0 +1,29 @@
+changed 1
+vertices 16
+  0: xy -5 0 uv 0 0 rgba 242 107 29 115
+  1: xy 45 0 uv 0 0 rgba 242 107 29 115
+  2: xy 45 10 uv 0 0 rgba 242 107 29 115
+  3: xy -5 10 uv 0 0 rgba 242 107 29 115
+  4: xy -5 30 uv 0 0 rgba 242 107 29 115
+  5: xy 45 30 uv 0 0 rgba 242 107 29 115
+  6: xy 45 40 uv 0 0 rgba 242 107 29 115
+  7: xy -5 40 uv 0 0 rgba 242 107 29 115
+  8: xy 35 10 uv 0 0 rgba 242 107 29 115
+  9: xy 45 10 uv 0 0 rgba 242 107 29 115
+  10: xy 45 30 uv 0 0 rgba 242 107 29 115
+  11: xy 35 30 uv 0 0 rgba 242 107 29 115
+  12: xy -5 10 uv 0 0 rgba 76 110 245 102
+  13: xy 35 10 uv 0 0 rgba 76 110 245 102
+  14: xy 35 30 uv 0 0 rgba 76 110 245 102
+  15: xy -5 30 uv 0 0 rgba 76 110 245 102
+indices 24 (16-bit)
+  0 1 2
+  0 2 3
+  4 5 6
+  4 6 7
+  8 9 10
+  8 10 11
+  12 13 14
+  12 14 15
+commands 1
+  0: solid texture 0 indices 0+24 vertex_offset 0 no scissor

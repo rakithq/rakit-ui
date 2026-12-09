@@ -1,0 +1,138 @@
+add_library(rakit_test_runner STATIC support/rakit_test_main.cpp)
+target_include_directories(rakit_test_runner PUBLIC support)
+
+# Self-test of the test runner.
+add_executable(rakit_test_runner_cases runner/runner_cases.cpp)
+target_link_libraries(rakit_test_runner_cases PRIVATE rakit_test_runner)
+add_executable(rakit_test_runner_no_cases runner/no_cases.cpp)
+target_link_libraries(rakit_test_runner_no_cases PRIVATE rakit_test_runner)
+add_test(NAME rakit_test_runner_self_test
+    COMMAND ${CMAKE_COMMAND}
+        -DCASES=$<TARGET_FILE:rakit_test_runner_cases>
+        -DNO_CASES=$<TARGET_FILE:rakit_test_runner_no_cases>
+        -P ${CMAKE_CURRENT_SOURCE_DIR}/runner/check_runner.cmake)
+
+# Headless test host: the host side of the C API.
+add_library(rakit_ui_test_host STATIC
+    support/browser_boxes.cpp
+    support/test_host.cpp
+    support/draw_list_text.cpp
+    support/draw_list_image.cpp
+    support/global_new_counter.cpp)
+target_include_directories(rakit_ui_test_host PUBLIC support)
+target_compile_definitions(rakit_ui_test_host PRIVATE
+    RAKIT_UI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden"
+    RAKIT_UI_BROWSER_DIR="${CMAKE_CURRENT_SOURCE_DIR}/browser"
+    RAKIT_UI_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+    # Test code uses the standard C file functions, which MSVC marks as
+    # deprecated.
+    $<$<CXX_COMPILER_ID:MSVC>:_CRT_SECURE_NO_WARNINGS>)
+target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui)
+
+# Tests of the check scripts, with fake tools. They need a POSIX shell.
+if(NOT WIN32)
+    add_test(NAME rakit_check_scripts_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# Test of the changelog script, in a new git repository. It needs a POSIX
+# shell and git.
+find_package(Git)
+if(Git_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_changelog_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_changelog.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# Tests of the ABI struct check, with small ABI files, and of the benchmark
+# comparison, with fake benchmark programs. They need Python 3.
+find_package(Python3 COMPONENTS Interpreter)
+if(Python3_FOUND AND NOT WIN32)
+    add_test(NAME rakit_check_abi_structs_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_abi_structs.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_compare_benchmarks_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_compare_benchmarks.sh
+            ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_run_all_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_run_all.sh ${PROJECT_SOURCE_DIR})
+endif()
+
+# The library gets no memory from the heap (docs/c-api-rules.md, rule 7.2),
+# and a self-test shows that the check finds heap calls.
+set(_text_targets rakit_ui_text rakit_ui_harfbuzz)
+foreach(_target rakit_ui_freetype rakit_ui_stb)
+    if(TARGET ${_target})
+        list(APPEND _text_targets ${_target})
+    endif()
+endforeach()
+rakit_add_heap_check(rakit_ui_heap_check
+    TARGETS rakit_ui_core ${_text_targets} rakit_ui_image rakit_ui_wuffs rakit_ui)
+add_library(rakit_heap_check_fixture OBJECT support/heap_check_fixture.cpp)
+rakit_add_heap_check(rakit_heap_check_self_test TARGETS rakit_heap_check_fixture
+    EXPECT_HEAP_CALLS)
+
+# The game code of the menu sample (samples/menu), for its flow test.
+add_library(rakit_ui_menu_game STATIC "${PROJECT_SOURCE_DIR}/samples/menu/menu_game.c")
+target_include_directories(rakit_ui_menu_game PUBLIC "${PROJECT_SOURCE_DIR}/samples/menu")
+target_link_libraries(rakit_ui_menu_game PUBLIC rakit::ui)
+
+# Main seam: the public C API, used the way a host uses it.
+rakit_add_test(rakit_ui_capi_tests
+    SOURCES
+        capi/binding_tests.cpp
+        capi/browser_tests.cpp
+        capi/context_tests.cpp
+        capi/debug_tests.cpp
+        capi/document_tests.cpp
+        capi/dom_tests.cpp
+        capi/draw_patch_tests.cpp
+        capi/focus_tests.cpp
+        capi/form_control_tests.cpp
+        capi/frame_tests.cpp
+        capi/input_tests.cpp
+        capi/layout_tests.cpp
+        capi/localization_tests.cpp
+        capi/menu_sample_tests.cpp
+        capi/reload_tests.cpp
+        capi/style_tests.cpp
+        capi/scroll_tests.cpp
+        capi/stacking_tests.cpp
+        capi/template_tests.cpp
+        capi/text_tests.cpp
+        capi/transform_hit_tests.cpp
+        capi/transition_tests.cpp
+        capi/version_tests.cpp
+        capi/visual_style_tests.cpp
+    LIBRARIES rakit_ui_test_host rakit_ui_menu_game)
+
+# Module seams: the C++ interfaces of core modules, for fast unit tests.
+rakit_add_test(rakit_ui_unit_tests
+    SOURCES
+        unit/unit_tests.cpp
+        unit/cascade_tests.cpp
+        unit/expression_tests.cpp
+        unit/context_tests.cpp
+        unit/font_tests.cpp
+        unit/host_allocator_tests.cpp
+        unit/html_parser_tests.cpp
+        unit/layout_tests.cpp
+        unit/spatial_navigation_tests.cpp
+    LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host)
+# Only FreeType gives hinted glyphs (docs/adr/0003-text-stack.md).
+if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
+    target_compile_definitions(rakit_ui_unit_tests PRIVATE RAKIT_UI_TEST_HINTING)
+    target_compile_definitions(rakit_ui_capi_tests PRIVATE RAKIT_UI_TEST_HINTING)
+endif()
+
+# The desktop helpers, with real files.
+rakit_add_test(rakit_ui_desktop_tests
+    SOURCES
+        desktop/files_tests.cpp
+        desktop/watch_tests.cpp
+    LIBRARIES rakit_ui_desktop rakit_ui_test_host)
+
+# A C program that uses the C API. It checks that the header is valid C11 and
+# that a C host can link the library.
+add_executable(rakit_ui_c_host capi/c_host.c)
+target_link_libraries(rakit_ui_c_host PRIVATE rakit::ui)
+set_target_properties(rakit_ui_c_host PROPERTIES LINKER_LANGUAGE CXX)
+add_test(NAME rakit_ui_c_host COMMAND rakit_ui_c_host)

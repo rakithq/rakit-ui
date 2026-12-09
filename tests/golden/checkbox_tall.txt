@@ -1,0 +1,13 @@
+changed 1
+vertices 4
+  0: xy 11 18.5 uv 11 18.5 rgba 255 255 255 255
+  1: xy 26 18.5 uv 26 18.5 rgba 255 255 255 255
+  2: xy 26 33.5 uv 26 33.5 rgba 255 255 255 255
+  3: xy 11 33.5 uv 11 33.5 rgba 255 255 255 255
+indices 6 (16-bit)
+  0 1 2
+  0 2 3
+commands 1
+  0: rounded_box texture 0 indices 0+6 vertex_offset 0 no scissor
+     shape 12 19.5 13 13 radii 2.5 2.5 2.5 2.5 2.5 2.5 2.5 2.5
+     border 1 1 1 1 colors 118 118 118 255, 118 118 118 255, 118 118 118 255, 118 118 118 255

@@ -1,0 +1,43 @@
+<rml>
+<head>
+  <title>Menu</title>
+  <link type="text/rcss" href="common.rcss"/>
+  <link type="text/rcss" href="menu.rcss"/>
+</head>
+<body>
+  <div class="screen">
+    <div class="side">
+      <h1 class="title">Iron Tide</h1>
+      <p class="subtitle">Chapter 3: The Harbor</p>
+      <div class="menu">
+        <button class="item primary">Continue</button>
+        <button class="item">New game</button>
+        <button class="item">Load game</button>
+        <button class="item">Settings</button>
+        <button class="item">Extras</button>
+        <button class="item">Credits</button>
+        <button class="item">Quit</button>
+      </div>
+    </div>
+    <div class="news">
+      <div class="card">
+        <p class="card-title">Patch 1.4</p>
+        <p class="card-text">New boats, a photo mode and faster loading on all platforms.</p>
+      </div>
+      <div class="card">
+        <p class="card-title">Weekly event</p>
+        <p class="card-text">Win three harbor races this week to get the golden sail.</p>
+      </div>
+      <div class="card">
+        <p class="card-title">Community</p>
+        <p class="card-text">Share your best photo with the tag #irontide for a chance to win.</p>
+      </div>
+    </div>
+  </div>
+  <div class="footer">
+    <span class="hint">Enter: select</span>
+    <span class="hint">Esc: back</span>
+    <span class="version">Version 1.4.2</span>
+  </div>
+</body>
+</rml>
