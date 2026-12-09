@@ -206,9 +206,28 @@ struct Premultiplied {
     float alpha;
 };
 
-// The side of the border that the point (x, y) is in, as border_side() of
-// rounded_box.slang gives it: 0 top, 1 right, 2 bottom, 3 left.
-std::size_t border_side(const rkui_material_data& material, float x_position, float y_position) {
+// The change of a local point for one screen pixel to the right (ddx) and
+// one down (ddy).
+struct LocalStep {
+    std::array<float, 2> along_x;
+    std::array<float, 2> along_y;
+};
+
+PixelSize pixel_size_of(const LocalStep& step) {
+    return PixelSize{
+        .mean = 0.5F * (std::hypot(step.along_x[0], step.along_x[1]) +
+                        std::hypot(step.along_y[0], step.along_y[1])),
+        .x = std::hypot(step.along_x[0], step.along_y[0]),
+        .y = std::hypot(step.along_x[1], step.along_y[1]),
+    };
+}
+
+// The border color at the local point (x, y), premultiplied, as
+// border_color() of rounded_box.slang gives it: the color of the side with
+// the smallest distance in border widths, blended with the next side over
+// one screen pixel at their join.
+Premultiplied border_color(const rkui_material_data& material, float x_position, float y_position,
+                           const LocalStep& step) {
     const rkui_rect& rect = material.shape.rect;
     const std::array<float, 4> distances = {
         y_position - rect.y,
@@ -217,26 +236,59 @@ std::size_t border_side(const rkui_material_data& material, float x_position, fl
         x_position - rect.x,
     };
     const std::span<const float, 4> widths(material.border_widths);
-    std::size_t side = 0;
-    float smallest = 0.0F;
+    std::array<float, 4> parts{};
+    std::array<std::array<float, 2>, 4> gradients{};
     for (std::size_t index = 0; index < 4; ++index) {
-        const float width = widths[index];
+        const float width = std::max(widths[index], 1e-6F);
         // A side with no width gets no pixels.
-        const float part =
-            width <= 0.0F ? 1e9F : std::span(distances)[index] / std::max(width, 1e-6F);
-        if (index == 0 || part < smallest) {
-            smallest = part;
-            side = index;
+        float& part = std::span(parts)[index];
+        part = (std::span(distances)[index] / width) + (widths[index] <= 0.0F ? 1e9F : 0.0F);
+    }
+    gradients[0] = {0.0F, 1.0F / std::max(widths[0], 1e-6F)};
+    gradients[1] = {-1.0F / std::max(widths[1], 1e-6F), 0.0F};
+    gradients[2] = {0.0F, -1.0F / std::max(widths[2], 1e-6F)};
+    gradients[3] = {1.0F / std::max(widths[3], 1e-6F), 0.0F};
+    std::size_t first = 0;
+    for (std::size_t index = 1; index < 4; ++index) {
+        if (std::span(parts)[index] < std::span(parts)[first]) {
+            first = index;
         }
     }
-    return side;
+    std::size_t second = first == 0 ? 1 : 0;
+    for (std::size_t index = 0; index < 4; ++index) {
+        if (index != first && std::span(parts)[index] < std::span(parts)[second]) {
+            second = index;
+        }
+    }
+    const std::array<float, 2>& near_gradient = std::span(gradients)[first];
+    const std::array<float, 2>& far_gradient = std::span(gradients)[second];
+    const float gradient_x = far_gradient[0] - near_gradient[0];
+    const float gradient_y = far_gradient[1] - near_gradient[1];
+    const float screen_x = (gradient_x * step.along_x[0]) + (gradient_y * step.along_x[1]);
+    const float screen_y = (gradient_x * step.along_y[0]) + (gradient_y * step.along_y[1]);
+    const float pixels = (std::span(parts)[second] - std::span(parts)[first]) /
+                         std::max(std::hypot(screen_x, screen_y), 1e-6F);
+    const float own = std::clamp(0.5F + pixels, 0.0F, 1.0F);
+    const std::span<const std::uint8_t, 4> near(std::span(material.border_colors)[first]);
+    const std::span<const std::uint8_t, 4> far(std::span(material.border_colors)[second]);
+    const float near_alpha = static_cast<float>(near[3]) / color_max;
+    const float far_alpha = static_cast<float>(far[3]) / color_max;
+    Premultiplied out{};
+    for (std::size_t channel = 0; channel < 3; ++channel) {
+        std::span(out.color)[channel] =
+            (static_cast<float>(near[channel]) / color_max * near_alpha * own) +
+            (static_cast<float>(far[channel]) / color_max * far_alpha * (1.0F - own));
+    }
+    out.alpha = (near_alpha * own) + (far_alpha * (1.0F - own));
+    return out;
 }
 
 // The color of RKUI_MATERIAL_ROUNDED_BOX at the local point (u, v), as
 // rounded_box.slang gives it before the clip.
 Premultiplied rounded_box_color(const rkui_material_data& material,
                                 const std::array<std::uint8_t, 4>& fill, float u_position,
-                                float v_position, const PixelSize& pixel) {
+                                float v_position, const LocalStep& step) {
+    const PixelSize pixel = pixel_size_of(step);
     const rkui_rect& rect = material.shape.rect;
     const std::span<const float, 4> widths(material.border_widths);
     const std::span<const float, 8> radii(material.shape.radii);
@@ -261,19 +313,18 @@ Premultiplied rounded_box_color(const rkui_material_data& material,
     if (inner.rect.width > 0.0F && inner.rect.height > 0.0F) {
         inside = rounded_rect_coverage(inner, u_position, v_position, pixel);
     }
-    const std::span<const std::uint8_t, 4> border(
-        std::span(material.border_colors)[border_side(material, u_position, v_position)]);
+    const Premultiplied border = border_color(material, u_position, v_position, step);
     // The border covers the part of the pixel in the shape and not in the
     // inner shape, so a side with no width gives no border. The fill covers
     // the rest of the shape: under an opaque border it does not show at the
     // outer edge, as Chrome keeps the background from bleeding there.
-    const float border_alpha =
-        static_cast<float>(border[3]) / color_max * std::max(outer - inside, 0.0F);
+    const float ring = std::max(outer - inside, 0.0F);
+    const float border_alpha = border.alpha * ring;
     const float fill_alpha = static_cast<float>(fill[3]) / color_max * (outer - border_alpha);
     Premultiplied out{};
     for (std::size_t channel = 0; channel < 3; ++channel) {
         std::span(out.color)[channel] =
-            (static_cast<float>(border[channel]) / color_max * border_alpha) +
+            (std::span(border.color)[channel] * ring) +
             (static_cast<float>(std::span(fill)[channel]) / color_max * fill_alpha);
     }
     out.alpha = border_alpha + fill_alpha;
@@ -320,12 +371,12 @@ void draw_quad(Target& target, const rkui_draw_command& command, const rkui_comm
                                                     (quad.right - quad.left));
                 const float v_position = quad.v0 + ((quad.v1 - quad.v0) * (center_y - quad.top) /
                                                     (quad.bottom - quad.top));
-                const float size_x = std::fabs((quad.u1 - quad.u0) / (quad.right - quad.left));
-                const float size_y = std::fabs((quad.v1 - quad.v0) / (quad.bottom - quad.top));
-                const PixelSize pixel_size{
-                    .mean = 0.5F * (size_x + size_y), .x = size_x, .y = size_y};
+                const LocalStep step{
+                    .along_x = {(quad.u1 - quad.u0) / (quad.right - quad.left), 0.0F},
+                    .along_y = {0.0F, (quad.v1 - quad.v0) / (quad.bottom - quad.top)},
+                };
                 const Premultiplied box =
-                    rounded_box_color(material, quad.color, u_position, v_position, pixel_size);
+                    rounded_box_color(material, quad.color, u_position, v_position, step);
                 for (std::size_t channel = 0; channel < 3; ++channel) {
                     float& value = std::span(pixel)[channel];
                     value = quantize((std::span(box.color)[channel] * clipped) +

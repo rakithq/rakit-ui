@@ -4,10 +4,14 @@
 // inner corner, as in a browser.
 import shapes;
 
-// The side of the border that the point p is in: 0 top, 1 right, 2 bottom,
-// 3 left. It is the side with the smallest distance to its outer edge,
-// measured in border widths.
-int border_side(float2 p) {
+// The border color at the point p, premultiplied. Each point is in the side
+// with the smallest distance to its outer edge, measured in border widths.
+// The colors of two sides meet on the line from the outer corner to the
+// inner corner, and blend over one screen pixel there, as in a browser.
+float4 border_color(float2 p) {
+    // The derivatives come before the branches of the loops.
+    float2 along_x = ddx(p);
+    float2 along_y = ddy(p);
     float4 rect = material.shape_rect;
     float4 widths = max(material.border_widths, 1e-6);
     float4 distances = float4(p.y - rect.y, rect.x + rect.z - p.x, rect.y + rect.w - p.y,
@@ -15,15 +19,31 @@ int border_side(float2 p) {
     float4 parts = distances / widths;
     // A side with no width gets no pixels.
     parts += select(material.border_widths <= 0.0, float4(1e9), float4(0.0));
-    int side = 0;
-    float smallest = parts.x;
+    // The change of each part along the local x and y.
+    float2 gradients[4] = { float2(0.0, 1.0 / widths.x), float2(-1.0 / widths.y, 0.0),
+                            float2(0.0, -1.0 / widths.z), float2(1.0 / widths.w, 0.0) };
+    int first = 0;
     for (int index = 1; index < 4; ++index) {
-        if (parts[index] < smallest) {
-            smallest = parts[index];
-            side = index;
+        if (parts[index] < parts[first]) {
+            first = index;
         }
     }
-    return side;
+    int second = first == 0 ? 1 : 0;
+    for (int index = 0; index < 4; ++index) {
+        if (index != first && parts[index] < parts[second]) {
+            second = index;
+        }
+    }
+    // The parts are linear in p, so the screen derivatives of their
+    // difference come from the derivatives of p. ddx() of the difference
+    // itself would mix two pairs of sides at the join.
+    float2 gradient = gradients[second] - gradients[first];
+    float2 screen = float2(dot(gradient, along_x), dot(gradient, along_y));
+    float pixels = (parts[second] - parts[first]) / max(length(screen), 1e-6);
+    float own = saturate(0.5 + pixels);
+    float4 near = material.border_colors[first];
+    float4 far = material.border_colors[second];
+    return float4(near.rgb * near.a, near.a) * own + float4(far.rgb * far.a, far.a) * (1.0 - own);
 }
 
 [shader("fragment")]
@@ -44,14 +64,15 @@ float4 main(Varyings input) : SV_Target0 {
     if (inner_rect.z > 0.0 && inner_rect.w > 0.0) {
         inner = rounded_rect_coverage(input.uv, inner_rect, inner_top, inner_bottom);
     }
-    float4 border = material.border_colors[border_side(input.uv)];
+    float4 border = border_color(input.uv);
     // The border covers the part of the pixel in the shape and not in the
     // inner shape, so a side with no width gives no border. The fill covers
     // the rest of the shape: under an opaque border it does not show at the
     // outer edge, as a browser keeps the background from bleeding there.
-    float border_alpha = border.a * max(outer - inner, 0.0);
+    float ring = max(outer - inner, 0.0);
+    float border_alpha = border.a * ring;
     float fill_alpha = input.color.a * (outer - border_alpha);
-    float3 color = border.rgb * border_alpha + input.color.rgb * fill_alpha;
+    float3 color = border.rgb * ring + input.color.rgb * fill_alpha;
     float alpha = border_alpha + fill_alpha;
     return straight(float4(color, alpha) * clip_coverage(input.point));
 }

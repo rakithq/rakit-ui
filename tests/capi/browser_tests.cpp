@@ -274,6 +274,25 @@ TEST_CASE("boxes with round corners and borders give the pixels of Chrome") {
     CHECK(plain.worst <= 12);
 }
 
+TEST_CASE("the colors of two border sides blend at their join, as in Chrome") {
+    const rakit::test::ImageScore mitered =
+        rakit::test::compare_image_with_browser("shape_edges", "mitered");
+    CHECK(mitered.error.empty());
+    std::fprintf(stderr, "%sshape_edges.html mitered: mean %.2f, worst %d\n", mitered.error.c_str(),
+                 mitered.score, mitered.worst);
+    CHECK(mitered.score <= 0.2);
+    CHECK(mitered.worst <= 12);
+    // Chrome draws an elliptical edge about 0.25 px inside the exact
+    // ellipse, so the round edge differs more than the joins.
+    const rakit::test::ImageScore joined =
+        rakit::test::compare_image_with_browser("shape_edges", "joined");
+    CHECK(joined.error.empty());
+    std::fprintf(stderr, "%sshape_edges.html joined: mean %.2f, worst %d\n", joined.error.c_str(),
+                 joined.score, joined.worst);
+    CHECK(joined.score <= 1.0);
+    CHECK(joined.worst <= 64);
+}
+
 TEST_CASE("box edges at part pixels move to whole pixels, as in Chrome") {
     for (const char* box : {"half", "shifted"}) {
         const rakit::test::ImageScore result =
