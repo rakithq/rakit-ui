@@ -274,6 +274,29 @@ TEST_CASE("boxes with round corners and borders give the pixels of Chrome") {
     CHECK(plain.worst <= 12);
 }
 
+TEST_CASE("checkboxes and ranges at part pixels are on whole pixels, as in Chrome") {
+    const auto score = [](const char* control) {
+        const rakit::test::ImageScore result =
+            rakit::test::compare_image_with_browser("shape_controls", control, 2.0F);
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "%sshape_controls.html %s: mean %.2f, worst %d\n",
+                     result.error.c_str(), control, result.score, result.worst);
+        return result;
+    };
+    // The looks copy Chrome's shapes only to about 0.5 px (ADR 0006), so
+    // single pixels differ more than the edges of boxes.
+    for (const char* control : {"checked", "empty", "big"}) {
+        const rakit::test::ImageScore result = score(control);
+        CHECK(result.score <= 2.0);
+        CHECK(result.worst <= 48);
+    }
+    // Chrome's track is about 1 px shorter at each end, and its thumb is
+    // about 0.4 px lower.
+    for (const char* control : {"slider", "moved_slider"}) {
+        CHECK(score(control).score <= 3.0);
+    }
+}
+
 TEST_CASE("the colors of two border sides blend at their join, as in Chrome") {
     const rakit::test::ImageScore mitered =
         rakit::test::compare_image_with_browser("shape_edges", "mitered");

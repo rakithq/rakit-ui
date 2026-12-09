@@ -5020,7 +5020,8 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
     constexpr float border = 1.0F;
     constexpr float ring_outset = 3.0F;
     constexpr float ring_radius = 3.0F;
-    const LayoutBox& box = document.boxes()[node];
+    // Chrome draws the look on whole device px, as other boxes.
+    const LayoutBox box = snapped(document.boxes()[node]);
     const LookState state = look_state(document, node);
     const auto ring = [&] noexcept {
         return paint_focus_ring(document, node, ring_outset, ring_radius);
@@ -5073,7 +5074,8 @@ std::expected<void, Error> Context::paint_focus_ring(const Document& document, N
     if ((document.states()[node] & element_state_focus) == 0 || !focus_visible_) {
         return {};
     }
-    const LayoutBox& box = document.boxes()[node];
+    // Chrome draws the look on whole device px, as other boxes.
+    const LayoutBox box = snapped(document.boxes()[node]);
     constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
     constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
     constexpr Color dark{.red = 0x10, .green = 0x10, .blue = 0x10, .alpha = 255};
@@ -5218,7 +5220,8 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
     // under the thumb, so its round end does not show.
     constexpr float track_height = 8.0F;
     constexpr float line = 1.0F;
-    const LayoutBox& box = document.boxes()[node];
+    // Chrome draws the look on whole device px, as other boxes.
+    const LayoutBox box = snapped(document.boxes()[node]);
     const Node& element = document.dom().nodes()[node];
     const LookState state = look_state(document, node);
     // The track and its border in each look state. A disabled range has
