@@ -287,8 +287,10 @@ jobs:
       - uses: actions/checkout@v7
 
       # Only the template has init-library.sh, and it has nothing to compare.
+      # A failed checkout must not block a merge: the job only warns.
       - name: Check out the template
         if: hashFiles('scripts/init-library.sh') == ''
+        continue-on-error: true
         uses: actions/checkout@v7
         with:
           repository: rakithq/rakit-template
@@ -298,11 +300,13 @@ jobs:
       - name: Compare the family files with the template
         if: hashFiles('scripts/init-library.sh') == ''
         run: |
-          if ! sh scripts/check-family-files.sh family-template >family-files.txt; then
-            cat family-files.txt
+          status=0
+          sh scripts/check-family-files.sh family-template >family-files.txt || status=$?
+          cat family-files.txt
+          if [ "$status" -eq 1 ]; then
             echo "::warning title=Family files::$(grep -c . family-files.txt) family file(s) are not the same as in rakit-template develop. Copy them from the template, or put the change into the template first."
-          else
-            cat family-files.txt
+          elif [ "$status" -ne 0 ]; then
+            echo "::warning title=Family files::Cannot compare the family files with rakit-template develop (exit status $status)."
           fi
 
   abi:

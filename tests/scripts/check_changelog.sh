@@ -160,9 +160,18 @@ git -C "$repo" remote set-url origin https://gitlab.com/example/lib.git
 expect "no links from a remote that is not on GitHub" 0 "$work/all.md" 0.1.0 2026-12-09
 git -C "$repo" remote remove origin
 
-# The default date is today in UTC.
-sed "1s/.*/## 0.1.0 ($(date -u +%Y-%m-%d))/" "$work/all.md" >"$work/today.md"
-expect "default date" 0 "$work/today.md" 0.1.0
+# The default date is today in UTC. A run at midnight can see two dates, so
+# the case runs again when the date changed during the run.
+for attempt in 1 2; do
+    today=$(date -u +%Y-%m-%d)
+    sed "1s/.*/## 0.1.0 ($today)/" "$work/all.md" >"$work/today.md"
+    failures_before=$failures
+    expect "default date" 0 "$work/today.md" 0.1.0
+    if [ "$today" = "$(date -u +%Y-%m-%d)" ] || [ "$attempt" -eq 2 ]; then
+        break
+    fi
+    failures=$failures_before
+done
 
 # After a tag: only the commits that the tag does not have. A tag that is not
 # a version does not count.

@@ -1,6 +1,5 @@
 # The family files: the files that must be the same in all Rakit libraries
-# (docs/adr/0004-family-files-copied-into-each-library.md). They contain no
-# library name. scripts/check-family-files.sh compares them with the
+# (the family files ADR in docs/adr). They contain no library name. scripts/check-family-files.sh compares them with the
 # template. One path per line, from the root of the repository.
 .clang-format
 .clang-tidy

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Compares the family files of this library with a checkout of the template
-# (docs/adr/0004-family-files-copied-into-each-library.md).
+# (the family files ADR in docs/adr).
 #
 #   scripts/check-family-files.sh TEMPLATE
 #
