@@ -185,7 +185,8 @@ static int save_image(SDL_Surface* surface, const char* file) {
     return SDL_SaveBMP(surface, file);
 }
 
-/* Draws one frame to an offscreen texture and saves it as a BMP file. */
+/* Draws one frame to an offscreen texture and saves it to `file` (see
+ * save_image). */
 static int save_screenshot(SDL_GPUDevice* device, const char* file, const hover_shot* hover) {
     rkui_context* context = NULL;
     rkui_texture_interface textures;
@@ -355,7 +356,7 @@ static int run_window(SDL_GPUDevice* device, int frames) {
         }
     }
     if (frames > 0) {
-        SDL_Log("drew %d frames", drawn);
+        SDL_Log("drew %d frames with the %s GPU driver", drawn, SDL_GetGPUDeviceDriver(device));
     }
     /* The context uses the textures of the renderer: it goes first. */
     rkui_context_destroy(context);
@@ -363,6 +364,17 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     SDL_ReleaseWindowFromGPUDevice(device, window);
     SDL_DestroyWindow(window);
     return ok;
+}
+
+/* Reads the N of --frames: a whole number from 1 to 100000 with nothing after
+ * it. Gives 0 for other text. */
+static int read_frames(const char* text) {
+    char* end = NULL;
+    const long value = SDL_strtol(text, &end, 10);
+    if (end == text || *end != '\0' || value < 1 || value > 100000) {
+        return 0;
+    }
+    return (int)value;
 }
 
 int main(int argc, char** argv) {
@@ -374,8 +386,8 @@ int main(int argc, char** argv) {
     int ok;
     SDL_zero(hover);
     if (argc == 3 && strcmp(argv[1], "--frames") == 0) {
-        frames = SDL_atoi(argv[2]);
-        if (frames < 1 || frames > 100000) {
+        frames = read_frames(argv[2]);
+        if (frames == 0) {
             SDL_Log("the frames must be from 1 to 100000");
             return 2;
         }

@@ -23,6 +23,7 @@ fi
 slangc=$1
 root=$(cd "$(dirname "$0")/.." && pwd)
 shaders="$root/backends/sdl3_gpu/shaders"
+mkdir -p "$shaders/hlsl" "$shaders/msl"
 
 # NAME STAGE OUTPUT: each shader, its stage and the base name of its output.
 while read -r name stage output; do

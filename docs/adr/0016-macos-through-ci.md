@@ -43,9 +43,10 @@ macOS license allows macOS only on Apple hardware.
 
 - The backend starts on Metal, and the macOS job finds a fault of the
   device, a shader, the window or the PNG file. It does not compare pixels:
-  the screenshots of the macOS runner and of a Linux GPU differ by a few
-  levels at soft edges, so a golden compare on macOS needs a tolerance. That
-  is a later change.
+  the screenshots of the macOS runner and of a Linux GPU differ in 1 % to
+  5 % of the pixels, mostly by a few levels at soft edges and by up to about
+  80 levels in a few pixels of turned text, so a golden compare on macOS
+  needs a tolerance. That is a later change.
 - A fault that shows only on a real Mac (another GPU, a Retina screen, a
   real display) is not found. The runner is a virtual machine.
 - GL 3.3 on macOS is not planned: Apple deprecated OpenGL.
