@@ -19,6 +19,8 @@ failures=0
 # The test must not depend on the git configuration of the user.
 export GIT_CONFIG_NOSYSTEM=1
 export GIT_CONFIG_GLOBAL=/dev/null
+# Git must not find a repository above the temporary folder.
+export GIT_CEILING_DIRECTORIES="$(dirname "$work")"
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com
 export GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
 
@@ -98,9 +100,16 @@ BREAKING CHANGE: the draw list of a round box changes."
 commit "fix(ui): a footer in the middle of a line does not count
 
 The text says that this is no BREAKING CHANGE: it is a fix."
+commit "fix(ui): change the order of the draw commands
+
+BREAKING-CHANGE: the hyphen form of the footer counts too."
+commit "fix(ui): change the size of the draw commands
+
+BREAKING CHANGE:a footer with no space after the colon counts too."
 commit "refactor(ui)!: rename the draw list fields"
 commit "feat(text): read the scope (a: b) to the first closing parenthesis"
 commit 'fix(test): show __LINE__, *a*, <slot> and \n as text, but not `a_b <c>`'
+commit 'fix(*_x): escape the scope, and the text after a lone ` such as _a_'
 
 # Without a tag and without a GitHub remote: all commits, and no links.
 cat >"$work/all.md" <<'EOF'
@@ -109,6 +118,8 @@ cat >"$work/all.md" <<'EOF'
 ### Breaking changes
 
 - **ui:** rename the draw list fields
+- **ui:** change the size of the draw commands
+- **ui:** change the order of the draw commands
 - **ui:** round box edges as Chrome does
 - **ui:** remove the old draw call (#40)
 
@@ -121,6 +132,7 @@ cat >"$work/all.md" <<'EOF'
 
 ### Fixes
 
+- **\*\_x:** escape the scope, and the text after a lone \` such as \_a\_
 - **test:** show \_\_LINE\_\_, \*a\*, \<slot> and \\n as text, but not `a_b <c>`
 - **ui:** a footer in the middle of a line does not count
 - **test:** fail a run with no test case
@@ -169,6 +181,28 @@ cat >"$work/after-tag.md" <<'EOF'
 - **ui:** keep the focus after a reload (#41)
 EOF
 expect "commits after the last tag" 0 "$work/after-tag.md" 0.2.0 2026-12-20
+
+# A version tag that HEAD does not contain stops the script: main was not
+# merged back into develop (or the merge was a squash), and the changelog
+# would show the last release again.
+git -C "$repo" checkout -q -b main v0.1.0
+commit "fix(ui): a fix on main only"
+git -C "$repo" tag -a v0.1.1 -m "Version 0.1.1"
+git -C "$repo" checkout -q develop
+expect "a version tag that HEAD does not contain" 2 "" 0.2.0 2026-12-20
+git -C "$repo" merge -q --no-ff -m "Merge branch 'main' into develop" main
+cat >"$work/after-merge.md" <<'EOF'
+## 0.2.0 (2026-12-20)
+
+### Features
+
+- **ui:** add a slider
+
+### Fixes
+
+- **ui:** keep the focus after a reload (#41)
+EOF
+expect "after the merge of the tag" 0 "$work/after-merge.md" 0.2.0 2026-12-20
 
 # A lightweight tag counts too.
 git -C "$repo" tag v0.2.0

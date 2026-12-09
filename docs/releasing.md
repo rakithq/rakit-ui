@@ -9,10 +9,10 @@ each part of the version promises is in
 
 - All pull requests for the release are merged into `develop`, and CI on
   `develop` is green.
-- Find the version. Before 1.0, a breaking change or a new feature since the
-  last tag needs a new minor version, and only fixes need a new patch
-  version (ADR 0013, point 4). The changelog script shows the breaking
-  changes, features and fixes since the last tag:
+- Find the version (ADR 0013, point 4). Before 1.0, a breaking change or a
+  new feature since the last tag needs a new minor version. When there are
+  only fixes, use a new patch version. The changelog script shows the
+  breaking changes, features and fixes since the last tag:
 
   ```sh
   sh scripts/changelog.sh 0.2.0
@@ -60,9 +60,9 @@ each part of the version promises is in
    git push origin origin/main:refs/heads/release/0.2.0
    ```
 
-   This step is necessary: the changelog script finds the last tag only when
-   `develop` contains it. Without the tag, the next changelog starts again at
-   the first commit.
+   Do not use a squash merge for this pull request. The changelog script
+   finds the last tag only when `develop` contains it. When `develop` does
+   not contain a version tag, the script stops with an error.
 
 ## Fix releases
 

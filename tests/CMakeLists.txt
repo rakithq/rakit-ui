@@ -39,7 +39,7 @@ endif()
 # shell and git.
 find_package(Git)
 if(Git_FOUND AND NOT WIN32)
-    add_test(NAME rakit_changelog_test
+    add_test(NAME rakit_check_changelog_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_changelog.sh ${PROJECT_SOURCE_DIR})
 endif()
 

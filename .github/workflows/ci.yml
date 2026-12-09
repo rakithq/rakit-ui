@@ -317,8 +317,8 @@ jobs:
           BASE: ${{ steps.base.outputs.ref }}
         run: |
           # A planned break is marked the Conventional Commits way:
-          # "type!: ..." or a "BREAKING CHANGE:" footer.
-          if git log --format=%B "$BASE..HEAD" | grep -Eq '^[a-z]+(\([^)]*\))?!:|^BREAKING CHANGE:'; then
+          # "type!: ..." or a "BREAKING CHANGE:" (or "BREAKING-CHANGE:") footer.
+          if git log --format=%B "$BASE..HEAD" | grep -Eq '^[a-z]+(\([^)]*\))?!:|^BREAKING[ -]CHANGE:'; then
             export RAKIT_ABI_ALLOW_BREAK=1
             echo "A commit marks a breaking change, so an ABI break is reported but allowed."
           fi

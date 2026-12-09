@@ -6,23 +6,34 @@
 #
 # Reads the commits that HEAD has and the last version tag (vX.Y.Z) does not
 # have, or all commits when there is no version tag. A merge commit does not
-# count, but the commits that it merges do. A commit with `!` before the colon
-# or with a `BREAKING CHANGE:` footer goes under "Breaking changes", `feat`
-# goes under "Features", and `fix` and `perf` go under "Fixes". Other types,
-# and subjects that are not Conventional Commits, do not go in. A `(#N)` at
-# the end of a subject becomes a link to pull request N when the `origin`
-# remote is on GitHub. Markdown shows the subject as it is: the script puts a
-# backslash before *, _, < and \ outside `code`.
+# count, but the commits that it merges do. The script stops when a version
+# tag is not in HEAD, because then the changelog shows a release again.
+#
+# The groups of the section:
+# - "Breaking changes": a commit with `!` before the colon, or with a
+#   `BREAKING CHANGE:` or `BREAKING-CHANGE:` footer.
+# - "Features": `feat`.
+# - "Fixes": `fix` and `perf`.
+# Other types do not go in. Subjects that are not Conventional Commits do not
+# go in.
+#
+# A `(#N)` at the end of a subject becomes a link to pull request N when the
+# `origin` remote is on GitHub. Markdown shows the scope and the subject as
+# they are: the script puts a backslash before *, _, <, \ and a lone `
+# outside `code`.
 #
 # Without --write, the script writes the section to standard output. With
-# --write, it puts the section into CHANGELOG.md at the top of the repository,
-# above the newest section, and makes the file when it does not exist.
+# --write, it puts the section into the CHANGELOG.md file of the repository.
+# The section goes above the newest section. The script makes the file when
+# it does not exist.
 #
-# VERSION is X.Y.Z without a "v". DATE is YYYY-MM-DD; the default is today in
-# UTC.
+# VERSION is X.Y.Z without a "v". DATE is YYYY-MM-DD. The default date is
+# today in UTC.
 #
 # Exit status: 0 on success, 1 if CHANGELOG.md already has a section for
-# VERSION, 2 on a usage or tool error.
+# VERSION, 2 on a usage or tool error, or when a version tag is not in HEAD.
+#
+# Needs: git, awk.
 set -eu
 
 usage() {
@@ -56,6 +67,12 @@ fi
 
 last_tag=$(git -C "$root" describe --tags --abbrev=0 \
     --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)
+unmerged=$(git -C "$root" tag -l --no-merged HEAD 'v[0-9]*.[0-9]*.[0-9]*')
+if [ -n "$unmerged" ]; then
+    echo "changelog: HEAD does not contain the version tag(s):" $unmerged >&2
+    echo "changelog: merge main into this branch with a merge commit first" >&2
+    exit 2
+fi
 if [ -n "$last_tag" ]; then
     range="$last_tag..HEAD"
 else
@@ -104,21 +121,15 @@ section=$(git -C "$root" log --no-merges --topo-order --format='%s%x1f%b%x1e' "$
             type = substr(head, 1, open - 1)
             scope = substr(head, open + 1, length(head) - open - 1)
         }
+        # The same pattern as the break check of the ABI job in CI.
         count = split(body, lines, "\n")
         for (i = 1; i <= count; i++) {
-            if (lines[i] ~ /^BREAKING[ -]CHANGE: /) {
+            if (lines[i] ~ /^BREAKING[ -]CHANGE:/) {
                 breaking = 1
             }
         }
-        # Markdown must show *, _, < and \ as text, but not in `code`.
-        parts = split(text, pieces, "`")
-        text = ""
-        for (i = 1; i <= parts; i++) {
-            if (i % 2 == 1) {
-                gsub(/[\\*_<]/, "\\\\&", pieces[i])
-            }
-            text = text (i > 1 ? "`" : "") pieces[i]
-        }
+        text = escape(text)
+        scope = escape(scope)
         if (repo != "" && match(text, / \(#[0-9]+\)$/)) {
             number = substr(text, RSTART + 3, RLENGTH - 4)
             text = substr(text, 1, RSTART - 1) " ([#" number "](" repo "/pull/" number "))"
@@ -131,6 +142,22 @@ section=$(git -C "$root" log --no-merges --topo-order --format='%s%x1f%b%x1e' "$
         } else if (type == "fix" || type == "perf") {
             fixes[++fix_count] = line
         }
+    }
+    # Markdown must show *, _, < and \ as text, but not in `code`. A lone `
+    # at the end does not start code, so it is text too.
+    function escape(text,    parts, pieces, i, result) {
+        parts = split(text, pieces, "`")
+        result = ""
+        for (i = 1; i <= parts; i++) {
+            if (i % 2 == 1 || i == parts) {
+                gsub(/[\\*_<`]/, "\\\\&", pieces[i])
+            }
+            if (i > 1) {
+                result = result (i == parts && i % 2 == 0 ? "\\`" : "`")
+            }
+            result = result pieces[i]
+        }
+        return result
     }
     function group(title, lines, count,    i) {
         if (count == 0) {
