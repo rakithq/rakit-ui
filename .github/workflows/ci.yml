@@ -149,17 +149,84 @@ jobs:
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
 
-      # The GLSL and HLSL reference shaders come from the Slang sources. The
-      # build downloaded the pinned slangc; the files in the repository must
-      # be what it makes.
+      # The GLSL, HLSL and MSL reference shaders come from the Slang sources.
+      # The build downloaded the pinned slangc; the files in the repository
+      # must be what it makes, and a new file must be in the repository too.
       - name: Check the generated reference shaders
         run: |
           sh scripts/generate-reference-shaders.sh build/ci-samples/_deps/rakit_ui_slang-src/bin/slangc
           git diff --exit-code -- backends/sdl3_gpu/shaders
+          untracked=$(git ls-files --others --exclude-standard -- backends/sdl3_gpu/shaders)
+          if [ -n "$untracked" ]; then
+            echo "Generated shaders that are not in the repository:"
+            echo "$untracked"
+            exit 1
+          fi
 
       # Without SDL3, the configure step only warns and skips the samples.
       - name: Check that the sample was built
         run: test -x build/ci-samples/samples/first_box
+
+  # The macOS runner has a Metal GPU, so this job also runs the samples. It
+  # is not a required check yet.
+  macos-samples:
+    name: macOS SDL3 backend and samples (Metal)
+    runs-on: macos-15
+    env:
+      SDL_TAG: release-3.4.20
+      # find_package(SDL3) looks here.
+      SDL3_ROOT: ${{ github.workspace }}/../sdl3
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja
+        run: command -v ninja || brew install ninja
+
+      - name: Cache SDL3
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-macos-15-arm64
+
+      # The SDL3 CMake files on macOS need the build folder in the source
+      # folder.
+      - name: Build SDL3
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$SDL_TAG" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/SDL"
+          cmake -S "$RUNNER_TEMP/SDL" -B "$RUNNER_TEMP/SDL/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$SDL3_ROOT" \
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$RUNNER_TEMP/SDL/build"
+          cmake --install "$RUNNER_TEMP/SDL/build"
+
+      - name: Configure, build and test
+        run: cmake --workflow --preset ci-samples
+
+      # Each sample opens its window and draws 60 frames, then saves one frame
+      # as a PNG file. A failure of the device, a shader or the file stops the
+      # job.
+      - name: Run the samples
+        timeout-minutes: 5
+        working-directory: build/ci-samples/samples
+        run: |
+          shots="$GITHUB_WORKSPACE/screenshots"
+          mkdir -p "$shots"
+          for sample in first_box text styles; do
+            "./$sample" --frames 60
+            "./$sample" --screenshot "$shots/$sample.png"
+          done
+          ./text --scale 2 --screenshot "$shots/text-scale-2.png"
+
+      - name: Upload the screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: macos-screenshots
+          path: screenshots/
+          retention-days: 30
+          if-no-files-found: error
 
   format:
     name: Format (clang-format)
