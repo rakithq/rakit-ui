@@ -2,10 +2,12 @@
 """Compares the C API benchmarks of two builds on the same machine.
 
     scripts/compare-benchmarks.py BASE NEW [--rounds N] [--limit FACTOR]
-                                  [--floor MS] [--summary FILE]
-    scripts/compare-benchmarks.py --no-base NEW [--rounds N] [--summary FILE]
+                                  [--floor MS] [--no-allocation NAME]...
+                                  [--summary FILE]
+    scripts/compare-benchmarks.py --no-base NEW [--rounds N]
+                                  [--no-allocation NAME]... [--summary FILE]
 
-BASE and NEW are rakit_ui_benchmarks programs: for example the base commit
+BASE and NEW are C API benchmark programs: for example the base commit
 of a pull request and the pull request. The script runs them in turns, N
 rounds each, so that a change in the speed of the machine hits both. The
 program that runs first changes at each round. For each benchmark it takes
@@ -19,9 +21,8 @@ silently.
 With --no-base, for a base from before the benchmarks, the script only runs
 NEW and reports its results.
 
-In the two forms, NEW must have the benchmark update_unchanged, with no
-allocation: the milestone 1 target of no allocation in a frame with no
-change.
+In the two forms, NEW must have each benchmark that a --no-allocation
+option names, with no allocation: for example a frame with no change.
 
 It prints a Markdown table, and appends it to FILE when given (for example
 $GITHUB_STEP_SUMMARY), so that a review can read it.
@@ -75,6 +76,7 @@ def main():
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--limit", type=float, default=1.10)
     parser.add_argument("--floor", type=float, default=0.01)
+    parser.add_argument("--no-allocation", action="append", default=[], metavar="NAME")
     parser.add_argument("--summary")
     options = parser.parse_args()
     if len(options.programs) != (1 if options.no_base else 2):
@@ -94,18 +96,19 @@ def main():
                 medians.setdefault(name, []).append(result["median_ms"])
                 if program == new_program and medians is new_medians:
                     new_allocations[name] = result["allocations"]
-    # The milestone 1 target of no allocation in a frame with no change.
-    unchanged_missing = "update_unchanged" not in new_medians
-    unchanged_allocates = not unchanged_missing and new_allocations["update_unchanged"] != 0
-    failed = unchanged_missing or unchanged_allocates
+    # The benchmarks that must not allocate, for example a frame with no change.
+    missing = [name for name in options.no_allocation if name not in new_medians]
+    allocating = [name for name in options.no_allocation
+                  if name in new_medians and new_allocations[name] != 0]
+    failed = bool(missing or allocating)
     if options.no_base:
         lines = ["| Benchmark | ms | Allocations | Result |", "| --- | ---: | ---: | --- |"]
         for name, values in new_medians.items():
-            verdict = "must be 0" if name == "update_unchanged" and unchanged_allocates else "ok"
+            verdict = "must be 0" if name in allocating else "ok"
             lines.append(f"| `{name}` | {statistics.median(values):.4f} | "
                          f"{new_allocations[name]} | {verdict} |")
-        if unchanged_missing:
-            lines.append("| `update_unchanged` | | | missing |")
+        for name in missing:
+            lines.append(f"| `{name}` | | | missing |")
     else:
         lines = ["| Benchmark | Base ms | New ms | Change | Result |",
                  "| --- | ---: | ---: | ---: | --- |"]
@@ -124,11 +127,11 @@ def main():
             if name not in new_medians:
                 failed = True
                 lines.append(f"| `{name}` | {statistics.median(values):.4f} | | | missing |")
-        if unchanged_missing and "update_unchanged" not in base_medians:
-            lines.append("| `update_unchanged` | | | | missing |")
-        if unchanged_allocates:
-            lines.append(f"| `update_unchanged` allocations | | "
-                         f"{new_allocations['update_unchanged']} | | must be 0 |")
+        for name in missing:
+            if name not in base_medians:
+                lines.append(f"| `{name}` | | | | missing |")
+        for name in allocating:
+            lines.append(f"| `{name}` allocations | | {new_allocations[name]} | | must be 0 |")
     table = "\n".join(lines) + "\n"
     print(table)
     if options.summary:

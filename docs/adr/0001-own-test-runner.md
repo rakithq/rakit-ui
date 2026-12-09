@@ -1,6 +1,7 @@
 # 1. Use a small own test runner, not a third-party test framework
 
-Status: accepted (2026-12-04)
+Status: accepted (2026-12-04). ADR 0017 adds the runner to the family
+files, which are the same in all libraries.
 
 ## Context
 

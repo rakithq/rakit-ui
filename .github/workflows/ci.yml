@@ -276,6 +276,35 @@ jobs:
           git add -A
           sh scripts/check-format.sh
 
+  # The family files must be the same as in the template
+  # (docs/adr/0017-family-files-copied-into-each-library.md). A difference
+  # gives a warning, not a failure: a fix can be in a library before it is in
+  # the template.
+  family:
+    name: Family files (against rakit-template)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Only the template has init-library.sh, and it has nothing to compare.
+      - name: Check out the template
+        if: hashFiles('scripts/init-library.sh') == ''
+        uses: actions/checkout@v7
+        with:
+          repository: rakithq/rakit-template
+          ref: develop
+          path: family-template
+
+      - name: Compare the family files with the template
+        if: hashFiles('scripts/init-library.sh') == ''
+        run: |
+          if ! sh scripts/check-family-files.sh family-template >family-files.txt; then
+            cat family-files.txt
+            echo "::warning title=Family files::$(grep -c . family-files.txt) family file(s) are not the same as in rakit-template develop. Copy them from the template, or put the change into the template first."
+          else
+            cat family-files.txt
+          fi
+
   abi:
     name: ABI check (C API)
     runs-on: ubuntu-24.04
@@ -334,6 +363,9 @@ jobs:
     env:
       CC: gcc-14
       CXX: g++-14
+      # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
+      # the milestone 1 target of no allocation in a frame with no change.
+      NO_ALLOCATION: --no-allocation update_unchanged
     steps:
       - uses: actions/checkout@v7
         with:
@@ -390,11 +422,12 @@ jobs:
         if: steps.base.outputs.ref != ''
         run: |
           python3 scripts/compare-benchmarks.py build/bench-base/benchmarks/rakit_ui_benchmarks \
-            build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"
+            build/bench-new/benchmarks/rakit_ui_benchmarks $NO_ALLOCATION \
+            --summary "$GITHUB_STEP_SUMMARY"
 
-      # Also with no base, the zero-allocation target is checked.
+      # Also with no base, the benchmarks that must not allocate are checked.
       - name: Run the benchmarks (no base to compare with)
         if: steps.base.outputs.ref == ''
         run: |
-          python3 scripts/compare-benchmarks.py --no-base --rounds 1 \
+          python3 scripts/compare-benchmarks.py --no-base --rounds 1 $NO_ALLOCATION \
             build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"

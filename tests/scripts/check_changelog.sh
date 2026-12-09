@@ -216,13 +216,16 @@ No breaking changes, features or fixes.
 EOF
 expect "no changelog lines" 0 "$work/empty.md" 0.2.1 2026-12-21
 
-# --write makes CHANGELOG.md, puts each new section above the newest one, and
-# refuses a version that already has a section.
+# --write makes CHANGELOG.md with a link to the semantic versioning ADR of the
+# library, puts each new section above the newest one, and refuses a version
+# that already has a section.
+mkdir -p "$repo/docs/adr"
+echo '# Semantic versioning' >"$repo/docs/adr/0042-semantic-versioning.md"
 cat >"$work/changelog-1.md" <<'EOF'
 # Changelog
 
 The changes in each release. The rules for the version numbers are in
-docs/adr/0013-semantic-versioning.md.
+docs/adr/0042-semantic-versioning.md.
 
 ## 0.2.1 (2026-12-21)
 
@@ -235,7 +238,7 @@ cat >"$work/changelog-2.md" <<'EOF'
 # Changelog
 
 The changes in each release. The rules for the version numbers are in
-docs/adr/0013-semantic-versioning.md.
+docs/adr/0042-semantic-versioning.md.
 
 ## 0.2.2 (2026-12-22)
 
@@ -258,6 +261,13 @@ printf '# Changelog\n\nText.\n\n## 0.2.2 (2026-12-22)\n\n### Fixes\n\n- **ui:** 
     >"$work/changelog-3.md"
 expect "write into a file with no section" 0 "" --write 0.2.2 2026-12-22
 expect_file "write into a file with no section" CHANGELOG.md "$work/changelog-3.md"
+
+# With no semantic versioning ADR, the new file names the ADR folder.
+rm -r "$repo/docs" "$repo/CHANGELOG.md"
+printf '# Changelog\n\nThe changes in each release. The rules for the version numbers are in\ndocs/adr.\n\n## 0.2.2 (2026-12-22)\n\n### Fixes\n\n- **ui:** draw the caret at the end of the text\n' \
+    >"$work/changelog-4.md"
+expect "write a new file with no ADR" 0 "" --write 0.2.2 2026-12-22
+expect_file "write a new file with no ADR" CHANGELOG.md "$work/changelog-4.md"
 
 # Usage errors.
 expect "no version" 2 ""
