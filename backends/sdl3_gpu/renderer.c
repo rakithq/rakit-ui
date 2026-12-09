@@ -1,15 +1,24 @@
 /* Rakit UI SDL3 GPU backend. See rakit_ui_sdl3_gpu.h. */
 #include "rakit_ui_sdl3_gpu.h"
 
+#include "glyph_coverage_frag_msl.h"
 #include "glyph_coverage_frag_spv.h"
+#include "glyph_frag_msl.h"
 #include "glyph_frag_spv.h"
+#include "gradient_frag_msl.h"
 #include "gradient_frag_spv.h"
+#include "nine_slice_frag_msl.h"
 #include "nine_slice_frag_spv.h"
 #include "rakit_ui.h"
+#include "rounded_box_frag_msl.h"
 #include "rounded_box_frag_spv.h"
+#include "shadow_frag_msl.h"
 #include "shadow_frag_spv.h"
+#include "solid_frag_msl.h"
 #include "solid_frag_spv.h"
+#include "solid_vert_msl.h"
 #include "solid_vert_spv.h"
+#include "textured_frag_msl.h"
 #include "textured_frag_spv.h"
 
 #include <SDL3/SDL.h>
@@ -123,15 +132,48 @@ typedef struct target_uniform {
     float height;
 } target_uniform;
 
-static SDL_GPUShader* create_shader(SDL_GPUDevice* device, const unsigned char* code,
-                                    size_t code_size, SDL_GPUShaderStage stage,
+/* One shader in each format that the backend has. */
+typedef struct shader_code {
+    const unsigned char* spirv;
+    size_t spirv_size;
+    /* MSL source text, with no zero at the end. */
+    const unsigned char* msl;
+    size_t msl_size;
+} shader_code;
+
+#define SHADER_CODE(name) {name##_spv, name##_spv_size, name##_msl, name##_msl_size}
+
+/* The shader format to use on `device`: SPIR-V if the device accepts it, else
+ * MSL (Metal). Gives SDL_GPU_SHADERFORMAT_INVALID for a device that accepts
+ * neither. */
+static SDL_GPUShaderFormat choose_shader_format(SDL_GPUDevice* device) {
+    const SDL_GPUShaderFormat formats = SDL_GetGPUShaderFormats(device);
+    if ((formats & SDL_GPU_SHADERFORMAT_SPIRV) != 0) {
+        return SDL_GPU_SHADERFORMAT_SPIRV;
+    }
+    if ((formats & SDL_GPU_SHADERFORMAT_MSL) != 0) {
+        return SDL_GPU_SHADERFORMAT_MSL;
+    }
+    return SDL_GPU_SHADERFORMAT_INVALID;
+}
+
+static SDL_GPUShader* create_shader(SDL_GPUDevice* device, SDL_GPUShaderFormat format,
+                                    const shader_code* code, SDL_GPUShaderStage stage,
                                     Uint32 uniform_buffers, Uint32 samplers) {
     SDL_GPUShaderCreateInfo info;
     SDL_zero(info);
-    info.code_size = code_size;
-    info.code = code;
-    info.entrypoint = "main";
-    info.format = SDL_GPU_SHADERFORMAT_SPIRV;
+    if (format == SDL_GPU_SHADERFORMAT_MSL) {
+        /* Metal does not accept "main" as a function name, so slangc gives
+         * the entry point another name. */
+        info.code_size = code->msl_size;
+        info.code = code->msl;
+        info.entrypoint = "main_0";
+    } else {
+        info.code_size = code->spirv_size;
+        info.code = code->spirv;
+        info.entrypoint = "main";
+    }
+    info.format = format;
     info.stage = stage;
     info.num_uniform_buffers = uniform_buffers;
     info.num_samplers = samplers;
@@ -142,13 +184,14 @@ static SDL_GPUShader* create_shader(SDL_GPUDevice* device, const unsigned char* 
  * the fragment shader `code`, with `samplers` samplers and two uniform
  * buffers (the material data and the clip). */
 static SDL_GPUGraphicsPipeline* create_pipeline(SDL_GPUDevice* device,
+                                                SDL_GPUShaderFormat shader_format,
                                                 SDL_GPUTextureFormat color_format,
-                                                const unsigned char* code, size_t code_size,
-                                                Uint32 samplers) {
-    SDL_GPUShader* vertex_shader = create_shader(device, solid_vert_spv, solid_vert_spv_size,
-                                                 SDL_GPU_SHADERSTAGE_VERTEX, 1, 0);
+                                                const shader_code* code, Uint32 samplers) {
+    static const shader_code vertex_code = SHADER_CODE(solid_vert);
+    SDL_GPUShader* vertex_shader =
+        create_shader(device, shader_format, &vertex_code, SDL_GPU_SHADERSTAGE_VERTEX, 1, 0);
     SDL_GPUShader* fragment_shader =
-        create_shader(device, code, code_size, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, samplers);
+        create_shader(device, shader_format, code, SDL_GPU_SHADERSTAGE_FRAGMENT, 2, samplers);
     SDL_GPUGraphicsPipeline* pipeline = NULL;
     if (vertex_shader != NULL && fragment_shader != NULL) {
         SDL_GPUVertexBufferDescription buffer;
@@ -209,12 +252,25 @@ static SDL_GPUGraphicsPipeline* create_pipeline(SDL_GPUDevice* device,
 
 rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureFormat color_format,
                                           rkui_sdl3_gpu_renderer** out_renderer) {
+    static const shader_code solid = SHADER_CODE(solid_frag);
+    static const shader_code glyph = SHADER_CODE(glyph_frag);
+    static const shader_code coverage = SHADER_CODE(glyph_coverage_frag);
+    static const shader_code textured = SHADER_CODE(textured_frag);
+    static const shader_code rounded_box = SHADER_CODE(rounded_box_frag);
+    static const shader_code shadow = SHADER_CODE(shadow_frag);
+    static const shader_code gradient = SHADER_CODE(gradient_frag);
+    static const shader_code nine_slice = SHADER_CODE(nine_slice_frag);
     rkui_sdl3_gpu_renderer* renderer;
+    SDL_GPUShaderFormat format;
     if (out_renderer == NULL) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     *out_renderer = NULL;
-    if (device == NULL || (SDL_GetGPUShaderFormats(device) & SDL_GPU_SHADERFORMAT_SPIRV) == 0) {
+    if (device == NULL) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    format = choose_shader_format(device);
+    if (format == SDL_GPU_SHADERFORMAT_INVALID) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     renderer = (rkui_sdl3_gpu_renderer*)SDL_calloc(1, sizeof(*renderer));
@@ -222,22 +278,14 @@ rkui_result rkui_sdl3_gpu_renderer_create(SDL_GPUDevice* device, SDL_GPUTextureF
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
     renderer->device = device;
-    renderer->pipeline =
-        create_pipeline(device, color_format, solid_frag_spv, solid_frag_spv_size, 0);
-    renderer->glyph_pipeline =
-        create_pipeline(device, color_format, glyph_frag_spv, glyph_frag_spv_size, 1);
-    renderer->coverage_pipeline = create_pipeline(device, color_format, glyph_coverage_frag_spv,
-                                                  glyph_coverage_frag_spv_size, 1);
-    renderer->textured_pipeline =
-        create_pipeline(device, color_format, textured_frag_spv, textured_frag_spv_size, 1);
-    renderer->rounded_box_pipeline =
-        create_pipeline(device, color_format, rounded_box_frag_spv, rounded_box_frag_spv_size, 0);
-    renderer->shadow_pipeline =
-        create_pipeline(device, color_format, shadow_frag_spv, shadow_frag_spv_size, 0);
-    renderer->gradient_pipeline =
-        create_pipeline(device, color_format, gradient_frag_spv, gradient_frag_spv_size, 0);
-    renderer->nine_slice_pipeline =
-        create_pipeline(device, color_format, nine_slice_frag_spv, nine_slice_frag_spv_size, 1);
+    renderer->pipeline = create_pipeline(device, format, color_format, &solid, 0);
+    renderer->glyph_pipeline = create_pipeline(device, format, color_format, &glyph, 1);
+    renderer->coverage_pipeline = create_pipeline(device, format, color_format, &coverage, 1);
+    renderer->textured_pipeline = create_pipeline(device, format, color_format, &textured, 1);
+    renderer->rounded_box_pipeline = create_pipeline(device, format, color_format, &rounded_box, 0);
+    renderer->shadow_pipeline = create_pipeline(device, format, color_format, &shadow, 0);
+    renderer->gradient_pipeline = create_pipeline(device, format, color_format, &gradient, 0);
+    renderer->nine_slice_pipeline = create_pipeline(device, format, color_format, &nine_slice, 1);
     {
         /* The SDF shader needs linear filtering. Coverage quads are on whole
          * pixels, so the filter does not change them. */

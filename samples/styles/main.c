@@ -8,8 +8,10 @@
  * the focus.
  *
  *   styles                       opens a window; close it to stop
+ *   styles --frames N            opens a window, draws N frames and stops
  *   styles [--overlay] --screenshot FILE [X Y SECONDS [press | wheel DY]]
- *                                draws one frame to FILE (BMP) and stops;
+ *                                draws one frame to FILE and stops (PNG
+ *                                when FILE ends in ".png", else BMP);
  *                                with --overlay, the debug overlay is on;
  *                                with X Y SECONDS, the pointer is at X, Y
  *                                and the transitions ran for SECONDS; with
@@ -168,7 +170,23 @@ static int run_hover(rkui_context* context, const hover_shot* hover) {
     return 1;
 }
 
-/* Draws one frame to an offscreen texture and saves it as a BMP file. */
+/* Saves `surface` to `file`: PNG when the name ends in ".png", else BMP.
+ * Gives 0 on failure. */
+static int save_image(SDL_Surface* surface, const char* file) {
+    const size_t length = SDL_strlen(file);
+    if (length >= 4 && SDL_strcasecmp(file + length - 4, ".png") == 0) {
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+        return SDL_SavePNG(surface, file);
+#else
+        SDL_SetError("PNG files need SDL 3.4 or later");
+        return 0;
+#endif
+    }
+    return SDL_SaveBMP(surface, file);
+}
+
+/* Draws one frame to an offscreen texture and saves it to `file` (see
+ * save_image). */
 static int save_screenshot(SDL_GPUDevice* device, const char* file, const hover_shot* hover) {
     rkui_context* context = NULL;
     rkui_texture_interface textures;
@@ -238,7 +256,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, const hover_
              * a little-endian machine and RGBA8888 on a big-endian one. */
             SDL_Surface* surface = SDL_CreateSurfaceFrom(
                 WINDOW_WIDTH, WINDOW_HEIGHT, SDL_PIXELFORMAT_RGBA32, pixels, (int)pitch);
-            ok = surface != NULL && SDL_SaveBMP(surface, file);
+            ok = surface != NULL && save_image(surface, file);
             SDL_DestroySurface(surface);
             SDL_UnmapGPUTransferBuffer(device, transfer);
         }
@@ -255,15 +273,18 @@ done:
     return ok;
 }
 
-/* Shows the UI in a window until the window closes. */
-static int run_window(SDL_GPUDevice* device) {
+/* Shows the UI in a window. It stops after `frames` frames, or with `frames`
+ * 0 when the window closes. */
+static int run_window(SDL_GPUDevice* device, int frames) {
     SDL_Window* window;
     rkui_sdl3_gpu_renderer* renderer = NULL;
     rkui_context* context = NULL;
     rkui_texture_interface textures;
+    Uint64 start_ticks;
     Uint64 last_ticks;
     rkui_debug_overlay_flags overlay = 0;
     int running = 1;
+    int drawn = 0;
     int ok = 1;
 
     window =
@@ -278,7 +299,8 @@ static int run_window(SDL_GPUDevice* device) {
         SDL_DestroyWindow(window);
         return 0;
     }
-    last_ticks = SDL_GetTicksNS();
+    start_ticks = SDL_GetTicksNS();
+    last_ticks = start_ticks;
     while (running && ok) {
         SDL_Event event;
         SDL_GPUCommandBuffer* command_buffer;
@@ -328,8 +350,22 @@ static int run_window(SDL_GPUDevice* device) {
         if (swapchain != NULL) {
             ok =
                 draw_frame(context, renderer, command_buffer, swapchain, width, height, delta_time);
+            ++drawn;
         }
         SDL_SubmitGPUCommandBuffer(command_buffer);
+        if (frames > 0 && drawn >= frames) {
+            running = 0;
+        } else if (frames > 0 &&
+                   ticks - start_ticks > (Uint64)(10 + frames / 10) * (Uint64)SDL_NS_PER_SECOND) {
+            /* The window gets no swapchain texture, for example when it is
+             * hidden: stop with an error after 10 s and 0.1 s for each frame
+             * (60 frames take 1 s at 60 Hz). */
+            SDL_Log("drew only %d of %d frames", drawn, frames);
+            ok = 0;
+        }
+    }
+    if (frames > 0) {
+        SDL_Log("drew %d frames with the %s GPU driver", drawn, SDL_GetGPUDeviceDriver(device));
     }
     /* The context uses the textures of the renderer: it goes first. */
     rkui_context_destroy(context);
@@ -339,13 +375,38 @@ static int run_window(SDL_GPUDevice* device) {
     return ok;
 }
 
+/* Reads the N of --frames: digits only, from 1 to 100000. Gives 0 for other
+ * text. */
+static int read_frames(const char* text) {
+    char* end = NULL;
+    long value;
+    /* strtol also accepts spaces and a sign before the digits. */
+    if (text[0] < '0' || text[0] > '9') {
+        return 0;
+    }
+    value = SDL_strtol(text, &end, 10);
+    if (*end != '\0' || value < 1 || value > 100000) {
+        return 0;
+    }
+    return (int)value;
+}
+
 int main(int argc, char** argv) {
     const char* screenshot = NULL;
     const char* program = argv[0];
     hover_shot hover;
     SDL_GPUDevice* device;
+    int frames = 0;
     int ok;
     SDL_zero(hover);
+    if (argc == 3 && strcmp(argv[1], "--frames") == 0) {
+        frames = read_frames(argv[2]);
+        if (frames == 0) {
+            SDL_Log("the frames must be from 1 to 100000");
+            return 2;
+        }
+        argc = 1;
+    }
     if (argc >= 2 && strcmp(argv[1], "--overlay") == 0) {
         hover.overlay = 1;
         --argc;
@@ -364,7 +425,8 @@ int main(int argc, char** argv) {
             hover.seconds = (float)SDL_atof(argv[5]);
         }
     } else if (argc != 1 || hover.overlay) {
-        SDL_Log("usage: %s [[--overlay] --screenshot FILE [X Y SECONDS [press | wheel DY]]]",
+        SDL_Log("usage: %s [--frames N | [--overlay] --screenshot FILE [X Y SECONDS [press | "
+                "wheel DY]]]",
                 program);
         return 2;
     }
@@ -373,13 +435,15 @@ int main(int argc, char** argv) {
         SDL_Log("cannot start SDL: %s", SDL_GetError());
         return 1;
     }
-    device = SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV, false, NULL);
+    device =
+        SDL_CreateGPUDevice(SDL_GPU_SHADERFORMAT_SPIRV | SDL_GPU_SHADERFORMAT_MSL, false, NULL);
     if (device == NULL) {
         SDL_Log("cannot make the GPU device: %s", SDL_GetError());
         SDL_Quit();
         return 1;
     }
-    ok = screenshot != NULL ? save_screenshot(device, screenshot, &hover) : run_window(device);
+    ok = screenshot != NULL ? save_screenshot(device, screenshot, &hover)
+                            : run_window(device, frames);
     SDL_DestroyGPUDevice(device);
     SDL_Quit();
     return ok ? 0 : 1;
