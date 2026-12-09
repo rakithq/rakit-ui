@@ -4,14 +4,17 @@ vertices 8
   1: xy 110 20 uv 0 0 rgba 255 0 0 255
   2: xy 110 60 uv 0 0 rgba 255 0 0 255
   3: xy 10 60 uv 0 0 rgba 255 0 0 255
-  4: xy 40 0 uv 0 0 rgba 0 0 255 255
-  5: xy 40 50 uv 0 0 rgba 0 0 255 255
-  6: xy 30 50 uv 0 0 rgba 0 0 255 255
-  7: xy 30 0 uv 0 0 rgba 0 0 255 255
+  4: xy 41 -1 uv -1 -1 rgba 0 0 255 255
+  5: xy 41 51 uv 51 -1 rgba 0 0 255 255
+  6: xy 29 51 uv 51 11 rgba 0 0 255 255
+  7: xy 29 -1 uv -1 11 rgba 0 0 255 255
 indices 12 (16-bit)
   0 1 2
   0 2 3
-  4 5 6
-  4 6 7
-commands 1
-  0: solid texture 0 indices 0+12 vertex_offset 0 no scissor
+  0 1 2
+  0 2 3
+commands 2
+  0: solid texture 0 indices 0+6 vertex_offset 0 no scissor
+  1: rounded_box texture 0 indices 6+6 vertex_offset 4 no scissor
+     shape 0 0 50 10 radii 0 0 0 0 0 0 0 0
+     border 0 0 0 0 colors 0 0 0 0, 0 0 0 0, 0 0 0 0, 0 0 0 0

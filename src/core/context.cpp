@@ -51,10 +51,11 @@ namespace {
 // The largest font size in device px with coverage glyphs: the image of a
 // larger glyph can be too large for an atlas page.
 constexpr float max_bitmap_text_size = 256.0F;
-// The pixel ratios that glyphs use. A larger ratio would make device px
-// positions overflow, and a smaller one would put all text on one baseline.
-constexpr float min_glyph_pixel_ratio = 0.25F;
-constexpr float max_glyph_pixel_ratio = 256.0F;
+// The pixel ratios that glyphs and box edges use. A larger ratio would make
+// device px positions overflow, and a smaller one would put all text on one
+// baseline.
+constexpr float min_pixel_ratio = 0.25F;
+constexpr float max_pixel_ratio = 256.0F;
 
 // A spread or a margin changes a box on both sides of each axis.
 constexpr float both_sides = 2.0F;
@@ -4375,6 +4376,7 @@ class PaintVisitor {
         bool clipped = false;
         rkui_rect clip{};
         rkui_command_clip shape_clip{};
+        float clip_margin = 0.0F;
     };
 
     PaintVisitor(Context& context, const Document& document) noexcept
@@ -4423,6 +4425,7 @@ class PaintVisitor {
         context_->clipped_ = saved.clipped;
         context_->clip_ = saved.clip;
         context_->shape_clip_ = saved.shape_clip;
+        context_->clip_margin_ = saved.clip_margin;
     }
     [[nodiscard]] const std::expected<void, Error>& result() const noexcept { return result_; }
 
@@ -4434,6 +4437,7 @@ class PaintVisitor {
             .clipped = context_->clipped_,
             .clip = context_->clip_,
             .shape_clip = context_->shape_clip_,
+            .clip_margin = context_->clip_margin_,
         };
     }
 
@@ -4453,6 +4457,7 @@ std::expected<void, Error> Context::paint_document(const Document& document) noe
     opacity_ = 1.0F;
     clipped_ = false;
     shape_clip_ = rkui_command_clip{};
+    clip_margin_ = 0.0F;
     PaintVisitor visitor(*this, document);
     PaintWalk<PaintVisitor>(document.dom(), document.styles(), document.boxes(),
                             document.inline_content(), layers_.span(), visitor)
@@ -4489,6 +4494,7 @@ void Context::set_layer_state(const Document& document, NodeIndex node) noexcept
     clipped_ = state.clipped;
     clip_ = state.clip;
     shape_clip_ = state.shape;
+    clip_margin_ = state.margin;
 }
 
 void Context::add_layer_state(const Document& document, NodeIndex node) noexcept {
@@ -4518,9 +4524,14 @@ void Context::add_layer_state(const Document& document, NodeIndex node) noexcept
         clipped_ = outer.clipped;
         clip_ = outer.clip;
         shape_clip_ = outer.shape;
+        clip_margin_ = outer.margin;
         clip_to(box, style, axes.x, axes.y);
-        clip_states_.push_back_within_capacity(
-            ClipState{.clipped = clipped_, .clip = clip_, .shape = shape_clip_});
+        clip_states_.push_back_within_capacity(ClipState{
+            .clipped = clipped_,
+            .clip = clip_,
+            .shape = shape_clip_,
+            .margin = clip_margin_,
+        });
         clip = static_cast<std::uint32_t>(clip_states_.size() - 1);
     }
     node_clips_.push_back_within_capacity(clip);
@@ -4559,7 +4570,7 @@ std::expected<void, Error> Context::prepare_layer_states(const Document& documen
 }
 
 std::expected<void, Error> Context::paint_own(const Document& document, NodeIndex node) noexcept {
-    const LayoutBox& box = document.boxes()[node];
+    const LayoutBox box = snapped(document.boxes()[node]);
     const Style& style = document.styles()[node];
     const Document::NodeImages images = images_of(document, node);
     if (const std::expected<void, Error> painted = node == canvas_node_
@@ -4624,8 +4635,8 @@ std::expected<void, Error> Context::paint_run(const Document& document,
             }
             opacity_ *= document.styles()[item.node].opacity;
             if (const std::expected<void, Error> painted =
-                    paint_background(document.boxes()[item.node], document.styles()[item.node],
-                                     images_of(document, item.node));
+                    paint_background(snapped(document.boxes()[item.node]),
+                                     document.styles()[item.node], images_of(document, item.node));
                 !painted) {
                 return painted;
             }
@@ -4816,8 +4827,7 @@ std::expected<void, Error> Context::paint_glyph(const Document& document, const 
     const Font& font = *document.font_faces()[glyph.face].font;
     // Glyph images and their places use device px. The baseline is on a
     // whole device px, so that all lines are as sharp as each other.
-    const float ratio =
-        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float ratio = device_pixel_ratio();
     const float device_size = glyph.size * ratio;
     const float device_x = (x_position + glyph.x_offset) * ratio;
     const float device_baseline = nearest_pixels((baseline - glyph.y_offset) * ratio);
@@ -5020,7 +5030,8 @@ std::expected<void, Error> Context::paint_checkbox(const Document& document,
     constexpr float border = 1.0F;
     constexpr float ring_outset = 3.0F;
     constexpr float ring_radius = 3.0F;
-    const LayoutBox& box = document.boxes()[node];
+    // Chrome draws the look on whole device px, as other boxes.
+    const LayoutBox box = snapped_place(document.boxes()[node]);
     const LookState state = look_state(document, node);
     const auto ring = [&] noexcept {
         return paint_focus_ring(document, node, ring_outset, ring_radius);
@@ -5073,7 +5084,8 @@ std::expected<void, Error> Context::paint_focus_ring(const Document& document, N
     if ((document.states()[node] & element_state_focus) == 0 || !focus_visible_) {
         return {};
     }
-    const LayoutBox& box = document.boxes()[node];
+    // Chrome draws the look on whole device px, as other boxes.
+    const LayoutBox box = snapped_place(document.boxes()[node]);
     constexpr Color clear{.red = 0, .green = 0, .blue = 0, .alpha = 0};
     constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
     constexpr Color dark{.red = 0x10, .green = 0x10, .blue = 0x10, .alpha = 255};
@@ -5218,7 +5230,8 @@ std::expected<void, Error> Context::paint_range(const Document& document, NodeIn
     // under the thumb, so its round end does not show.
     constexpr float track_height = 8.0F;
     constexpr float line = 1.0F;
-    const LayoutBox& box = document.boxes()[node];
+    // Chrome draws the look on whole device px, as other boxes.
+    const LayoutBox box = snapped_place(document.boxes()[node]);
     const Node& element = document.dom().nodes()[node];
     const LookState state = look_state(document, node);
     // The track and its border in each look state. A disabled range has
@@ -5676,9 +5689,10 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
 }
 
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
-    // Under a rotation, a solid rectangle would have jagged edges, so it is
-    // a rounded box with no radius: its shader gives the edges coverage.
-    if (!transform_.is_axis_aligned()) {
+    // Under a transform, the edges can be at part pixels, and a solid
+    // rectangle would have hard steps there. A rounded box with no radius
+    // gives the edges coverage, as Chrome does for a box with a transform.
+    if (!moves_whole_pixels()) {
         rkui_material_data data{};
         data.shape.rect =
             rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
@@ -5723,6 +5737,53 @@ Context::Quad Context::widened(Quad quad) noexcept {
     return quad;
 }
 
+float Context::device_pixel_ratio() const noexcept {
+    return std::clamp(viewport_.pixel_ratio, min_pixel_ratio, max_pixel_ratio);
+}
+
+bool Context::moves_whole_pixels() const noexcept {
+    if (!transform_.is_translation()) {
+        return false;
+    }
+    const auto ratio = static_cast<double>(device_pixel_ratio());
+    const auto x_pixels = static_cast<float>(transform_.e * ratio);
+    const auto y_pixels = static_cast<float>(transform_.f * ratio);
+    return nearest_pixels(x_pixels) == x_pixels && nearest_pixels(y_pixels) == y_pixels;
+}
+
+LayoutBox Context::snapped_place(const LayoutBox& box) const noexcept {
+    const float ratio = device_pixel_ratio();
+    LayoutBox out = box;
+    out.x = nearest_pixels(box.x * ratio) / ratio;
+    out.y = nearest_pixels(box.y * ratio) / ratio;
+    return out;
+}
+
+LayoutBox Context::snapped(const LayoutBox& box) const noexcept {
+    const float ratio = device_pixel_ratio();
+    // As in Chrome, a size above 1/16 device px that would snap to 0 keeps
+    // one device px, so a thin line does not go away.
+    constexpr float smallest_kept = 1.0F / 16.0F;
+    const auto snap_size = [ratio](float start, float size) noexcept {
+        const float snapped_size =
+            nearest_pixels((start + size) * ratio) - nearest_pixels(start * ratio);
+        return (snapped_size == 0.0F && size * ratio > smallest_kept ? 1.0F : snapped_size) / ratio;
+    };
+    LayoutBox out = snapped_place(box);
+    out.width = snap_size(box.x, box.width);
+    out.height = snap_size(box.y, box.height);
+    return out;
+}
+
+bool Context::on_device_pixels(const Quad& quad) const noexcept {
+    const float ratio = device_pixel_ratio();
+    const auto whole = [ratio](float value) noexcept {
+        const float pixels = value * ratio;
+        return nearest_pixels(pixels) == pixels;
+    };
+    return whole(quad.left) && whole(quad.top) && whole(quad.right) && whole(quad.bottom);
+}
+
 void Context::transform_corners(rkui_material material,
                                 std::span<rkui_vertex, vertices_per_quad> corners) const noexcept {
     if (transform_.is_identity()) {
@@ -5731,8 +5792,7 @@ void Context::transform_corners(rkui_material material,
     Affine transform = transform_;
     if (material == RKUI_MATERIAL_GLYPH_COVERAGE) {
         // Coverage glyphs stay on whole device px.
-        const auto ratio = static_cast<double>(
-            std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio));
+        const auto ratio = static_cast<double>(device_pixel_ratio());
         transform.e =
             static_cast<double>(nearest_pixels(static_cast<float>(transform.e * ratio))) / ratio;
         transform.f =
@@ -5759,7 +5819,9 @@ void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept 
     const std::array<float, radius_count> radii = padding_radii(box, style);
     const bool round =
         std::ranges::any_of(radii, [](float radius) noexcept { return radius > 0.0F; });
-    if (round || !transform_.is_axis_aligned()) {
+    // A scissor has hard edges on whole px, so the clip of a box whose
+    // edges can be at part px after its transform needs the shape clip too.
+    if (round || !moves_whole_pixels()) {
         const std::expected<Affine, NoInverse> back = inverse(transform_);
         const Affine to_shape = back ? *back : Affine{};
         shape_clip_ = rkui_command_clip{};
@@ -5780,7 +5842,11 @@ void Context::set_shape_clip(const LayoutBox& box, const Style& style) noexcept 
     }
 }
 
-void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, bool clip_y) noexcept {
+void Context::clip_to(const LayoutBox& layout_box, const Style& style, bool clip_x,
+                      bool clip_y) noexcept {
+    // The clip has the snapped edges of the box, as its background has.
+    const LayoutBox box = snapped(layout_box);
+    const rkui_command_clip outer_shape = shape_clip_;
     if (clip_x && clip_y) {
         set_shape_clip(box, style);
     }
@@ -5809,11 +5875,46 @@ void Context::clip_to(const LayoutBox& box, const Style& style, bool clip_x, boo
     auto new_top = static_cast<float>(*std::ranges::min_element(y_values));
     auto new_right = static_cast<float>(*std::ranges::max_element(x_values));
     auto new_bottom = static_cast<float>(*std::ranges::max_element(y_values));
+    float margin = 0.0F;
+    if (clip_x && clip_y && !moves_whole_pixels()) {
+        // The shape clip gives the soft edge, which can be out of the
+        // bounding box by a part of a px: the scissor keeps one device px
+        // more on each side for it.
+        margin = 1.0F / device_pixel_ratio();
+        new_left -= margin;
+        new_top -= margin;
+        new_right += margin;
+        new_bottom += margin;
+    }
+    // Each command has only the nearest shape clip.
+    bool replaced = clip_x && clip_y && !same_shape(outer_shape, shape_clip_);
+    rkui_rect outer = clip_;
+    if (clipped_ && replaced && outer_shape.kind != RKUI_CLIP_NONE && new_left <= outer.x &&
+        new_top <= outer.y && new_right >= outer.x + outer.width &&
+        new_bottom >= outer.y + outer.height) {
+        // The outer shape clip is inside this one, so it cuts more: it stays.
+        shape_clip_ = outer_shape;
+        replaced = false;
+    } else if (clipped_ && replaced) {
+        // This clip takes the place of the outer shape clip, which then
+        // limits the quads only with its scissor: the scissor gives up the
+        // margin of the outer soft edge, else the quads would paint over
+        // that edge.
+        outer.x += clip_margin_;
+        outer.y += clip_margin_;
+        outer.width = std::max(outer.width - (both_sides * clip_margin_), 0.0F);
+        outer.height = std::max(outer.height - (both_sides * clip_margin_), 0.0F);
+    }
     if (clipped_) {
-        new_left = std::max(new_left, clip_.x);
-        new_top = std::max(new_top, clip_.y);
-        new_right = std::min(new_right, clip_.x + clip_.width);
-        new_bottom = std::min(new_bottom, clip_.y + clip_.height);
+        new_left = std::max(new_left, outer.x);
+        new_top = std::max(new_top, outer.y);
+        new_right = std::min(new_right, outer.x + outer.width);
+        new_bottom = std::min(new_bottom, outer.y + outer.height);
+    }
+    // With no shape clip of its own, the outer shape clip and its margin
+    // stay.
+    if (replaced) {
+        clip_margin_ = margin;
     }
     clipped_ = true;
     clip_ = rkui_rect{
@@ -5882,9 +5983,12 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];
     color = faded(color);
-    // Under a rotation, the edge pixels of a shape can be outside the quad,
-    // so the quad of a material with a shape gets 1 px more on each side.
-    const Quad area = data != nullptr && !transform_.is_axis_aligned() ? widened(quad) : quad;
+    // When a side of the quad is not on whole device px after the
+    // transform, the soft edge of the shape goes out of the quad, so the
+    // quad of a material with a shape gets 1 px more on each side.
+    const Quad area = data != nullptr && (!moves_whole_pixels() || !on_device_pixels(quad))
+                          ? widened(quad)
+                          : quad;
     const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
                                       float v_coordinate) noexcept {
         rkui_vertex vertex{};

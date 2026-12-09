@@ -543,6 +543,22 @@ class Context {
     // A quad with 1 px more on each side, in its positions and its local u
     // and v.
     static Quad widened(Quad quad) noexcept;
+    // The pixel ratio of the viewport, limited to the ratios that glyphs
+    // and box edges use.
+    [[nodiscard]] float device_pixel_ratio() const noexcept;
+    // True when the transform of the box that build_draw_list() paints
+    // moves it by whole device px only, so edges on whole device px stay
+    // there.
+    [[nodiscard]] bool moves_whole_pixels() const noexcept;
+    // `box` with its edges moved to the nearest whole device px, in the
+    // space of the box before its transform, as Chrome snaps boxes.
+    [[nodiscard]] LayoutBox snapped(const LayoutBox& box) const noexcept;
+    // True when each side of `quad` is on whole device px (before the
+    // transform).
+    [[nodiscard]] bool on_device_pixels(const Quad& quad) const noexcept;
+    // `box` moved so that its top left corner is on whole device px, with
+    // its size kept, as Chrome places the look of a form control.
+    [[nodiscard]] LayoutBox snapped_place(const LayoutBox& box) const noexcept;
     // Moves the positions of the corners of a quad by the transform of the
     // box that build_draw_list() paints.
     void transform_corners(rkui_material material,
@@ -1117,6 +1133,9 @@ class Context {
     rkui_rect clip_{};
     // The clip of the quads that a scissor cannot give, or RKUI_CLIP_NONE.
     rkui_command_clip shape_clip_{};
+    // How much clip_ is wider than its clip on each side, for the soft edge
+    // of the shape clip (clip_to()).
+    float clip_margin_ = 0.0F;
     // The product of the opacity of the box that build_draw_list() paints
     // and of its parents.
     float opacity_ = 1.0F;
@@ -1135,6 +1154,7 @@ class Context {
         bool clipped = false;
         rkui_rect clip{};
         rkui_command_clip shape{};
+        float margin = 0.0F;
     };
     // For each node of the document that paint draws: the index in
     // transforms_ of the transform of its parents and itself, the product of

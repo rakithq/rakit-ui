@@ -1,9 +1,9 @@
 changed 1
 vertices 4
-  0: xy 75 -75 uv 0 0 rgba 255 0 0 255
-  1: xy 75 125 uv 100 0 rgba 255 0 0 255
-  2: xy 25 125 uv 100 50 rgba 255 0 0 255
-  3: xy 25 -75 uv 0 50 rgba 255 0 0 255
+  0: xy 76 -77 uv -1 -1 rgba 255 0 0 255
+  1: xy 76 127 uv 101 -1 rgba 255 0 0 255
+  2: xy 24 127 uv 101 51 rgba 255 0 0 255
+  3: xy 24 -77 uv -1 51 rgba 255 0 0 255
 indices 6 (16-bit)
   0 1 2
   0 2 3
