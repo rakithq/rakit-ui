@@ -94,8 +94,25 @@ public float pixel_size(float2 p) {
 }
 
 // The part of the pixel at p that is inside a rounded rectangle, from 0 to 1.
+// Near a square corner, it is the part inside each of the two edges
+// multiplied, as the area of a pixel at a corner is: the distance to the
+// corner would give that pixel too much coverage.
 public float rounded_rect_coverage(float2 p, float4 rect, float4 radii_top, float4 radii_bottom) {
-    return saturate(0.5 - rounded_rect_distance(p, rect, radii_top, radii_bottom) / pixel_size(p));
+    // The derivatives come before the branch: the pixels of a 2 x 2 block
+    // can take different branches.
+    float size = pixel_size(p);
+    // The size of one screen pixel across each axis of the local space.
+    float2 axis_size = max(float2(length(float2(ddx(p.x), ddy(p.x))),
+                                  length(float2(ddx(p.y), ddy(p.y)))),
+                           1e-6);
+    float2 half_size = rect.zw * 0.5;
+    float2 offset = p - (rect.xy + half_size);
+    float2 radius = min(corner_radii(offset, radii_top, radii_bottom), half_size);
+    if (radius.x <= 0.0 || radius.y <= 0.0) {
+        float2 inside = saturate(0.5 - (abs(offset) - half_size) / axis_size);
+        return inside.x * inside.y;
+    }
+    return saturate(0.5 - rounded_rect_distance(p, rect, radii_top, radii_bottom) / size);
 }
 
 // The coverage of the shape of the material data.

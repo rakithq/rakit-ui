@@ -925,8 +925,10 @@ typedef struct rkui_viewport {
      * list: for a screen with a high pixel density, the host scales it by
      * this ratio. Glyph images of RKUI_MATERIAL_GLYPH_COVERAGE have the size
      * of device pixels, and the library puts them and the baselines of text
-     * on whole device pixels. For glyphs, a ratio below 0.25 acts as 0.25,
-     * and a ratio above 256 acts as 256.
+     * on whole device pixels. The library also puts the edges of each box on
+     * whole device pixels before the CSS transform of the box, as a browser
+     * does, so straight edges stay sharp. For glyphs and box edges, a ratio
+     * below 0.25 acts as 0.25, and a ratio above 256 acts as 256.
      */
     float pixel_ratio;
     /**

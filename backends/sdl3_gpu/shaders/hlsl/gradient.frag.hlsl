@@ -80,6 +80,11 @@ float stop_offset_0(int index_1)
     return material_0.stop_offsets_0[index_1 / 4L][index_1 % 4L];
 }
 
+float pixel_size_0(float2 p_1)
+{
+    return max(0.5f * (length(ddx(p_1)) + length(ddy(p_1))), 9.99999997475242708e-07f);
+}
+
 float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0)
 {
     float2 _S4;
@@ -106,10 +111,10 @@ float2 corner_radii_0(float2 offset_0, float4 radii_top_0, float4 radii_bottom_0
     return _S4;
 }
 
-float rounded_rect_distance_0(float2 p_1, float4 rect_1, float4 radii_top_1, float4 radii_bottom_1)
+float rounded_rect_distance_0(float2 p_2, float4 rect_1, float4 radii_top_1, float4 radii_bottom_1)
 {
     float2 half_size_0 = rect_1.zw * 0.5f;
-    float2 offset_1 = p_1 - (rect_1.xy + half_size_0);
+    float2 offset_1 = p_2 - (rect_1.xy + half_size_0);
     float2 _S5 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
     float2 edge_0 = abs(offset_1) - half_size_0;
     float2 q_0 = edge_0 + _S5;
@@ -146,14 +151,30 @@ float rounded_rect_distance_0(float2 p_1, float4 rect_1, float4 radii_top_1, flo
     return length(max(edge_0, (float2)0.0f)) + min(max(edge_0.x, edge_0.y), 0.0f);
 }
 
-float pixel_size_0(float2 p_2)
-{
-    return max(0.5f * (length(ddx(p_2)) + length(ddy(p_2))), 9.99999997475242708e-07f);
-}
-
 float rounded_rect_coverage_0(float2 p_3, float4 rect_2, float4 radii_top_2, float4 radii_bottom_2)
 {
-    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
+    float size_2 = pixel_size_0(p_3);
+    float _S7 = p_3.x;
+    float _S8 = p_3.y;
+    float2 _S9 = max(float2(length(float2(ddx(_S7), ddy(_S7))), length(float2(ddx(_S8), ddy(_S8)))), (float2)9.99999997475242708e-07f);
+    float2 half_size_1 = rect_2.zw * 0.5f;
+    float2 offset_2 = p_3 - (rect_2.xy + half_size_1);
+    float2 _S10 = min(corner_radii_0(offset_2, radii_top_2, radii_bottom_2), half_size_1);
+    bool _S11;
+    if((_S10.x) <= 0.0f)
+    {
+        _S11 = true;
+    }
+    else
+    {
+        _S11 = (_S10.y) <= 0.0f;
+    }
+    if(_S11)
+    {
+        float2 inside_0 = saturate(0.5f - (abs(offset_2) - half_size_1) / _S9);
+        return inside_0.x * inside_0.y;
+    }
+    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_2, radii_top_2, radii_bottom_2) / size_2);
 }
 
 float shape_coverage_0(float2 p_4)
@@ -167,24 +188,24 @@ float clip_coverage_0(float2 point_0)
     {
         return 1.0f;
     }
-    float _S7 = point_0.x;
-    float _S8 = point_0.y;
-    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S7 + clip_0.matrix_0.z * _S8 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S7 + clip_0.matrix_0.w * _S8 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
+    float _S12 = point_0.x;
+    float _S13 = point_0.y;
+    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S12 + clip_0.matrix_0.z * _S13 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S12 + clip_0.matrix_0.w * _S13 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
 }
 
 float4 straight_0(float4 premultiplied_0)
 {
-    float _S9 = premultiplied_0.w;
-    float4 _S10;
-    if(_S9 > 0.0f)
+    float _S14 = premultiplied_0.w;
+    float4 _S15;
+    if(_S14 > 0.0f)
     {
-        _S10 = float4(premultiplied_0.xyz / _S9, _S9);
+        _S15 = float4(premultiplied_0.xyz / _S14, _S14);
     }
     else
     {
-        _S10 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        _S15 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return _S10;
+    return _S15;
 }
 
 struct Varyings_0
@@ -197,32 +218,32 @@ struct Varyings_0
 
 float4 main(Varyings_0 input_0) : SV_TARGET
 {
-    int _S11 = int(material_0.params_0.z);
-    float _S12 = gradient_place_0(input_0.uv_0);
+    int _S16 = int(material_0.params_0.z);
+    float _S17 = gradient_place_0(input_0.uv_0);
     float4 color_1 = premultiplied_stop_0(int(0));
     int index_2 = 1L;
     for(;;)
     {
-        if(index_2 < _S11)
+        if(index_2 < _S16)
         {
         }
         else
         {
             break;
         }
-        int _S13 = index_2 - 1L;
-        float start_0 = stop_offset_0(_S13);
+        int _S18 = index_2 - 1L;
+        float start_0 = stop_offset_0(_S18);
         float end_0 = stop_offset_0(index_2);
-        if(_S12 >= end_0)
+        if(_S17 >= end_0)
         {
             color_1 = premultiplied_stop_0(index_2);
         }
         else
         {
             float4 color_2;
-            if(_S12 > start_0)
+            if(_S17 > start_0)
             {
-                color_2 = lerp(premultiplied_stop_0(_S13), premultiplied_stop_0(index_2), (float4)((_S12 - start_0) / max(end_0 - start_0, 9.99999997475242708e-07f)));
+                color_2 = lerp(premultiplied_stop_0(_S18), premultiplied_stop_0(index_2), (float4)((_S17 - start_0) / max(end_0 - start_0, 9.99999997475242708e-07f)));
             }
             else
             {

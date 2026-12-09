@@ -56,6 +56,16 @@ float saturate_0(float x_0)
     return clamp(x_0, 0.0, 1.0);
 }
 
+vec2 saturate_1(vec2 x_1)
+{
+    return clamp(x_1, vec2(0.0), vec2(1.0));
+}
+
+float pixel_size_0(vec2 p_0)
+{
+    return max(0.5 * (length(dFdx(p_0)) + length(dFdy(p_0))), 9.99999997475242708e-07);
+}
+
 vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
 {
     vec2 _S1;
@@ -82,10 +92,10 @@ vec2 corner_radii_0(vec2 offset_0, vec4 radii_top_0, vec4 radii_bottom_0)
     return _S1;
 }
 
-float rounded_rect_distance_0(vec2 p_0, vec4 rect_1, vec4 radii_top_1, vec4 radii_bottom_1)
+float rounded_rect_distance_0(vec2 p_1, vec4 rect_1, vec4 radii_top_1, vec4 radii_bottom_1)
 {
     vec2 half_size_0 = rect_1.zw * 0.5;
-    vec2 offset_1 = p_0 - (rect_1.xy + half_size_0);
+    vec2 offset_1 = p_1 - (rect_1.xy + half_size_0);
     vec2 _S2 = min(corner_radii_0(offset_1, radii_top_1, radii_bottom_1), half_size_0);
     vec2 edge_0 = abs(offset_1) - half_size_0;
     vec2 q_0 = edge_0 + _S2;
@@ -122,14 +132,30 @@ float rounded_rect_distance_0(vec2 p_0, vec4 rect_1, vec4 radii_top_1, vec4 radi
     return length(max(edge_0, vec2(0.0))) + min(max(edge_0.x, edge_0.y), 0.0);
 }
 
-float pixel_size_0(vec2 p_1)
-{
-    return max(0.5 * (length(dFdx(p_1)) + length(dFdy(p_1))), 9.99999997475242708e-07);
-}
-
 float rounded_rect_coverage_0(vec2 p_2, vec4 rect_2, vec4 radii_top_2, vec4 radii_bottom_2)
 {
-    return saturate_0(0.5 - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+    float size_1 = pixel_size_0(p_2);
+    float _S4 = p_2.x;
+    float _S5 = p_2.y;
+    vec2 _S6 = max(vec2(length(vec2(dFdx(_S4), dFdy(_S4))), length(vec2(dFdx(_S5), dFdy(_S5)))), vec2(9.99999997475242708e-07));
+    vec2 half_size_1 = rect_2.zw * 0.5;
+    vec2 offset_2 = p_2 - (rect_2.xy + half_size_1);
+    vec2 _S7 = min(corner_radii_0(offset_2, radii_top_2, radii_bottom_2), half_size_1);
+    bool _S8;
+    if((_S7.x) <= 0.0)
+    {
+        _S8 = true;
+    }
+    else
+    {
+        _S8 = (_S7.y) <= 0.0;
+    }
+    if(_S8)
+    {
+        vec2 inside_0 = saturate_1(0.5 - (abs(offset_2) - half_size_1) / _S6);
+        return inside_0.x * inside_0.y;
+    }
+    return saturate_0(0.5 - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / size_1);
 }
 
 float shape_coverage_0(vec2 p_3)
@@ -139,11 +165,11 @@ float shape_coverage_0(vec2 p_3)
 
 int border_side_0(vec2 p_4)
 {
-    float _S4 = p_4.y;
-    float _S5 = material_0.shape_rect_0.y;
-    float _S6 = material_0.shape_rect_0.x;
-    float _S7 = p_4.x;
-    vec4 parts_0 = vec4(_S4 - _S5, _S6 + material_0.shape_rect_0.z - _S7, _S5 + material_0.shape_rect_0.w - _S4, _S7 - _S6) / max(material_0.border_widths_0, vec4(9.99999997475242708e-07)) + mix(vec4(0.0), vec4(1.0e+09), lessThanEqual(material_0.border_widths_0,vec4(0.0)));
+    float _S9 = p_4.y;
+    float _S10 = material_0.shape_rect_0.y;
+    float _S11 = material_0.shape_rect_0.x;
+    float _S12 = p_4.x;
+    vec4 parts_0 = vec4(_S9 - _S10, _S11 + material_0.shape_rect_0.z - _S12, _S10 + material_0.shape_rect_0.w - _S9, _S12 - _S11) / max(material_0.border_widths_0, vec4(9.99999997475242708e-07)) + mix(vec4(0.0), vec4(1.0e+09), lessThanEqual(material_0.border_widths_0,vec4(0.0)));
     float smallest_0 = parts_0.x;
     int side_0 = 0;
     int index_0 = 1;
@@ -156,10 +182,10 @@ int border_side_0(vec2 p_4)
         {
             break;
         }
-        int _S8 = index_0;
+        int _S13 = index_0;
         if((parts_0[index_0]) < smallest_0)
         {
-            smallest_0 = parts_0[_S8];
+            smallest_0 = parts_0[_S13];
             side_0 = index_0;
         }
         index_0 = index_0 + 1;
@@ -173,24 +199,24 @@ float clip_coverage_0(vec2 point_0)
     {
         return 1.0;
     }
-    float _S9 = point_0.x;
-    float _S10 = point_0.y;
-    return rounded_rect_coverage_0(vec2(clip_0.matrix_0.x * _S9 + clip_0.matrix_0.z * _S10 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S9 + clip_0.matrix_0.w * _S10 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[0], clip_0.radii_0[1]);
+    float _S14 = point_0.x;
+    float _S15 = point_0.y;
+    return rounded_rect_coverage_0(vec2(clip_0.matrix_0.x * _S14 + clip_0.matrix_0.z * _S15 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S14 + clip_0.matrix_0.w * _S15 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[0], clip_0.radii_0[1]);
 }
 
 vec4 straight_0(vec4 premultiplied_0)
 {
-    float _S11 = premultiplied_0.w;
-    vec4 _S12;
-    if(_S11 > 0.0)
+    float _S16 = premultiplied_0.w;
+    vec4 _S17;
+    if(_S16 > 0.0)
     {
-        _S12 = vec4(premultiplied_0.xyz / _S11, _S11);
+        _S17 = vec4(premultiplied_0.xyz / _S16, _S16);
     }
     else
     {
-        _S12 = vec4(0.0, 0.0, 0.0, 0.0);
+        _S17 = vec4(0.0, 0.0, 0.0, 0.0);
     }
-    return _S12;
+    return _S17;
 }
 
 layout(location = 0)
@@ -207,30 +233,30 @@ in vec2 input_point_0;
 
 void main()
 {
-    float _S13 = material_0.border_widths_0.w;
-    float _S14 = material_0.border_widths_0.x;
-    float _S15 = material_0.border_widths_0.y;
-    float _S16 = material_0.shape_rect_0.z - _S15 - _S13;
-    float _S17 = material_0.border_widths_0.z;
-    float _S18 = material_0.shape_rect_0.w - _S14 - _S17;
-    vec4 inner_rect_0 = vec4(material_0.shape_rect_0.x + _S13, material_0.shape_rect_0.y + _S14, _S16, _S18);
-    const vec4 _S19 = vec4(0.0);
-    vec4 _S20 = max(material_0.shape_radii_0[0] - vec4(_S13, _S14, _S15, _S14), _S19);
-    vec4 _S21 = max(material_0.shape_radii_0[1] - vec4(_S15, _S17, _S13, _S17), _S19);
+    float _S18 = material_0.border_widths_0.w;
+    float _S19 = material_0.border_widths_0.x;
+    float _S20 = material_0.border_widths_0.y;
+    float _S21 = material_0.shape_rect_0.z - _S20 - _S18;
+    float _S22 = material_0.border_widths_0.z;
+    float _S23 = material_0.shape_rect_0.w - _S19 - _S22;
+    vec4 inner_rect_0 = vec4(material_0.shape_rect_0.x + _S18, material_0.shape_rect_0.y + _S19, _S21, _S23);
+    const vec4 _S24 = vec4(0.0);
+    vec4 _S25 = max(material_0.shape_radii_0[0] - vec4(_S18, _S19, _S20, _S19), _S24);
+    vec4 _S26 = max(material_0.shape_radii_0[1] - vec4(_S20, _S22, _S18, _S22), _S24);
     float outer_0 = shape_coverage_0(input_uv_0);
-    bool _S22;
-    if(_S16 > 0.0)
+    bool _S27;
+    if(_S21 > 0.0)
     {
-        _S22 = _S18 > 0.0;
+        _S27 = _S23 > 0.0;
     }
     else
     {
-        _S22 = false;
+        _S27 = false;
     }
     float inner_0;
-    if(_S22)
+    if(_S27)
     {
-        inner_0 = rounded_rect_coverage_0(input_uv_0, inner_rect_0, _S20, _S21);
+        inner_0 = rounded_rect_coverage_0(input_uv_0, inner_rect_0, _S25, _S26);
     }
     else
     {

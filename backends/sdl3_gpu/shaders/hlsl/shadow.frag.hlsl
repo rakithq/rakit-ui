@@ -141,10 +141,15 @@ float blurred_coverage_0(float2 p_0, float sigma_1)
     return saturate(value_0);
 }
 
-float rounded_rect_distance_0(float2 p_1, float4 rect_2, float4 radii_top_1, float4 radii_bottom_1)
+float pixel_size_0(float2 p_1)
+{
+    return max(0.5f * (length(ddx(p_1)) + length(ddy(p_1))), 9.99999997475242708e-07f);
+}
+
+float rounded_rect_distance_0(float2 p_2, float4 rect_2, float4 radii_top_1, float4 radii_bottom_1)
 {
     float2 half_size_2 = rect_2.zw * 0.5f;
-    float2 offset_2 = p_1 - (rect_2.xy + half_size_2);
+    float2 offset_2 = p_2 - (rect_2.xy + half_size_2);
     float2 _S13 = min(corner_radii_0(offset_2, radii_top_1, radii_bottom_1), half_size_2);
     float2 edge_0 = abs(offset_2) - half_size_2;
     float2 q_0 = edge_0 + _S13;
@@ -181,14 +186,30 @@ float rounded_rect_distance_0(float2 p_1, float4 rect_2, float4 radii_top_1, flo
     return length(max(edge_0, (float2)0.0f)) + min(max(edge_0.x, edge_0.y), 0.0f);
 }
 
-float pixel_size_0(float2 p_2)
-{
-    return max(0.5f * (length(ddx(p_2)) + length(ddy(p_2))), 9.99999997475242708e-07f);
-}
-
 float rounded_rect_coverage_0(float2 p_3, float4 rect_3, float4 radii_top_2, float4 radii_bottom_2)
 {
-    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_3, radii_top_2, radii_bottom_2) / pixel_size_0(p_3));
+    float size_1 = pixel_size_0(p_3);
+    float _S15 = p_3.x;
+    float _S16 = p_3.y;
+    float2 _S17 = max(float2(length(float2(ddx(_S15), ddy(_S15))), length(float2(ddx(_S16), ddy(_S16)))), (float2)9.99999997475242708e-07f);
+    float2 half_size_3 = rect_3.zw * 0.5f;
+    float2 offset_3 = p_3 - (rect_3.xy + half_size_3);
+    float2 _S18 = min(corner_radii_0(offset_3, radii_top_2, radii_bottom_2), half_size_3);
+    bool _S19;
+    if((_S18.x) <= 0.0f)
+    {
+        _S19 = true;
+    }
+    else
+    {
+        _S19 = (_S18.y) <= 0.0f;
+    }
+    if(_S19)
+    {
+        float2 inside_0 = saturate(0.5f - (abs(offset_3) - half_size_3) / _S17);
+        return inside_0.x * inside_0.y;
+    }
+    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_3, radii_top_2, radii_bottom_2) / size_1);
 }
 
 float shape_coverage_0(float2 p_4)
@@ -207,9 +228,9 @@ float clip_coverage_0(float2 point_0)
     {
         return 1.0f;
     }
-    float _S15 = point_0.x;
-    float _S16 = point_0.y;
-    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S15 + clip_0.matrix_0.z * _S16 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S15 + clip_0.matrix_0.w * _S16 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
+    float _S20 = point_0.x;
+    float _S21 = point_0.y;
+    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S20 + clip_0.matrix_0.z * _S21 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S20 + clip_0.matrix_0.w * _S21 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
 }
 
 struct Varyings_0

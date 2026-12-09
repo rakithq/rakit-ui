@@ -508,7 +508,8 @@ void write_gray_image(const std::string& path, const GrayImage& image) {
 
 } // namespace
 
-ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id) {
+ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id,
+                                      float margin) {
     const LoadedFixture fixture(name);
     if (!fixture.error().empty()) {
         return {.error = fixture.error(), .score = 0.0};
@@ -534,8 +535,13 @@ ImageScore compare_image_with_browser(std::string_view name, std::string_view el
         layout.has_box == 0) {
         return {.error = std::string(element_id) + ": not found\n", .score = 0.0};
     }
-    // The pixels that the box touches.
-    const rkui_rect& box = layout.border_box;
+    // The pixels that the box and the margin touch.
+    const rkui_rect box{
+        .x = layout.border_box.x - margin,
+        .y = layout.border_box.y - margin,
+        .width = layout.border_box.width + (2.0F * margin),
+        .height = layout.border_box.height + (2.0F * margin),
+    };
     const auto left = static_cast<std::uint32_t>(std::floor(std::max(box.x, 0.0F)));
     const auto top = static_cast<std::uint32_t>(std::floor(std::max(box.y, 0.0F)));
     const auto right =

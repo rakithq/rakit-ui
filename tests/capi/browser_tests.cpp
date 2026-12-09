@@ -273,3 +273,28 @@ TEST_CASE("boxes with round corners and borders give the pixels of Chrome") {
         rakit::test::compare_image_with_browser("round_box", "plain");
     CHECK(plain.worst <= 12);
 }
+
+TEST_CASE("box edges at part pixels move to whole pixels, as in Chrome") {
+    for (const char* box : {"half", "shifted"}) {
+        const rakit::test::ImageScore result =
+            rakit::test::compare_image_with_browser("shape_edges", box, 4.0F);
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "%sshape_edges.html %s: mean %.2f, worst %d\n", result.error.c_str(),
+                     box, result.score, result.worst);
+        CHECK(result.score <= 0.2);
+        CHECK(result.worst <= 4);
+    }
+}
+
+TEST_CASE("boxes with a scale or a part-pixel move have the soft edges of Chrome") {
+    for (const char* box : {"scaled", "moved"}) {
+        const rakit::test::ImageScore result =
+            rakit::test::compare_image_with_browser("shape_edges", box, 6.0F);
+        CHECK(result.error.empty());
+        std::fprintf(stderr, "%s", result.error.c_str());
+        std::fprintf(stderr, "shape_edges.html %s: mean %.2f, worst %d\n", box, result.score,
+                     result.worst);
+        CHECK(result.score <= 0.2);
+        CHECK(result.worst <= 4);
+    }
+}

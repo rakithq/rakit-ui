@@ -125,11 +125,22 @@ float quantize(float value) {
     return std::round(std::clamp(value, 0.0F, 1.0F) * color_max) / color_max;
 }
 
+// The size of one screen pixel in a local space, as pixel_size() and the
+// axis sizes of rounded_rect_coverage() in shapes.slang give it.
+struct PixelSize {
+    // The mean of the lengths of ddx and ddy of the local point.
+    float mean;
+    // The length of the screen gradient of the local x and of the local y.
+    float x;
+    float y;
+};
+
 // The part of the pixel at the point (x, y) of the space of `shape` that is
 // inside it, as rounded_rect_coverage() of shapes.slang gives it: the
-// signed distance to the rounded rectangle over the size of one pixel.
+// signed distance to the rounded rectangle over the size of one pixel, or
+// near a square corner the parts inside each of the two edges multiplied.
 float rounded_rect_coverage(const rkui_rounded_rect& shape, float x_position, float y_position,
-                            float pixel) {
+                            const PixelSize& pixel) {
     const rkui_rect& rect = shape.rect;
     const float half_width = rect.width * 0.5F;
     const float half_height = rect.height * 0.5F;
@@ -148,6 +159,11 @@ float rounded_rect_coverage(const rkui_rounded_rect& shape, float x_position, fl
     const float radius_y = std::min(radii[(corner * 2) + 1], half_height);
     const float edge_x = std::fabs(offset_x) - half_width;
     const float edge_y = std::fabs(offset_y) - half_height;
+    if (radius_x <= 0.0F || radius_y <= 0.0F) {
+        const float inside_x = std::clamp(0.5F - (edge_x / std::max(pixel.x, 1e-6F)), 0.0F, 1.0F);
+        const float inside_y = std::clamp(0.5F - (edge_y / std::max(pixel.y, 1e-6F)), 0.0F, 1.0F);
+        return inside_x * inside_y;
+    }
     const float q_x = edge_x + radius_x;
     const float q_y = edge_y + radius_y;
     float distance = 0.0F;
@@ -162,7 +178,7 @@ float rounded_rect_coverage(const rkui_rounded_rect& shape, float x_position, fl
         distance = std::hypot(std::max(edge_x, 0.0F), std::max(edge_y, 0.0F)) +
                    std::min(std::max(edge_x, edge_y), 0.0F);
     }
-    return std::clamp(0.5F - (distance / std::max(pixel, 1e-6F)), 0.0F, 1.0F);
+    return std::clamp(0.5F - (distance / std::max(pixel.mean, 1e-6F)), 0.0F, 1.0F);
 }
 
 // The part of the pixel at (x, y) that is inside the clip of a command, as
@@ -175,9 +191,12 @@ float clip_coverage(const rkui_command_clip& clip, float x_position, float y_pos
     const float shape_x = (matrix[0] * x_position) + (matrix[2] * y_position) + matrix[4];
     const float shape_y = (matrix[1] * x_position) + (matrix[3] * y_position) + matrix[5];
     // ddx and ddy of the point in the space of the clip are the columns of
-    // the matrix.
-    const float pixel =
-        0.5F * (std::hypot(matrix[0], matrix[1]) + std::hypot(matrix[2], matrix[3]));
+    // the matrix, and the gradients of x and y are its rows.
+    const PixelSize pixel{
+        .mean = 0.5F * (std::hypot(matrix[0], matrix[1]) + std::hypot(matrix[2], matrix[3])),
+        .x = std::hypot(matrix[0], matrix[2]),
+        .y = std::hypot(matrix[1], matrix[3]),
+    };
     return rounded_rect_coverage(clip.shape, shape_x, shape_y, pixel);
 }
 
@@ -217,7 +236,7 @@ std::size_t border_side(const rkui_material_data& material, float x_position, fl
 // rounded_box.slang gives it before the clip.
 Premultiplied rounded_box_color(const rkui_material_data& material,
                                 const std::array<std::uint8_t, 4>& fill, float u_position,
-                                float v_position, float pixel) {
+                                float v_position, const PixelSize& pixel) {
     const rkui_rect& rect = material.shape.rect;
     const std::span<const float, 4> widths(material.border_widths);
     const std::span<const float, 8> radii(material.shape.radii);
@@ -301,9 +320,10 @@ void draw_quad(Target& target, const rkui_draw_command& command, const rkui_comm
                                                     (quad.right - quad.left));
                 const float v_position = quad.v0 + ((quad.v1 - quad.v0) * (center_y - quad.top) /
                                                     (quad.bottom - quad.top));
-                const float pixel_size =
-                    0.5F * (std::fabs((quad.u1 - quad.u0) / (quad.right - quad.left)) +
-                            std::fabs((quad.v1 - quad.v0) / (quad.bottom - quad.top)));
+                const float size_x = std::fabs((quad.u1 - quad.u0) / (quad.right - quad.left));
+                const float size_y = std::fabs((quad.v1 - quad.v0) / (quad.bottom - quad.top));
+                const PixelSize pixel_size{
+                    .mean = 0.5F * (size_x + size_y), .x = size_x, .y = size_y};
                 const Premultiplied box =
                     rounded_box_color(material, quad.color, u_position, v_position, pixel_size);
                 for (std::size_t channel = 0; channel < 3; ++channel) {

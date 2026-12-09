@@ -543,6 +543,13 @@ class Context {
     // A quad with 1 px more on each side, in its positions and its local u
     // and v.
     static Quad widened(Quad quad) noexcept;
+    // True when the transform of the box that build_draw_list() paints
+    // moves it by whole device px only, so edges on whole device px stay
+    // there.
+    [[nodiscard]] bool moves_whole_pixels() const noexcept;
+    // `box` with its edges moved to the nearest whole device px, in the
+    // space of the box before its transform, as Chrome snaps boxes.
+    [[nodiscard]] LayoutBox snapped(const LayoutBox& box) const noexcept;
     // Moves the positions of the corners of a quad by the transform of the
     // box that build_draw_list() paints.
     void transform_corners(rkui_material material,

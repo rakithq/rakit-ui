@@ -4559,7 +4559,7 @@ std::expected<void, Error> Context::prepare_layer_states(const Document& documen
 }
 
 std::expected<void, Error> Context::paint_own(const Document& document, NodeIndex node) noexcept {
-    const LayoutBox& box = document.boxes()[node];
+    const LayoutBox box = snapped(document.boxes()[node]);
     const Style& style = document.styles()[node];
     const Document::NodeImages images = images_of(document, node);
     if (const std::expected<void, Error> painted = node == canvas_node_
@@ -5676,9 +5676,10 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
 }
 
 std::expected<void, Error> Context::add_rectangle(const LayoutBox& box, Color color) noexcept {
-    // Under a rotation, a solid rectangle would have jagged edges, so it is
-    // a rounded box with no radius: its shader gives the edges coverage.
-    if (!transform_.is_axis_aligned()) {
+    // Under a transform, the edges can be at part pixels, and a solid
+    // rectangle would have hard steps there. A rounded box with no radius
+    // gives the edges coverage, as Chrome does for a box with a transform.
+    if (!moves_whole_pixels()) {
         rkui_material_data data{};
         data.shape.rect =
             rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
@@ -5721,6 +5722,30 @@ Context::Quad Context::widened(Quad quad) noexcept {
     quad.u1 += 1.0F;
     quad.v1 += 1.0F;
     return quad;
+}
+
+bool Context::moves_whole_pixels() const noexcept {
+    if (!transform_.is_translation()) {
+        return false;
+    }
+    const auto ratio = static_cast<double>(
+        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio));
+    const auto x_pixels = static_cast<float>(transform_.e * ratio);
+    const auto y_pixels = static_cast<float>(transform_.f * ratio);
+    return nearest_pixels(x_pixels) == x_pixels && nearest_pixels(y_pixels) == y_pixels;
+}
+
+LayoutBox Context::snapped(const LayoutBox& box) const noexcept {
+    const float ratio =
+        std::clamp(viewport_.pixel_ratio, min_glyph_pixel_ratio, max_glyph_pixel_ratio);
+    const float left = nearest_pixels(box.x * ratio) / ratio;
+    const float top = nearest_pixels(box.y * ratio) / ratio;
+    LayoutBox out = box;
+    out.x = left;
+    out.y = top;
+    out.width = (nearest_pixels((box.x + box.width) * ratio) / ratio) - left;
+    out.height = (nearest_pixels((box.y + box.height) * ratio) / ratio) - top;
+    return out;
 }
 
 void Context::transform_corners(rkui_material material,
@@ -5882,9 +5907,10 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     }
     rkui_draw_command& command = commands_[commands_.size() - 1];
     color = faded(color);
-    // Under a rotation, the edge pixels of a shape can be outside the quad,
-    // so the quad of a material with a shape gets 1 px more on each side.
-    const Quad area = data != nullptr && !transform_.is_axis_aligned() ? widened(quad) : quad;
+    // Under a transform, the edge pixels of a shape can be outside the
+    // quad, so the quad of a material with a shape gets 1 px more on each
+    // side.
+    const Quad area = data != nullptr && !moves_whole_pixels() ? widened(quad) : quad;
     const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
                                       float v_coordinate) noexcept {
         rkui_vertex vertex{};

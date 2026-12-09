@@ -119,7 +119,28 @@ float rounded_rect_distance_0(float2 p_1, float4 rect_1, float4 radii_top_1, flo
 
 float rounded_rect_coverage_0(float2 p_2, float4 rect_2, float4 radii_top_2, float4 radii_bottom_2)
 {
-    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / pixel_size_0(p_2));
+    float size_1 = pixel_size_0(p_2);
+    float _S4 = p_2.x;
+    float _S5 = p_2.y;
+    float2 _S6 = max(float2(length(float2(ddx(_S4), ddy(_S4))), length(float2(ddx(_S5), ddy(_S5)))), (float2)9.99999997475242708e-07f);
+    float2 half_size_1 = rect_2.zw * 0.5f;
+    float2 offset_2 = p_2 - (rect_2.xy + half_size_1);
+    float2 _S7 = min(corner_radii_0(offset_2, radii_top_2, radii_bottom_2), half_size_1);
+    bool _S8;
+    if((_S7.x) <= 0.0f)
+    {
+        _S8 = true;
+    }
+    else
+    {
+        _S8 = (_S7.y) <= 0.0f;
+    }
+    if(_S8)
+    {
+        float2 inside_0 = saturate(0.5f - (abs(offset_2) - half_size_1) / _S6);
+        return inside_0.x * inside_0.y;
+    }
+    return saturate(0.5f - rounded_rect_distance_0(p_2, rect_2, radii_top_2, radii_bottom_2) / size_1);
 }
 
 float shape_coverage_0(float2 p_3)
@@ -143,24 +164,24 @@ float clip_coverage_0(float2 point_0)
     {
         return 1.0f;
     }
-    float _S4 = point_0.x;
-    float _S5 = point_0.y;
-    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S4 + clip_0.matrix_0.z * _S5 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S4 + clip_0.matrix_0.w * _S5 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
+    float _S9 = point_0.x;
+    float _S10 = point_0.y;
+    return rounded_rect_coverage_0(float2(clip_0.matrix_0.x * _S9 + clip_0.matrix_0.z * _S10 + clip_0.offset_kind_0.x, clip_0.matrix_0.y * _S9 + clip_0.matrix_0.w * _S10 + clip_0.offset_kind_0.y), clip_0.rect_0, clip_0.radii_0[int(0)], clip_0.radii_0[1L]);
 }
 
 float4 straight_0(float4 premultiplied_0)
 {
-    float _S6 = premultiplied_0.w;
-    float4 _S7;
-    if(_S6 > 0.0f)
+    float _S11 = premultiplied_0.w;
+    float4 _S12;
+    if(_S11 > 0.0f)
     {
-        _S7 = float4(premultiplied_0.xyz / _S6, _S6);
+        _S12 = float4(premultiplied_0.xyz / _S11, _S11);
     }
     else
     {
-        _S7 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        _S12 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return _S7;
+    return _S12;
 }
 
 struct Varyings_0
@@ -173,22 +194,22 @@ struct Varyings_0
 
 float4 main(Varyings_0 input_0) : SV_TARGET
 {
-    float2 _S8 = max(material_0.geometry_0.zw, (float2)9.99999997475242708e-07f);
-    float2 place_1 = (input_0.uv_0 - material_0.geometry_0.xy) / _S8;
+    float2 _S13 = max(material_0.geometry_0.zw, (float2)9.99999997475242708e-07f);
+    float2 place_1 = (input_0.uv_0 - material_0.geometry_0.xy) / _S13;
     uint texture_width_0;
     uint texture_height_0;
     image_texture_0.GetDimensions(image_sampler_0, texture_width_0, texture_height_0);
-    float2 pixels_0 = _S8 / pixel_size_0(input_0.uv_0);
+    float2 pixels_0 = _S13 / pixel_size_0(input_0.uv_0);
     float coverage_0 = shape_coverage_0(input_0.uv_0);
     float2 coordinates_0 = place_1;
     float2 half_texel_0 = 0.5f / float2(float(texture_width_0), float(texture_height_0));
     float coverage_1;
     if(!has_flag_0(4U))
     {
-        float _S9 = place_1.x;
-        float coverage_2 = coverage_0 * axis_coverage_0(_S9, pixels_0.x);
-        float _S10 = half_texel_0.x;
-        coordinates_0[int(0)] = clamp(_S9, _S10, 1.0f - _S10);
+        float _S14 = place_1.x;
+        float coverage_2 = coverage_0 * axis_coverage_0(_S14, pixels_0.x);
+        float _S15 = half_texel_0.x;
+        coordinates_0[int(0)] = clamp(_S14, _S15, 1.0f - _S15);
         coverage_1 = coverage_2;
     }
     else
@@ -197,10 +218,10 @@ float4 main(Varyings_0 input_0) : SV_TARGET
     }
     if(!has_flag_0(8U))
     {
-        float _S11 = place_1.y;
-        float coverage_3 = coverage_1 * axis_coverage_0(_S11, pixels_0.y);
-        float _S12 = half_texel_0.y;
-        coordinates_0[1L] = clamp(_S11, _S12, 1.0f - _S12);
+        float _S16 = place_1.y;
+        float coverage_3 = coverage_1 * axis_coverage_0(_S16, pixels_0.y);
+        float _S17 = half_texel_0.y;
+        coordinates_0[1L] = clamp(_S16, _S17, 1.0f - _S17);
         coverage_1 = coverage_3;
     }
     else

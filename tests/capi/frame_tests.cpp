@@ -3,6 +3,7 @@
 #include "rakit_ui.h"
 #include "test_host.hpp"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -83,15 +84,31 @@ TEST_CASE("a style reads decimal lengths, zero with no unit, auto and short hex 
     TestHost host;
     const TestContext context(host);
     REQUIRE(context.ok());
-    load_html(host, context.get(),
-              "<div style=\"WIDTH: 10.5px; height:4px;background-color:#F80C;\"></div>"
-              "<div style=\"width: 0; height: 2px; background-color: #fff\"></div>"
-              "<div style=\"width: 3px; height: auto; background-color: #fff\"></div>"
-              "<div style=\" width : 6px ; ; height : 2.25px ; background-color : #01020380 \">"
-              "</div>"
-              "<div style=\"width: 6px; height: 1px; background-color: transparent\"></div>");
+    const rkui_document document =
+        load_html(host, context.get(),
+                  "<div style=\"WIDTH: 10.5px; height:4px;background-color:#F80C;\"></div>"
+                  "<div style=\"width: 0; height: 2px; background-color: #fff\"></div>"
+                  "<div style=\"width: 3px; height: auto; background-color: #fff\"></div>"
+                  "<div style=\" width : 6px ; ; height : 2.25px ; background-color : #01020380 \">"
+                  "</div>"
+                  "<div style=\"width: 6px; height: 1px; background-color: transparent\"></div>");
 
+    // The draw list has the edges of the boxes on whole pixels, so the
+    // layout shows the decimal lengths.
     CHECK(matches_golden("style_values", frame_text(context.get())));
+    std::array<rkui_element, 5> elements{};
+    std::size_t count = 0;
+    REQUIRE(rkui_document_query_selector_all(context.get(), document, "div", 3, elements.data(),
+                                             elements.size(), &count) == RKUI_OK);
+    REQUIRE(count == elements.size());
+    rkui_element_layout first{};
+    first.struct_size = sizeof(first);
+    rkui_element_layout fourth{};
+    fourth.struct_size = sizeof(fourth);
+    REQUIRE(rkui_element_get_layout(context.get(), elements[0], &first) == RKUI_OK);
+    REQUIRE(rkui_element_get_layout(context.get(), elements[3], &fourth) == RKUI_OK);
+    CHECK(first.border_box.width == 10.5F);
+    CHECK(fourth.border_box.height == 2.25F);
     CHECK(host.diagnostics.text().empty());
 }
 

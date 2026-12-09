@@ -41,10 +41,13 @@ struct ImageScore {
 // Loads the fixture tests/browser/<name>.html as compare_with_browser() does,
 // draws its draw list as the reference shaders do (draw_list_image.hpp), and
 // compares the pixels in the border box of the element with the Chrome image
-// <name>.chrome.pgm (scripts/record-browser-images.py). Writes the image of
-// the library to <name>.rakit.pgm in the working directory, so that a person
-// can look at it.
-ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id);
+// <name>.chrome.pgm (scripts/record-browser-images.py). `margin` px more on
+// each side of the border box also count, for an element whose transform
+// draws it out of its box. Writes the image of the library to
+// <name>.rakit.pgm in the working directory, so that a person can look at
+// it.
+ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id,
+                                      float margin = 0.0F);
 
 // Loads the fixture tests/browser/<name>.html as compare_with_browser() does,
 // then moves the time with rkui_update to each time of <name>.values.txt
