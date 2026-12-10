@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes the CHANGELOG.md section of a release from the Conventional Commit
-# messages since the last tag (docs/adr/0013-semantic-versioning.md, point 7).
+# messages since the last tag (the semantic versioning ADR in docs/adr,
+# point 7).
 #
 #   scripts/changelog.sh [--write] VERSION [DATE]
 #
@@ -26,7 +27,7 @@
 # Without --write, the script writes the section to standard output. With
 # --write, it puts the section into the CHANGELOG.md file of the repository.
 # The section goes above the newest section. The script makes the file when
-# it does not exist.
+# it does not exist, with a link to docs/adr/NNNN-semantic-versioning.md.
 #
 # VERSION is X.Y.Z without a "v". DATE is YYYY-MM-DD. The default date is
 # today in UTC.
@@ -66,9 +67,10 @@ if ! root=$(git rev-parse --show-toplevel 2>/dev/null); then
     exit 2
 fi
 
+# A pre-release tag (vX.Y.Z-rc1) is not a release.
 last_tag=$(git -C "$root" describe --tags --abbrev=0 \
-    --match 'v[0-9]*.[0-9]*.[0-9]*' HEAD 2>/dev/null || true)
-unmerged=$(git -C "$root" tag -l --no-merged HEAD 'v[0-9]*.[0-9]*.[0-9]*')
+    --match 'v[0-9]*.[0-9]*.[0-9]*' --exclude '*-*' HEAD 2>/dev/null || true)
+unmerged=$(git -C "$root" tag -l --no-merged HEAD 'v[0-9]*.[0-9]*.[0-9]*' | grep -v -e - || true)
 if [ -n "$unmerged" ]; then
     echo "changelog: HEAD does not contain the version tag(s):" $unmerged >&2
     echo "changelog: merge main into this branch with a merge commit first" >&2
@@ -203,11 +205,18 @@ fi
 
 file="$root/CHANGELOG.md"
 if [ ! -f "$file" ]; then
+    # Each library gives the ADR its own number.
+    adr=docs/adr
+    for path in "$root"/docs/adr/[0-9][0-9][0-9][0-9]-semantic-versioning.md; do
+        if [ -f "$path" ]; then
+            adr=${path#"$root"/}
+        fi
+    done
     {
         echo "# Changelog"
         echo
         echo "The changes in each release. The rules for the version numbers are in"
-        echo "docs/adr/0013-semantic-versioning.md."
+        echo "$adr."
     } >"$file"
 fi
 if awk -v heading="## $version (" 'index($0, heading) == 1 { found = 1 } END { exit !found }' "$file"; then

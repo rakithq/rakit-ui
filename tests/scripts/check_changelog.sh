@@ -160,15 +160,25 @@ git -C "$repo" remote set-url origin https://gitlab.com/example/lib.git
 expect "no links from a remote that is not on GitHub" 0 "$work/all.md" 0.1.0 2026-12-09
 git -C "$repo" remote remove origin
 
-# The default date is today in UTC.
-sed "1s/.*/## 0.1.0 ($(date -u +%Y-%m-%d))/" "$work/all.md" >"$work/today.md"
-expect "default date" 0 "$work/today.md" 0.1.0
+# The default date is today in UTC. A run at midnight can see two dates, so
+# the case runs again when the date changed during the run.
+for attempt in 1 2; do
+    today=$(date -u +%Y-%m-%d)
+    sed "1s/.*/## 0.1.0 ($today)/" "$work/all.md" >"$work/today.md"
+    failures_before=$failures
+    expect "default date" 0 "$work/today.md" 0.1.0
+    if [ "$today" = "$(date -u +%Y-%m-%d)" ] || [ "$attempt" -eq 2 ]; then
+        break
+    fi
+    failures=$failures_before
+done
 
 # After a tag: only the commits that the tag does not have. A tag that is not
-# a version does not count.
+# a version, or a pre-release tag, does not count.
 git -C "$repo" tag -a v0.1.0 -m "Version 0.1.0"
 commit "feat(ui): add a slider"
 git -C "$repo" tag not-a-version
+git -C "$repo" tag -a v0.2.0-rc1 -m "Version 0.2.0-rc1"
 commit "fix(ui): keep the focus after a reload (#41)"
 commit "ci: scan the code"
 cat >"$work/after-tag.md" <<'EOF'
@@ -216,13 +226,16 @@ No breaking changes, features or fixes.
 EOF
 expect "no changelog lines" 0 "$work/empty.md" 0.2.1 2026-12-21
 
-# --write makes CHANGELOG.md, puts each new section above the newest one, and
-# refuses a version that already has a section.
+# --write makes CHANGELOG.md with a link to the semantic versioning ADR of the
+# library, puts each new section above the newest one, and refuses a version
+# that already has a section.
+mkdir -p "$repo/docs/adr"
+echo '# Semantic versioning' >"$repo/docs/adr/0042-semantic-versioning.md"
 cat >"$work/changelog-1.md" <<'EOF'
 # Changelog
 
 The changes in each release. The rules for the version numbers are in
-docs/adr/0013-semantic-versioning.md.
+docs/adr/0042-semantic-versioning.md.
 
 ## 0.2.1 (2026-12-21)
 
@@ -235,7 +248,7 @@ cat >"$work/changelog-2.md" <<'EOF'
 # Changelog
 
 The changes in each release. The rules for the version numbers are in
-docs/adr/0013-semantic-versioning.md.
+docs/adr/0042-semantic-versioning.md.
 
 ## 0.2.2 (2026-12-22)
 
@@ -258,6 +271,13 @@ printf '# Changelog\n\nText.\n\n## 0.2.2 (2026-12-22)\n\n### Fixes\n\n- **ui:** 
     >"$work/changelog-3.md"
 expect "write into a file with no section" 0 "" --write 0.2.2 2026-12-22
 expect_file "write into a file with no section" CHANGELOG.md "$work/changelog-3.md"
+
+# With no semantic versioning ADR, the new file names the ADR folder.
+rm -r "$repo/docs" "$repo/CHANGELOG.md"
+printf '# Changelog\n\nThe changes in each release. The rules for the version numbers are in\ndocs/adr.\n\n## 0.2.2 (2026-12-22)\n\n### Fixes\n\n- **ui:** draw the caret at the end of the text\n' \
+    >"$work/changelog-4.md"
+expect "write a new file with no ADR" 0 "" --write 0.2.2 2026-12-22
+expect_file "write a new file with no ADR" CHANGELOG.md "$work/changelog-4.md"
 
 # Usage errors.
 expect "no version" 2 ""
