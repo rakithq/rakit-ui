@@ -132,7 +132,7 @@ jobs:
       # keep it in the cache.
       - name: Cache SDL3
         id: sdl3-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.SDL3_ROOT }}
           key: sdl3-${{ env.SDL_TAG }}-ubuntu-24.04-gcc-14
@@ -202,7 +202,7 @@ jobs:
 
       - name: Cache SDL3
         id: sdl3-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ env.SDL3_ROOT }}
           key: sdl3-${{ env.SDL_TAG }}-macos-15-arm64
