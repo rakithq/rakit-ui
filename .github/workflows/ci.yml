@@ -70,6 +70,9 @@ jobs:
           command -v ninja >/dev/null || missing="$missing ninja-build"
           command -v "$CC" >/dev/null || missing="$missing $CC"
           if [ -n "$missing" ]; then
+            # The package server of Microsoft sometimes refuses a runner, and
+            # no package comes from it.
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
             sudo apt-get update && sudo apt-get install -y $missing
           fi
 
@@ -88,6 +91,13 @@ jobs:
           cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           }
+
+      # ccache cannot keep the files of MSVC debug builds that use /Zi.
+      - name: Use the compiler cache
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: ${{ matrix.preset }}-${{ matrix.os }}-${{ matrix.cc }}
 
       - name: Show tools
         run: |
@@ -122,9 +132,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-
       # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
       # a path with "..", so it is not next to the checkout.
       - name: Set the SDL3 folder
@@ -148,6 +155,11 @@ jobs:
             -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
           cmake --build "$RUNNER_TEMP/SDL-build"
           cmake --install "$RUNNER_TEMP/SDL-build"
+
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: samples-ubuntu-24.04-gcc-14
 
       # The runner has no GPU, so the job builds the samples but does not run
       # them.
@@ -220,6 +232,11 @@ jobs:
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
           cmake --build "$RUNNER_TEMP/SDL/build"
           cmake --install "$RUNNER_TEMP/SDL/build"
+
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: samples-macos-15-clang
 
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
@@ -323,7 +340,11 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build abigail-tools
+        run: |
+          # The package server of Microsoft sometimes refuses a runner, and no
+          # package comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y abigail-tools
 
       - name: Find the base to compare with
         id: base
@@ -346,10 +367,17 @@ jobs:
           echo "ref=$base" >> "$GITHUB_OUTPUT"
           echo "Base: ${base:-none}"
 
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: abi-ubuntu-24.04-gcc-14
+
       - name: Compare ABI with base
         if: steps.base.outputs.ref != ''
         env:
           BASE: ${{ steps.base.outputs.ref }}
+          # The compiler cache needs the same paths in each run.
+          RAKIT_ABI_WORK_DIR: ${{ runner.temp }}/abi-check
         run: |
           # A planned break is marked the Conventional Commits way:
           # "type!: ..." or a "BREAKING CHANGE:" (or "BREAKING-CHANGE:") footer.
@@ -377,9 +405,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Install Ninja
-        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
-
       - name: Find the base to compare with
         id: base
         env:
@@ -404,6 +429,11 @@ jobs:
           fi
           echo "ref=$base" >> "$GITHUB_OUTPUT"
           echo "Base: ${base:-none}"
+
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: benchmarks-ubuntu-24.04-gcc-14
 
       # Both builds run on the same runner, in turns: shared runners are
       # noisy, so only a comparison on one machine is fair. The absolute
