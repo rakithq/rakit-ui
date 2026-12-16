@@ -6,26 +6,36 @@ add_custom_command(TARGET first_box POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/first_box/first_box.html" "$<TARGET_FILE_DIR:first_box>"
     VERBATIM)
 
-# The text sample uses the fonts of the browser fixtures.
+# The text, styles and menu samples use the fonts of the browser fixtures, from
+# one folder next to the programs. One target copies them: when each sample
+# copies the same files after its link, two copies can run at the same time,
+# and one of them can fail.
+set(sample_fonts
+    "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Regular.ttf"
+    "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Bold.ttf"
+    "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Italic.ttf"
+    "${PROJECT_SOURCE_DIR}/tests/browser/fonts/Letters-Italic.ttf")
+add_custom_target(sample_fonts
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:first_box>/fonts"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${sample_fonts}
+        "$<TARGET_FILE_DIR:first_box>/fonts"
+    COMMENT "Copying the fonts of the samples"
+    VERBATIM)
+
 add_executable(text text/main.c)
 target_link_libraries(text PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
+add_dependencies(text sample_fonts)
 add_custom_command(TARGET text POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/text/text.html" "${CMAKE_CURRENT_SOURCE_DIR}/text/text.css"
         "$<TARGET_FILE_DIR:text>"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:text>/fonts"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Regular.ttf"
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Bold.ttf"
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Italic.ttf"
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/Letters-Italic.ttf"
-        "$<TARGET_FILE_DIR:text>/fonts"
     VERBATIM)
 
 # The styles sample: each visual style, with its images and the fonts of the
 # browser fixtures.
 add_executable(styles styles/main.c)
 target_link_libraries(styles PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
+add_dependencies(styles sample_fonts)
 add_custom_command(TARGET styles POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/styles/styles.html"
@@ -34,11 +44,6 @@ add_custom_command(TARGET styles POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/styles/images/picture.png"
         "${CMAKE_CURRENT_SOURCE_DIR}/styles/images/frame.png" "$<TARGET_FILE_DIR:styles>/images"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:styles>/fonts"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Regular.ttf"
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Bold.ttf"
-        "$<TARGET_FILE_DIR:styles>/fonts"
     VERBATIM)
 
 # The menu sample: a main menu and a settings screen from one HTML file and
@@ -46,15 +51,11 @@ add_custom_command(TARGET styles POST_BUILD
 # game side, which the flow test of the C API also uses.
 add_executable(menu menu/main.c menu/menu_game.c)
 target_link_libraries(menu PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
+add_dependencies(menu sample_fonts)
 add_custom_command(TARGET menu POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/menu/menu.html" "${CMAKE_CURRENT_SOURCE_DIR}/menu/menu.css"
         "$<TARGET_FILE_DIR:menu>"
-    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:menu>/fonts"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Regular.ttf"
-        "${PROJECT_SOURCE_DIR}/tests/browser/fonts/NotoSans-Bold.ttf"
-        "$<TARGET_FILE_DIR:menu>/fonts"
     VERBATIM)
 
 # --frames takes digits only, from 1 to 100000. A sample checks it before it
