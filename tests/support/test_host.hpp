@@ -1,7 +1,7 @@
 // Headless test host: the host side of the C API, for tests.
 //
 // It gives a context description with a counting allocator, files from
-// memory and a diagnostics recorder. Later tickets add a fake texture
+// memory and a diagnostics recorder. Later changes add a fake texture
 // interface and scripted input.
 #pragma once
 

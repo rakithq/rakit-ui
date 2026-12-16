@@ -80,9 +80,9 @@ read.
     `src/core/debug_overlay.cpp`. They are a palette of Rakit, "Ember", not
     the colors of a browser: the warm orange of the Rakit logo outside and
     cool colors inside, so that the four regions stay apart on dark and on
-    bright UIs. The maintainer chose it from renders of the styles sample
-    with the colors of a browser and two Rakit palettes. Red, green, blue
-    and alpha, in hex:
+    bright UIs. Renders of the styles sample compared it with the colors
+    of a browser and another Rakit palette. Red, green, blue and alpha,
+    in hex:
     - margin: F2 6B 1D 73 (orange)
     - border: FF C2 4B 99 (amber)
     - padding: 2E C4 B6 73 (teal)

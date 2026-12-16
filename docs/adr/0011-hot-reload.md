@@ -20,7 +20,7 @@ cannot watch files itself, and a change callback cannot go into
    paths of its linked style sheets, and loads each document that uses the
    file again during the call. The result is the result of the first
    document that could not load again. A path that no document uses does
-   nothing. Images and fonts do not load again (a later ticket).
+   nothing. Images and fonts do not load again for now.
 2. A changed style sheet loads all style sheets and fonts of the document
    again and computes the styles. The tree, the element handles, the
    listeners and the changes from code stay. The new styles are a normal

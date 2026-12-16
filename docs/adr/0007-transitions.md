@@ -78,7 +78,7 @@ author checks the screens in a browser, so the values must follow Chrome.
   document with transitions keeps one more style array while they run.
 - A style change with transitions costs about 4 times a style change with
   none (3000 elements with `transition: all`: about 130 ms to start in a
-  release build). The benchmarks of M1-18 measure it.
+  release build). `docs/benchmarks.md` has the benchmarks.
 - Lengths are 4 bytes larger, for the percentage of a mixed length.
 - `font-size`, `letter-spacing` and `line-height` transitions run the full
   style step each frame, with allocations. The other properties need no
