@@ -65,7 +65,7 @@ Chrome.
    One walk (`PaintWalk`, src/core/paint_order.hpp) gives the order to
    paint and to hit tests, so that the pointer always gets the box that is
    drawn on top. A transformed box now paints over a later sibling in the
-   flow, as in Chrome (M1-20 kept document order).
+   flow, as in Chrome (before, it kept document order).
 6. Clips: a scroll container and `overflow: clip` clip their content to the
    padding box, on each axis that does not show the overflow. Overflow has
    no effect on an inline box that is not atomic, as in Chrome. An absolute
@@ -88,8 +88,7 @@ Chrome.
 - An absolute box inside a run of inline content gets the static place of a
   block after the lines, not its place on the line.
 - Each layer finds its transform, opacity and clips from its parents, so a
-  page with many layers deep in the tree costs more paint time (the
-  benchmarks ticket measures it).
+  page with many layers deep in the tree costs more paint time.
 - A scroll offset change runs the layout again.
 - Spatial navigation does not give positioned boxes the priority of their
   own paint layers, as Chrome does.

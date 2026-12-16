@@ -165,7 +165,7 @@ The proof is a sample program: a game main menu and a settings screen, made from
 ## Testing Decisions
 
 - **What a good test is:** a test checks behavior that a user of the C API can see: element boxes, computed styles, draw list content, events and callbacks. It does not check internal data structures. A test must stay valid when internals change.
-- **Two levels of seams** (decided by the maintainer):
+- **Two levels of seams**:
   - **Main seam: the public C API**, driven by a headless test host. The host gives files from memory, a fake texture interface that records calls, a test allocator that counts allocations, and scripted input. All user-visible behavior is tested here.
   - **Module seams: the C++ interfaces of these core modules**, for fast, detailed unit tests: the HTML parser (text in, DOM tree and errors out), the CSS parser and cascade (style sheets and DOM in, computed styles out), the flexbox layout engine (box tree with styles in, boxes out), the expression evaluator (expression and model values in, value or error out), and the spatial navigation picker (boxes and a direction in, the chosen element out). Tests use only the public interface of each module, not its internals. When a module interface changes, its unit tests change with it.
 - **Checks:**
@@ -198,5 +198,5 @@ The proof is a sample program: a game main menu and a settings screen, made from
 
 - The CSS prefix for game-only features is `-rk-`.
 - Basis for the technical choices (zlib, HarfBuzz and FreeType, own flexbox, handles with generation count, CMake version, draw list format): the design review of 2026-12-04. The decisions will be recorded as ADRs in `docs/adr/`.
-- Unit tests at module seams were chosen by the maintainer for fast feedback on the parser, cascade and layout, in addition to the C API tests.
+- Unit tests at module seams give fast feedback on the parser, cascade and layout, in addition to the C API tests.
 - The browser fixtures are recorded with headless Chrome once and stored in the repository, so CI needs no browser.
