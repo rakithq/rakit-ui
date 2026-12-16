@@ -123,7 +123,8 @@ rakit_add_test(rakit_ui_capi_tests
         capi/transition_tests.cpp
         capi/version_tests.cpp
         capi/visual_style_tests.cpp
-    LIBRARIES rakit_ui_test_host rakit_ui_menu_game)
+    LIBRARIES rakit_ui_test_host rakit_ui_menu_game
+    SHARDS 16)
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
 rakit_add_test(rakit_ui_unit_tests
@@ -150,6 +151,8 @@ rakit_add_test(rakit_ui_desktop_tests
         desktop/files_tests.cpp
         desktop/watch_tests.cpp
     LIBRARIES rakit_ui_desktop rakit_ui_test_host)
+# The file watcher tests wait for short times, so no other test runs with them.
+set_tests_properties(rakit_ui_desktop_tests PROPERTIES RUN_SERIAL ON)
 
 # A C program that uses the C API. It checks that the header is valid C11 and
 # that a C host can link the library.
