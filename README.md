@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/rakit-ui-wordmark-dark.svg">
+  <img alt="Rakit UI" src="docs/images/logo/rakit-ui-wordmark-light.svg" height="72">
+</picture>
+
 # Rakit UI
 
 **Game UI in HTML and CSS. No browser and no JavaScript.**
