@@ -182,6 +182,67 @@ jobs:
       - name: Check that the sample was built
         run: test -x build/ci-samples/samples/first_box
 
+  # MSVC accepts less C than GCC and Clang, so the backend and the samples
+  # must also compile with it. The runner has no GPU and the backend has no
+  # DXIL shaders yet, so the job builds the samples but does not run them.
+  windows-samples:
+    name: Windows SDL3 backend and samples (build only)
+    runs-on: windows-2025
+    env:
+      CC: cl
+      CXX: cl
+      SDL_TAG: release-3.4.20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up MSVC environment
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw "Visual Studio with C++ tools not found" }
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
+            if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
+          }
+
+      # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
+      # a path with "..", so it is not next to the checkout.
+      - name: Set the SDL3 folder
+        run: '"SDL3_ROOT=$env:RUNNER_TEMP\sdl3" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8'
+
+      - name: Cache SDL3
+        id: sdl3-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SDL3_ROOT }}
+          key: sdl3-${{ env.SDL_TAG }}-windows-2025-msvc
+
+      # A failed command must stop the step, so PowerShell checks the exit
+      # code of each program.
+      - name: Build SDL3
+        if: steps.sdl3-cache.outputs.cache-hit != 'true'
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          git clone --depth 1 --branch "$env:SDL_TAG" https://github.com/libsdl-org/SDL.git "$env:RUNNER_TEMP\SDL"
+          cmake -S "$env:RUNNER_TEMP\SDL" -B "$env:RUNNER_TEMP\SDL-build" -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$env:SDL3_ROOT" `
+            -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
+          cmake --build "$env:RUNNER_TEMP\SDL-build"
+          cmake --install "$env:RUNNER_TEMP\SDL-build"
+
+      - name: Configure, build and test
+        run: cmake --workflow --preset ci-samples
+
+      # Without SDL3, the configure step only warns and skips the samples.
+      - name: Check that the sample was built
+        run: |
+          if (-not (Test-Path build/ci-samples/samples/first_box.exe)) {
+            throw "build/ci-samples/samples/first_box.exe was not built"
+          }
+
   # The macOS runner has a Metal GPU, so this job also runs the samples. It
   # is not a required check yet.
   macos-samples:
