@@ -221,17 +221,18 @@ jobs:
           key: sdl3-${{ env.SDL_TAG }}-windows-2025-msvc
 
       # A failed command must stop the step, so PowerShell checks the exit
-      # code of each program.
+      # code of each program. The SDL3 CMake files with MSVC need the build
+      # folder in the source folder, as on macOS.
       - name: Build SDL3
         if: steps.sdl3-cache.outputs.cache-hit != 'true'
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
           git clone --depth 1 --branch "$env:SDL_TAG" https://github.com/libsdl-org/SDL.git "$env:RUNNER_TEMP\SDL"
-          cmake -S "$env:RUNNER_TEMP\SDL" -B "$env:RUNNER_TEMP\SDL-build" -G Ninja `
+          cmake -S "$env:RUNNER_TEMP\SDL" -B "$env:RUNNER_TEMP\SDL\build" -G Ninja `
             -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$env:SDL3_ROOT" `
             -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
-          cmake --build "$env:RUNNER_TEMP\SDL-build"
-          cmake --install "$env:RUNNER_TEMP\SDL-build"
+          cmake --build "$env:RUNNER_TEMP\SDL\build"
+          cmake --install "$env:RUNNER_TEMP\SDL\build"
 
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
