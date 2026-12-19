@@ -7,8 +7,9 @@
 # static initializer can use it. A "static const size_t" object is not a
 # constant expression in C: GCC and Clang accept it in an initializer, but
 # MSVC does not (error C2099). The header has a static assertion on
-# NAME_size: a static assertion needs a constant expression, so GCC and Clang
-# also stop when NAME_size is not one.
+# NAME_size, and a static assertion needs a constant expression. When
+# NAME_size is not one, GCC stops, and Clang stops when warnings are errors
+# (-Wpedantic gives -Wgnu-folding-constant).
 cmake_minimum_required(VERSION 3.28)
 
 file(READ "${INPUT}" bytes HEX)
