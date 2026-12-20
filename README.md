@@ -208,6 +208,12 @@ a C API test runs it with the same files. Its controls play sounds:
 of those names with SDL3 audio. The sounds are from "Interface Sounds" by
 Kenney (CC0, see `samples/menu/sounds/CREDITS.txt`).
 
+![The sounds of the menu sample: each caption is the event and the sound name that the game got](docs/images/menu-sounds.gif)
+
+*The sounds of the menu sample. Each orange caption shows a sound that the
+game got from the sound callback: the event and the sound name from
+`menu.css`. The pointer is drawn on the frames.*
+
 ![The menu sample: main menu and settings screen](docs/images/menu-sample.png)
 
 ![Gamepad focus moves on the settings screen in Rakit UI (left) and in Chrome (right)](docs/images/menu-gamepad-rakit-vs-chrome.gif)
