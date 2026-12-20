@@ -12,8 +12,8 @@
 namespace rakit::ui {
 
 // The code that reads glyph outlines from font files. The build option
-// RAKIT_UI_TEXT_RASTERIZER selects raster_freetype.cpp or raster_stb.cpp;
-// each one defines these functions. src/text/sdf.cpp and
+// RKUI_TEXT_RASTERIZER (src/rkui_build_options.h) selects raster_freetype.cpp or
+// raster_stb.cpp; each one defines these functions. src/text/sdf.cpp and
 // src/text/coverage.cpp make the images from the outline, so that both
 // options give the same images (FreeType adds hinting).
 

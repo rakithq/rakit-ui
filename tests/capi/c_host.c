@@ -130,5 +130,7 @@ int main(void) {
         fprintf(stderr, "%zu allocations not released\n", live_allocations);
         return 1;
     }
+    /* The C linkage of the build options function. */
+    (void)rkui_get_build_options();
     return 0;
 }

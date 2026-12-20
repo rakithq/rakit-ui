@@ -143,9 +143,7 @@ The first configure downloads the pinned releases of HarfBuzz and FreeType
 (`cmake/RakitTextDependencies.cmake`). For a build with no network, set
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
-releases. `-DRAKIT_UI_TEXT_RASTERIZER=stb` uses stb_truetype in place of
-FreeType; stb_truetype does not check font files, so use it only with fonts
-that ship with the game. A program that ships Rakit UI also gives the notices in
+releases. A program that ships Rakit UI also gives the notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ```sh
@@ -155,6 +153,23 @@ cmake --workflow --preset ci-sanitize-msvc  # Windows, from a developer prompt
 
 Other presets: `debug`, `release`, `sanitize`, `abi`, `samples`. Use
 `cmake --list-presets` to see all.
+
+### Build options
+
+Build options change the compiled library, but never the public header or
+the ABI ([docs/c-api-rules.md](docs/c-api-rules.md), section 10).
+`rkui_get_build_options()` gives the options of a compiled library.
+
+| Option | CMake option | Values |
+| --- | --- | --- |
+| `RKUI_TEXT_RASTERIZER` | `RAKIT_UI_TEXT_RASTERIZER` | `RKUI_TEXT_RASTERIZER_FREETYPE` (`freetype`, default), or `RKUI_TEXT_RASTERIZER_STB` (`stb`): stb_truetype in place of FreeType. stb_truetype needs no download, but it does not check font files, so use it only with fonts that ship with the game. |
+
+With CMake, set the CMake option, for example
+`-DRAKIT_UI_TEXT_RASTERIZER=stb`. With another build system, compile the
+source files of the library with a user config file:
+[config/rakit_ui_config_example.h](config/rakit_ui_config_example.h) tells
+how, and [tests/foreign_build/CMakeLists.txt](tests/foreign_build/CMakeLists.txt)
+shows such a build, with the settings of the third-party code.
 
 ## Samples
 
@@ -212,9 +227,13 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
   [docs/adr/0004-coverage-glyphs-for-small-text.md](docs/adr/0004-coverage-glyphs-for-small-text.md)).
 - `third_party/`: stb_truetype.
 - `src/capi/`: the C API over the core.
+- `src/rkui_build_options.h` and `config/`: the build options, and an example
+  user config file.
 - `tests/capi/`: tests through the C API, with the headless test host in
   `tests/support/`.
 - `tests/unit/`: unit tests at the C++ interfaces of core modules.
+- `tests/foreign_build/`: the library built as another build system builds
+  it, with a user config file.
 
 ## Code style
 
@@ -235,10 +254,12 @@ scripts/run-clang-tidy.sh build/clang
 
 ```sh
 sh scripts/abi-check.sh develop
+sh scripts/abi-check.sh --options
 ```
 
 It needs Linux, Python 3, and `abidiff` and `abidw` (package
-`abigail-tools`).
+`abigail-tools`). The second command checks that the build options do not
+change the ABI.
 
 ## Releases
 

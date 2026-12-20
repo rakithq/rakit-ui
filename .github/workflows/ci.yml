@@ -454,6 +454,14 @@ jobs:
         if: steps.base.outputs.ref == ''
         run: echo "No base commit found; the ABI check has nothing to compare."
 
+      - name: Compare ABI of the build options
+        env:
+          # The compiler cache needs the same paths in each run.
+          RAKIT_ABI_WORK_DIR: ${{ runner.temp }}/abi-options
+        # Build options must not change the ABI (docs/c-api-rules.md,
+        # section 10).
+        run: sh scripts/abi-check.sh --options
+
   benchmarks:
     name: C API benchmarks (against the base)
     runs-on: ubuntu-24.04
