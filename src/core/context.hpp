@@ -755,6 +755,10 @@ class Context {
     // Plays the press sound of a press at `target`, when the press is not
     // in a disabled form control.
     void play_press_sound(const PointerTarget& target) noexcept;
+    // The control that a click on `node` also clicks: the labeled control
+    // of `node` when `node` is not in that control, else no_node.
+    [[nodiscard]] static NodeIndex label_click_control(const Document& document,
+                                                       NodeIndex node) noexcept;
     // The form control of the nearest label at or above `node`: the element
     // of its for attribute, or its first form control. no_node when there is
     // none.

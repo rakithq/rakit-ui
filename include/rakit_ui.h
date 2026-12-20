@@ -659,7 +659,10 @@ struct rkui_sound {
     uint32_t struct_size;
     /** @brief The event, for example RKUI_SOUND_FOCUS. */
     rkui_sound_event event;
-    /** @brief The name of the sound from the style (UTF-8, no zero). */
+    /**
+     * @brief The name of the sound from the style (UTF-8, no zero), as it is
+     * in the file: a name with a backslash (a CSS escape) gives a warning.
+     */
     const char* name;
     /** @brief The length of `name` in bytes. It is not 0. */
     size_t name_length;

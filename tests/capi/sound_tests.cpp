@@ -505,3 +505,95 @@ TEST_CASE("sound: none gives an element no sound of its own, so the sound of a p
 
     CHECK((sounds.lines == Lines{"press panel"}));
 }
+
+TEST_CASE(
+    "sound: after a hot reload of the HTML file, the document of a sound is the loaded document") {
+    TestHost host;
+    SoundRecorder sounds;
+    host.sounds = sounds.callback();
+    const InputFixture screen(host, R"x(<button id="a"></button><button id="b"></button>)x",
+                              std::string(column_css) + R"(button { -rk-sound-focus: "move" })");
+    REQUIRE(screen.ok());
+
+    host.files.add("menu.html",
+                   R"x(<link rel="stylesheet" href="menu.css"><button id="a"></button>)x"
+                   R"x(<button id="b"></button><button id="c"></button>)x");
+    REQUIRE(rkui_file_changed(screen.get(), "menu.html", 9) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
+
+    CHECK((sounds.lines == Lines{"focus move"}));
+    CHECK(sounds.document == screen.document());
+    rkui_element found = 0;
+    CHECK(rkui_document_find_element_by_id(screen.get(), sounds.document, "a", 1, &found) ==
+          RKUI_OK);
+}
+
+TEST_CASE("sound: a label click plays the click sound of the label, else the one of its control") {
+    TestHost host;
+    SoundRecorder sounds;
+    host.sounds = sounds.callback();
+    const InputFixture screen(
+        host,
+        R"x(<div id="row"><input type="checkbox" id="walk"><label for="walk" id="label">Walk</label></div>)x"
+        R"x(<div id="row2"><input type="checkbox" id="run"><label for="run" id="label2">Run</label></div>)x",
+        std::string(column_css) + R"(#row, #row2 { -rk-sound-click: "row" }
+            #walk { -rk-sound-click: "own" }
+            #label2 { -rk-sound-click: "label" }
+            label { display: block; width: 100px; height: 40px })");
+    REQUIRE(screen.ok());
+    const rkui_element_layout walk = screen.layout("walk");
+    const rkui_element_layout label = screen.layout("label");
+    const rkui_element_layout label2 = screen.layout("label2");
+
+    // The checkbox and its label give the same sound.
+    screen.click(walk.border_box.x + 2.0F, walk.border_box.y + 2.0F);
+    screen.click(label.border_box.x + 10.0F, label.border_box.y + 10.0F);
+    // A label with its own sound gives its sound.
+    screen.click(label2.border_box.x + 10.0F, label2.border_box.y + 10.0F);
+
+    CHECK((sounds.lines == Lines{"click own", "click own", "click label"}));
+}
+
+TEST_CASE(
+    "sound: back with no focus and no body plays only the sounds of the elements it goes to") {
+    TestHost host;
+    SoundRecorder sounds;
+    EventLog log;
+    sounds.log = &log.lines;
+    host.sounds = sounds.callback();
+    const InputFixture screen(
+        host, R"x(<div id="first" data-on-back="close()"></div><div id="screen"></div>)x",
+        std::string(column_css) + R"(#screen { -rk-sound-back: "ui_back" })");
+    REQUIRE(screen.ok());
+    CHECK(rkui_register_function(screen.get(), "close", 5, &EventLog::function, &log) == RKUI_OK);
+
+    CHECK(rkui_back(screen.get(), nullptr) == RKUI_OK);
+
+    CHECK((log.lines == Lines{"function close"}));
+}
+
+TEST_CASE("sound: many sound names keep their names when the name table grows") {
+    TestHost host;
+    SoundRecorder sounds;
+    host.sounds = sounds.callback();
+    std::string html;
+    std::string css(column_css);
+    Lines expected;
+    for (int index = 0; index < 40; ++index) {
+        const std::string number = std::to_string(index);
+        html.append(R"(<button id="b)").append(number).append(R"("></button>)");
+        css.append("#b").append(number).append(R"( { height: 4px; -rk-sound-focus: "name_)");
+        css.append(number).append("\" }\n");
+        expected.push_back("focus name_" + number);
+    }
+    const InputFixture screen(host, html, css);
+    REQUIRE(screen.ok());
+
+    for (int index = 0; index < 40; ++index) {
+        CHECK(navigate(screen, RKUI_NAV_NEXT) == 1);
+    }
+
+    CHECK(sounds.lines == expected);
+    CHECK(screen.computed("b39", "-rk-sound-focus") == R"("name_39")");
+}

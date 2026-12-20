@@ -21,7 +21,9 @@ sound to play and when. The game plays it.
    `-rk-sound-hover`, `-rk-sound-focus`, `-rk-sound-press`,
    `-rk-sound-click`, `-rk-sound-back` and `-rk-sound-input`. The value is
    a quoted name, for example `"ui_move"`, or `none` (the initial value).
-   The properties do not inherit. `var()` works in them, so a theme can
+   A name is not empty and has no backslash: CSS escapes give a warning,
+   so the name in the callback is always the text in the file. The
+   properties do not inherit. `var()` works in them, so a theme can
    change all sounds. A browser ignores them, so the screens stay the same
    in Chrome.
 
@@ -84,7 +86,12 @@ sound to play and when. The game plays it.
    `rkui_set_focus` from the game gives no sound, because the game knows
    when it calls it. A press in a disabled control gives no sound,
    because it does not click either. When a label click also clicks its
-   form control, only one click sound plays.
+   form control, only one click sound plays: the sound of the label
+   itself, else the sound of the control and its parents, so the label
+   and the control sound the same. With no focus and no body, back goes
+   to each top-level element in turn until one has a listener or a
+   function for it; the sound is the one of the first of these elements
+   that has one.
 
    The library does not limit how often sounds come. Fast focus moves give
    one sound for each move. The audio library limits the instances of a

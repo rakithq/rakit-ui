@@ -34,44 +34,8 @@ static int load_sound(menu_sounds* sounds, int index) {
     return ok;
 }
 
-int menu_sounds_open(menu_sounds* sounds, int play) {
-    int index;
-    int loaded = 0;
-    SDL_zerop(sounds);
-    sounds->log = !play;
-    for (index = 0; index < MENU_SOUND_COUNT; ++index) {
-        loaded += load_sound(sounds, index);
-    }
-    if (!play || loaded == 0) {
-        return 1;
-    }
-    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        SDL_Log("no audio, the sounds go to the log: %s", SDL_GetError());
-        sounds->log = 1;
-        return 1;
-    }
-    sounds->device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
-    if (sounds->device == 0) {
-        SDL_Log("no audio device, the sounds go to the log: %s", SDL_GetError());
-        SDL_QuitSubSystem(SDL_INIT_AUDIO);
-        sounds->log = 1;
-        return 1;
-    }
-    /* Each stream plays one sound. The device mixes the streams and changes
-     * the format of the files to its own format. */
-    for (index = 0; index < MENU_SOUND_STREAMS; ++index) {
-        sounds->streams[index] = SDL_CreateAudioStream(&sounds->spec, NULL);
-        if (sounds->streams[index] == NULL ||
-            !SDL_BindAudioStream(sounds->device, sounds->streams[index])) {
-            SDL_Log("cannot make an audio stream: %s", SDL_GetError());
-            menu_sounds_close(sounds);
-            return 0;
-        }
-    }
-    return 1;
-}
-
-void menu_sounds_close(menu_sounds* sounds) {
+/* Stops the sounds, and releases the streams and the device. */
+static void close_audio(menu_sounds* sounds) {
     int index;
     for (index = 0; index < MENU_SOUND_STREAMS; ++index) {
         SDL_DestroyAudioStream(sounds->streams[index]);
@@ -82,6 +46,48 @@ void menu_sounds_close(menu_sounds* sounds) {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         sounds->device = 0;
     }
+}
+
+void menu_sounds_open(menu_sounds* sounds, int play) {
+    int index;
+    int loaded = 0;
+    SDL_zerop(sounds);
+    sounds->log = !play;
+    for (index = 0; index < MENU_SOUND_COUNT; ++index) {
+        loaded += load_sound(sounds, index);
+    }
+    if (!play || loaded == 0) {
+        return;
+    }
+    if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        SDL_Log("no audio, the sounds go to the log: %s", SDL_GetError());
+        sounds->log = 1;
+        return;
+    }
+    sounds->device = SDL_OpenAudioDevice(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, NULL);
+    if (sounds->device == 0) {
+        SDL_Log("no audio device, the sounds go to the log: %s", SDL_GetError());
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        sounds->log = 1;
+        return;
+    }
+    /* Each stream plays one sound. The device mixes the streams and changes
+     * the format of the files to its own format. */
+    for (index = 0; index < MENU_SOUND_STREAMS; ++index) {
+        sounds->streams[index] = SDL_CreateAudioStream(&sounds->spec, NULL);
+        if (sounds->streams[index] == NULL ||
+            !SDL_BindAudioStream(sounds->device, sounds->streams[index])) {
+            SDL_Log("cannot make an audio stream, the sounds go to the log: %s", SDL_GetError());
+            close_audio(sounds);
+            sounds->log = 1;
+            return;
+        }
+    }
+}
+
+void menu_sounds_close(menu_sounds* sounds) {
+    int index;
+    close_audio(sounds);
     for (index = 0; index < MENU_SOUND_COUNT; ++index) {
         SDL_free(sounds->samples[index]);
         sounds->samples[index] = NULL;

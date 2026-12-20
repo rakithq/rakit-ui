@@ -34,9 +34,8 @@ typedef struct menu_sounds {
 
 /* Loads the sound files and opens the default playback device. With `play`
  * 0, or when there is no audio device, the sounds only go to the log. A
- * file that does not load stays silent, with a message in the log. Gives 0
- * when SDL cannot make the audio streams. */
-int menu_sounds_open(menu_sounds* sounds, int play);
+ * file that does not load stays silent, with a message in the log. */
+void menu_sounds_open(menu_sounds* sounds, int play);
 
 /* Stops the sounds, and releases the device and the samples. */
 void menu_sounds_close(menu_sounds* sounds);

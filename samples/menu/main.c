@@ -484,9 +484,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, char** steps
         SDL_Log("cannot make the GPU objects: %s", SDL_GetError());
         goto done;
     }
-    if (!menu_sounds_open(&sounds, 0)) {
-        goto done;
-    }
+    menu_sounds_open(&sounds, 0);
     context = create_ui(target.renderer, &sounds, &game, 1);
     if (context == NULL || !update(&game, (Uint32)shot_width, (Uint32)shot_height, 0.0f)) {
         goto done;
@@ -751,7 +749,8 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     menu_game_reset(&game, start_language);
     /* The text input of the settings gets the typed text. */
     SDL_StartTextInput(window);
-    context = menu_sounds_open(&sounds, 1) ? create_ui(renderer, &sounds, &game, 0) : NULL;
+    menu_sounds_open(&sounds, 1);
+    context = create_ui(renderer, &sounds, &game, 0);
     if (context == NULL) {
         menu_sounds_close(&sounds);
         rkui_sdl3_gpu_renderer_destroy(renderer);
