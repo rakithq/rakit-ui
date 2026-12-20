@@ -62,6 +62,14 @@ if(NOT WIN32)
         add_test(NAME rakit_check_abi_check_test
             COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_abi_check.sh ${PROJECT_SOURCE_DIR})
     endif()
+    add_test(NAME rakit_check_desktop_includes_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_desktop_includes.sh
+            ${PROJECT_SOURCE_DIR})
+    # No core file of this library includes a desktop header
+    # (docs/adr/0019-desktop-helpers-as-family-files.md).
+    add_test(NAME rakit_check_desktop_includes
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-desktop-includes.sh
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
     # The build options of this library are in all the places that they must
     # be in, and no public header reads them (docs/c-api-rules.md, section 10).
     add_test(NAME rakit_check_build_options
@@ -170,9 +178,13 @@ endif()
 # The desktop helpers, with real files.
 rakit_add_test(rakit_ui_desktop_tests
     SOURCES
+        desktop/file_system_tests.cpp
         desktop/files_tests.cpp
+        desktop/watch_list_tests.cpp
         desktop/watch_tests.cpp
     LIBRARIES rakit_ui_desktop rakit_ui_test_host)
+# The tests of the desktop family files use the code in src/desktop/.
+target_include_directories(rakit_ui_desktop_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
 # The file watcher tests wait for short times, so no other test runs with them.
 set_tests_properties(rakit_ui_desktop_tests PROPERTIES RUN_SERIAL ON)
 
