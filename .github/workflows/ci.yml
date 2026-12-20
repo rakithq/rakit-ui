@@ -184,7 +184,8 @@ jobs:
 
   # MSVC accepts less C than GCC and Clang, so the backend and the samples
   # must also compile with it. The runner has no GPU and the backend has no
-  # DXIL shaders yet, so the job builds the samples but does not run them.
+  # DXIL shaders yet, so the job does not draw with the samples. It runs only
+  # the sample tests that stop before SDL starts (--frames checks).
   windows-samples:
     name: Windows SDL3 backend and samples (build only)
     runs-on: windows-2025
