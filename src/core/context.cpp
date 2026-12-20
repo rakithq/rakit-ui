@@ -1798,7 +1798,7 @@ bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
             const rkui_event event{
                 .struct_size = sizeof(rkui_event),
                 .type = type,
-                .document = make_handle(slot, context_tag(this), generation),
+                .document = make_handle(slot, context_tag(this), documents_[slot].generation),
                 .target = target,
                 .current_element = source_element_handle(slot, current),
                 .property_name = property.empty() ? nullptr : property.data(),

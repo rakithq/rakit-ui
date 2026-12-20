@@ -709,6 +709,23 @@ TEST_CASE("a click listener gets the click with its user data, the target and it
     CHECK(rkui_listener_remove(screen.get(), listener) == RKUI_ERROR_INVALID_HANDLE);
 }
 
+TEST_CASE("after a hot reload of the HTML file, the document of an event is the loaded document") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="play"></button>)x", column_css);
+    REQUIRE(screen.ok());
+    host.files.add("menu.html", R"x(<link rel="stylesheet" href="menu.css"><button id="play">)x"
+                                R"x(</button><button id="quit"></button>)x");
+    REQUIRE(rkui_file_changed(screen.get(), "menu.html", 9) == RKUI_OK);
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    EventRecorder events{.screen = &screen, .lines = {}, .document = 0};
+    (void)listen(screen, "play", RKUI_EVENT_CLICK, events);
+
+    screen.click(50.0F, 20.0F);
+
+    CHECK((events.lines == std::vector<std::string>{"click on=play target=play"}));
+    CHECK(events.document == screen.document());
+}
+
 TEST_CASE("click listeners run from the target up, each in the order of its adds, and before "
           "the data-on-click function") {
     TestHost host;
