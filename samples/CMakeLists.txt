@@ -57,6 +57,20 @@ add_custom_command(TARGET menu POST_BUILD
         "$<TARGET_FILE_DIR:menu>/fonts"
     VERBATIM)
 
+# Windows finds a DLL next to the program, so the SDL3 DLL goes next to the
+# samples. Without it, a sample does not start, and each sample test runs
+# until its timeout. One target copies the DLL for all samples: they are in
+# the same folder, and two copies of one file at the same time can fail.
+if(WIN32)
+    add_custom_target(rakit_ui_samples_sdl3_dll
+        COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:SDL3::SDL3>" "$<TARGET_FILE_DIR:first_box>"
+        VERBATIM)
+    foreach(sample IN ITEMS first_box text styles menu)
+        add_dependencies(${sample} rakit_ui_samples_sdl3_dll)
+    endforeach()
+endif()
+
 # --frames takes digits only, from 1 to 100000. A sample checks it before it
 # starts SDL, so these tests need no GPU.
 if(RAKIT_UI_BUILD_TESTS)

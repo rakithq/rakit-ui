@@ -37,7 +37,7 @@ extern "C" {
 /** @brief The minor version of this header. */
 #define RKUI_VERSION_MINOR 1
 /** @brief The patch version of this header. */
-#define RKUI_VERSION_PATCH 0
+#define RKUI_VERSION_PATCH 1
 
 /** @brief Casts a value to uint32_t, with a C++ cast in C++ and a C cast in C. */
 #ifdef __cplusplus
