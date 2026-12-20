@@ -252,19 +252,21 @@ TEST_CASE("desktop watch reloads all documents when a new document reads a chang
     REQUIRE(screen.load() == RKUI_OK);
     CHECK(screen.poll() == 0);
 
-    // The poll sees the change, but the change is not yet stable.
-    screen.write(u8"menu.css", "#a { width: 99px }");
+    // The poll sees the change, but the change is not yet stable. The new
+    // size shows the change also where the time of change counts in whole
+    // seconds.
+    screen.write(u8"menu.css", "#a { width: 300px }");
     CHECK(screen.poll() == 0);
     // A new document reads the new style sheet before the change is stable.
     // This read must not hide the change from the first document.
     const rkui_document other = screen.load_other(u8"other.html", box_html);
-    CHECK(screen.width(other, "a") == "99px");
+    CHECK(screen.width(other, "a") == "300px");
     CHECK(screen.width("a") == "10px");
     std::this_thread::sleep_for(after_settle);
     CHECK(screen.poll() == 1);
 
-    CHECK(screen.width("a") == "99px");
-    CHECK(screen.width(other, "a") == "99px");
+    CHECK(screen.width("a") == "300px");
+    CHECK(screen.width(other, "a") == "300px");
     std::this_thread::sleep_for(after_settle);
     CHECK(screen.poll() == 0);
 }

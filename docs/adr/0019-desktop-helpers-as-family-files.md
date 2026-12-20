@@ -44,10 +44,12 @@ Option C.
      for 100 ms to a callback. A record of a path that the list already has
      either takes the new state or keeps the old one: the library chooses.
      (Amended 2026-12-20: a record of a path that the list already has always
-     keeps the old state, and the choice is gone. With "take the new state",
-     a new document that read a changed style sheet before the poll hid the
-     change, and the documents with the old style sheet did not reload. A
-     read again now gives one more reload at most.)
+     keeps the old state, and the choice is gone. When that record gets another
+     state and the file then goes back to the old state, the poll reports a
+     change too. With "take the new state", a new document that read a changed
+     style sheet before the poll hid the change, and the documents with the old
+     style sheet did not reload. A read again now gives one more reload at
+     most.)
      The callback can stop the poll, and the next poll goes on at the next
      file. A library can give its own stamp function, for example for a root
      folder in front of the paths.
