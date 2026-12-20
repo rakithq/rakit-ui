@@ -10,13 +10,14 @@
 #include <new>
 #include <string_view>
 
-using rakit::ui::desktop::ReadAgain;
 using rakit::ui::desktop::WatchList;
 
 struct rkui_desktop_watch {
-    // A second read of a file takes its new state: the context reads the
-    // file again only to reload all documents that use it.
-    WatchList files{ReadAgain::take_new_state};
+    // A new document can read a changed style sheet before the poll reports
+    // the change. The read keeps the recorded state, so the poll still
+    // reports the change and the context reloads the documents that read the
+    // old style sheet.
+    WatchList files;
 };
 
 namespace {
