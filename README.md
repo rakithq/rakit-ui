@@ -216,7 +216,9 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
   overlay of the element boxes and the memory report per memory tag.
 - `include/rakit_ui_desktop.h` and `src/desktop/`: the optional desktop
   helpers (the default file interface and the file watch for hot reload).
-  The only module with OS calls.
+  The only module with OS calls. The generic file code is shared with the
+  other Rakit libraries
+  ([ADR 0019](docs/adr/0019-desktop-helpers-as-family-files.md)).
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
 - `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).

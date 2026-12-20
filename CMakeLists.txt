@@ -128,10 +128,14 @@ rakit_configure_library(rakit_ui PREFIX RKUI VERSION ${PROJECT_VERSION})
 
 # Desktop helpers: the default desktop file interface and the file watch for
 # hot reload. The only module that calls the operating system, so it is a
-# library of its own.
+# library of its own. The generic code comes from the desktop family files
+# (docs/adr/0019-desktop-helpers-as-family-files.md).
 add_library(rakit_ui_desktop
+    src/desktop/file_system.cpp
     src/desktop/files.cpp
-    src/desktop/watch.cpp)
+    src/desktop/native_path.cpp
+    src/desktop/watch.cpp
+    src/desktop/watch_list.cpp)
 add_library(rakit::ui_desktop ALIAS rakit_ui_desktop)
 target_include_directories(rakit_ui_desktop PRIVATE src)
 rakit_configure_library(rakit_ui_desktop PREFIX RKUI_DESKTOP VERSION ${PROJECT_VERSION})
