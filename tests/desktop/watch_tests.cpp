@@ -69,6 +69,14 @@ class WatchedScreen {
         return rkui_document_load(context_, html_path_.data(), html_path_.size(), &document_);
     }
 
+    // Writes a second page to the folder and loads it as one more document.
+    [[nodiscard]] rkui_document load_other(std::u8string_view name, std::string_view html) const {
+        const std::string path = folder_.write(name, html);
+        rkui_document document = 0;
+        CHECK(rkui_document_load(context_, path.data(), path.size(), &document) == RKUI_OK);
+        return document;
+    }
+
     // Writes a file of the folder again.
     void write(std::u8string_view name, std::string_view text) const {
         (void)folder_.write(name, text);
@@ -97,9 +105,15 @@ class WatchedScreen {
 
     // The width of the element with the id `element_id` after an update.
     [[nodiscard]] std::string width(std::string_view element_id) const {
+        return width(document_, element_id);
+    }
+
+    // The width of the element with the id `element_id` of `document` after
+    // an update.
+    [[nodiscard]] std::string width(rkui_document document, std::string_view element_id) const {
         CHECK(rkui_update(context_, 0.0F) == RKUI_OK);
         rkui_element element = 0;
-        CHECK(rkui_document_find_element_by_id(context_, document_, element_id.data(),
+        CHECK(rkui_document_find_element_by_id(context_, document, element_id.data(),
                                                element_id.size(), &element) == RKUI_OK);
         std::array<char, 32> buffer{};
         std::size_t length = 0;
@@ -232,19 +246,26 @@ TEST_CASE("desktop watch finds a change that keeps the size of the file") {
     CHECK(screen.width("a") == "90px");
 }
 
-TEST_CASE("desktop watch takes the state of a file that a load reads again") {
+TEST_CASE("desktop watch reloads all documents when a new document reads a changed style "
+          "sheet first") {
     WatchedScreen screen("watch_read_again", box_html, "#a { width: 10px }");
     REQUIRE(screen.load() == RKUI_OK);
     CHECK(screen.poll() == 0);
 
-    // The second load reads the new style sheet, so there is no change to
-    // report.
-    screen.write(u8"menu.css", "#a { width: 300px }");
-    REQUIRE(screen.load() == RKUI_OK);
-    CHECK(screen.width("a") == "300px");
+    // The poll sees the change, but the change is not yet stable.
+    screen.write(u8"menu.css", "#a { width: 99px }");
     CHECK(screen.poll() == 0);
+    // A new document reads the new style sheet before the change is stable.
+    // This read must not hide the change from the first document.
+    const rkui_document other = screen.load_other(u8"other.html", box_html);
+    CHECK(screen.width(other, "a") == "99px");
+    CHECK(screen.width("a") == "10px");
     std::this_thread::sleep_for(after_settle);
+    CHECK(screen.poll() == 1);
 
+    CHECK(screen.width("a") == "99px");
+    CHECK(screen.width(other, "a") == "99px");
+    std::this_thread::sleep_for(after_settle);
     CHECK(screen.poll() == 0);
 }
 
