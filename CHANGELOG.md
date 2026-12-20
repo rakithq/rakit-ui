@@ -3,6 +3,17 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0013-semantic-versioning.md.
 
+## 0.1.1 (2026-12-20)
+
+A fix release for Windows. The SDL3 GPU backend of 0.1.0 did not compile
+with MSVC, so the backend and the samples did not build on Windows, and the
+samples did not find the SDL3 DLL. The C API and the ABI do not change.
+
+### Fixes
+
+- **samples:** put the SDL3 DLL next to the samples on Windows ([#48](https://github.com/rakithq/rakit-ui/pull/48))
+- **ui:** compile the SDL3 GPU backend with MSVC ([#48](https://github.com/rakithq/rakit-ui/pull/48))
+
 ## 0.1.0 (2026-12-09)
 
 The first release, at the end of milestone 1. A game can show a main menu
