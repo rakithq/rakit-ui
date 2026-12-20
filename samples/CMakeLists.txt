@@ -49,13 +49,15 @@ add_custom_command(TARGET styles POST_BUILD
 # The menu sample: a main menu and a settings screen from one HTML file and
 # one CSS file, with the fonts of the browser fixtures. menu_game.c is the
 # game side, which the flow test of the C API also uses.
-add_executable(menu menu/main.c menu/menu_game.c)
+add_executable(menu menu/main.c menu/menu_game.c menu/menu_sounds.c)
 target_link_libraries(menu PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
 add_dependencies(menu sample_fonts)
 add_custom_command(TARGET menu POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/menu/menu.html" "${CMAKE_CURRENT_SOURCE_DIR}/menu/menu.css"
         "$<TARGET_FILE_DIR:menu>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
+        "${CMAKE_CURRENT_SOURCE_DIR}/menu/sounds" "$<TARGET_FILE_DIR:menu>/sounds"
     VERBATIM)
 
 # Windows finds a DLL next to the program, so the SDL3 DLL goes next to the

@@ -79,3 +79,12 @@ input[type=range] { width: 220px; }
 .language:hover { background-color: var(--button-hover); }
 .language.selected { color: var(--orange-light); font-weight: bold; }
 .language:focus { background-color: var(--ink); color: var(--dark); }
+
+/* Sounds: the game plays the file sounds/NAME.wav for each name. */
+button { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "ui_press"; }
+.primary { -rk-sound-click: "ui_confirm"; }
+#settings { -rk-sound-back: "ui_back"; }
+.back { -rk-sound-click: "ui_back"; -rk-sound-press: none; }
+input { -rk-sound-focus: "ui_move"; }
+input[type=range] { -rk-sound-input: "ui_tick"; }
+input[type=checkbox] { -rk-sound-input: "ui_toggle"; -rk-sound-press: "ui_press"; }
