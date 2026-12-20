@@ -88,3 +88,4 @@ button { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-pres
 input { -rk-sound-focus: "ui_move"; }
 input[type=range] { -rk-sound-input: "ui_tick"; }
 input[type=checkbox] { -rk-sound-input: "ui_toggle"; -rk-sound-press: "ui_press"; }
+.text { -rk-sound-input: "ui_tick"; }

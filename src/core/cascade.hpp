@@ -12,6 +12,7 @@
 #include "core/sound_names.hpp"
 #include "core/style.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -155,8 +156,17 @@ class ComputedStyles {
                 writer.append("none");
                 return {};
             }
+            // A name has no backslash, and it can have a quote from a
+            // string in single quotes: the quote gets a backslash.
             writer.append("\"");
-            writer.append(sound);
+            for (std::size_t start = 0; start < sound.size();) {
+                const std::size_t quote = std::min(sound.find('"', start), sound.size());
+                writer.append(sound.substr(start, quote - start));
+                if (quote < sound.size()) {
+                    writer.append("\\\"");
+                }
+                start = quote + 1;
+            }
             writer.append("\"");
             return {};
         }

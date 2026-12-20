@@ -72,15 +72,19 @@ sound to play and when. The game plays it.
 
 5. Each event gives one sound or none: the sound of the nearest element,
    from the target of the event up to the root, that has a sound for the
-   event. For hover, only the elements that got `:hover` with this move
-   count, so a move from a button onto a span in the same button gives no
-   sound. An element that a scroll, a binding or a reload moves under a
-   pointer that did not move gets `:hover` with no sound, so the update
-   plays no sound and a scroll does not play a sound for each row. A focus move by the pointer (a press on a button) gives only the
-   press sound. `rkui_set_focus` from the game gives no sound, because the
-   game knows when it calls it. A press in a disabled control gives no
-   sound, because it does not click either. When a label click also clicks
-   its form control, only one click sound plays.
+   event. `none` is the initial value, so it gives an element no sound
+   of its own and the sound of a parent still plays. A value that
+   silences a part of a screen can come in a later change. For hover,
+   only the elements that got `:hover` with this move count, so a move
+   from a button onto a span in the same button gives no sound. An
+   element that a scroll, a binding or a reload moves under a pointer
+   that did not move gets `:hover` with no sound, so the update plays no
+   sound and a scroll does not play a sound for each row. A focus move
+   by the pointer (a press on a button) gives only the press sound.
+   `rkui_set_focus` from the game gives no sound, because the game knows
+   when it calls it. A press in a disabled control gives no sound,
+   because it does not click either. When a label click also clicks its
+   form control, only one click sound plays.
 
    The library does not limit how often sounds come. Fast focus moves give
    one sound for each move. The audio library limits the instances of a

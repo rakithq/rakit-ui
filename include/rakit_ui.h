@@ -429,7 +429,9 @@ typedef struct rkui_sound rkui_sound;
  *
  * Each event plays one sound or none: the sound of the nearest element, from
  * the target of the event up to the root, whose style has a sound for the
- * event. For hover, only the elements that got :hover with this move count;
+ * event. `none` gives the element no sound of its own, so the sound of a
+ * parent still plays. For hover, only the elements that got :hover with this
+ * move count;
  * an element that a scroll moves under a pointer that did not move gives no
  * sound. A range that the player drags can also change in rkui_update, when
  * the update moves it under the held pointer: its input sound then plays

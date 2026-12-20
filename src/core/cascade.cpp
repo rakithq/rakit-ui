@@ -1263,11 +1263,17 @@ class Cascader {
         }
         if (!name || !number) {
             // The parser checked each value with no var() and gave its
-            // warning. A full table gives a warning for each value.
-            if (declaration.has_var || name) {
-                MessageBuilder message;
+            // warning. A full table gives a warning for each value, with no
+            // copy of the name, which can be long.
+            MessageBuilder message;
+            if (name) {
+                message.append("the sound names are larger than ");
+                write_decimal(message, SoundNames::max_bytes, 0, 0);
+                message.append(" bytes: '").append(declaration.name).append("' has no sound");
+                warn(winner, message.view());
+            } else if (declaration.has_var) {
                 append_value_warning(message, value, declaration.name, declaration.property,
-                                     name ? ValueResult::too_large : name.error());
+                                     name.error());
                 warn(winner, message.view());
             }
             copy_unset(property, parent, style);

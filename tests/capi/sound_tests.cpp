@@ -370,6 +370,16 @@ TEST_CASE("sound: var() gives a sound name, and the computed value is the quoted
     CHECK(host.diagnostics.text().empty());
 }
 
+TEST_CASE("sound: the computed value of a name with a quote is a valid CSS string") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<button id="a"></button>)x",
+                              std::string(column_css) + R"(#a { -rk-sound-focus: 'say "hi"' })");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("a", "-rk-sound-focus") == R"("say \"hi\"")");
+    CHECK(host.diagnostics.text().empty());
+}
+
 TEST_CASE("sound: a sound value that is not a quoted name gives a warning and no sound") {
     TestHost host;
     SoundRecorder sounds;
@@ -407,8 +417,12 @@ TEST_CASE("sound: a name that does not fit in the name table gives a warning and
     CHECK(navigate(screen, RKUI_NAV_DOWN) == 1);
 
     CHECK((sounds.lines == Lines{"focus short"}));
-    // The message cuts the long value.
-    CHECK(host.diagnostics.text().contains("warning menu.css:3:"));
+    const std::string warnings = host.diagnostics.text();
+    CHECK(warnings.contains("warning menu.css:3:"));
+    CHECK(warnings.contains(
+        "the sound names are larger than 65536 bytes: '-rk-sound-focus' has no sound"));
+    // The message does not repeat the long name.
+    CHECK(!warnings.contains("nnnnnnnnnnnnnnnn"));
 }
 
 TEST_CASE("sound: events allocate no memory") {
@@ -476,4 +490,18 @@ TEST_CASE("sound: an element that a scroll moves under a pointer that did not mo
 
     CHECK((sounds.lines == Lines{"hover ui_hover"}));
     CHECK((sounds.elements == std::vector<rkui_element>{screen.element("a")}));
+}
+
+TEST_CASE("sound: none gives an element no sound of its own, so the sound of a parent plays") {
+    TestHost host;
+    SoundRecorder sounds;
+    host.sounds = sounds.callback();
+    const InputFixture screen(host, R"x(<div id="panel"><button id="a"></button></div>)x",
+                              std::string(column_css) + R"(#panel { -rk-sound-press: "panel" }
+            #a { -rk-sound-press: none })");
+    REQUIRE(screen.ok());
+
+    screen.click(50.0F, 20.0F);
+
+    CHECK((sounds.lines == Lines{"press panel"}));
 }

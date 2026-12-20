@@ -18,13 +18,16 @@ static int load_sound(menu_sounds* sounds, int index) {
     }
     ok = SDL_LoadWAV(path, &spec, &sounds->samples[index], &sounds->sizes[index]);
     if (!ok) {
-        SDL_Log("cannot load %s: %s", path, SDL_GetError());
-    } else if (index == 0) {
+        SDL_Log("cannot load %s, the sound stays silent: %s", path, SDL_GetError());
+    } else if (sounds->spec.freq == 0) {
         sounds->spec = spec;
     } else if (spec.format != sounds->spec.format || spec.channels != sounds->spec.channels ||
                spec.freq != sounds->spec.freq) {
         /* All the streams take the format of the first file. */
-        SDL_Log("%s has another format than %s.wav", path, sound_names[0]);
+        SDL_Log("%s has another format than the first sound, the sound stays silent", path);
+        SDL_free(sounds->samples[index]);
+        sounds->samples[index] = NULL;
+        sounds->sizes[index] = 0;
         ok = 0;
     }
     SDL_free(path);
@@ -33,15 +36,13 @@ static int load_sound(menu_sounds* sounds, int index) {
 
 int menu_sounds_open(menu_sounds* sounds, int play) {
     int index;
+    int loaded = 0;
     SDL_zerop(sounds);
     sounds->log = !play;
     for (index = 0; index < MENU_SOUND_COUNT; ++index) {
-        if (!load_sound(sounds, index)) {
-            menu_sounds_close(sounds);
-            return 0;
-        }
+        loaded += load_sound(sounds, index);
     }
-    if (!play) {
+    if (!play || loaded == 0) {
         return 1;
     }
     if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
@@ -133,7 +134,7 @@ static void on_sound(void* user_data, const rkui_sound* sound) {
         SDL_Log("no sound file for the name %.*s", (int)sound->name_length, sound->name);
         return;
     }
-    if (sounds->device != 0) {
+    if (sounds->device != 0 && sounds->samples[index] != NULL) {
         play_sound(sounds, index);
     }
 }
