@@ -110,6 +110,12 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "background-position", .property = Property::background_position},
     PropertyInfo{.name = "background-repeat", .property = Property::background_repeat},
     PropertyInfo{.name = "-rk-nine-slice", .property = Property::rk_nine_slice},
+    PropertyInfo{.name = "-rk-sound-hover", .property = Property::rk_sound_hover},
+    PropertyInfo{.name = "-rk-sound-focus", .property = Property::rk_sound_focus},
+    PropertyInfo{.name = "-rk-sound-press", .property = Property::rk_sound_press},
+    PropertyInfo{.name = "-rk-sound-click", .property = Property::rk_sound_click},
+    PropertyInfo{.name = "-rk-sound-back", .property = Property::rk_sound_back},
+    PropertyInfo{.name = "-rk-sound-input", .property = Property::rk_sound_input},
     PropertyInfo{.name = "transition-property", .property = Property::transition_property},
     PropertyInfo{.name = "transition-duration", .property = Property::transition_duration},
     PropertyInfo{
@@ -3278,6 +3284,13 @@ std::string_view expected_value(Property property) noexcept {
         return "repeat, no-repeat, repeat-x or repeat-y";
     case Property::rk_nine_slice:
         return "none, or url() and 1 to 4 numbers of 0 or more";
+    case Property::rk_sound_hover:
+    case Property::rk_sound_focus:
+    case Property::rk_sound_press:
+    case Property::rk_sound_click:
+    case Property::rk_sound_back:
+    case Property::rk_sound_input:
+        return "none, or a sound name in quotes such as \"ui_move\", with no backslash";
     case Property::margin:
     case Property::inset:
         return "1 to 4 lengths, percentages or auto";
@@ -3336,6 +3349,20 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_transform(value, context, style);
     case Property::rk_nine_slice:
         return apply_nine_slice(value, context, style);
+    case Property::rk_sound_hover:
+    case Property::rk_sound_focus:
+    case Property::rk_sound_press:
+    case Property::rk_sound_click:
+    case Property::rk_sound_back:
+    case Property::rk_sound_input: {
+        // The cascade keeps the name in the sound names of the computed
+        // styles: here the value is only checked.
+        const std::expected<std::string_view, ValueResult> name = parse_sound_name(value);
+        if (!name) {
+            return std::unexpected(name.error());
+        }
+        return {};
+    }
     case Property::transition_property:
     case Property::transition_duration:
     case Property::transition_timing_function:
@@ -3573,6 +3600,16 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::rk_nine_slice:
         target.nine_slice = from.nine_slice;
         return;
+    case Property::rk_sound_hover:
+    case Property::rk_sound_focus:
+    case Property::rk_sound_press:
+    case Property::rk_sound_click:
+    case Property::rk_sound_back:
+    case Property::rk_sound_input: {
+        const std::size_t event = sound_event_of(property);
+        std::span(target.sounds)[event] = std::span(from.sounds)[event];
+        return;
+    }
     case Property::transition_property:
     case Property::transition_duration:
     case Property::transition_timing_function:
@@ -3849,6 +3886,24 @@ MatrixParts matrix_of(const TransformFunction& function) noexcept {
         .e = function.offset[0].value,
         .f = function.offset[1].value,
     };
+}
+
+std::expected<std::string_view, ValueResult>
+parse_sound_name(std::span<const Token> value) noexcept {
+    const std::span<const Token> tokens = trim_white_space(value);
+    if (tokens.size() != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const Token& token = tokens[0];
+    if (is_ident(token, "none")) {
+        return std::string_view();
+    }
+    // The tokenizer keeps the escapes of a string, so a name with a
+    // backslash would not be the name that the author sees.
+    if (token.type != TokenType::string || token.value.empty() || token.value.contains('\\')) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return token.value;
 }
 
 std::string_view property_name(Property property) noexcept {

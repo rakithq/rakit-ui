@@ -63,6 +63,11 @@ sample (right).*
   `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
   spatial navigation that moves the focus as Chrome does with spatial
   navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
+- Sounds: `-rk-sound-hover`, `-focus`, `-press`, `-click`, `-back` and
+  `-input` give a sound name to each event in CSS, and the UI gives the
+  name to a sound callback of the game, which plays it with any audio
+  library ([ADR 0020](docs/adr/0020-sound-hooks.md)). The UI has no audio
+  code.
 - Data binding: the game gives named data models by pointer, and the UI
   reads them with `{{ }}` in text and attributes, `data-if`, `data-for`
   and `data-class-NAME`. Expressions have comparisons, `&&`, `||`, `!` and
@@ -198,7 +203,10 @@ build/samples/samples/menu                           # main menu and settings sc
 The menu sample is the milestone 1 demo: a main menu and a settings screen
 from one HTML file and one CSS file, with mouse, keyboard and gamepad, and
 hot reload. Its game code (`samples/menu/menu_game.c`) has no SDL code, and
-a C API test runs it with the same files.
+a C API test runs it with the same files. Its controls play sounds:
+`menu.css` names them, and `samples/menu/menu_sounds.c` plays the WAV files
+of those names with SDL3 audio. The sounds are from "Interface Sounds" by
+Kenney (CC0, see `samples/menu/sounds/CREDITS.txt`).
 
 ![The menu sample: main menu and settings screen](docs/images/menu-sample.png)
 
