@@ -54,6 +54,19 @@ if(NOT WIN32)
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_build_options_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_build_options.sh ${PROJECT_SOURCE_DIR})
+    # The --options mode of the ABI check, with fake tools. It needs git.
+    find_package(Git)
+    if(Git_FOUND)
+        add_test(NAME rakit_check_abi_check_test
+            COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_abi_check.sh ${PROJECT_SOURCE_DIR})
+    endif()
+    # The build options of this library are in all the places that they must
+    # be in, and no public header reads them (docs/c-api-rules.md, section 10).
+    add_test(NAME rakit_check_build_options
+        COMMAND sh ${PROJECT_SOURCE_DIR}/scripts/check-build-options.sh
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
 endif()
 
 # Test of the changelog script, in a new git repository. It needs a POSIX
@@ -101,6 +114,7 @@ rakit_add_test(rakit_ui_capi_tests
     SOURCES
         capi/binding_tests.cpp
         capi/browser_tests.cpp
+        capi/build_options_tests.cpp
         capi/context_tests.cpp
         capi/debug_tests.cpp
         capi/document_tests.cpp
@@ -139,6 +153,14 @@ rakit_add_test(rakit_ui_unit_tests
         unit/layout_tests.cpp
         unit/spatial_navigation_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host)
+# The bits that rkui_get_build_options() must give for the CMake options of
+# this build.
+if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "stb")
+    set(_build_options RKUI_BUILD_OPTION_TEXT_RASTERIZER_STB)
+else()
+    set(_build_options 0U)
+endif()
+target_compile_definitions(rakit_ui_capi_tests PRIVATE RAKIT_TEST_BUILD_OPTIONS=${_build_options})
 # Only FreeType gives hinted glyphs (docs/adr/0003-text-stack.md).
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
     target_compile_definitions(rakit_ui_unit_tests PRIVATE RAKIT_UI_TEST_HINTING)
@@ -160,3 +182,50 @@ add_executable(rakit_ui_c_host capi/c_host.c)
 target_link_libraries(rakit_ui_c_host PRIVATE rakit::ui)
 set_target_properties(rakit_ui_c_host PROPERTIES LINKER_LANGUAGE CXX)
 add_test(NAME rakit_ui_c_host COMMAND rakit_ui_c_host)
+
+# The library built as another build system builds it, with a user config
+# file and none of the CMake files of the library (docs/c-api-rules.md,
+# section 10). The project uses the third-party code that this build got.
+#   rakit_ui_foreign_build           builds the library with stb_truetype
+#                                    from tests/foreign_build/user_config.h,
+#                                    and checks rkui_get_build_options()
+#   rakit_ui_user_config_read        a user config file with #error stops the
+#                                    build: the library reads the file
+#   rakit_ui_build_option_conflict   an option from CMake and from the user
+#                                    config file stops the build
+#   rakit_ui_build_option_bad_value  an unknown value stops the build
+set(_foreign_source "${CMAKE_CURRENT_SOURCE_DIR}/foreign_build")
+set(_foreign_options
+    -DCMAKE_BUILD_TYPE=Debug
+    "-DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}"
+    "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
+    "-DCMAKE_C_COMPILER_LAUNCHER=${CMAKE_C_COMPILER_LAUNCHER}"
+    "-DCMAKE_CXX_COMPILER_LAUNCHER=${CMAKE_CXX_COMPILER_LAUNCHER}"
+    "-DRAKIT_SOURCE_DIR=${PROJECT_SOURCE_DIR}"
+    "-DRAKIT_HARFBUZZ_DIR=${rakit_ui_harfbuzz_SOURCE_DIR}"
+    "-DRAKIT_WUFFS_DIR=${rakit_ui_wuffs_SOURCE_DIR}")
+add_test(NAME rakit_ui_foreign_build
+    COMMAND ${CMAKE_CTEST_COMMAND}
+        --build-and-test "${_foreign_source}" "${CMAKE_CURRENT_BINARY_DIR}/foreign_build"
+        --build-generator "${CMAKE_GENERATOR}"
+        --build-options ${_foreign_options}
+            "-DRAKIT_USER_CONFIG=${_foreign_source}/user_config.h"
+            -DRAKIT_EXPECTED_BUILD_OPTIONS=RKUI_BUILD_OPTION_TEXT_RASTERIZER_STB
+        --test-command ${CMAKE_CTEST_COMMAND} --output-on-failure)
+# The other tests compile only the file of the build options.
+function(_rakit_ui_build_option_test name config message)
+    add_test(NAME ${name}
+        COMMAND ${CMAKE_CTEST_COMMAND}
+            --build-and-test "${_foreign_source}" "${CMAKE_CURRENT_BINARY_DIR}/${name}"
+            --build-generator "${CMAKE_GENERATOR}"
+            --build-options ${_foreign_options} -DRAKIT_CHECK_ONLY=ON
+                "-DRAKIT_USER_CONFIG=${_foreign_source}/${config}" ${ARGN})
+    set_tests_properties(${name} PROPERTIES PASS_REGULAR_EXPRESSION "${message}")
+endfunction()
+_rakit_ui_build_option_test(rakit_ui_user_config_read user_config_error.h
+    "rakit test: the library reads the user config file")
+_rakit_ui_build_option_test(rakit_ui_build_option_conflict user_config.h
+    "RKUI_TEXT_RASTERIZER: set the CMake option RAKIT_UI_TEXT_RASTERIZER"
+    "-DRAKIT_EXTRA_DEFINES=RKUI_CMAKE_TEXT_RASTERIZER=RKUI_TEXT_RASTERIZER_FREETYPE")
+_rakit_ui_build_option_test(rakit_ui_build_option_bad_value user_config_bad_value.h
+    "RKUI_TEXT_RASTERIZER must be RKUI_TEXT_RASTERIZER_FREETYPE or RKUI_TEXT_RASTERIZER_STB")

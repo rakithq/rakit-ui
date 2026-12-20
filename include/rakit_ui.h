@@ -65,12 +65,39 @@ extern "C" {
 /**
  * @brief Gives the version of the compiled library.
  *
- * This is the only function that does not return a result code, because it
- * cannot fail. A host can compare the result with RKUI_VERSION.
+ * It does not return a result code, because it cannot fail
+ * (docs/c-api-rules.md, rule 5.5). A host can compare the result with
+ * RKUI_VERSION.
  *
  * @return The version of the library, packed with RKUI_MAKE_VERSION.
  */
 RKUI_API uint32_t rkui_get_version(void);
+
+/* ------------------------------------------------------------------------
+ * Build options
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The library reads glyph outlines with stb_truetype in place of
+ * FreeType (the build option RKUI_TEXT_RASTERIZER). stb_truetype does not
+ * check font files, so use only fonts that you trust, and it gives no
+ * hinting.
+ */
+#define RKUI_BUILD_OPTION_TEXT_RASTERIZER_STB RKUI_U32(0x1u)
+
+/**
+ * @brief Gives the build options of the compiled library.
+ *
+ * Build options are choices that change the compiled library, for example the
+ * code that reads glyph outlines. They never change this header or the ABI
+ * (docs/c-api-rules.md, section 10). A host or a language binding can use
+ * this function to check what a prebuilt library can do. It does not return
+ * a result code, because it cannot fail.
+ *
+ * @return A set of RKUI_BUILD_OPTION_* bits. A build with the default
+ * options gives 0.
+ */
+RKUI_API uint32_t rkui_get_build_options(void);
 
 /* ------------------------------------------------------------------------
  * Results
