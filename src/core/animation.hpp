@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/color.hpp"
 #include "core/dom.hpp"
 #include "core/style.hpp"
 

@@ -4,6 +4,7 @@
 #include "core/binding.hpp"
 #include "core/box_transform.hpp"
 #include "core/cascade.hpp"
+#include "core/color.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
