@@ -19,8 +19,8 @@
 #pragma once
 
 /* The values of RKUI_TEXT_RASTERIZER. They come before the user config file,
- * so that the file can use them. They are macros, because #if reads them. */
-/* NOLINTBEGIN(cppcoreguidelines-macro-usage) */
+ * so that the file can use them. */
+/* NOLINTBEGIN(cppcoreguidelines-macro-usage): #if reads these values. */
 #define RKUI_TEXT_RASTERIZER_FREETYPE 1
 #define RKUI_TEXT_RASTERIZER_STB 2
 /* NOLINTEND(cppcoreguidelines-macro-usage) */
