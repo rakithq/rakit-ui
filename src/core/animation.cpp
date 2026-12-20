@@ -1,5 +1,6 @@
 #include "core/animation.hpp"
 
+#include "core/color.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"
 

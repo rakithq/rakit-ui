@@ -721,6 +721,258 @@ TEST_CASE("cascade gives computed values in the form of a browser") {
     CHECK(cascade.value("d", "float") == "<not supported>");
 }
 
+// The expected colors in the color function tests are the computed values of
+// Chrome 158 for the same declarations. The keyword none is different: Rakit
+// computes it as 0, but Chrome keeps none in the computed value. Both draw 0.
+TEST_CASE("cascade reads rgb() and rgba() with commas") {
+    const Cascade cascade(
+        R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p><p id="e"></p>)"
+        R"(<p id="f"></p>)",
+        {
+            "#a { background-color: rgb(1, 2, 3) }"
+            "#b { background-color: RGBA( 0 , 0 , 0 , .5 ) }"
+            "#c { background-color: rgb(1,2,3,0.123) }"
+            "#d { background-color: rgba(1, 2, 3) }"
+            "#e { background-color: rgb(100%, 50%, 0%, 50.5%) }"
+            "#f { background-color: rgb(1.5, 2.5, 3.4) }",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(1, 2, 3)");
+    CHECK(cascade.value("b", "background-color") == "rgba(0, 0, 0, 0.5)");
+    CHECK(cascade.value("c", "background-color") == "rgba(1, 2, 3, 0.12)");
+    CHECK(cascade.value("d", "background-color") == "rgb(1, 2, 3)");
+    CHECK(cascade.value("e", "background-color") == "rgba(255, 128, 0, 0.506)");
+    CHECK(cascade.value("f", "background-color") == "rgb(2, 3, 3)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade reads rgb() with spaces and a '/' before the alpha value") {
+    const Cascade cascade(
+        R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p><p id="e"></p>)",
+        {
+            "#a { background-color: rgb(255 0 0 / 50%) }"
+            "#b { background-color: rgb(100% 128 0) }"
+            "#c { background-color: rgba(1 2 3/0.25) }"
+            // none is a missing value, which is 0.
+            "#d { background-color: rgb(none 2 3) }"
+            "#e { background-color: rgb(1 2 3 / none) }",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgba(255, 0, 0, 0.5)");
+    CHECK(cascade.value("b", "background-color") == "rgb(255, 128, 0)");
+    CHECK(cascade.value("c", "background-color") == "rgba(1, 2, 3, 0.25)");
+    CHECK(cascade.value("d", "background-color") == "rgb(0, 2, 3)");
+    CHECK(cascade.value("e", "background-color") == "rgba(1, 2, 3, 0)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade limits the channels and the alpha value of rgb() to their range") {
+    const Cascade cascade(R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p>)",
+                          {
+                              "#a { background-color: rgb(300, -5, 0) }"
+                              "#b { background-color: rgb(-1e9 1e9 200% / 2) }"
+                              "#c { background-color: rgba(0, 0, 0, -1) }"
+                              "#d { background-color: rgb(0 0 0 / 150%) }",
+                          });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "background-color") == "rgb(0, 255, 255)");
+    CHECK(cascade.value("c", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(cascade.value("d", "background-color") == "rgb(0, 0, 0)");
+}
+
+TEST_CASE("cascade reads hsl() and hsla() in both forms") {
+    const Cascade cascade(
+        R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p><p id="e"></p>)"
+        R"(<p id="f"></p><p id="g"></p>)",
+        {
+            "#a { background-color: hsl(120, 100%, 50%) }"
+            "#b { background-color: hsla(120, 100%, 50%, 0.3) }"
+            "#c { background-color: hsl(210 40% 96.1%) }"
+            "#d { background-color: hsl(30 50% 50%) }"
+            "#e { background-color: hsl(60 100 37.6 / 30%) }"
+            "#f { background-color: hsl(120deg, 100%, 25%, 20%) }"
+            "#g { background-color: hsl(none 100% 50%) }",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("b", "background-color") == "rgba(0, 255, 0, 0.3)");
+    CHECK(cascade.value("c", "background-color") == "rgb(241, 245, 249)");
+    CHECK(cascade.value("d", "background-color") == "rgb(191, 128, 64)");
+    CHECK(cascade.value("e", "background-color") == "rgba(192, 192, 0, 0.3)");
+    CHECK(cascade.value("f", "background-color") == "rgba(0, 128, 0, 0.2)");
+    CHECK(cascade.value("g", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade reads the hue of a color as an angle and wraps it") {
+    const Cascade cascade(
+        R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p><p id="e"></p>)"
+        R"(<p id="f"></p><p id="g"></p><p id="h"></p><p id="i"></p>)",
+        {
+            "#a { background-color: hsl(0.5turn 100% 25% / 0.25) }"
+            "#b { background-color: hsl(3.14159rad 100% 50%) }"
+            "#c { background-color: hsl(200GRAD 100% 50%) }"
+            "#d { background-color: hsl(-120, 100%, 50%) }"
+            "#e { background-color: hsl(480 100% 50%) }"
+            "#f { background-color: hsl(1e3 50% 50%) }"
+            // The rest after whole turns is exact also for large hues. Chrome
+            // reads a hue above the largest float as 0.
+            "#g { background-color: hsl(1e20 100% 50%) }"
+            "#h { background-color: hsl(-1e20 100% 50%) }"
+            "#i { background-color: hsl(1e39 100% 50%) }",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgba(0, 128, 128, 0.25)");
+    CHECK(cascade.value("b", "background-color") == "rgb(0, 255, 255)");
+    CHECK(cascade.value("c", "background-color") == "rgb(0, 255, 255)");
+    CHECK(cascade.value("d", "background-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.value("e", "background-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("f", "background-color") == "rgb(149, 64, 191)");
+    CHECK(cascade.value("g", "background-color") == "rgb(170, 0, 255)");
+    CHECK(cascade.value("h", "background-color") == "rgb(170, 255, 0)");
+    CHECK(cascade.value("i", "background-color") == "rgb(255, 0, 0)");
+}
+
+TEST_CASE("cascade limits the saturation and the lightness of hsl() to their range") {
+    const Cascade cascade(R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p>)",
+                          {
+                              "#a { background-color: hsl(120, 150%, 50%) }"
+                              "#b { background-color: hsl(120, -10%, 50%) }"
+                              "#c { background-color: hsl(120 100% 150%) }"
+                              "#d { background-color: hsl(0 150% 30%) }",
+                          });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("b", "background-color") == "rgb(128, 128, 128)");
+    CHECK(cascade.value("c", "background-color") == "rgb(255, 255, 255)");
+    CHECK(cascade.value("d", "background-color") == "rgb(153, 0, 0)");
+}
+
+TEST_CASE("cascade reads hwb() colors") {
+    const Cascade cascade(R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p>)"
+                          R"(<p id="e"></p><p id="f"></p><p id="g"></p>)",
+                          {
+                              "#a { background-color: hwb(200 20% 30%) }"
+                              "#b { background-color: hwb(0 60% 60%) }"
+                              "#c { background-color: hwb(90 10 20 / 0.5) }"
+                              "#d { background-color: hwb(none 0% 0%) }"
+                              // Chrome limits white and black to 0 or more
+                              // only.
+                              "#e { background-color: hwb(0 150% 50%) }"
+                              "#f { background-color: hwb(0 -20% 50%) }"
+                              "#g { background-color: hwb(30 0% -50%) }",
+                          });
+
+    CHECK(cascade.value("a", "background-color") == "rgb(51, 136, 179)");
+    CHECK(cascade.value("b", "background-color") == "rgb(128, 128, 128)");
+    CHECK(cascade.value("c", "background-color") == "rgba(115, 204, 26, 0.5)");
+    CHECK(cascade.value("d", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("e", "background-color") == "rgb(191, 191, 191)");
+    CHECK(cascade.value("f", "background-color") == "rgb(128, 0, 0)");
+    CHECK(cascade.value("g", "background-color") == "rgb(255, 128, 0)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives a warning for a color function that Chrome rejects") {
+    // Each declaration is not valid in Chrome, so the earlier one stays.
+    const std::array<std::string_view, 26> values = {
+        "rgb(100%, 128, 0)", "rgb(none, 0, 0)",     "rgb(none, none, none)", "rgb(1, 2, 3,)",
+        "rgb(1,, 2, 3)",     "rgb(1, 2, 3, 4, 5)",  "rgb(1 2, 3)",           "rgb(10px 0 0)",
+        "rgb(1 2)",          "rgb(1 2 3 4)",        "rgb(1 2 3 /)",          "rgb(/ 1 2 3)",
+        "rgb(1 / 2 3)",      "rgb(1 2 3 / 4 5)",    "rgb(1 2 3 * 0.5)",      "rgb(1 2 3 / 1deg)",
+        "rgb(calc(1) 2 3)",  "rgb(1 2 3) red",      "hsl(120, 100, 50)",     "hsl(none, 100%, 50%)",
+        "hsl(1px 2% 3%)",    "hsl(10% 50% 50%)",    "hsl(0 50% 50% / 1deg)", "hwb(120, 0%, 0%)",
+        "hwb(10% 0% 0%)",    "hwb(0 0% 0% / 1deg)",
+    };
+    for (const std::string_view value : values) {
+        const std::string text(value);
+        const Cascade cascade(R"(<p id="a"></p>)",
+                              {"#a { background-color: red; background-color: " + text + " }"});
+
+        const bool kept = cascade.value("a", "background-color") == "rgb(255, 0, 0)";
+        const bool warned = cascade.diagnostics() ==
+                            "warning a.css 1:47 the value '" + text +
+                                "' of 'background-color' is not supported: use a color name, "
+                                "#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), "
+                                "hwb(), transparent or currentcolor\n";
+        if (!kept || !warned) {
+            std::printf("value: %s\n%s", text.c_str(), cascade.diagnostics().c_str());
+        }
+        CHECK(kept);
+        CHECK(warned);
+    }
+}
+
+TEST_CASE("cascade gives a warning for a color function that it does not read") {
+    // Chrome reads these functions, but Rakit does not read them yet.
+    const std::array<std::string_view, 4> values = {
+        "lab(50% 0 0)",
+        "oklch(0.5 0.1 120)",
+        "color(srgb 1 0 0)",
+        "color-mix(in srgb, red, blue)",
+    };
+    for (const std::string_view value : values) {
+        const std::string text(value);
+        const Cascade cascade(R"(<p id="a"></p>)",
+                              {"#a { background-color: red; background-color: " + text + " }"});
+
+        const bool kept = cascade.value("a", "background-color") == "rgb(255, 0, 0)";
+        const bool warned = cascade.diagnostics().starts_with("warning a.css 1:47 the value '" +
+                                                              text + "' of 'background-color'");
+        if (!kept || !warned) {
+            std::printf("value: %s\n%s", text.c_str(), cascade.diagnostics().c_str());
+        }
+        CHECK(kept);
+        CHECK(warned);
+    }
+}
+
+TEST_CASE("cascade reads a color function after the values of its var() calls") {
+    const Cascade cascade(
+        R"(<div style="--rgb: 13, 110, 253; --opacity: 0.5; --hue: 120deg">)"
+        R"(<p id="a"></p><p id="b"></p></div>)",
+        {
+            "#a { background-color: rgba(var(--rgb), var(--opacity)) }"
+            "#b { background-color: hsl(var(--hue) 100% 50% / var(--none, 25%)) }",
+        });
+
+    CHECK(cascade.value("a", "background-color") == "rgba(13, 110, 253, 0.5)");
+    CHECK(cascade.value("b", "background-color") == "rgba(0, 255, 0, 0.25)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade reads color functions in each property that takes a color") {
+    const Cascade cascade(
+        R"(<p id="a"></p><p id="b"></p><p id="c"></p><p id="d"></p>)",
+        {
+            "#a { color: rgba(0, 0, 255, .25); accent-color: rgb(10 20 30);"
+            " border-top-color: hwb(0 0% 0%) }"
+            "#b { border: 1px solid rgb(0, 128, 0); accent-color: red; accent-color: auto }"
+            "#c { border-color: rgb(1,2,3) hsl(0 0% 50%);"
+            " text-shadow: 1px 1px rgb(0 0 255), rgba(255,0,0,0.5) 1px 1px 2px }"
+            "#d { box-shadow: hsl(0 100% 50%) 1px 2px, inset 0 0 0 1px rgb(1 2 3 / 25%);"
+            " background-image: linear-gradient(rgb(255, 0, 0), hsl(240 100% 50%) 50%) }",
+        });
+
+    CHECK(cascade.value("a", "color") == "rgba(0, 0, 255, 0.25)");
+    CHECK(cascade.value("a", "accent-color") == "rgb(10, 20, 30)");
+    CHECK(cascade.value("b", "accent-color") == "auto");
+    CHECK(cascade.value("a", "border-top-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "border-left-color") == "rgb(0, 128, 0)");
+    CHECK(cascade.value("b", "border-left-width") == "1px");
+    CHECK(cascade.value("c", "border-top-color") == "rgb(1, 2, 3)");
+    CHECK(cascade.value("c", "border-right-color") == "rgb(128, 128, 128)");
+    CHECK(cascade.value("c", "border-bottom-color") == "rgb(1, 2, 3)");
+    CHECK(cascade.value("c", "text-shadow") ==
+          "rgb(0, 0, 255) 1px 1px 0px, rgba(255, 0, 0, 0.5) 1px 1px 2px");
+    CHECK(cascade.value("d", "box-shadow") ==
+          "rgb(255, 0, 0) 1px 2px 0px 0px, rgba(1, 2, 3, 0.25) 0px 0px 0px 1px inset");
+    CHECK(cascade.value("d", "background-image") ==
+          "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255) 50%)");
+    CHECK(cascade.diagnostics().empty());
+}
+
 TEST_CASE("cascade accepts important only after a '!' and rejects a negative length") {
     const Cascade cascade(R"(<div id="a" style="width: 1px; height: 1px"></div>)",
                           {"div { width: 2px important; height: -0.5px !important }"});

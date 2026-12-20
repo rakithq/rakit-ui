@@ -2,6 +2,7 @@
 
 #include "core/animation.hpp"
 #include "core/array.hpp"
+#include "core/color.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/diagnostics.hpp"

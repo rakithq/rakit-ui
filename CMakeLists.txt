@@ -31,6 +31,7 @@ add_library(rakit_ui_core OBJECT
     src/core/binding.cpp
     src/core/box_transform.cpp
     src/core/cascade.cpp
+    src/core/color.cpp
     src/core/context.cpp
     src/core/css_parser.cpp
     src/core/css_tokenizer.cpp

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/color.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
 #include "core/source_cursor.hpp"
@@ -15,14 +16,6 @@
 #include <utility>
 
 namespace rakit::ui {
-
-// A color with straight (not premultiplied) alpha.
-struct Color {
-    std::uint8_t red;
-    std::uint8_t green;
-    std::uint8_t blue;
-    std::uint8_t alpha;
-};
 
 // A color property value: a color, or currentcolor, which is the value of
 // the color property of the element.
