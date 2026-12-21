@@ -1,6 +1,7 @@
 #include "core/css_tokenizer.hpp"
 
 #include "core/array.hpp"
+#include "core/decimal.hpp"
 #include "core/diagnostics.hpp"
 #include "core/error.hpp"
 #include "core/source_cursor.hpp"
@@ -192,56 +193,37 @@ class Tokenizer {
         return {decoded_->data() + first, decoded_->size() - first};
     }
 
-    double consume_digits(double value, double& scale) noexcept {
-        constexpr double base = 10.0;
+    void consume_digits() noexcept {
         while (is_ascii_digit(peek())) {
-            const auto digit = static_cast<double>(peek() - '0');
-            if (scale == 0.0) {
-                value = (value * base) + digit;
-            } else {
-                scale /= base;
-                value += digit * scale;
-            }
             cursor_.advance();
         }
-        return value;
     }
 
-    // Reads a number (section 4.3.12). A value too large for a double is
-    // infinite, which each property rejects.
+    // Reads a number (section 4.3.12): the nearest double, so that round()
+    // finds an exact multiple. A value too large for a double is infinite,
+    // which each property rejects.
     double consume_number() noexcept {
-        double sign = 1.0;
-        if (peek() == '+' || peek() == '-') {
-            sign = peek() == '-' ? -1.0 : 1.0;
+        const bool is_negative = peek() == '-';
+        if (is_negative || peek() == '+') {
             cursor_.advance();
         }
-        double scale = 0.0;
-        double value = consume_digits(0.0, scale);
+        const std::string_view digits = cursor_.rest();
+        consume_digits();
         if (peek() == '.' && is_ascii_digit(peek(1))) {
             cursor_.advance();
-            scale = 1.0;
-            value = consume_digits(value, scale);
+            consume_digits();
         }
         const bool exponent_sign = peek(1) == '+' || peek(1) == '-';
         if ((peek() == 'e' || peek() == 'E') && is_ascii_digit(peek(exponent_sign ? 2 : 1))) {
             cursor_.advance();
-            double exponent_sign_value = 1.0;
             if (exponent_sign) {
-                exponent_sign_value = peek() == '-' ? -1.0 : 1.0;
                 cursor_.advance();
             }
-            double no_scale = 0.0;
-            // A larger exponent changes nothing more: the value is already 0
-            // or infinite.
-            constexpr double max_exponent = 400.0;
-            double exponent = consume_digits(0.0, no_scale);
-            exponent = exponent > max_exponent ? max_exponent : exponent;
-            constexpr double base = 10.0;
-            for (int step = 0; step < static_cast<int>(exponent); ++step) {
-                value = exponent_sign_value > 0.0 ? value * base : value / base;
-            }
+            consume_digits();
         }
-        return sign * value;
+        const double value =
+            decimal_to_double(digits.substr(0, digits.size() - cursor_.rest().size()));
+        return is_negative ? -value : value;
     }
 
     Token consume_numeric() noexcept {

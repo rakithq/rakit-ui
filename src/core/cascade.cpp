@@ -10,6 +10,8 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/length_formulas.hpp"
+#include "core/math_functions.hpp"
 #include "core/sound_names.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
@@ -284,8 +286,8 @@ class Cascader {
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
              Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides,
-             const ColorMixes* known_mixes) noexcept
-        : dom_(&dom), overrides_(overrides), known_mixes_(known_mixes),
+             const ColorMixes* known_mixes, LengthFormulas* formulas) noexcept
+        : dom_(&dom), overrides_(overrides), known_mixes_(known_mixes), formulas_(formulas),
           inline_styles_(&inline_styles), sheets_(sheets), states_(states), matcher_(dom, states),
           inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
           styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -303,7 +305,8 @@ class Cascader {
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sound_names_(allocator),
-          color_mixes_(allocator), flags_(reported != nullptr ? reported : &reported_) {}
+          color_mixes_(allocator), math_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -1172,6 +1175,50 @@ class Cascader {
                    style);
     }
 
+    // Sets `property` of applied_style_ to `value`, with the results of its
+    // math functions when `uses_math` is true.
+    std::expected<void, ValueResult> apply(Property property, std::span<const Token> value,
+                                           bool uses_math, const ValueContext& context) noexcept {
+        if (!uses_math) {
+            return apply_value(property, value, context, applied_style_);
+        }
+        ValueContext math_context = context;
+        // The basis of a background position is the box less the image.
+        math_context.basis_can_be_negative = property == Property::background_position;
+        const std::expected<MathValue, ValueResult> computed =
+            resolve_math(value, math_context, math_);
+        if (!computed) {
+            return std::unexpected(computed.error());
+        }
+        math_context.math_lengths = computed->lengths;
+        return apply_value(property, computed->tokens, math_context, applied_style_);
+    }
+
+    // Sets the parts of applied_style_ and applied_result_ that the longhand
+    // `property` needs from `value` of its declaration.
+    void apply_declaration(Property property, const Declaration& declaration,
+                           std::span<const Token> value, bool uses_math,
+                           const ValueContext& context, const Style& style) noexcept {
+        // A shorthand sets all of its longhands in a copy; this longhand
+        // takes its part. The next longhand of the same shorthand takes its
+        // part from the same copy, when nothing that the value reads
+        // changed: a value with var() or a transition value changes it.
+        if (own_field_only(declaration.property, property)) {
+            // A simple longhand reads and writes only its own value: the
+            // copy needs only that value.
+            copy_value(property, style, applied_style_);
+            applied_result_ = apply(property, value, uses_math, context);
+            applied_declaration_ = nullptr;
+        } else if (declaration.has_var || !overrides_.empty() ||
+                   applied_declaration_ != &declaration ||
+                   !same_value_context(applied_context_, context)) {
+            applied_style_ = style;
+            applied_result_ = apply(declaration.property, value, uses_math, context);
+            applied_declaration_ = declaration.has_var ? nullptr : &declaration;
+            applied_context_ = context;
+        }
+    }
+
     // Sets the longhand `property` of `style` from its winning declaration,
     // which can be a shorthand.
     std::expected<void, Error> compute_property(Property property, const Candidate& winner,
@@ -1211,24 +1258,13 @@ class Cascader {
         if (is_sound_property(property)) {
             return compute_sound(property, value, winner, parent, style);
         }
-        // A shorthand sets all of its longhands in a copy; this longhand
-        // takes its part. The next longhand of the same shorthand takes its
-        // part from the same copy, when nothing that the value reads
-        // changed: a value with var() or a transition value changes it.
-        if (own_field_only(declaration.property, property)) {
-            // A simple longhand reads and writes only its own value: the
-            // copy needs only that value.
-            copy_value(property, style, applied_style_);
-            applied_result_ = apply_value(property, value, context, applied_style_);
-            applied_declaration_ = nullptr;
-        } else if (declaration.has_var || !overrides_.empty() ||
-                   applied_declaration_ != &declaration ||
-                   !same_value_context(applied_context_, context)) {
-            applied_style_ = style;
-            applied_result_ = apply_value(declaration.property, value, context, applied_style_);
-            applied_declaration_ = declaration.has_var ? nullptr : &declaration;
-            applied_context_ = context;
-        }
+        const bool uses_math = declaration.has_var ? has_math(value) : declaration.has_math;
+        // The tokens of a new value need a place that lives as long as the
+        // styles.
+        const bool keeps_transition_tokens = (declaration.has_var || uses_math) &&
+                                             property >= Property::transition_property &&
+                                             property <= Property::transition_delay;
+        apply_declaration(property, declaration, value, uses_math, context, style);
         Style& applied_style = applied_style_;
         const std::expected<void, ValueResult>& applied = applied_result_;
         if (!applied) {
@@ -1236,8 +1272,8 @@ class Cascader {
                 return std::unexpected(Error::out_of_memory);
             }
             // The parser checked each value with no var() and gave its
-            // warning.
-            if (declaration.has_var) {
+            // warning, but it does not know the table of the formulas.
+            if (declaration.has_var || applied.error() == ValueResult::too_many_formulas) {
                 MessageBuilder message;
                 append_value_warning(message, value, declaration.name, declaration.property,
                                      applied.error());
@@ -1257,9 +1293,10 @@ class Cascader {
             // copy it.
             style.color_mix = applied_style.color_mix;
         }
-        if (declaration.has_var && property >= Property::transition_property &&
-            property <= Property::transition_delay) {
-            return keep_transition_tokens(property, value, style);
+        if (keeps_transition_tokens) {
+            // Each new value ends the use of applied_style_ for this one, so
+            // math_ still has the tokens of applied_style_.
+            return keep_transition_tokens(property, uses_math ? math_.tokens.span() : value, style);
         }
         return {};
     }
@@ -1338,6 +1375,7 @@ class Cascader {
             return collected;
         }
         Style& style = styles_[index];
+        style.formulas = formulas_;
         const NodeIndex parent_index = node(index).parent;
         const Style* parent = parent_index == no_node ? nullptr : &styles_[parent_index];
         if (const std::expected<void, Error> computed = compute_custom(style, parent); !computed) {
@@ -1367,6 +1405,8 @@ class Cascader {
             .color = style.color,
             .parent_font_weight = parent == nullptr ? normal_font_weight : parent->font_weight,
             .color_mixes = &color_mixes_,
+            .formulas = formulas_,
+            .math_lengths = {},
         };
         // font-size is the first longhand, so the other properties can use
         // it for em.
@@ -1454,6 +1494,7 @@ class Cascader {
     std::span<const StyleOverride> overrides_;
     std::size_t next_override_ = 0;
     const ColorMixes* known_mixes_;
+    LengthFormulas* formulas_;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
     ElementStates states_;
@@ -1487,6 +1528,7 @@ class Cascader {
     SoundNames sound_names_;
     ColorMixes color_mixes_;
     ColorMixResolver mix_resolver_{color_mixes_};
+    MathScratch math_;
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.
@@ -1680,9 +1722,10 @@ compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
                const ElementStates& states, Array<std::uint8_t>* reported,
-               std::span<const StyleOverride> overrides, const ColorMixes* known_mixes) noexcept {
+               std::span<const StyleOverride> overrides, const ColorMixes* known_mixes,
+               LengthFormulas* formulas) noexcept {
     return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
-                    reported, overrides, known_mixes)
+                    reported, overrides, known_mixes, formulas)
         .run();
 }
 
@@ -1690,9 +1733,10 @@ std::expected<void, Error>
 recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
                  std::span<const StyleSheetInput> sheets, const Viewport& viewport,
                  const HostAllocator& allocator, const ElementStates& states,
-                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed) noexcept {
+                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed,
+                 LengthFormulas* formulas) noexcept {
     return Cascader(dom, inline_styles, sheets, DiagnosticSink::none(), viewport, allocator, states,
-                    nullptr, {}, nullptr)
+                    nullptr, {}, nullptr, formulas)
         .recompute(computed, roots, changed);
 }
 

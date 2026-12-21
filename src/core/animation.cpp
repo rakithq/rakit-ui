@@ -3,6 +3,8 @@
 #include "core/color.hpp"
 #include "core/color_mixes.hpp"
 #include "core/color_space.hpp"
+#include "core/error.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"
 
@@ -10,6 +12,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <span>
 
 namespace rakit::ui {
@@ -133,13 +136,7 @@ double percent_part(Length length) noexcept {
 }
 
 bool is_numeric(Length length) noexcept {
-    return length.type == LengthType::pixels || length.type == LengthType::percent ||
-           length.type == LengthType::mixed;
-}
-
-bool same_length(Length first, Length second) noexcept {
-    return first.type == second.type && first.value == second.value &&
-           (first.type != LengthType::mixed || first.percent == second.percent);
+    return length.type == LengthType::pixels || length.has_percent();
 }
 
 // A length from its parts: px only, a percentage only, or mixed.
@@ -157,7 +154,53 @@ Length length_of(double pixel_part, double percent) noexcept {
     };
 }
 
+LengthFormulas::Operand operand_of(Length length) noexcept {
+    const bool is_formula = length.type == LengthType::formula;
+    return LengthFormulas::Operand{
+        .formula = length.formula,
+        .progress = is_formula ? static_cast<double>(length.value) : 0.0,
+        .pixels = is_formula ? 0.0 : pixels_part(length),
+        .percent = percent_part(length),
+    };
+}
+
+// Makes two lengths ready for mix_length(): when one of them is a formula,
+// both become the formula of their mix, at its start and at its end. Gives
+// false when the table does not keep the formula.
+std::expected<bool, Error> prepare_lengths(Length& from, Length& goal,
+                                           LengthFormulas& formulas) noexcept {
+    if ((from.type != LengthType::formula && goal.type != LengthType::formula) || from == goal) {
+        return true;
+    }
+    const std::expected<std::uint16_t, FormulaFailure> number =
+        formulas.add_mix(operand_of(from), operand_of(goal));
+    if (!number) {
+        if (number.error() == FormulaFailure::out_of_memory) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        return false;
+    }
+    from = Length{.value = 0.0F, .type = LengthType::formula, .formula = *number};
+    goal = Length{.value = 1.0F, .type = LengthType::formula, .formula = *number};
+    return true;
+}
+
+std::expected<bool, Error> prepare_lengths(std::span<Length, 2> from, std::span<Length, 2> goal,
+                                           LengthFormulas& formulas) noexcept {
+    const std::expected<bool, Error> first = prepare_lengths(from[0], goal[0], formulas);
+    if (!first || !*first) {
+        return first;
+    }
+    return prepare_lengths(from[1], goal[1], formulas);
+}
+
 Length mix_length(Length from, Length goal, double progress, bool non_negative) noexcept {
+    if (from.type == LengthType::formula) {
+        // The two are one formula at two values of its progress. The layout
+        // and the paint use 0 for a negative result.
+        from.value = mix(from.value, goal.value, progress);
+        return from;
+    }
     if (from.type == LengthType::percent && goal.type == LengthType::percent) {
         const double value =
             mix(static_cast<double>(from.value), static_cast<double>(goal.value), progress);
@@ -217,15 +260,13 @@ bool same_function(const TransformFunction& first, const TransformFunction& seco
     }
     switch (first.kind) {
     case TransformKind::translate:
-        return same_length(first.offset[0], second.offset[0]) &&
-               same_length(first.offset[1], second.offset[1]);
+        return first.offset == second.offset;
     case TransformKind::scale:
         return first.factor == second.factor;
     case TransformKind::rotate:
         return first.angle == second.angle;
     case TransformKind::matrix:
-        return same_length(first.offset[0], second.offset[0]) &&
-               same_length(first.offset[1], second.offset[1]) && first.factor == second.factor &&
+        return first.offset == second.offset && first.factor == second.factor &&
                first.angle == second.angle && first.shear == second.shear;
     }
     return false;
@@ -342,18 +383,15 @@ TransformFunction identity_like(const TransformFunction& function) noexcept {
 
 // The matrix of the functions of `value` from `first` to its end, with
 // percentages of the box size.
-Affine compose(const AnimatedValue& value, std::size_t first, double width,
-               double height) noexcept {
-    const auto resolve = [](Length length, double size) noexcept {
-        return pixels_part(length) + (percent_part(length) * size / hundred);
-    };
+Affine compose(const AnimatedValue& value, std::size_t first, double width, double height,
+               const LengthFormulas& formulas) noexcept {
     Affine result;
     for (std::size_t index = first; index < value.count; ++index) {
         const TransformFunction& function = value.transforms.at(index);
         switch (function.kind) {
         case TransformKind::translate:
-            result = result * translation(resolve(function.offset[0], width),
-                                          resolve(function.offset[1], height));
+            result = result * translation(resolve_length(function.offset[0], width, &formulas),
+                                          resolve_length(function.offset[1], height, &formulas));
             break;
         case TransformKind::scale:
             result = result * scaling(static_cast<double>(function.factor[0]),
@@ -415,12 +453,26 @@ bool decompose(const Affine& matrix, TransformFunction& function) noexcept {
     return true;
 }
 
+// Makes the offsets of the first `count` transform functions ready for
+// mix_function().
+std::expected<bool, Error> prepare_offsets(AnimatedValue& from, AnimatedValue& goal,
+                                           std::size_t count, LengthFormulas& formulas) noexcept {
+    for (std::size_t index = 0; index < count; ++index) {
+        const std::expected<bool, Error> prepared = prepare_lengths(
+            from.transforms.at(index).offset, goal.transforms.at(index).offset, formulas);
+        if (!prepared || !*prepared) {
+            return prepared;
+        }
+    }
+    return true;
+}
+
 // Transform lists mix function by function while the functions have the
 // same kind (a missing function is the identity). From the first other
 // kind, the rest of each list becomes one matrix (CSS Transforms 2, section
 // 16).
-bool prepare_transforms(AnimatedValue& from, AnimatedValue& goal, float width,
-                        float height) noexcept {
+std::expected<bool, Error> prepare_transforms(AnimatedValue& from, AnimatedValue& goal, float width,
+                                              float height, LengthFormulas& formulas) noexcept {
     const std::size_t shorter = std::min(from.count, goal.count);
     std::size_t common = 0;
     while (common < shorter && from.transforms.at(common).kind == goal.transforms.at(common).kind) {
@@ -433,21 +485,21 @@ bool prepare_transforms(AnimatedValue& from, AnimatedValue& goal, float width,
             short_list.transforms.at(index) = identity_like(long_list.transforms.at(index));
         }
         short_list.count = long_list.count;
-        return true;
+        return prepare_offsets(from, goal, from.count, formulas);
     }
     TransformFunction from_matrix{};
     TransformFunction to_matrix{};
     const auto box_width = static_cast<double>(width);
     const auto box_height = static_cast<double>(height);
-    if (!decompose(compose(from, common, box_width, box_height), from_matrix) ||
-        !decompose(compose(goal, common, box_width, box_height), to_matrix)) {
+    if (!decompose(compose(from, common, box_width, box_height, formulas), from_matrix) ||
+        !decompose(compose(goal, common, box_width, box_height, formulas), to_matrix)) {
         return false;
     }
     from.transforms.at(common) = from_matrix;
     goal.transforms.at(common) = to_matrix;
     from.count = static_cast<std::uint8_t>(common + 1);
     goal.count = from.count;
-    return true;
+    return prepare_offsets(from, goal, common, formulas);
 }
 
 TransformFunction mix_function(const TransformFunction& from, const TransformFunction& goal,
@@ -765,7 +817,7 @@ bool same_animated(Property property, const AnimatedValue& first,
                (first.flag ||
                 same_paint(first.color, part_of(first), second.color, part_of(second)));
     case ValueKind::length:
-        return same_length(first.lengths[0], second.lengths[0]);
+        return first.lengths[0] == second.lengths[0];
     case ValueKind::number:
     case ValueKind::border_width:
         return first.number == second.number;
@@ -775,8 +827,7 @@ bool same_animated(Property property, const AnimatedValue& first,
     case ValueKind::radius:
     case ValueKind::origin:
     case ValueKind::position:
-        return same_length(first.lengths[0], second.lengths[0]) &&
-               same_length(first.lengths[1], second.lengths[1]);
+        return first.lengths == second.lengths;
     case ValueKind::transform:
         if (first.count != second.count) {
             return false;
@@ -803,8 +854,9 @@ bool same_animated(Property property, const AnimatedValue& first,
     return true;
 }
 
-bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& goal, float width,
-                           float height) noexcept {
+std::expected<bool, Error> prepare_interpolation(Property property, AnimatedValue& from,
+                                                 AnimatedValue& goal, float width, float height,
+                                                 LengthFormulas& formulas) noexcept {
     switch (kind_of(property)) {
     case ValueKind::none:
         return false;
@@ -825,17 +877,23 @@ bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue
                 value->lengths[0] = pixels(0.0F);
             }
         }
-        return is_numeric(from.lengths[0]) && is_numeric(goal.lengths[0]);
+        if (!is_numeric(from.lengths[0]) || !is_numeric(goal.lengths[0])) {
+            return false;
+        }
+        return prepare_lengths(from.lengths[0], goal.lengths[0], formulas);
     case ValueKind::line_height:
         return from.line_height.type == goal.line_height.type &&
                from.line_height.type != LineHeightType::normal;
     case ValueKind::radius:
     case ValueKind::origin:
     case ValueKind::position:
-        return is_numeric(from.lengths[0]) && is_numeric(goal.lengths[0]) &&
-               is_numeric(from.lengths[1]) && is_numeric(goal.lengths[1]);
+        if (!std::ranges::all_of(from.lengths, is_numeric) ||
+            !std::ranges::all_of(goal.lengths, is_numeric)) {
+            return false;
+        }
+        return prepare_lengths(from.lengths, goal.lengths, formulas);
     case ValueKind::transform:
-        return prepare_transforms(from, goal, width, height);
+        return prepare_transforms(from, goal, width, height, formulas);
     case ValueKind::box_shadow:
     case ValueKind::text_shadow:
         return prepare_shadows(from, goal);
@@ -909,6 +967,17 @@ AnimatedValue interpolate(Property property, const AnimatedValue& from, const An
         break;
     }
     return value;
+}
+
+void keep_formulas(const AnimatedValue& value, LengthFormulas& formulas) noexcept {
+    for (const Length& length : value.lengths) {
+        formulas.keep(length.formula);
+    }
+    for (const TransformFunction& function : value.transforms) {
+        for (const Length& offset : function.offset) {
+            formulas.keep(offset.formula);
+        }
+    }
 }
 
 } // namespace rakit::ui

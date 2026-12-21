@@ -15,6 +15,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/paint_order.hpp"
 #include "core/repeat_filter.hpp"
@@ -306,11 +307,11 @@ std::expected<ComputedStyles, Error>
 checked_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
-               std::span<const std::uint8_t> states) noexcept {
+               std::span<const std::uint8_t> states, LengthFormulas* formulas) noexcept {
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
-                       ElementStates{.bits = states, .all = 0, .tested = {}}, &reported);
+    std::expected<ComputedStyles, Error> computed = compute_styles(
+        dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
+        ElementStates{.bits = states, .all = 0, .tested = {}}, &reported, {}, nullptr, formulas);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -325,7 +326,7 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
                                    .all = static_cast<std::uint8_t>(combination),
                                    .tested = {},
                                },
-                               &reported);
+                               &reported, {}, nullptr, formulas);
             !checked) {
             return std::unexpected(checked.error());
         }
@@ -383,8 +384,13 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     for (const Node& node : dom.nodes()) {
         states.push_back_within_capacity(initial_states(dom, node));
     }
-    std::expected<ComputedStyles, Error> computed = checked_styles(
-        dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span());
+    std::expected<OwnedLengthFormulas, Error> formulas = OwnedLengthFormulas::create(allocator);
+    if (!formulas) {
+        return std::unexpected(formulas.error());
+    }
+    std::expected<ComputedStyles, Error> computed =
+        checked_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span(),
+                       formulas->get());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -423,12 +429,12 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!bound_of_source) {
         return std::unexpected(bound_of_source.error());
     }
-    return allocator.create<Document>(RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan),
-                                      std::move(*tree), std::move(sheet_list),
-                                      std::move(*quiet_sheets), std::move(*inline_styles),
-                                      std::move(*computed), std::move(*content), std::move(*places),
-                                      std::move(boxes), std::move(scratch), std::move(states),
-                                      std::move(*controls), std::move(*bound_of_source), allocator);
+    return allocator.create<Document>(
+        RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan), std::move(*tree),
+        std::move(sheet_list), std::move(*quiet_sheets), std::move(*inline_styles),
+        std::move(*computed), std::move(*content), std::move(*places), std::move(boxes),
+        std::move(scratch), std::move(states), std::move(*controls), std::move(*bound_of_source),
+        std::move(*formulas), allocator);
 }
 
 std::expected<Document::Presentation, Error>
@@ -446,7 +452,7 @@ Document::present(const Dom& dom, const InlineStyles& inline_styles,
     std::expected<ComputedStyles, Error> computed =
         compute_styles(dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport,
                        allocator_, ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr,
-                       overrides, keep_mixes ? &mixes : nullptr);
+                       overrides, keep_mixes ? &mixes : nullptr, formulas_.get());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -499,6 +505,7 @@ std::expected<void, Error> Document::change_transitions(std::span<const Style> a
         .dom = &dom,
         .boxes = boxes,
         .nodes = {},
+        .formulas = formulas_.get(),
     });
     if (!changed) {
         return std::unexpected(changed.error());
@@ -580,6 +587,7 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
 }
 
 std::expected<bool, Error> Document::advance(double seconds, const Viewport& viewport) noexcept {
+    sweep_formulas();
     const std::expected<bool, Error> moved = transitions_.advance(seconds);
     if (!moved) {
         return std::unexpected(moved.error());
@@ -601,7 +609,7 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     // The style attributes gave their warnings at the load.
     std::expected<ComputedStyles, Error> computed =
         checked_styles(tree_.dom, inline_styles_, sheets, DiagnosticSink::none(), viewport,
-                       allocator_, states_.span());
+                       allocator_, states_.span(), formulas_.get());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -639,8 +647,25 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     return {};
 }
 
+void Document::sweep_formulas() noexcept {
+    LengthFormulas& formulas = *formulas_.get();
+    if (!formulas.wants_sweep()) {
+        return;
+    }
+    formulas.start_sweep();
+    for (const Style& style : computed_.styles()) {
+        keep_formulas(style, formulas);
+    }
+    for (const Style& style : shown_.span()) {
+        keep_formulas(style, formulas);
+    }
+    transitions_.keep_formulas(formulas);
+    formulas.finish_sweep();
+}
+
 std::expected<void, Error> Document::restyle(const Viewport& viewport, bool all) noexcept {
     paint_full_ = true;
+    sweep_formulas();
     if (!all) {
         const std::expected<bool, Error> changed = restyle_changed(viewport);
         if (!changed) {
@@ -702,7 +727,7 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
     if (!changed.reserve(count) ||
         !recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport,
                           allocator_, ElementStates{.bits = states_.span(), .all = 0, .tested = {}},
-                          roots.span(), changed)) {
+                          roots.span(), changed, formulas_.get())) {
         // The full cascade makes all styles again.
         put_back(*backup);
         return false;
@@ -715,6 +740,7 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
             .dom = &tree_.dom,
             .boxes = boxes_.span(),
             .nodes = backup->nodes.span(),
+            .formulas = formulas_.get(),
         });
     if (!transitions) {
         put_back(*backup);
@@ -913,6 +939,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         return BindChange::text;
     }
     paint_full_ = true;
+    sweep_formulas();
     std::expected<InlineStyles, Error> inline_styles =
         InlineStyles::create(tree->dom, allocator_, DiagnosticSink::none());
     if (!inline_styles) {

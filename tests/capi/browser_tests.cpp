@@ -267,6 +267,20 @@ TEST_CASE("transitions give the values of Chrome at each time of the updates") {
     CHECK(differences.empty());
 }
 
+TEST_CASE("transitions of math functions give the values of Chrome") {
+    const std::string differences =
+        rakit::test::compare_transitions_with_browser("math_transitions");
+    if (!differences.empty()) {
+        std::fprintf(stderr, "math_transitions.html is not the same as in Chrome:\n%s",
+                     differences.c_str());
+    }
+    CHECK(differences.empty());
+}
+
+TEST_CASE("math functions in sizes, margins, gaps and offsets give the boxes of Chrome") {
+    CHECK(matches_browser("math_functions"));
+}
+
 TEST_CASE("custom tags with templates and slots give the boxes of the same tree in Chrome") {
     CHECK(matches_browser_text("templates"));
 }

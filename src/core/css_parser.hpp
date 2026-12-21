@@ -34,6 +34,9 @@ struct Declaration {
     // True when the value has a var() function. The cascade then checks the
     // value after it puts in the variables.
     bool has_var;
+    // True when the value has a math function such as calc(). The cascade
+    // then computes it for each element (see resolve_math()).
+    bool has_math;
     // The place of the value, or of the ':' when the value is empty.
     SourcePosition position;
 };

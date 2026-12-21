@@ -10,13 +10,14 @@
 namespace rakit::ui {
 
 std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
-    constexpr float hundred = 100.0F;
-    const auto resolve = [](Length length, float size) noexcept {
-        // A mixed length of a transition can be below 0: a radius is 0 then.
-        if (length.type == LengthType::mixed) {
-            return std::max(length.value + (length.percent * size / hundred), 0.0F);
+    const auto resolve = [&style](const Length& length, float size) noexcept {
+        // Each box that paints comes here, and most radii are in px.
+        if (length.type == LengthType::pixels) {
+            return std::max(length.value, 0.0F);
         }
-        return length.type == LengthType::percent ? length.value * size / hundred : length.value;
+        // A calc() can be below 0: a radius is 0 then.
+        return static_cast<float>(
+            std::max(resolve_length(length, static_cast<double>(size), style.formulas), 0.0));
     };
     std::array<float, radius_count> radii{};
     const std::span<float> out(radii);
@@ -61,17 +62,18 @@ std::array<float, radius_count> padding_radii(const LayoutBox& box, const Style&
 Affine box_transform(const LayoutBox& box, const Style& style) noexcept {
     const auto width = static_cast<double>(box.width);
     const auto height = static_cast<double>(box.height);
-    const double origin_x =
-        static_cast<double>(box.x) + resolve_length(style.transform_origin[0], width);
-    const double origin_y =
-        static_cast<double>(box.y) + resolve_length(style.transform_origin[1], height);
+    const double origin_x = static_cast<double>(box.x) +
+                            resolve_length(style.transform_origin[0], width, style.formulas);
+    const double origin_y = static_cast<double>(box.y) +
+                            resolve_length(style.transform_origin[1], height, style.formulas);
     Affine result = translation(origin_x, origin_y);
     for (std::size_t index = 0; index < style.transform_count; ++index) {
         const TransformFunction& function = std::span(style.transforms)[index];
         switch (function.kind) {
         case TransformKind::translate:
-            result = result * translation(resolve_length(function.offset[0], width),
-                                          resolve_length(function.offset[1], height));
+            result =
+                result * translation(resolve_length(function.offset[0], width, style.formulas),
+                                     resolve_length(function.offset[1], height, style.formulas));
             break;
         case TransformKind::scale:
             result = result * scaling(static_cast<double>(function.factor[0]),

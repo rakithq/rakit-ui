@@ -3,6 +3,8 @@
 #include "core/color.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
+#include "core/length_formulas.hpp"
+#include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
 
@@ -26,21 +28,32 @@ enum class LengthType : std::uint8_t {
     none,
     normal,
     content,
-    // Pixels plus a percentage, as calc(10% + 4px): only a transition
-    // between pixels and a percentage gives it.
+    // Pixels plus a percentage, as calc(10% + 4px).
     mixed,
+    // A formula with a percentage, as min(100%, 300px) (see LengthFormulas).
+    formula,
 };
 
 // A computed length: pixels, a percentage that layout resolves, or a
 // keyword.
 struct Length {
     // Pixels or a percentage. 0 for a keyword. The pixels of a mixed length.
+    // The progress of a formula that mixes two lengths in a transition.
     float value;
     LengthType type;
+    // The number of a formula in the LengthFormulas of the style.
+    std::uint16_t formula = 0;
     // The percentage of a mixed length.
     float percent = 0.0F;
 
     [[nodiscard]] bool is_auto() const noexcept { return type == LengthType::auto_value; }
+    // True when the length needs its percentage basis.
+    [[nodiscard]] bool has_percent() const noexcept {
+        return type == LengthType::percent || type == LengthType::mixed ||
+               type == LengthType::formula;
+    }
+
+    bool operator==(const Length&) const = default;
 };
 
 constexpr Length pixels(float value) noexcept {
@@ -631,6 +644,14 @@ struct ValueContext {
     // Keeps the color-mix() values with currentcolor of the computed styles.
     // Null for a check of a value.
     ColorMixes* color_mixes = nullptr;
+    // Keeps the formulas of the lengths of the computed styles. Null for a
+    // check of a value.
+    LengthFormulas* formulas = nullptr;
+    // True when the basis of the percentages can be negative, so that 10% is
+    // not always less than 20%.
+    bool basis_can_be_negative = false;
+    // The lengths of the math_length tokens of the value.
+    std::span<const Length> math_lengths;
 };
 
 // The value of a transition longhand: the tokens of its declaration, which
@@ -743,7 +764,9 @@ struct Style {
         CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
     };
     std::array<BoxShadow, max_box_shadows> box_shadows{};
-    std::uint8_t box_shadow_count = 0;
+    // Has the formulas of the lengths of the style. Null for a style with no
+    // formula, as the initial style.
+    const LengthFormulas* formulas = nullptr;
     Image background_image{};
     BackgroundSize background_size{};
     // The x and y of the background image in the background positioning
@@ -762,6 +785,8 @@ struct Style {
     float opacity = 1.0F;
     std::array<TransformFunction, max_transform_functions> transforms{};
     std::uint8_t transform_count = 0;
+    // The number of box shadows. It is here so that the style has less padding.
+    std::uint8_t box_shadow_count = 0;
     // The x and y of the transform origin: px, or a percentage of the border
     // box.
     std::array<Length, 2> transform_origin{
@@ -825,6 +850,8 @@ enum class ValueResult : std::uint8_t {
     // A background-image with more than one image. The style keeps the first
     // one, with a warning.
     image_layers,
+    // The document has no number left for the length formula of the value.
+    too_many_formulas,
     // The host has no memory for a part of the value.
     out_of_memory,
 };
@@ -999,7 +1026,14 @@ struct MatrixParts {
 MatrixParts matrix_of(const TransformFunction& function) noexcept;
 
 // The resolved value of a length that can be a percentage of `size`.
-double resolve_length(Length length, double size) noexcept;
+// `formulas` are the formulas of the style of the length.
+double resolve_length(Length length, double size, const LengthFormulas* formulas) noexcept;
+
+// The result of a value whose formula the table did not keep.
+ValueResult value_result(FormulaFailure failure) noexcept;
+
+// Keeps the formula of each length of `style` in a sweep of `formulas`.
+void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept;
 
 namespace detail {
 
@@ -1072,7 +1106,223 @@ template <class Writer> void write_length(Writer& writer, float pixels) noexcept
     writer.append("px");
 }
 
-template <class Writer> void write_length(Writer& writer, Length length) noexcept {
+// Writes the text of a formula as Chrome does: the constant of a sum or a
+// product comes first, and a sum or a product in another one has
+// parentheses.
+template <class Writer> class FormulaWriter {
+  public:
+    FormulaWriter(Writer& writer, const LengthFormulas& formulas, Length length) noexcept
+        : writer_(&writer), steps_(formulas.steps(length.formula)),
+          progress_(static_cast<double>(length.value)) {}
+
+    void write() noexcept {
+        if (steps_.empty()) {
+            return;
+        }
+        // A function alone needs no calc().
+        const bool is_function = steps_.back().kind == Kind::function;
+        writer_->append(is_function ? "" : "calc(");
+        write_part(steps_.size(), Place::whole);
+        writer_->append(is_function ? "" : ")");
+    }
+
+  private:
+    using Kind = FormulaStep::Kind;
+
+    // Where a part is, for its parentheses.
+    enum class Place : std::uint8_t {
+        // An argument or the full formula.
+        whole,
+        // In a sum, which needs none for another sum.
+        in_sum,
+        in_product,
+    };
+
+    // The end of the operand `index` of the part that ends before `end`.
+    [[nodiscard]] std::size_t operand_end(std::size_t end, std::size_t index) const noexcept {
+        const std::size_t count = steps_[end - 1].operand_count();
+        std::size_t place = end - 1;
+        for (std::size_t skipped = index + 1; skipped < count; ++skipped) {
+            place = start_of_part(steps_, place);
+        }
+        return place;
+    }
+
+    void write_value(double value) noexcept {
+        constexpr auto limit = static_cast<double>(max_length);
+        const double low = value > -limit ? value : -limit;
+        const double limited = low < limit ? low : limit;
+        write_number(*writer_, static_cast<float>(is_nan(value) ? 0.0 : limited));
+    }
+
+    void write_with_unit(double value, FormulaUnit unit) noexcept {
+        write_value(value);
+        switch (unit) {
+        case FormulaUnit::number:
+            break;
+        case FormulaUnit::length:
+            writer_->append("px");
+            break;
+        case FormulaUnit::percent:
+            writer_->append("%");
+            break;
+        case FormulaUnit::angle:
+            writer_->append("deg");
+            break;
+        case FormulaUnit::time:
+            writer_->append("s");
+            break;
+        }
+    }
+
+    // The text after the number of a percentage.
+    static std::string_view ratio_text(FormulaUnit unit) noexcept {
+        switch (unit) {
+        case FormulaUnit::number:
+            return "% / 1px";
+        case FormulaUnit::angle:
+            return "% * 1deg / 1px";
+        case FormulaUnit::time:
+            return "% * 1s / 1px";
+        case FormulaUnit::length:
+        case FormulaUnit::percent:
+            break;
+        }
+        return "%";
+    }
+
+    // Writes a constant with its parts times `weight`: the percentage comes
+    // first.
+    void write_constant(const FormulaStep& step, double weight, Place place) noexcept {
+        const double value = step.value * weight;
+        if (step.percent == 0.0) {
+            write_with_unit(value, step.unit);
+            return;
+        }
+        // A percentage in a number, an angle or a time, as in 100% / 1000px.
+        // The text divides too, because a percentage alone is a length.
+        const bool is_ratio = step.unit != FormulaUnit::length && step.unit != FormulaUnit::percent;
+        const bool is_sum = value != 0.0;
+        const bool has_parentheses = (is_sum || is_ratio) && place == Place::in_product;
+        writer_->append(has_parentheses ? "(" : "");
+        write_value(step.percent * weight);
+        writer_->append(ratio_text(step.unit));
+        if (is_sum) {
+            writer_->append(value < 0.0 ? " - " : " + ");
+            write_with_unit(value < 0.0 ? -value : value, step.unit);
+        }
+        writer_->append(has_parentheses ? ")" : "");
+    }
+
+    // Writes one end of a mix with its weight, and " + " before it when it
+    // is not the first text.
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_weighted(std::size_t end, double weight, bool& first) noexcept {
+        if (weight == 0.0) {
+            return;
+        }
+        writer_->append(first ? "" : " + ");
+        first = false;
+        if (steps_[end - 1].kind == Kind::constant) {
+            write_constant(steps_[end - 1], weight, Place::in_sum);
+        } else if (weight == 1.0) {
+            write_part(end, Place::in_sum);
+        } else {
+            writer_->append("(");
+            write_value(weight);
+            writer_->append(" * ");
+            write_part(end, Place::in_product);
+            writer_->append(")");
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_mix(std::size_t end, double progress) noexcept {
+        const std::size_t from = operand_end(end, 0);
+        const std::size_t goal = operand_end(end, 1);
+        bool first = true;
+        if (steps_[goal - 1].kind == Kind::constant) {
+            write_weighted(goal, progress, first);
+            write_weighted(from, 1.0 - progress, first);
+        } else {
+            write_weighted(from, 1.0 - progress, first);
+            write_weighted(goal, progress, first);
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_sum(std::size_t end) noexcept {
+        for (std::size_t index = 0; index < steps_[end - 1].count; ++index) {
+            const std::size_t part = operand_end(end, index);
+            const bool subtracts = steps_[part - 1].kind == Kind::negate;
+            if (index != 0) {
+                writer_->append(subtracts ? " - " : " + ");
+            }
+            if (subtracts) {
+                write_part(part - 1, Place::in_product);
+            } else {
+                write_part(part, Place::in_sum);
+            }
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_function(std::size_t end) noexcept {
+        const FormulaStep& step = steps_[end - 1];
+        writer_->append(math_function_start(step.function));
+        for (std::size_t index = 0; index < step.count; ++index) {
+            writer_->append(index == 0 ? "" : ", ");
+            write_part(operand_end(end, index), Place::whole);
+        }
+        writer_->append(")");
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_part(std::size_t end, Place place) noexcept {
+        const FormulaStep& step = steps_[end - 1];
+        if (step.kind == Kind::constant) {
+            write_constant(step, 1.0, place);
+            return;
+        }
+        if (step.kind == Kind::function) {
+            write_function(end);
+            return;
+        }
+        const bool is_sum = step.kind == Kind::add || step.kind == Kind::mix;
+        const bool groups = place == Place::in_product || (place == Place::in_sum && !is_sum);
+        writer_->append(groups ? "(" : "");
+        switch (step.kind) {
+        case Kind::add:
+            write_sum(end);
+            break;
+        case Kind::mix:
+            write_mix(end, progress_);
+            break;
+        case Kind::scale:
+            write_value(step.value);
+            writer_->append(" * ");
+            write_part(end - 1, Place::in_product);
+            break;
+        case Kind::negate:
+            writer_->append("-1 * ");
+            write_part(end - 1, Place::in_product);
+            break;
+        default:
+            write_part(operand_end(end, 0), Place::in_product);
+            writer_->append(step.kind == Kind::divide ? " / " : " * ");
+            write_part(operand_end(end, 1), Place::in_product);
+            break;
+        }
+        writer_->append(groups ? ")" : "");
+    }
+
+    Writer* writer_;
+    std::span<const FormulaStep> steps_;
+    double progress_;
+};
+
+template <class Writer>
+void write_length(Writer& writer, Length length, const LengthFormulas* formulas) noexcept {
     switch (length.type) {
     case LengthType::pixels:
         write_length(writer, length.value);
@@ -1099,6 +1349,11 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
         writer.append(length.value < 0.0F ? "% - " : "% + ");
         write_length(writer, length.value < 0.0F ? -length.value : length.value);
         writer.append(")");
+        return;
+    case LengthType::formula:
+        if (formulas != nullptr) {
+            FormulaWriter<Writer>(writer, *formulas, length).write();
+        }
         return;
     }
 }
@@ -1204,12 +1459,12 @@ template <class Writer> void write_color(Writer& writer, Color color) noexcept {
 // Writes the radii of a corner, as a browser does: one length when the two
 // radii are the same.
 template <class Writer>
-void write_corner_radius(Writer& writer, const CornerRadius& radius) noexcept {
-    write_length(writer, radius.horizontal);
-    if (radius.vertical.type != radius.horizontal.type ||
-        radius.vertical.value != radius.horizontal.value) {
+void write_corner_radius(Writer& writer, const CornerRadius& radius,
+                         const LengthFormulas* formulas) noexcept {
+    write_length(writer, radius.horizontal, formulas);
+    if (radius.vertical != radius.horizontal) {
         writer.append(" ");
-        write_length(writer, radius.vertical);
+        write_length(writer, radius.vertical, formulas);
     }
 }
 
@@ -1254,22 +1509,26 @@ template <class Writer> void write_sides(Writer& writer, std::uint8_t sides) noe
 
 // Writes a position: two offsets, or a side and an offset for each axis when
 // one offset is from the right or bottom side.
-template <class Writer> void write_position(Writer& writer, const Position& position) noexcept {
+template <class Writer>
+void write_position(Writer& writer, const Position& position,
+                    const LengthFormulas* formulas) noexcept {
     if (!position.from_end[0] && !position.from_end[1]) {
-        write_length(writer, position.offsets[0]);
+        write_length(writer, position.offsets[0], formulas);
         writer.append(" ");
-        write_length(writer, position.offsets[1]);
+        write_length(writer, position.offsets[1], formulas);
         return;
     }
     writer.append(position.from_end[0] ? "right " : "left ");
-    write_length(writer, position.offsets[0]);
+    write_length(writer, position.offsets[0], formulas);
     writer.append(position.from_end[1] ? " bottom " : " top ");
-    write_length(writer, position.offsets[1]);
+    write_length(writer, position.offsets[1], formulas);
 }
 
 // Writes what comes before the color stops of a gradient, with ", " after
 // it, or nothing when the author gave nothing.
-template <class Writer> void write_gradient_start(Writer& writer, const Image& image) noexcept {
+template <class Writer>
+void write_gradient_start(Writer& writer, const Image& image,
+                          const LengthFormulas* formulas) noexcept {
     if (image.type == ImageType::linear_gradient) {
         if (!image.has_direction) {
             return;
@@ -1295,10 +1554,10 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
     if (image.size == RadialSize::lengths) {
         writer.append(space ? " " : "");
-        write_length(writer, image.radii[0]);
+        write_length(writer, image.radii[0], formulas);
         if (image.shape == RadialShape::ellipse) {
             writer.append(" ");
-            write_length(writer, image.radii[1]);
+            write_length(writer, image.radii[1], formulas);
         }
         space = true;
     } else if (image.size != RadialSize::farthest_corner) {
@@ -1306,7 +1565,7 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
     if (image.has_position) {
         part("at ");
-        write_position(writer, image.position);
+        write_position(writer, image.position, formulas);
     }
     if (space) {
         writer.append(", ");
@@ -1340,9 +1599,9 @@ template <class Writer> void write_transforms(Writer& writer, const Style& style
         switch (function.kind) {
         case TransformKind::translate:
             writer.append("translate(");
-            write_length(writer, function.offset[0]);
+            write_length(writer, function.offset[0], style.formulas);
             writer.append(", ");
-            write_length(writer, function.offset[1]);
+            write_length(writer, function.offset[1], style.formulas);
             break;
         case TransformKind::scale:
             writer.append("scale(");
@@ -1365,7 +1624,8 @@ template <class Writer> void write_transforms(Writer& writer, const Style& style
 
 // Writes a background-size value: auto, cover, contain or two sizes.
 template <class Writer>
-void write_background_size(Writer& writer, const BackgroundSize& size) noexcept {
+void write_background_size(Writer& writer, const BackgroundSize& size,
+                           const LengthFormulas* formulas) noexcept {
     if (size.kind == BackgroundSizeKind::cover) {
         writer.append("cover");
         return;
@@ -1374,16 +1634,17 @@ void write_background_size(Writer& writer, const BackgroundSize& size) noexcept 
         writer.append("contain");
         return;
     }
-    write_length(writer, size.lengths[0]);
+    write_length(writer, size.lengths[0], formulas);
     if (!size.lengths[1].is_auto() || !size.lengths[0].is_auto()) {
         writer.append(" ");
-        write_length(writer, size.lengths[1]);
+        write_length(writer, size.lengths[1], formulas);
     }
 }
 
 // Writes a background-image value, as a browser computes it.
 template <class Writer>
-void write_image(Writer& writer, const Image& image, Color current) noexcept {
+void write_image(Writer& writer, const Image& image, Color current,
+                 const LengthFormulas* formulas) noexcept {
     switch (image.type) {
     case ImageType::none:
         writer.append("none");
@@ -1399,30 +1660,31 @@ void write_image(Writer& writer, const Image& image, Color current) noexcept {
     }
     writer.append(image.type == ImageType::linear_gradient ? "linear-gradient("
                                                            : "radial-gradient(");
-    write_gradient_start(writer, image);
+    write_gradient_start(writer, image, formulas);
     for (std::size_t index = 0; index < image.stop_count; ++index) {
         const GradientStop& stop = std::span(image.stops)[index];
         writer.append(index != 0 ? ", " : "");
         if (stop.hint) {
-            write_length(writer, stop.position);
+            write_length(writer, stop.position, formulas);
             continue;
         }
         write_color(writer, stop.color.is_current ? current : stop.color.color);
         if (stop.has_position) {
             writer.append(" ");
-            write_length(writer, stop.position);
+            write_length(writer, stop.position, formulas);
         }
     }
     writer.append(")");
 }
 
 // Writes letter-spacing as a browser computes it: 0 is normal.
-template <class Writer> void write_letter_spacing(Writer& writer, Length spacing) noexcept {
+template <class Writer>
+void write_letter_spacing(Writer& writer, Length spacing, const LengthFormulas* formulas) noexcept {
     if (spacing.type == LengthType::pixels && spacing.value == 0.0F) {
         writer.append("normal");
         return;
     }
-    write_length(writer, spacing);
+    write_length(writer, spacing, formulas);
 }
 
 // Writes a time in seconds, as a browser computes it: "0.25s".
@@ -1546,7 +1808,7 @@ Length* length_value(Property property, Style& style) noexcept;
 template <class Writer>
 void write_value(Property property, const Style& style, Writer& writer) noexcept {
     if (const Length* length = length_value(property, style); length != nullptr) {
-        detail::write_length(writer, *length);
+        detail::write_length(writer, *length, style.formulas);
         return;
     }
     const auto side_of = [property](Property first) noexcept {
@@ -1576,7 +1838,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         }
         return;
     case Property::letter_spacing:
-        detail::write_letter_spacing(writer, style.letter_spacing);
+        detail::write_letter_spacing(writer, style.letter_spacing, style.formulas);
         return;
     case Property::text_align:
         writer.append(keyword_name(style.text_align));
@@ -1696,13 +1958,14 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::border_bottom_right_radius:
     case Property::border_bottom_left_radius:
         detail::write_corner_radius(
-            writer, std::span(style.radii)[side_of(Property::border_top_left_radius)]);
+            writer, std::span(style.radii)[side_of(Property::border_top_left_radius)],
+            style.formulas);
         return;
     case Property::box_shadow:
         detail::write_box_shadows(writer, style);
         return;
     case Property::background_image:
-        detail::write_image(writer, style.background_image, style.color);
+        detail::write_image(writer, style.background_image, style.color, style.formulas);
         return;
     case Property::opacity:
         detail::write_number(writer, style.opacity);
@@ -1711,15 +1974,15 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         detail::write_transforms(writer, style);
         return;
     case Property::transform_origin:
-        detail::write_length(writer, style.transform_origin[0]);
+        detail::write_length(writer, style.transform_origin[0], style.formulas);
         writer.append(" ");
-        detail::write_length(writer, style.transform_origin[1]);
+        detail::write_length(writer, style.transform_origin[1], style.formulas);
         return;
     case Property::background_size:
-        detail::write_background_size(writer, style.background_size);
+        detail::write_background_size(writer, style.background_size, style.formulas);
         return;
     case Property::background_position:
-        detail::write_position(writer, style.background_position);
+        detail::write_position(writer, style.background_position, style.formulas);
         return;
     case Property::background_repeat:
         writer.append(repeat_name(style.background_repeat));

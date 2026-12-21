@@ -6,6 +6,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/math_functions.hpp"
 #include "core/media_query.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
@@ -83,8 +84,8 @@ bool has_var(std::span<const Token> value) noexcept {
 class DeclarationParser {
   public:
     DeclarationParser(std::span<const Token> tokens, const DiagnosticSink& diagnostics,
-                      Array<Declaration>& out) noexcept
-        : tokens_(tokens), diagnostics_(diagnostics), out_(&out) {}
+                      Array<Declaration>& out, MathScratch& math) noexcept
+        : tokens_(tokens), diagnostics_(diagnostics), out_(&out), math_(&math) {}
 
     std::expected<void, Error> parse(TokenRange range) noexcept {
         std::size_t index = range.begin;
@@ -149,6 +150,23 @@ class DeclarationParser {
         diagnostics_.report(Severity::warning, position, message);
     }
 
+    // Checks a value with no var() and no CSS-wide keyword.
+    std::expected<void, ValueResult> check(Property property,
+                                           std::span<const Token> value) noexcept {
+        Style scratch;
+        ValueContext context;
+        if (has_math(value)) {
+            const std::expected<MathValue, ValueResult> computed =
+                resolve_math(value, context, *math_);
+            if (!computed) {
+                return std::unexpected(computed.error());
+            }
+            value = computed->tokens;
+            context.math_lengths = computed->lengths;
+        }
+        return apply_value(property, value, context, scratch);
+    }
+
     std::expected<void, Error> parse_declaration(TokenRange range) noexcept {
         const std::span<const Token> all = tokens_.subspan(range.begin, range.end - range.begin);
         const std::size_t colon = find_top_level(tokens_, range, TokenType::colon);
@@ -203,10 +221,10 @@ class DeclarationParser {
             value.empty() ? tokens_[colon].position : value.front().position;
         const bool uses_var = has_var(value);
         if (!is_custom && !uses_var && css_wide_keyword(value) == CssWideKeyword::none) {
-            Style scratch;
-            if (const std::expected<void, ValueResult> applied =
-                    apply_value(property, value, ValueContext(), scratch);
-                !applied) {
+            if (const std::expected<void, ValueResult> applied = check(property, value); !applied) {
+                if (applied.error() == ValueResult::out_of_memory) {
+                    return std::unexpected(Error::out_of_memory);
+                }
                 MessageBuilder message;
                 append_value_warning(message, value, name, property, applied.error());
                 warn(position, message.view());
@@ -225,6 +243,7 @@ class DeclarationParser {
             .token_count = static_cast<std::uint32_t>(value.size()),
             .important = important,
             .has_var = uses_var,
+            .has_math = !is_custom && has_math(value),
             .position = position,
         });
     }
@@ -232,6 +251,7 @@ class DeclarationParser {
     std::span<const Token> tokens_;
     DiagnosticSink diagnostics_;
     Array<Declaration>* out_;
+    MathScratch* math_;
 };
 
 // The specificity parts are 10 bits each; a larger count stays at the
@@ -244,8 +264,10 @@ constexpr std::uint32_t max_specificity_part = (1U << specificity_bits) - 1;
 // Reads a style sheet from its tokens.
 class StyleSheetParser {
   public:
-    StyleSheetParser(StyleSheet& sheet, const DiagnosticSink& diagnostics) noexcept
-        : sheet_(&sheet), tokens_(sheet.tokens_.span()), diagnostics_(diagnostics) {}
+    StyleSheetParser(StyleSheet& sheet, const DiagnosticSink& diagnostics,
+                     const HostAllocator& allocator, rkui_memory_tag tag) noexcept
+        : sheet_(&sheet), tokens_(sheet.tokens_.span()), diagnostics_(diagnostics),
+          math_(allocator, tag) {}
 
     std::expected<void, Error> parse() noexcept {
         return parse_rules(TokenRange{.begin = 0, .end = tokens_.size()}, 0, 0);
@@ -286,7 +308,7 @@ class StyleSheetParser {
     // NOLINTNEXTLINE(misc-no-recursion): max_media_depth limits the depth.
     std::expected<void, Error> parse_rules(TokenRange range, std::uint32_t media_block,
                                            int depth) noexcept {
-        DeclarationParser declarations(tokens_, diagnostics_, sheet_->declarations_);
+        DeclarationParser declarations(tokens_, diagnostics_, sheet_->declarations_, math_);
         std::size_t index = range.begin;
         while (index < range.end) {
             const TokenType type = tokens_[index].type;
@@ -952,6 +974,7 @@ class StyleSheetParser {
     StyleSheet* sheet_;
     std::span<const Token> tokens_;
     DiagnosticSink diagnostics_;
+    MathScratch math_;
     std::uint32_t first_selector_ = 0;
 };
 
@@ -977,6 +1000,13 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         message.append("the display value '");
         write_tokens(value, message);
         message.append("' is not supported yet: the element is a block");
+        return;
+    }
+    if (result == ValueResult::too_many_formulas) {
+        message.append("the document has too many different math functions with a percentage: "
+                       "the value '");
+        write_tokens(value, message);
+        message.append("' of '").append(name).append("' has no effect");
         return;
     }
     if (result == ValueResult::list_too_long) {
@@ -1132,7 +1162,8 @@ std::expected<StyleSheet*, Error> StyleSheet::create(std::string_view source,
         !tokenized) {
         return fail(tokenized.error());
     }
-    if (const std::expected<void, Error> parsed = StyleSheetParser(self, diagnostics).parse();
+    if (const std::expected<void, Error> parsed =
+            StyleSheetParser(self, diagnostics, allocator, tag).parse();
         !parsed) {
         return fail(parsed.error());
     }
@@ -1172,7 +1203,7 @@ std::expected<StyleSheet*, Error> StyleSheet::create_selector_query(std::string_
         return fail(tokenized.error());
     }
     const std::expected<bool, Error> parsed =
-        StyleSheetParser(self, DiagnosticSink::none()).parse_selector_query();
+        StyleSheetParser(self, DiagnosticSink::none(), allocator, tag).parse_selector_query();
     if (!parsed) {
         return fail(parsed.error());
     }
@@ -1188,6 +1219,7 @@ InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
     Array<char> decoded(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<Token> tokens(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<Declaration> declarations(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    MathScratch math(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     Array<std::uint32_t> first_declarations(allocator, RKUI_MEMORY_TAG_DOCUMENT);
     const std::span<const Node> nodes = dom.nodes();
     // The decoded buffer must never move, so it gets room for twice all
@@ -1224,7 +1256,7 @@ InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
         // The views of the tokens point into the DOM text, so the token list
         // can grow and move.
         if (const std::expected<void, Error> parsed =
-                DeclarationParser(tokens.span(), diagnostics, declarations)
+                DeclarationParser(tokens.span(), diagnostics, declarations, math)
                     .parse(TokenRange{.begin = first_token, .end = tokens.size()});
             !parsed) {
             return std::unexpected(parsed.error());

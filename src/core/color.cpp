@@ -3,6 +3,7 @@
 #include "core/color_mixes.hpp"
 #include "core/color_space.hpp"
 #include "core/css_tokenizer.hpp"
+#include "core/css_units.hpp"
 #include "core/error.hpp"
 #include "core/source_cursor.hpp"
 
@@ -211,9 +212,6 @@ struct Arguments {
 
 // One argument token: a number, a percentage, an angle or none.
 std::expected<Argument, ColorError> read_argument(const Token& token) noexcept {
-    constexpr double degrees_per_grad = 0.9;
-    constexpr double degrees_per_radian = 57.29577951308232;
-    constexpr double degrees_per_turn = 360.0;
     switch (token.type) {
     case TokenType::number:
         return Argument{.kind = ArgumentKind::number, .value = token.number};
@@ -225,18 +223,9 @@ std::expected<Argument, ColorError> read_argument(const Token& token) noexcept {
         }
         break;
     case TokenType::dimension: {
-        constexpr std::array<std::pair<std::string_view, double>, 4> units = {
-            {
-                {"deg", 1.0},
-                {"grad", degrees_per_grad},
-                {"rad", degrees_per_radian},
-                {"turn", degrees_per_turn},
-            },
-        };
-        for (const auto& [unit, factor] : units) {
-            if (equals_ignoring_ascii_case(token.value, unit)) {
-                return Argument{.kind = ArgumentKind::angle, .value = token.number * factor};
-            }
+        const CssUnit unit = find_unit(token.value, ValueContext());
+        if (unit.kind == UnitKind::angle) {
+            return Argument{.kind = ArgumentKind::angle, .value = token.number * unit.factor};
         }
         break;
     }
@@ -763,7 +752,10 @@ std::expected<void, ColorError> read_share(ComponentReader& reader, MixPart& par
     if (component.empty() || component.front().type != TokenType::percentage) {
         return {};
     }
-    const double share = component.front().number / hundred;
+    double share = component.front().number / hundred;
+    if (component.front().computed) {
+        share = std::clamp(share, 0.0, 1.0);
+    }
     if (part.has_share || share < 0.0 || share > 1.0) {
         return std::unexpected(ColorError::invalid);
     }

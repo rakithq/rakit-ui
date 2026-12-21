@@ -62,6 +62,10 @@ sample (right).*
   `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` and `color-mix()`,
   also with `currentcolor`
   ([ADR 0021](docs/adr/0021-css-color-spaces.md)).
+- Math: `calc()`, `min()`, `max()`, `clamp()` and the other CSS math
+  functions, such as `round()`, `sin()` and `pow()`, in all properties
+  that take a number, with `var()` and in transitions
+  ([ADR 0022](docs/adr/0022-css-math-functions.md)).
 - Layout: the box model, block flow and flexbox. `position: relative`
   and `absolute` with insets and `z-index`, which also sets the order of
   hit tests.

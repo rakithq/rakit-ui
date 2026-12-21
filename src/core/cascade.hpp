@@ -10,6 +10,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/length_formulas.hpp"
 #include "core/sound_names.hpp"
 #include "core/style.hpp"
 
@@ -302,18 +303,21 @@ class SelectorMatcher {
 // em and inherited values use it. `known_mixes` are the color-mix() values
 // of the styles before, or null. The new styles have them too, with the same
 // numbers, so that the caller can compare the two styles, and `overrides`
-// can have these numbers. Gives Error::out_of_memory when the host has no
+// can have these numbers. `formulas` gets the formulas of the lengths of the
+// styles, and must live as long as the styles. It can be null only when no
+// value has a formula. Gives Error::out_of_memory when the host has no
 // memory.
 std::expected<ComputedStyles, Error> compute_styles(
     const Dom& dom, const InlineStyles& inline_styles, std::span<const StyleSheetInput> sheets,
     const DiagnosticSink& inline_diagnostics, const Viewport& viewport,
     const HostAllocator& allocator, const ElementStates& states = ElementStates(),
     Array<std::uint8_t>* reported = nullptr, std::span<const StyleOverride> overrides = {},
-    const ColorMixes* known_mixes = nullptr) noexcept;
+    const ColorMixes* known_mixes = nullptr, LengthFormulas* formulas = nullptr) noexcept;
 
 // Computes the styles of the nodes in the subtree of each node with a byte
 // that is not 0 in `roots` again, in `computed`, with the same sheets and
-// style attributes as before, and the states `states` now. The other nodes
+// style attributes as before, the states `states` now, and the `formulas` of
+// the old styles. The other nodes
 // keep their styles. Appends each node that it computed again to `changed`,
 // in node order. `computed` must be from compute_styles() with tested
 // states, for the same nodes. Gives Error::out_of_memory when the host has
@@ -325,6 +329,7 @@ std::expected<void, Error>
 recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
                  std::span<const StyleSheetInput> sheets, const Viewport& viewport,
                  const HostAllocator& allocator, const ElementStates& states,
-                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed) noexcept;
+                 std::span<const std::uint8_t> roots, Array<NodeIndex>& changed,
+                 LengthFormulas* formulas = nullptr) noexcept;
 
 } // namespace rakit::ui

@@ -4,6 +4,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/inline_content.hpp"
+#include "core/math.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
@@ -77,20 +78,6 @@ std::expected<double, NotNumber> parse_html_number(std::string_view text) noexce
 
 namespace {
 
-// The largest whole number at or below `value`. The core has no <cmath>.
-// Doubles from 2^52 up have no fraction, so they stay as they are, and NaN
-// stays NaN.
-double floor_number(double value) noexcept {
-    constexpr double no_fraction = 4503599627370496.0;
-    // NaN is not in the range either.
-    const bool has_fraction = value > -no_fraction && value < no_fraction;
-    if (!has_fraction) {
-        return value;
-    }
-    const auto truncated = static_cast<double>(static_cast<std::int64_t>(value));
-    return truncated > value ? truncated - 1.0 : truncated;
-}
-
 // The number of digits after the point in the shortest text of `value`,
 // or -1 for a text with an exponent.
 int decimal_places(double value) noexcept {
@@ -122,7 +109,7 @@ double round_to_places(double value, int places) noexcept {
     constexpr double no_fraction = 4503599627370496.0;
     const double scaled = value * scale;
     const bool small = scaled > -no_fraction && scaled < no_fraction;
-    return small ? floor_number(scaled + half) / scale : value;
+    return small ? floor_of(scaled + half) / scale : value;
 }
 
 // The number of an attribute, or `fallback`.
@@ -209,7 +196,7 @@ double RangeRules::sanitize(double value) const noexcept {
     }
     // Round half up to the nearest step from min, then step down when the
     // step is above max.
-    const double steps = floor_number(((clamped - min) / step) + 0.5);
+    const double steps = floor_of(((clamped - min) / step) + 0.5);
     double stepped = min + (steps * step);
     if (stepped > max) {
         stepped -= step;
