@@ -146,7 +146,7 @@ float4 border_color_0(float2 p_4, KernelContext_0 thread* kernelContext_1)
     float _S12 = kernelContext_1->material_0->shape_rect_0.y;
     float _S13 = kernelContext_1->material_0->shape_rect_0.x;
     float _S14 = p_4.x;
-    float4 parts_0 = float4(_S11 - _S12, _S13 + kernelContext_1->material_0->shape_rect_0.z - _S14, _S12 + kernelContext_1->material_0->shape_rect_0.w - _S11, _S14 - _S13) / _S10 + select(float4(0.0f) , float4(1.0e+09f) , (kernelContext_1->material_0->border_widths_0) <= (float4(0.0f) ));
+    float4 parts_0 = float4(_S11 - _S12, _S13 + kernelContext_1->material_0->shape_rect_0.z - _S14, _S12 + kernelContext_1->material_0->shape_rect_0.w - _S11, _S14 - _S13) / _S10 + float4(1.0e+09f)  * step(kernelContext_1->material_0->border_widths_0, float4(0.0f) );
     array<float2, int(4)> gradients_0 = { { float2(0.0f, 1.0f / _S10.x), float2(-1.0f / _S10.y, 0.0f), float2(0.0f, -1.0f / _S10.z), float2(1.0f / _S10.w, 0.0f) } };
     int first_0 = int(0);
     int index_0 = int(1);

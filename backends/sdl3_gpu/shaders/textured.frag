@@ -166,6 +166,14 @@ float shape_coverage_0(vec2 p_3)
     return rounded_rect_coverage_0(p_3, material_0.shape_rect_0, material_0.shape_radii_0[0], material_0.shape_radii_0[1]);
 }
 
+vec2 image_size_0()
+{
+    uint width_0;
+    uint height_0;
+    ((width_0) = textureSize((image_0), 0).x), ((height_0) = textureSize((image_0), 0).y);
+    return vec2(float(width_0), float(height_0));
+}
+
 bool has_flag_0(uint flag_0)
 {
     return (uint(material_0.params_0.y) & flag_0) != 0U;
@@ -218,13 +226,10 @@ void main()
 {
     vec2 _S13 = max(material_0.geometry_0.zw, vec2(9.99999997475242708e-07));
     vec2 place_1 = (input_uv_0 - material_0.geometry_0.xy) / _S13;
-    uint texture_width_0;
-    uint texture_height_0;
-    ((texture_width_0) = textureSize((image_0), 0).x), ((texture_height_0) = textureSize((image_0), 0).y);
     vec2 pixels_0 = _S13 / pixel_size_0(input_uv_0);
     float coverage_0 = shape_coverage_0(input_uv_0);
     vec2 coordinates_0 = place_1;
-    vec2 half_texel_0 = 0.5 / vec2(float(texture_width_0), float(texture_height_0));
+    vec2 half_texel_0 = 0.5 / image_size_0();
     float coverage_1;
     if(!has_flag_0(4U))
     {

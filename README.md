@@ -22,6 +22,16 @@ sample (right).*
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
 
+## Documentation
+
+- [Getting started](docs/getting-started.md): add the library with CMake, and
+  show a first menu in a window.
+- [Draw with your own renderer](docs/custom-renderer.md): the draw list, the
+  materials and the textures, for the renderer of your engine.
+- [include/rakit_ui.h](include/rakit_ui.h): the full C API, with a comment on
+  each function.
+- [docs/adr](docs/adr): the reasons for the design.
+
 ## Why
 
 - **Skills that UI authors have.** Screens are HTML and CSS files, so a
@@ -145,7 +155,8 @@ my_draw(&draw_list); /* vertices, indices and draw commands */
 ```
 
 Each function gives an `rkui_result`; the example does not check them. For
-a full program, see [samples/text/main.c](samples/text/main.c).
+a full program, see [Getting started](docs/getting-started.md) and
+[samples/text/main.c](samples/text/main.c).
 
 ## Build
 
@@ -153,9 +164,11 @@ Needs CMake 3.28 or later, Ninja, and a C++23 compiler with `std::expected`
 (MSVC 2022 17.3, GCC 13, Clang 19, Apple Clang 15, or later).
 
 The first configure downloads the pinned releases of HarfBuzz and FreeType
-(`cmake/RakitTextDependencies.cmake`). For a build with no network, set
-`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
-`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
+(`cmake/RakitTextDependencies.cmake`) and the pinned Wuffs file, which
+decodes PNG images (`cmake/RakitImageDependencies.cmake`). For a build with
+no network, set `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ`,
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` and
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_WUFFS` to folders with the same
 releases. A program that ships Rakit UI also gives the notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
