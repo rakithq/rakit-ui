@@ -470,3 +470,14 @@ TEST_CASE("a check of a checkbox gives the same styles as a load of the checked 
         }
     }
 }
+
+TEST_CASE("a radio button and a file input can be :required, but are not :valid or :invalid") {
+    // Chrome knows their state, and the library does not.
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<input id="a" type="radio" required><input id="b" type="file" required>)", "");
+    REQUIRE(screen.ok());
+    CHECK(same(matches_of(screen, ":required"), "a b"));
+    CHECK(matches_of(screen, ":valid").empty());
+    CHECK(matches_of(screen, ":invalid").empty());
+}
