@@ -3828,3 +3828,31 @@ TEST_CASE("cascade keeps the tested states of the selectors in a nested rule") {
     (void)cascade.recompute({"a"});
     CHECK(cascade.value("c", "width") == "1px");
 }
+
+TEST_CASE("cascade keeps apart the results of many nested rules for one element") {
+    // The table of results has fewer places than this sheet has rules.
+    constexpr int rules = 1000;
+    std::string sheet;
+    for (int number = 0; number < rules; ++number) {
+        const std::string name = std::to_string(number);
+        sheet += "[n='";
+        sheet += name;
+        sheet += "'] { div { > p { --v";
+        sheet += name;
+        sheet += ": 1 } } }";
+    }
+    const Cascade cascade(R"(<div n="500"><div><p id="a"></p></div></div>)", {sheet});
+    int matched = 0;
+    for (int number = 0; number < rules; ++number) {
+        matched += cascade.value("a", "--v" + std::to_string(number)) == "1" ? 1 : 0;
+    }
+    CHECK(matched == 1);
+    CHECK(cascade.value("a", "--v500") == "1");
+}
+
+TEST_CASE("cascade keeps apart the results of nested rules of two style sheets") {
+    const Cascade cascade(
+        R"(<div n="1"><div><p id="a"></p></div></div>)",
+        {"[n='1'] { div { p { width: 1px } } }", "[n='2'] { div { p { width: 2px } } }"});
+    CHECK(cascade.value("a", "width") == "1px");
+}
