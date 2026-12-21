@@ -3,6 +3,7 @@
 #include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/color.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/diagnostics.hpp"
@@ -300,7 +301,7 @@ class Cascader {
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sound_names_(allocator),
-          flags_(reported != nullptr ? reported : &reported_) {}
+          color_mixes_(allocator), flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -322,14 +323,17 @@ class Cascader {
         point_transitions();
         const std::size_t custom_count = custom_properties_.size();
         const std::size_t token_count = tokens_.size();
+        const std::size_t mix_count = color_mixes_.size();
         return ComputedStyles(ComputedStyles::Parts{
             .styles = std::move(styles_),
             .custom_properties = std::move(custom_properties_),
             .tokens = std::move(tokens_),
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
+            .color_mixes = std::move(color_mixes_),
             .full_custom_count = custom_count,
             .full_token_count = token_count,
+            .full_mix_count = mix_count,
         });
     }
 
@@ -343,17 +347,20 @@ class Cascader {
         // than the live ones, a full cascade frees them.
         constexpr std::size_t slack = 4096;
         if (parts.custom_properties.size() > (2 * parts.full_custom_count) + slack ||
-            parts.tokens.size() > (2 * parts.full_token_count) + slack) {
+            parts.tokens.size() > (2 * parts.full_token_count) + slack ||
+            parts.color_mixes.size() > (2 * parts.full_mix_count) + slack) {
             computed = ComputedStyles(std::move(parts));
             return std::unexpected(Error::invalid_argument);
         }
         const std::size_t full_custom_count = parts.full_custom_count;
         const std::size_t full_token_count = parts.full_token_count;
+        const std::size_t full_mix_count = parts.full_mix_count;
         styles_ = std::move(parts.styles);
         custom_properties_ = std::move(parts.custom_properties);
         tokens_ = std::move(parts.tokens);
         tested_ = std::move(parts.tested);
         sound_names_ = std::move(parts.sound_names);
+        color_mixes_ = std::move(parts.color_mixes);
         const auto put_back = [&] noexcept {
             computed = ComputedStyles(ComputedStyles::Parts{
                 .styles = std::move(styles_),
@@ -361,8 +368,10 @@ class Cascader {
                 .tokens = std::move(tokens_),
                 .tested = std::move(tested_),
                 .sound_names = std::move(sound_names_),
+                .color_mixes = std::move(color_mixes_),
                 .full_custom_count = full_custom_count,
                 .full_token_count = full_token_count,
+                .full_mix_count = full_mix_count,
             });
         };
         const std::span<const Node> nodes = dom_->nodes();
@@ -1215,6 +1224,9 @@ class Cascader {
             applied_declaration_ = declaration.has_var ? nullptr : &declaration;
             applied_context_ = context;
         }
+        if (color_mixes_.take_out_of_memory()) {
+            return std::unexpected(Error::out_of_memory);
+        }
         Style& applied_style = applied_style_;
         const std::expected<void, ValueResult>& applied = applied_result_;
         if (!applied) {
@@ -1235,6 +1247,11 @@ class Cascader {
         applied_style.background_image.source = winner.source;
         applied_style.nine_slice.source = winner.source;
         copy_value(property, applied_style, style);
+        if (property == Property::color) {
+            // A child does not inherit this number, so copy_value() does not
+            // copy it.
+            style.color_mix = applied_style.color_mix;
+        }
         if (declaration.has_var && property >= Property::transition_property &&
             property <= Property::transition_delay) {
             return keep_transition_tokens(property, value, style);
@@ -1344,6 +1361,7 @@ class Cascader {
             .parent_color = parent == nullptr ? black : parent->color,
             .color = style.color,
             .parent_font_weight = parent == nullptr ? normal_font_weight : parent->font_weight,
+            .color_mixes = &color_mixes_,
         };
         // font-size is the first longhand, so the other properties can use
         // it for em.
@@ -1374,6 +1392,10 @@ class Cascader {
             }
         }
         mark_from_parent(winners, parent != nullptr, style);
+        if (!color_mixes_.empty()) {
+            // An inherited color-mix() has the color for the parent.
+            resolve_mixes(color_mixes_, style);
+        }
         return {};
     }
 
@@ -1386,7 +1408,8 @@ class Cascader {
         for (std::size_t number = next_override_;
              number < overrides_.size() && overrides_[number].node == index; ++number) {
             if (overrides_[number].property == property) {
-                write_animated(property, overrides_[number].value, style, viewport_.pixel_ratio);
+                write_animated(property, overrides_[number].value, color_mixes_, style,
+                               viewport_.pixel_ratio);
             }
         }
     }
@@ -1458,6 +1481,7 @@ class Cascader {
     // For each node, the states that a selector tested on it.
     Array<std::uint8_t> tested_;
     SoundNames sound_names_;
+    ColorMixes color_mixes_;
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.

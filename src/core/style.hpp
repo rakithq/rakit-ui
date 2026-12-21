@@ -626,6 +626,9 @@ struct ValueContext {
     Color color = black;
     // The computed font-weight of the parent, for bolder and lighter.
     float parent_font_weight = normal_font_weight;
+    // Keeps the color-mix() values with currentcolor of the computed styles.
+    // Null for a check of a value.
+    ColorMixes* color_mixes = nullptr;
 };
 
 // The value of a transition longhand: the tokens of its declaration, which
@@ -781,6 +784,12 @@ struct Style {
     // 0 for none. A number, and not the name, keeps the style small. The
     // fields after custom_count do not change the layout (same_layout()).
     std::array<std::uint16_t, sound_event_count> sounds{};
+    // The color-mix() with currentcolor of color, background-color and
+    // accent-color, as ColorValue::mix. The mix of color uses the color of
+    // the parent, and a child inherits only its result.
+    std::uint16_t color_mix = 0;
+    std::uint16_t background_mix = 0;
+    std::uint16_t accent_mix = 0;
 
     // The computed border width of a side: 0 when the side has no style.
     [[nodiscard]] float border_width(std::size_t side) const noexcept {
@@ -878,6 +887,11 @@ parse_sound_name(std::span<const Token> value) noexcept;
 // each of its longhands.
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept;
+
+// Gives each color-mix() with currentcolor in `style`, other than the one of
+// the color property, its color for the color of the style. `mixes` has the
+// mixes of the style.
+void resolve_mixes(const ColorMixes& mixes, Style& style) noexcept;
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;

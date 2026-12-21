@@ -2,6 +2,7 @@
 
 #include "core/animation.hpp"
 #include "core/array.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/diagnostics.hpp"
@@ -59,18 +60,21 @@ class ComputedStyles {
         Array<Token> tokens;
         Array<std::uint8_t> tested;
         SoundNames sound_names;
-        // The sizes of the custom properties and of the tokens after the
+        ColorMixes color_mixes;
+        // The sizes of the custom properties, the tokens and the mixes after the
         // last full cascade: recompute_styles() adds entries, and does not
         // remove the old ones.
         std::size_t full_custom_count;
         std::size_t full_token_count;
+        std::size_t full_mix_count;
     };
 
     explicit ComputedStyles(Parts parts) noexcept
         : styles_(std::move(parts.styles)), custom_properties_(std::move(parts.custom_properties)),
           tokens_(std::move(parts.tokens)), tested_(std::move(parts.tested)),
-          sound_names_(std::move(parts.sound_names)), full_custom_count_(parts.full_custom_count),
-          full_token_count_(parts.full_token_count) {}
+          sound_names_(std::move(parts.sound_names)), color_mixes_(std::move(parts.color_mixes)),
+          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count),
+          full_mix_count_(parts.full_mix_count) {}
 
     // Gives all arrays away. The object then has no styles.
     [[nodiscard]] Parts release_parts() noexcept {
@@ -80,8 +84,10 @@ class ComputedStyles {
             .tokens = std::move(tokens_),
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
+            .color_mixes = std::move(color_mixes_),
             .full_custom_count = full_custom_count_,
             .full_token_count = full_token_count_,
+            .full_mix_count = full_mix_count_,
         };
     }
 
@@ -96,6 +102,9 @@ class ComputedStyles {
     [[nodiscard]] std::span<const std::uint8_t> tested_states() const noexcept {
         return tested_.span();
     }
+
+    // The color-mix() values with currentcolor of the styles.
+    [[nodiscard]] const ColorMixes& color_mixes() const noexcept { return color_mixes_; }
 
     // The custom property `name` of the node at `index`, or null.
     [[nodiscard]] const CustomProperty* find_custom(NodeIndex index,
@@ -237,8 +246,10 @@ class ComputedStyles {
     Array<Token> tokens_;
     Array<std::uint8_t> tested_;
     SoundNames sound_names_;
+    ColorMixes color_mixes_;
     std::size_t full_custom_count_ = 0;
     std::size_t full_token_count_ = 0;
+    std::size_t full_mix_count_ = 0;
 };
 
 // The states of the elements for the cascade.

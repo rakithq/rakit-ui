@@ -1,5 +1,6 @@
 #include "core/color.hpp"
 
+#include "core/color_mixes.hpp"
 #include "core/color_space.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/source_cursor.hpp"
@@ -732,9 +733,16 @@ std::expected<MixMethod, ColorError> read_mix_method(ComponentReader& reader) no
     return method;
 }
 
+// A color inside color-mix(), and whether it depends on currentcolor. Then
+// its steps are in the ColorMixes too.
+struct MixColor {
+    SpaceColor color;
+    bool has_current;
+};
+
 // One of the two colors of color-mix(). The percentage is from 0 to 1.
 struct MixPart {
-    SpaceColor color;
+    MixColor color;
     double share;
     bool has_share;
 };
@@ -757,21 +765,20 @@ std::expected<void, ColorError> read_share(ComponentReader& reader, MixPart& par
     return {};
 }
 
-// The colors inside a color-mix() can also be color-mix() functions. This
-// limit keeps the stack small.
-constexpr int max_mix_depth = 32;
-
-std::expected<SpaceColor, ColorError> parse_space_color(std::span<const Token> component,
-                                                        int depth) noexcept;
+std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> component,
+                                                      const CurrentColor& current,
+                                                      int depth) noexcept;
 
 // NOLINTNEXTLINE(misc-no-recursion): max_mix_depth limits the depth.
-std::expected<MixPart, ColorError> read_mix_part(ComponentReader& reader, int depth) noexcept {
+std::expected<MixPart, ColorError> read_mix_part(ComponentReader& reader,
+                                                 const CurrentColor& current, int depth) noexcept {
     MixPart part{};
     const std::expected<void, ColorError> before = read_share(reader, part);
     if (!before) {
         return std::unexpected(before.error());
     }
-    const std::expected<SpaceColor, ColorError> color = parse_space_color(reader.take(), depth);
+    const std::expected<MixColor, ColorError> color =
+        parse_space_color(reader.take(), current, depth);
     if (!color) {
         return std::unexpected(color.error());
     }
@@ -783,21 +790,36 @@ std::expected<MixPart, ColorError> read_mix_part(ComponentReader& reader, int de
     return part;
 }
 
+// Adds the step of a color-mix() after the steps of its two colors. A color
+// with no currentcolor has no steps: it is in the step.
+void add_mix_step(const MixColor& first, const MixColor& second, const ColorMix& mix,
+                  ColorMixes& mixes) noexcept {
+    if (first.has_current && second.has_current) {
+        mixes.add_step(ColorMixStep{.kind = ColorMixStep::Kind::mix_stack, .mix = mix});
+    } else if (first.has_current) {
+        mixes.add_step(ColorMixStep{
+            .kind = ColorMixStep::Kind::mix_color_second, .color = second.color, .mix = mix});
+    } else if (second.has_current) {
+        mixes.add_step(ColorMixStep{
+            .kind = ColorMixStep::Kind::mix_color_first, .color = first.color, .mix = mix});
+    }
+}
+
 // Reads color-mix() (CSS Color 5, section 2). `inside` is the tokens between
 // its parentheses.
 // NOLINTNEXTLINE(misc-no-recursion): max_mix_depth limits the depth.
-std::expected<SpaceColor, ColorError> parse_color_mix(std::span<const Token> inside,
-                                                      int depth) noexcept {
+std::expected<MixColor, ColorError>
+parse_color_mix(std::span<const Token> inside, const CurrentColor& current, int depth) noexcept {
     ComponentReader reader(inside);
     const std::expected<MixMethod, ColorError> method = read_mix_method(reader);
     if (!method || depth >= max_mix_depth) {
         return std::unexpected(ColorError::invalid);
     }
-    std::expected<MixPart, ColorError> first = read_mix_part(reader, depth + 1);
+    std::expected<MixPart, ColorError> first = read_mix_part(reader, current, depth + 1);
     if (!first || !reader.take_if(TokenType::comma)) {
         return std::unexpected(ColorError::invalid);
     }
-    std::expected<MixPart, ColorError> second = read_mix_part(reader, depth + 1);
+    std::expected<MixPart, ColorError> second = read_mix_part(reader, current, depth + 1);
     if (!second || !reader.at_end()) {
         return std::unexpected(ColorError::invalid);
     }
@@ -813,40 +835,52 @@ std::expected<SpaceColor, ColorError> parse_color_mix(std::span<const Token> ins
     // also makes the result more transparent. As in Chrome, two shares of 0%
     // give a transparent color.
     const double sum = first->share + second->share;
-    const double progress = sum > 0.0 ? second->share / sum : half;
-    SpaceColor color = mix_colors(first->color, second->color, progress, *method);
-    color.alpha *= std::min(sum, 1.0);
-    // A mix in hsl or hwb is an sRGB color, so an outer color-mix() converts
-    // it. As in Chrome, a result with a missing component does not change.
-    const bool complete = std::ranges::none_of(color.missing, std::identity());
-    if (complete && (color.space == ColorSpace::hsl || color.space == ColorSpace::hwb)) {
-        return convert_color(color, ColorSpace::srgb);
+    const ColorMix mix{
+        .method = *method,
+        .progress = sum > 0.0 ? second->share / sum : half,
+        .alpha = std::min(sum, 1.0),
+    };
+    if (current.mixes != nullptr) {
+        add_mix_step(first->color, second->color, mix, *current.mixes);
     }
-    return color;
+    return MixColor{
+        .color = mix_colors(first->color.color, second->color.color, mix),
+        .has_current = first->color.has_current || second->color.has_current,
+    };
 }
 
 // Reads a color with the full precision of its form. `depth` is the number
 // of color-mix() functions around it.
 // NOLINTNEXTLINE(misc-no-recursion): max_mix_depth limits the depth.
-std::expected<SpaceColor, ColorError> parse_space_color(std::span<const Token> component,
-                                                        int depth) noexcept {
+std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> component,
+                                                      const CurrentColor& current,
+                                                      int depth) noexcept {
     if (component.empty()) {
         return std::unexpected(ColorError::invalid);
     }
+    const auto constant = [](const SpaceColor& color) noexcept {
+        return MixColor{.color = color, .has_current = false};
+    };
     const Token& token = component.front();
     switch (token.type) {
     case TokenType::ident:
-        return parse_named_color(token.value);
+        if (equals_ignoring_ascii_case(token.value, "currentcolor")) {
+            if (current.mixes != nullptr) {
+                current.mixes->add_step(ColorMixStep{.kind = ColorMixStep::Kind::current});
+            }
+            return MixColor{.color = to_space_color(current.color), .has_current = true};
+        }
+        return parse_named_color(token.value).transform(constant);
     case TokenType::hash:
-        return parse_hex_color(token.value);
+        return parse_hex_color(token.value).transform(constant);
     case TokenType::function: {
         std::span<const Token> inside = component.subspan(1);
         if (!inside.empty() && inside.back().type == TokenType::close_paren) {
             inside = inside.first(inside.size() - 1);
         }
         return equals_ignoring_ascii_case(token.value, "color-mix")
-                   ? parse_color_mix(inside, depth)
-                   : parse_color_function(token.value, inside);
+                   ? parse_color_mix(inside, current, depth)
+                   : parse_color_function(token.value, inside).transform(constant);
     }
     default:
         return std::unexpected(ColorError::invalid);
@@ -879,17 +913,24 @@ Color to_color(const SpaceColor& color) noexcept {
     };
 }
 
-std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component) noexcept {
+std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component,
+                                                  const CurrentColor& current) noexcept {
     if (component.size() == 1 && is_ident(component.front(), "currentcolor")) {
         return ColorValue{.color = {}, .is_current = true};
     }
-    const std::expected<SpaceColor, ColorError> color = parse_space_color(component, 0);
+    const std::expected<MixColor, ColorError> color = parse_space_color(component, current, 0);
     if (!color) {
+        if (current.mixes != nullptr) {
+            current.mixes->cancel();
+        }
         return std::unexpected(color.error());
     }
-    ColorValue value{.color = to_color(*color), .is_current = false};
+    ColorValue value{.color = to_color(color->color), .is_current = false};
     const Token& token = component.front();
     value.color.legacy = token.type != TokenType::function || is_legacy_function(token.value);
+    if (color->has_current && current.mixes != nullptr) {
+        value.mix = current.mixes->finish();
+    }
     return value;
 }
 

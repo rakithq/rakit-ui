@@ -28,7 +28,24 @@ struct Color {
 struct ColorValue {
     Color color;
     bool is_current;
+    // For a color-mix() with currentcolor: its number in the ColorMixes of
+    // the computed styles, and `color` is its color for this element. 0 for
+    // all others.
+    std::uint16_t mix = 0;
 };
+
+class ColorMixes;
+
+// What currentcolor in a color-mix() needs.
+struct CurrentColor {
+    Color color;
+    // Keeps each color-mix() with currentcolor, or null when the caller
+    // needs no value that can resolve again.
+    ColorMixes* mixes;
+};
+
+// The most color-mix() functions one inside the other.
+constexpr int max_mix_depth = 32;
 
 // Why a component value is not a color.
 enum class ColorError : std::uint8_t {
@@ -49,6 +66,7 @@ Color to_color(const SpaceColor& color) noexcept;
 // and color-mix().
 // `component` is one component value: one token, or a function token and all
 // tokens up to its ')'. The result is an sRGB color with 8 bits per channel.
-std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component) noexcept;
+std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component,
+                                                  const CurrentColor& current) noexcept;
 
 } // namespace rakit::ui

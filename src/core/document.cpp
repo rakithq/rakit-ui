@@ -562,7 +562,8 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
         if (const std::expected<void, Error> copied = shown_.append(computed_.styles()); !copied) {
             return copied;
         }
-        transitions_.apply(shown_.span(), tree_.dom.nodes(), viewport.pixel_ratio);
+        transitions_.apply(shown_.span(), tree_.dom.nodes(), computed_.color_mixes(),
+                           viewport.pixel_ratio);
     }
     needs_shown_ = false;
     return {};

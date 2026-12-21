@@ -1,6 +1,7 @@
 #include "core/style.hpp"
 
 #include "core/color.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
 #include "core/math.hpp"
@@ -571,25 +572,32 @@ std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
 }
 
 // A color value. `component` is one component value: one token, or a
-// function and its arguments.
-std::expected<ColorValue, ValueResult>
-parse_color_component(std::span<const Token> component) noexcept {
-    const std::expected<ColorValue, ColorError> color = parse_color(component);
+// function and its arguments. currentcolor in a color-mix() is the color of
+// the element.
+std::expected<ColorValue, ValueResult> parse_color_component(std::span<const Token> component,
+                                                             const ValueContext& context) noexcept {
+    const std::expected<ColorValue, ColorError> color =
+        parse_color(component, CurrentColor{.color = context.color, .mixes = context.color_mixes});
     if (!color) {
         return std::unexpected(ValueResult::invalid);
     }
     return *color;
 }
 
-// A color in which currentcolor is `current`: the color of the element, or
-// of its parent for the color property itself.
-std::expected<Color, ValueResult> parse_resolved_color(std::span<const Token> component,
-                                                       Color current) noexcept {
-    const std::expected<ColorValue, ValueResult> color = parse_color_component(component);
+// Reads a color in which currentcolor is `current`: the color of the
+// element, or of its parent for the color property itself. `mix` gets the
+// number of a color-mix() with currentcolor, else 0.
+std::expected<void, ValueResult> read_resolved_color(std::span<const Token> component,
+                                                     Color current, const ValueContext& context,
+                                                     Color& target, std::uint16_t& mix) noexcept {
+    const std::expected<ColorValue, ColorError> color =
+        parse_color(component, CurrentColor{.color = current, .mixes = context.color_mixes});
     if (!color) {
-        return std::unexpected(color.error());
+        return std::unexpected(ValueResult::invalid);
     }
-    return color->is_current ? current : color->color;
+    target = color->is_current ? current : color->color;
+    mix = color->mix;
+    return {};
 }
 
 // The target of a -rk-nav-* property: auto (an empty id) or an id selector.
@@ -1061,7 +1069,8 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
             !has_color &&
             (length_count == 0 ||
              (length_count >= 2 && (cursor.done() || cursor.peek().type == TokenType::comma)));
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color_component(component);
+        if (const std::expected<ColorValue, ValueResult> parsed =
+                parse_color_component(component, context);
             parsed && color_place) {
             color = *parsed;
             has_color = true;
@@ -1153,7 +1162,8 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
             lengths_done = length_count > 0;
             continue;
         }
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color_component(component);
+        if (const std::expected<ColorValue, ValueResult> parsed =
+                parse_color_component(component, context);
             parsed && !has_color) {
             shadow.color = *parsed;
             has_color = true;
@@ -1600,7 +1610,7 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
     if (parts.size() == 0 || parts.size() > 3) {
         return std::unexpected(ValueResult::invalid);
     }
-    const std::expected<ColorValue, ValueResult> color = parse_color_component(parts[0]);
+    const std::expected<ColorValue, ValueResult> color = parse_color_component(parts[0], context);
     if (color) {
         list.last_was_hint = false;
         ++list.color_count;
@@ -1668,7 +1678,7 @@ std::expected<void, ValueResult> parse_gradient(std::span<const Token> arguments
         return std::unexpected(ValueResult::invalid);
     }
     // The first argument is a color stop when it starts with a color.
-    if (parse_color_component(first[0])) {
+    if (parse_color_component(first[0], context)) {
         return read_color_stops(arguments, 0, context, image);
     }
     const std::expected<void, ValueResult> start =
@@ -2093,7 +2103,8 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
             has_style = true;
             continue;
         }
-        const std::expected<ColorValue, ValueResult> color = parse_color_component(parts[index]);
+        const std::expected<ColorValue, ValueResult> color =
+            parse_color_component(parts[index], context);
         if (!color || has_color) {
             return std::unexpected(ValueResult::invalid);
         }
@@ -2633,6 +2644,9 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     const auto line = [](const Token& token) noexcept {
         return parse_keyword(token, border_style_words);
     };
+    const auto color = [&](std::span<const Token> component) noexcept {
+        return parse_color_component(component, context);
+    };
     switch (property) {
     case Property::margin:
         return apply_sides(parts, margin, style.margin);
@@ -2645,7 +2659,7 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     case Property::border_style:
         return apply_sides(parts, line, style.border_style);
     case Property::border_color:
-        return apply_sides(parts, parse_color_component, style.border_color);
+        return apply_sides(parts, color, style.border_color);
     case Property::border:
     case Property::border_top:
     case Property::border_right:
@@ -2739,23 +2753,26 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         parts.size() == 1 ? parts[0] : std::span<const Token>();
     switch (property) {
     case Property::color:
-        return use_value(parse_resolved_color(component, context.parent_color), style.color);
+        return read_resolved_color(component, context.parent_color, context, style.color,
+                                   style.color_mix);
     case Property::border_top_color:
     case Property::border_right_color:
     case Property::border_bottom_color:
     case Property::border_left_color:
         return use_value(
-            parse_color_component(component),
+            parse_color_component(component, context),
             std::span(style.border_color)[offset_from(property, Property::border_top_color)]);
     case Property::background_color:
-        return use_value(parse_resolved_color(component, context.color), style.background_color);
+        return read_resolved_color(component, context.color, context, style.background_color,
+                                   style.background_mix);
     case Property::accent_color: {
         if (component.size() == 1 && is_ident(component[0], "auto")) {
             style.accent_color_auto = true;
+            style.accent_mix = 0;
             return {};
         }
-        const std::expected<void, ValueResult> used =
-            use_value(parse_resolved_color(component, context.color), style.accent_color);
+        const std::expected<void, ValueResult> used = read_resolved_color(
+            component, context.color, context, style.accent_color, style.accent_mix);
         if (used) {
             style.accent_color_auto = false;
         }
@@ -3210,6 +3227,29 @@ Length* length_value(Property property, Style& style) noexcept {
     return length_slot(property, style);
 }
 
+void resolve_mixes(const ColorMixes& mixes, Style& style) noexcept {
+    const auto resolve = [&](std::uint16_t mix, Color& color) noexcept {
+        if (mix != 0) {
+            color = mixes.resolve(mix, style.color);
+        }
+    };
+    resolve(style.background_mix, style.background_color);
+    resolve(style.accent_mix, style.accent_color);
+    for (ColorValue& border : style.border_color) {
+        resolve(border.mix, border.color);
+    }
+    for (TextShadow& shadow : std::span(style.text_shadows).first(style.text_shadow_count)) {
+        resolve(shadow.color.mix, shadow.color.color);
+    }
+    for (BoxShadow& shadow : std::span(style.box_shadows).first(style.box_shadow_count)) {
+        resolve(shadow.color.mix, shadow.color.color);
+    }
+    Image& image = style.background_image;
+    for (GradientStop& stop : std::span(image.stops).first(image.stop_count)) {
+        resolve(stop.color.mix, stop.color.color);
+    }
+}
+
 void copy_value(Property property, const Style& from, Style& target) noexcept {
     if (Length* length = length_slot(property, target); length != nullptr) {
         *length = *length_slot(property, from);
@@ -3326,9 +3366,11 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         return;
     case Property::background_color:
         target.background_color = from.background_color;
+        target.background_mix = from.background_mix;
         return;
     case Property::accent_color:
         target.accent_color = from.accent_color;
+        target.accent_mix = from.accent_mix;
         target.accent_color_auto = from.accent_color_auto;
         return;
     case Property::rk_nav_up:

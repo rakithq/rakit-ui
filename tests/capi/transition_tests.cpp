@@ -726,6 +726,144 @@ TEST_CASE("a color transition that stops in the middle of an oklab mix goes on i
     CHECK(screen.computed("e", "background-color") == "rgb(124, 174, 130)");
 }
 
+TEST_CASE("a color-mix() with currentcolor follows a color transition") {
+    TestHost host;
+    const InputFixture screen(
+        host,
+        R"(<div id="e"><div id="child"></div><div id="mixed"></div><div id="own"></div></div>)",
+        "#e { color: #000; background-color: color-mix(in srgb, currentcolor, #00f); "
+        "accent-color: color-mix(in srgb, currentcolor, #00f); "
+        "border: 1px solid color-mix(in srgb, currentcolor, #00f); "
+        "text-shadow: 1px 1px color-mix(in srgb, currentcolor, #00f); "
+        "box-shadow: 1px 1px color-mix(in srgb, currentcolor, #00f); "
+        "transition: all 2s linear, color 1s linear }\n"
+        "#e.on { color: #fff }\n"
+        "#child { background-color: color-mix(in srgb, currentcolor, #00f) }\n"
+        "#mixed { color: color-mix(in srgb, currentcolor, #00f) }\n"
+        "#own { color: #f00 }");
+    REQUIRE(screen.ok());
+    EndRecorder ends{.screen = &screen, .lines = {}, .current = 0};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("e"), RKUI_EVENT_TRANSITION_END,
+                                      &EndRecorder::record, &ends, &listener) == RKUI_OK);
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.4F);
+
+    CHECK(screen.computed("e", "color") == "rgb(102, 102, 102)");
+    CHECK(screen.computed("e", "background-color") == "rgb(51, 51, 179)");
+    CHECK(screen.computed("e", "accent-color") == "rgb(51, 51, 179)");
+    CHECK(screen.computed("e", "border-top-color") == "rgb(51, 51, 179)");
+    CHECK(screen.computed("e", "text-shadow") == "rgb(51, 51, 179) 1px 1px 0px");
+    CHECK(screen.computed("e", "box-shadow") == "rgb(51, 51, 179) 1px 1px 0px 0px");
+    // The children that inherit the color follow it too.
+    CHECK(screen.computed("child", "background-color") == "rgb(51, 51, 179)");
+    CHECK(screen.computed("child", "text-shadow") == "rgb(51, 51, 179) 1px 1px 0px");
+    CHECK(screen.computed("mixed", "color") == "rgb(51, 51, 179)");
+    CHECK(screen.computed("mixed", "text-shadow") == "rgb(26, 26, 217) 1px 1px 0px");
+    // An inherited mix uses the color of the child.
+    CHECK(screen.computed("own", "text-shadow") == "rgb(128, 0, 128) 1px 1px 0px");
+    // Only the color has a transition: the mixes do not change.
+    step(screen, 0.6F);
+    CHECK(screen.computed("e", "background-color") == "rgb(128, 128, 255)");
+    REQUIRE(ends.lines.size() == 1);
+    CHECK(ends.lines.at(0) == "e color 1");
+}
+
+TEST_CASE("a transition to a color-mix() with currentcolor follows a color transition") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="e"></div>)",
+                              "#e { width: 10px; height: 10px; color: #000; "
+                              "background-color: #f00; box-shadow: 0 0 #f00; "
+                              "transition: all 1s linear }\n"
+                              "#e.on { color: #fff; "
+                              "background-color: color-mix(in srgb, currentcolor, #000); "
+                              "box-shadow: 0 0 color-mix(in srgb, currentcolor, #000) }");
+    REQUIRE(screen.ok());
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+
+    // The color is rgb(102, 102, 102), so the mix is rgb(51, 51, 51) now.
+    step(screen, 0.4F);
+
+    CHECK(screen.computed("e", "color") == "rgb(102, 102, 102)");
+    CHECK(screen.computed("e", "background-color") == "rgb(171, 55, 43)");
+    CHECK(screen.computed("e", "box-shadow") == "rgb(171, 55, 43) 0px 0px 0px 0px");
+    step(screen, 0.6F);
+    CHECK(screen.computed("e", "background-color") == "rgb(128, 128, 128)");
+}
+
+// A transition keeps the color that its start value has when it starts. Chrome
+// resolves a start value with currentcolor at each frame.
+TEST_CASE("a transition from a color-mix() with currentcolor starts from its color") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div><div id="b"></div>)",
+                              "div { color: #000; width: 10px; height: 10px; "
+                              "transition: all 1s linear }\n"
+                              "div.on { color: #fff }\n"
+                              "#a { background-color: color-mix(in srgb, currentcolor, red) }\n"
+                              "#a.on { background-color: blue }\n"
+                              "#b { background-color: currentcolor }\n"
+                              "#b.on { background-color: color-mix(in srgb, currentcolor, red) }");
+    REQUIRE(screen.ok());
+    set_class(screen, "a", "on", true);
+    set_class(screen, "b", "on", true);
+    step(screen, 0.0F);
+    CHECK(screen.computed("a", "background-color") == "rgb(128, 0, 0)");
+    CHECK(screen.computed("b", "background-color") == "rgb(0, 0, 0)");
+
+    step(screen, 0.4F);
+
+    CHECK(screen.computed("a", "background-color") == "rgb(91, 55, 115)");
+    CHECK(screen.computed("b", "background-color") == "rgb(47, 7, 7)");
+    step(screen, 0.6F);
+    CHECK(screen.computed("a", "background-color") == "rgb(0, 0, 255)");
+    CHECK(screen.computed("b", "background-color") == "rgb(255, 128, 128)");
+}
+
+TEST_CASE("a color-mix() with currentcolor follows the color during a font-size transition") {
+    // A font-size transition runs the cascade in each frame.
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="e"><p id="child">x</p></div>)",
+                              "#e { font-size: 10px; color: #000; background-color: red; "
+                              "border: 1px solid color-mix(in srgb, currentcolor, #00f); "
+                              "text-shadow: 1px 1px color-mix(in srgb, currentcolor, #00f); "
+                              "transition: all 1s linear }\n"
+                              "#e.on { font-size: 20px; color: #fff; "
+                              "background-color: color-mix(in srgb, currentcolor, #000) }");
+    REQUIRE(screen.ok());
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.4F);
+
+    CHECK(screen.computed("e", "font-size") == "14px");
+    CHECK(screen.computed("e", "background-color") == "rgb(171, 55, 43)");
+    CHECK(screen.computed("e", "border-top-color") == "rgb(51, 51, 179)");
+    CHECK(screen.computed("child", "text-shadow") == "rgb(51, 51, 179) 1px 1px 0px");
+}
+
+TEST_CASE("a transition back to a color-mix() with currentcolor is as long as the way there") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="e"></div>)",
+                              "#e { color: #000; width: 10px; height: 10px; "
+                              "background-color: color-mix(in srgb, currentcolor, red); "
+                              "transition: background-color 1s linear }\n"
+                              "#e.on { background-color: blue }");
+    REQUIRE(screen.ok());
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+    step(screen, 0.25F);
+    CHECK(screen.computed("e", "background-color") != "rgb(128, 0, 0)");
+    set_class(screen, "e", "on", false);
+    step(screen, 0.0F);
+
+    step(screen, 0.25F);
+
+    CHECK(screen.computed("e", "background-color") == "rgb(128, 0, 0)");
+}
+
 // Chrome 158 mixes with currentcolor at each frame: at 0.5 s it gives
 // rgb(191, 64, 64) for both borders. The library keeps colors in bytes, so a
 // time with a color of whole bytes (0.4 s: rgb(102, 102, 102)) gives the

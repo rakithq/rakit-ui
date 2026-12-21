@@ -1219,6 +1219,90 @@ TEST_CASE("cascade limits the lightness of a color-mix() result") {
     check_colors(cases);
 }
 
+TEST_CASE("cascade mixes currentcolor with color-mix()") {
+    constexpr std::array<ColorCase, 8> cases = {{
+        {"color-mix(in oklab, currentcolor, white)", "rgb(151, 177, 205)"},
+        {"color-mix(in srgb, currentColor 20%, transparent)", "rgba(51, 102, 153, 0.2)"},
+        {"color-mix(in oklab, currentcolor 20%, transparent)", "rgba(51, 102, 153, 0.2)"},
+        {"color-mix(in srgb, currentcolor, currentcolor)", "rgb(51, 102, 153)"},
+        {"color-mix(in hsl, currentcolor, lime)", "rgb(29, 201, 158)"},
+        {"color-mix(in oklch, white 30%, color-mix(in srgb, currentcolor, red))",
+         "rgb(188, 113, 126)"},
+        {"color-mix(in oklch, color-mix(in srgb, currentcolor, red), white 30%)",
+         "rgb(188, 113, 126)"},
+        {"color-mix(in oklab, color-mix(in srgb, currentcolor, red), "
+         "color-mix(in hsl, blue 20%, currentcolor 20%))",
+         "rgba(125, 68, 114, 0.7)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade mixes currentcolor in each property that has a color") {
+    const Cascade cascade(
+        R"(<div id="a"><p id="b"></p></div>)",
+        {"#a { color: #c08040; accent-color: color-mix(in srgb, currentcolor, black);\n"
+         "  border: 1px solid color-mix(in srgb, currentcolor, black);\n"
+         "  border-left-color: color-mix(in srgb, currentcolor 25%, black);\n"
+         "  box-shadow: 1px 1px color-mix(in srgb, currentcolor, black);\n"
+         "  background-image: linear-gradient(color-mix(in srgb, currentcolor, black), red) }\n"
+         // The color property itself uses the color of the parent.
+         "#b { color: color-mix(in srgb, currentcolor, black);\n"
+         "  background-color: color-mix(in srgb, currentcolor, black) }"});
+
+    CHECK(cascade.value("a", "accent-color") == "rgb(96, 64, 32)");
+    CHECK(cascade.value("a", "border-top-color") == "rgb(96, 64, 32)");
+    CHECK(cascade.value("a", "border-left-color") == "rgb(48, 32, 16)");
+    CHECK(cascade.value("a", "box-shadow") == "rgb(96, 64, 32) 1px 1px 0px 0px");
+    CHECK(cascade.value("a", "background-image") ==
+          "linear-gradient(rgb(96, 64, 32), rgb(255, 0, 0))");
+    CHECK(cascade.value("b", "color") == "rgb(96, 64, 32)");
+    CHECK(cascade.value("b", "background-color") == "rgb(48, 32, 16)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives a child a color-mix() with currentcolor that uses its own color") {
+    // As in a browser, an inherited mix is not a color yet: each element
+    // resolves it with its own color. A color property is a color.
+    const Cascade cascade(
+        R"(<div id="a"><p id="b"></p><p id="c"></p></div>)",
+        {"#a { color: #369; text-shadow: 1px 1px color-mix(in srgb, currentcolor, black);\n"
+         "  background-color: color-mix(in oklab, color-mix(in srgb, currentcolor, red),\n"
+         "    color-mix(in hsl, blue 20%, currentcolor 20%));\n"
+         "  border: 1px solid color-mix(in oklch, white 30%, color-mix(in srgb, currentcolor, "
+         "red));\n"
+         "  accent-color: color-mix(in oklab, currentcolor, white) }\n"
+         "#b { color: #c08040; background-color: inherit; border: inherit }\n"
+         "#c { color: inherit }"});
+
+    CHECK(cascade.value("b", "text-shadow") == "rgb(96, 64, 32) 1px 1px 0px");
+    CHECK(cascade.value("b", "background-color") == "rgba(223, 62, 88, 0.7)");
+    CHECK(cascade.value("b", "border-top-color") == "rgb(240, 129, 106)");
+    CHECK(cascade.value("b", "accent-color") == "rgb(225, 191, 161)");
+    CHECK(cascade.value("c", "color") == "rgb(51, 102, 153)");
+    CHECK(cascade.value("c", "text-shadow") == "rgb(26, 51, 77) 1px 1px 0px");
+}
+
+TEST_CASE("cascade gives an error when it has no memory for a color-mix() with currentcolor") {
+    // Each count of allocations before the failure gives an error or the
+    // full styles, never a style without its mix.
+    bool succeeded = false;
+    for (std::size_t allowed = 0; allowed < 64 && !succeeded; ++allowed) {
+        const Cascade cascade(R"(<div id="a"><p id="b"></p></div>)",
+                              {"#a { color: #369; text-shadow: 1px 1px "
+                               "color-mix(in srgb, currentcolor, black) }\n"
+                               "#b { color: #c08040 }"},
+                              allowed);
+
+        if (cascade.error()) {
+            CHECK(cascade.error() == Error::out_of_memory);
+            continue;
+        }
+        succeeded = true;
+        CHECK(cascade.value("b", "text-shadow") == "rgb(96, 64, 32) 1px 1px 0px");
+    }
+    CHECK(succeeded);
+}
+
 TEST_CASE("cascade gives a warning for a color-mix() that is not valid") {
     const std::array<std::string_view, 28> values = {
         "color-mix()",

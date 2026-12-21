@@ -39,6 +39,8 @@ struct SpaceColor {
     // True for each component that is none, which has the value 0. The last
     // one is the alpha value.
     std::array<bool, alpha_component + 1> missing{};
+
+    bool operator==(const SpaceColor&) const = default;
 };
 
 // The same color in the space `space`. A missing component is 0.
@@ -57,6 +59,8 @@ struct MixMethod {
     ColorSpace space;
     // Only for a space with a hue.
     HueMethod hue;
+
+    bool operator==(const MixMethod&) const = default;
 };
 
 // Mixes two colors with premultiplied alpha (CSS Color 4, section 12):
@@ -65,6 +69,23 @@ struct MixMethod {
 // space of `method`.
 SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second, double progress,
                       const MixMethod& method) noexcept;
+
+// The numbers of one color-mix() (CSS Color 5, section 2).
+struct ColorMix {
+    MixMethod method{.space = ColorSpace::oklab, .hue = HueMethod::shorter};
+    double progress = 0.0;
+    // A factor for the alpha of the result, from 0 to 1: below 1 when the
+    // sum of the percentages is below 100%.
+    double alpha = 1.0;
+
+    bool operator==(const ColorMix&) const = default;
+};
+
+// The result of a color-mix(). A mix in hsl or hwb is an sRGB color, so an
+// outer color-mix() converts it. As in Chrome, a result with a missing
+// component stays in its space.
+SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second,
+                      const ColorMix& mix) noexcept;
 
 // True for a space with a hue: lch, oklch, hsl or hwb.
 bool has_hue(ColorSpace space) noexcept;

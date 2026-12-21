@@ -30,6 +30,10 @@ struct AnimatedValue {
     // (CSS Color 5, color-mix()). 1 for currentcolor, which has no
     // transition of its own.
     float current = 0.0F;
+    // Not 0: the part `current` is not currentcolor but this color-mix()
+    // with currentcolor (see ColorMixes), which follows the color too. A
+    // shadow has it in its color.
+    std::uint16_t mix = 0;
     // The number of transform functions or shadows.
     std::uint8_t count = 0;
     std::array<TransformFunction, max_transform_functions> transforms{};
@@ -67,16 +71,19 @@ bool is_inherited_paint(Property property) noexcept;
 // The value of `property` in `style`.
 AnimatedValue read_animated(Property property, const Style& style) noexcept;
 
-// Sets `property` of `style` to `value`. A border width snaps to the device
-// pixels of `pixel_ratio`, as a browser computes it.
-void write_animated(Property property, const AnimatedValue& value, Style& style,
-                    float pixel_ratio = 1.0F) noexcept;
+// Sets `property` of `style` to `value`. `mixes` has the color-mix() values
+// of the style. A border width snaps to the device pixels of `pixel_ratio`,
+// as a browser computes it.
+void write_animated(Property property, const AnimatedValue& value, const ColorMixes& mixes,
+                    Style& style, float pixel_ratio = 1.0F) noexcept;
 
 // True when two values of `property` are the same computed value.
 bool same_animated(Property property, const AnimatedValue& first,
                    const AnimatedValue& second) noexcept;
 
-// Makes two values of `property` ready for interpolate(): shadow lists get
+// Makes two values of `property` ready for interpolate(): a color-mix()
+// with currentcolor in `from` becomes the color that it has now, shadow
+// lists get
 // the same length, and transform lists with other functions become a 2D
 // matrix after their common start. A percentage in a translate that goes
 // into a matrix is a part of the border box size `width` x `height`. Gives

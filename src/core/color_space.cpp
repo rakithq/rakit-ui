@@ -6,6 +6,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 
 namespace rakit::ui {
@@ -699,6 +700,17 @@ SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second, double 
         }
     }
     return result;
+}
+
+SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second,
+                      const ColorMix& mix) noexcept {
+    SpaceColor color = mix_colors(first, second, mix.progress, mix.method);
+    color.alpha *= mix.alpha;
+    const bool complete = std::ranges::none_of(color.missing, std::identity());
+    if (complete && (color.space == ColorSpace::hsl || color.space == ColorSpace::hwb)) {
+        return convert_color(color, ColorSpace::srgb);
+    }
+    return color;
 }
 
 } // namespace rakit::ui

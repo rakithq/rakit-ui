@@ -32,6 +32,7 @@ add_library(rakit_ui_core OBJECT
     src/core/box_transform.cpp
     src/core/cascade.cpp
     src/core/color.cpp
+    src/core/color_mixes.cpp
     src/core/color_space.cpp
     src/core/context.cpp
     src/core/css_parser.cpp
