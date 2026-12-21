@@ -682,9 +682,6 @@ constexpr std::size_t transition_longhand_count = 4;
 // The computed values of an element. A value that the cascade does not set
 // has its initial value.
 struct Style {
-    // Has the formulas of the lengths of the style. Null for a style with no
-    // formula, as the initial style.
-    const LengthFormulas* formulas = nullptr;
     float font_size = initial_font_size;
     Color color = black;
     std::array<FontFamily, max_font_families> font_families{};
@@ -767,7 +764,9 @@ struct Style {
         CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
     };
     std::array<BoxShadow, max_box_shadows> box_shadows{};
-    std::uint8_t box_shadow_count = 0;
+    // Has the formulas of the lengths of the style. Null for a style with no
+    // formula, as the initial style.
+    const LengthFormulas* formulas = nullptr;
     Image background_image{};
     BackgroundSize background_size{};
     // The x and y of the background image in the background positioning
@@ -786,6 +785,8 @@ struct Style {
     float opacity = 1.0F;
     std::array<TransformFunction, max_transform_functions> transforms{};
     std::uint8_t transform_count = 0;
+    // The number of box shadows. It is here so that the style has less padding.
+    std::uint8_t box_shadow_count = 0;
     // The x and y of the transform origin: px, or a percentage of the border
     // box.
     std::array<Length, 2> transform_origin{
