@@ -355,8 +355,14 @@ TEST_CASE("computed style rejects a shorthand, also with a logical name") {
     const rkui_element element = find(context.get(), document, "a");
     std::array<char, 32> buffer{};
 
-    for (const std::string_view name : {"margin", "border-left", "margin-inline", "border-inline",
-                                        "border-inline-start", "border-block-end"}) {
+    for (const std::string_view name : {
+             "margin",
+             "border-left",
+             "margin-inline",
+             "border-inline",
+             "border-inline-start",
+             "border-block-end",
+         }) {
         std::size_t length = 7;
         CHECK(rkui_element_get_computed_style(context.get(), element, name.data(), name.size(),
                                               buffer.data(), buffer.size(),

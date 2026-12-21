@@ -2117,7 +2117,7 @@ TEST_CASE("cascade gives each logical side of margin, padding and inset to its p
             " padding-block-start: 7px; padding-block-end: 8px; inset-inline-start: 9px;"
             " inset-inline-end: 10px; inset-block-start: 11px; inset-block-end: 12px }"
             "#b { margin-inline: 1px 2px; margin-block: 3px; padding-inline: 5px;"
-            " padding-block: 7px 8px; inset-inline: auto 10px; inset-block: 5% }",
+            " padding-block: 7px 8px; inset-inline: auto 10px; inset-block: 5% 6px }",
         });
 
     CHECK(cascade.value("a", "margin-left") == "1px");
@@ -2143,7 +2143,7 @@ TEST_CASE("cascade gives each logical side of margin, padding and inset to its p
     CHECK(cascade.value("b", "left") == "auto");
     CHECK(cascade.value("b", "right") == "10px");
     CHECK(cascade.value("b", "top") == "5%");
-    CHECK(cascade.value("b", "bottom") == "5%");
+    CHECK(cascade.value("b", "bottom") == "6px");
     CHECK(cascade.diagnostics().empty());
 }
 
