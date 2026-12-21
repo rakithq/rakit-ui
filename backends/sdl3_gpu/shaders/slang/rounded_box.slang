@@ -17,8 +17,10 @@ float4 border_color(float2 p) {
     float4 distances = float4(p.y - rect.y, rect.x + rect.z - p.x, rect.y + rect.w - p.y,
                               p.x - rect.x);
     float4 parts = distances / widths;
-    // A side with no width gets no pixels.
-    parts += select(material.border_widths <= 0.0, float4(1e9), float4(0.0));
+    // A side with no width gets no pixels: step() is 1 for a width of 0 or
+    // less. A select() of vectors becomes a ?: of vectors in the HLSL
+    // reference, which HLSL 2021, the default of dxc, does not accept.
+    parts += 1e9 * step(material.border_widths, 0.0);
     // The change of each part along the local x and y.
     float2 gradients[4] = { float2(0.0, 1.0 / widths.x), float2(-1.0 / widths.y, 0.0),
                             float2(0.0, -1.0 / widths.z), float2(1.0 / widths.w, 0.0) };

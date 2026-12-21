@@ -1228,9 +1228,14 @@ typedef struct rkui_vertex {
     float x;
     /** @brief The vertical position in pixels. */
     float y;
-    /** @brief The horizontal texture coordinate, from 0 to 1. */
+    /**
+     * @brief The horizontal texture coordinate, from 0 to 1, for
+     * RKUI_MATERIAL_GLYPH and RKUI_MATERIAL_GLYPH_COVERAGE. For the materials
+     * with material data, the horizontal position in the local space of the
+     * command, in px. RKUI_MATERIAL_SOLID does not use it.
+     */
     float u;
-    /** @brief The vertical texture coordinate, from 0 to 1. */
+    /** @brief The same as u, for the vertical direction. */
     float v;
     /** @brief Red, green, blue and alpha, from 0 to 255. */
     uint8_t color[4];

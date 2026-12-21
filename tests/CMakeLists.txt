@@ -117,6 +117,18 @@ add_library(rakit_ui_menu_game STATIC "${PROJECT_SOURCE_DIR}/samples/menu/menu_g
 target_include_directories(rakit_ui_menu_game PUBLIC "${PROJECT_SOURCE_DIR}/samples/menu")
 target_link_libraries(rakit_ui_menu_game PUBLIC rakit::ui)
 
+# The code of the text sample that scales a draw list (samples/text), for its
+# test.
+add_library(rakit_ui_scaled_list STATIC "${PROJECT_SOURCE_DIR}/samples/text/scaled_list.c")
+target_include_directories(rakit_ui_scaled_list PUBLIC "${PROJECT_SOURCE_DIR}/samples/text")
+target_link_libraries(rakit_ui_scaled_list PUBLIC rakit::ui)
+
+# The scissor rule of the SDL3 GPU backend. It needs no SDL, so all builds test
+# it, also the ones without the backend.
+add_library(rakit_ui_scissor STATIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu/scissor.c")
+target_include_directories(rakit_ui_scissor PUBLIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu")
+target_link_libraries(rakit_ui_scissor PUBLIC rakit::ui)
+
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
@@ -136,6 +148,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/localization_tests.cpp
         capi/menu_sample_tests.cpp
         capi/reload_tests.cpp
+        capi/scaled_list_tests.cpp
         capi/style_tests.cpp
         capi/scroll_tests.cpp
         capi/sound_tests.cpp
@@ -146,7 +159,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/transition_tests.cpp
         capi/version_tests.cpp
         capi/visual_style_tests.cpp
-    LIBRARIES rakit_ui_test_host rakit_ui_menu_game
+    LIBRARIES rakit_ui_test_host rakit_ui_menu_game rakit_ui_scaled_list
     SHARDS 16)
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.
@@ -161,8 +174,10 @@ rakit_add_test(rakit_ui_unit_tests
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
         unit/layout_tests.cpp
+        unit/scissor_tests.cpp
         unit/spatial_navigation_tests.cpp
-    LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host)
+    LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host
+        rakit_ui_scissor)
 # The bits that rkui_get_build_options() must give for the CMake options of
 # this build.
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "stb")

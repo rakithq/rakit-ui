@@ -12,6 +12,7 @@
 #include "rakit_ui.h"
 #include "rounded_box_frag_msl.h"
 #include "rounded_box_frag_spv.h"
+#include "scissor.h"
 #include "shadow_frag_msl.h"
 #include "shadow_frag_spv.h"
 #include "solid_frag_msl.h"
@@ -44,7 +45,7 @@ typedef struct renderer_texture {
 } renderer_texture;
 
 /* The material data of a command, as the fragment shaders read it: the
- * uniform block of shaders/material.glsl. */
+ * material uniform block of shaders/slang/shapes.slang. */
 typedef struct material_uniform {
     float shape_rect[4];
     float shape_radii[8];
@@ -823,8 +824,22 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
     for (i = 0; i < renderer->command_count; ++i) {
         const rkui_draw_command* command = &renderer->commands[i];
         SDL_GPUGraphicsPipeline* pipeline;
+        SDL_Rect scissor = full_target;
         if (command->index_count == 0) {
             continue;
+        }
+        if (command->use_scissor != 0) {
+            const rkui_rect* area = &command->scissor;
+            const int right = rkui_sdl3_gpu_scissor_edge(area->x + area->width, width);
+            const int bottom = rkui_sdl3_gpu_scissor_edge(area->y + area->height, height);
+            scissor.x = rkui_sdl3_gpu_scissor_edge(area->x, width);
+            scissor.y = rkui_sdl3_gpu_scissor_edge(area->y, height);
+            scissor.w = right - scissor.x;
+            scissor.h = bottom - scissor.y;
+            /* The clip is out of the target, so the command draws nothing. */
+            if (scissor.w <= 0 || scissor.h <= 0) {
+                continue;
+            }
         }
         pipeline = pipeline_of(renderer, command);
         if (pipeline == NULL) {
@@ -863,20 +878,7 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
             uniform.offset_kind[2] = (float)clip->kind;
             SDL_PushGPUFragmentUniformData(command_buffer, 1, &uniform, sizeof(uniform));
         }
-        if (command->use_scissor != 0) {
-            /* Each edge goes to the nearest pixel: a cast would cut the
-             * last column and row of a scissor with a part pixel. */
-            SDL_Rect scissor;
-            const int left = (int)SDL_floorf(command->scissor.x + 0.5f);
-            const int top = (int)SDL_floorf(command->scissor.y + 0.5f);
-            scissor.x = left;
-            scissor.y = top;
-            scissor.w = (int)SDL_floorf(command->scissor.x + command->scissor.width + 0.5f) - left;
-            scissor.h = (int)SDL_floorf(command->scissor.y + command->scissor.height + 0.5f) - top;
-            SDL_SetGPUScissor(render_pass, &scissor);
-        } else {
-            SDL_SetGPUScissor(render_pass, &full_target);
-        }
+        SDL_SetGPUScissor(render_pass, &scissor);
         SDL_DrawGPUIndexedPrimitives(render_pass, command->index_count, 1, command->index_offset,
                                      (Sint32)command->vertex_offset, 0);
     }
