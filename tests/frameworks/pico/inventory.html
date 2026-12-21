@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: inventory</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="pico.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <main class="container">
+    <div class="grid">
+      <label>Health <progress value="72" max="100"></progress></label>
+      <label>Stamina <progress value="45" max="100"></progress></label>
+      <p><mark>1,250 gold</mark></p>
+    </div>
+    <h1>Inventory</h1>
+    <div class="grid">
+      <div><article>Rope <small>x4</small></article><article>Rum <small>x3</small></article></div>
+      <div><article>Compass <small>x1</small></article><article>Map <small>x1</small></article></div>
+      <div><article>Lantern <small>x2</small></article><article>Saber <small>x1</small></article></div>
+      <div><article>Bread <small>x12</small></article><article>Flintlock <small>x2</small></article></div>
+    </div>
+    <article>
+      <header><strong>Saber</strong></header>
+      <table><tbody><tr><th>Damage</th><td>34</td></tr><tr><th>Speed</th><td>1.2</td></tr><tr><th>Weight</th><td>2.5 kg</td></tr></tbody></table>
+      <footer class="row"><span>A light blade for close fights.</span><button>Equip</button><button disabled>Drop</button><button aria-busy="true" class="secondary">Repairing</button></footer>
+    </article>
+  </main>
+</body>
+</html>

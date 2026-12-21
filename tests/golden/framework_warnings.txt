@@ -1,0 +1,16 @@
+page | selectors | at-rules | media features | properties | HTML | images | others
+tailwind.css menu | 0 | 38 | 0 | 0 | 1 | 0 | 1
+tailwind.css settings | 0 | 38 | 0 | 0 | 0 | 0 | 1
+tailwind.css inventory | 0 | 38 | 0 | 0 | 7 | 0 | 2
+tailwind.min.css menu | 0 | 37 | 0 | 0 | 1 | 0 | 1
+tailwind.min.css settings | 0 | 37 | 0 | 0 | 0 | 0 | 1
+tailwind.min.css inventory | 0 | 37 | 0 | 0 | 7 | 0 | 2
+bootstrap.css menu | 254 | 5 | 34 | 436 | 1 | 0 | 111
+bootstrap.css settings | 254 | 5 | 34 | 436 | 0 | 2 | 121
+bootstrap.css inventory | 254 | 5 | 34 | 436 | 3 | 0 | 132
+bulma.css menu | 222 | 13 | 2 | 381 | 0 | 0 | 200
+bulma.css settings | 222 | 13 | 2 | 381 | 0 | 0 | 213
+bulma.css inventory | 222 | 13 | 2 | 381 | 18 | 0 | 234
+pico.css menu | 219 | 7 | 6 | 58 | 2 | 0 | 26
+pico.css settings | 219 | 7 | 6 | 58 | 4 | 0 | 26
+pico.css inventory | 219 | 7 | 6 | 58 | 23 | 0 | 34

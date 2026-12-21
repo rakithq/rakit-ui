@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: settings</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="tailwind.css">
+</head>
+<body class="flex h-screen flex-col bg-slate-950 text-slate-200">
+  <header class="flex items-center gap-6 px-16 py-6">
+    <h1 class="grow text-4xl font-bold text-white">Settings</h1>
+    <button class="rounded-md bg-slate-800 px-5 py-2 font-bold hover:bg-slate-700">Back</button>
+  </header>
+  <main class="mx-16 mb-6 min-h-0 grow overflow-y-auto rounded-xl bg-slate-900 p-6 accent-orange-500">
+    <h2 class="mb-2 text-xl font-bold text-orange-300">Audio</h2>
+    <div class="divide-y divide-white/10">
+      <label class="flex items-center gap-4 py-3"><span class="grow">Volume</span><span class="w-10 text-right text-slate-400">80</span><input class="w-56" type="range" value="80"></label>
+      <label class="flex items-center gap-4 py-3"><span class="grow">Music</span><span class="w-10 text-right text-slate-400">60</span><input class="w-56" type="range" value="60"></label>
+    </div>
+    <h2 class="mt-6 mb-2 text-xl font-bold text-orange-300">Video</h2>
+    <div class="divide-y divide-white/10">
+      <label class="flex items-center gap-4 py-3"><span class="grow">Fullscreen</span><input class="size-5" type="checkbox" checked></label>
+      <label class="flex items-center gap-4 py-3"><span class="grow">Vertical sync</span><input class="size-5" type="checkbox"></label>
+    </div>
+    <h2 class="mt-6 mb-2 text-xl font-bold text-orange-300">Game</h2>
+    <div class="grid grid-cols-2 gap-6">
+      <label class="block"><span class="mb-1 block text-sm text-slate-400">Player name</span><input class="w-full rounded-md border border-slate-700 bg-slate-800 px-3 py-2 focus:border-orange-400" value="Captain Reyes"></label>
+      <div><span class="mb-1 block text-sm text-slate-400">Language</span>
+        <div class="inline-flex overflow-hidden rounded-md border border-slate-700">
+          <button class="bg-orange-500 px-4 py-2 font-bold text-slate-950">English</button>
+          <button class="px-4 py-2 hover:bg-slate-800">Deutsch</button>
+          <button class="px-4 py-2 hover:bg-slate-800">Indonesia</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</body>
+</html>
