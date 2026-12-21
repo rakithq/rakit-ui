@@ -259,6 +259,28 @@ jobs:
             throw "build/ci-samples/samples/first_box.exe was not built"
           }
 
+      # The backend does not use the HLSL references, so only this step finds
+      # one that does not compile. The Windows SDK has both compilers: fxc for
+      # Direct3D 11, and dxc for Direct3D 12 with its default HLSL version.
+      - name: Compile the HLSL reference shaders
+        run: |
+          $shaders = Get-ChildItem backends/sdl3_gpu/shaders/hlsl/*.hlsl
+          if (-not $shaders) { throw "No HLSL shaders in backends/sdl3_gpu/shaders/hlsl" }
+          $failed = @()
+          foreach ($shader in $shaders) {
+            $stage = if ($shader.Name -like "*.vert.hlsl") { "vs" } else { "ps" }
+            dxc -nologo -T "${stage}_6_0" -E main -Fo "$env:RUNNER_TEMP\shader.dxil" $shader.FullName
+            if ($LASTEXITCODE -ne 0) { $failed += "dxc $($shader.Name)" }
+            # fxc warns about code that is correct, so its text shows only for
+            # a failure.
+            $text = fxc /nologo /T "${stage}_5_1" /E main /Fo "$env:RUNNER_TEMP\shader.cso" $shader.FullName 2>&1
+            if ($LASTEXITCODE -ne 0) {
+              $text
+              $failed += "fxc $($shader.Name)"
+            }
+          }
+          if ($failed) { throw "HLSL shaders that do not compile: $($failed -join ', ')" }
+
   # The macOS runner has a Metal GPU, so this job also runs the samples. It
   # is not a required check yet.
   macos-samples:

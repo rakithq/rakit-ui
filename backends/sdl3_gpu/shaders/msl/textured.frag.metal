@@ -139,9 +139,18 @@ float shape_coverage_0(float2 p_3, KernelContext_0 thread* kernelContext_0)
     return rounded_rect_coverage_0(p_3, kernelContext_0->material_0->shape_rect_0, kernelContext_0->material_0->shape_radii_0[int(0)], kernelContext_0->material_0->shape_radii_0[int(1)]);
 }
 
-bool has_flag_0(uint flag_0, KernelContext_0 thread* kernelContext_1)
+float2 image_size_0(KernelContext_0 thread* kernelContext_1)
 {
-    return (uint(kernelContext_1->material_0->params_0.y) & flag_0) != 0U;
+    texture2d<float, access::sample> _S10 = kernelContext_1->image_texture_0;
+    thread uint width_0;
+    thread uint height_0;
+    (*((&width_0)) = (_S10).get_width(0)),(*((&height_0)) = (_S10).get_height(0));
+    return float2(float(width_0), float(height_0));
+}
+
+bool has_flag_0(uint flag_0, KernelContext_0 thread* kernelContext_2)
+{
+    return (uint(kernelContext_2->material_0->params_0.y) & flag_0) != 0U;
 }
 
 float axis_coverage_0(float place_0, float pixels_per_unit_0)
@@ -149,30 +158,30 @@ float axis_coverage_0(float place_0, float pixels_per_unit_0)
     return saturate(min(place_0, 1.0f - place_0) * pixels_per_unit_0 + 0.5f);
 }
 
-float clip_coverage_0(float2 point_0, KernelContext_0 thread* kernelContext_2)
+float clip_coverage_0(float2 point_0, KernelContext_0 thread* kernelContext_3)
 {
-    if((kernelContext_2->clip_0->offset_kind_0.z) < 0.5f)
+    if((kernelContext_3->clip_0->offset_kind_0.z) < 0.5f)
     {
         return 1.0f;
     }
-    float _S10 = point_0.x;
-    float _S11 = point_0.y;
-    return rounded_rect_coverage_0(float2(kernelContext_2->clip_0->matrix_0.x * _S10 + kernelContext_2->clip_0->matrix_0.z * _S11 + kernelContext_2->clip_0->offset_kind_0.x, kernelContext_2->clip_0->matrix_0.y * _S10 + kernelContext_2->clip_0->matrix_0.w * _S11 + kernelContext_2->clip_0->offset_kind_0.y), kernelContext_2->clip_0->rect_2, kernelContext_2->clip_0->radii_0[int(0)], kernelContext_2->clip_0->radii_0[int(1)]);
+    float _S11 = point_0.x;
+    float _S12 = point_0.y;
+    return rounded_rect_coverage_0(float2(kernelContext_3->clip_0->matrix_0.x * _S11 + kernelContext_3->clip_0->matrix_0.z * _S12 + kernelContext_3->clip_0->offset_kind_0.x, kernelContext_3->clip_0->matrix_0.y * _S11 + kernelContext_3->clip_0->matrix_0.w * _S12 + kernelContext_3->clip_0->offset_kind_0.y), kernelContext_3->clip_0->rect_2, kernelContext_3->clip_0->radii_0[int(0)], kernelContext_3->clip_0->radii_0[int(1)]);
 }
 
 float4 straight_0(float4 premultiplied_0)
 {
-    float _S12 = premultiplied_0.w;
-    float4 _S13;
-    if(_S12 > 0.0f)
+    float _S13 = premultiplied_0.w;
+    float4 _S14;
+    if(_S13 > 0.0f)
     {
-        _S13 = float4(premultiplied_0.xyz / float3(_S12) , _S12);
+        _S14 = float4(premultiplied_0.xyz / float3(_S13) , _S13);
     }
     else
     {
-        _S13 = float4(0.0f, 0.0f, 0.0f, 0.0f);
+        _S14 = float4(0.0f, 0.0f, 0.0f, 0.0f);
     }
-    return _S13;
+    return _S14;
 }
 
 struct pixelOutput_0
@@ -187,49 +196,47 @@ struct pixelInput_0
     float2 point_1 [[user(TEXCOORD_1)]];
 };
 
-[[fragment]] pixelOutput_0 main_0(pixelInput_0 _S14 [[stage_in]], float4 position_0 [[position]], Material_0 constant* material_1 [[buffer(0)]], texture2d<float, access::sample> image_texture_1 [[texture(0)]], sampler image_sampler_1 [[sampler(0)]], Clip_0 constant* clip_1 [[buffer(1)]])
+[[fragment]] pixelOutput_0 main_0(pixelInput_0 _S15 [[stage_in]], float4 position_0 [[position]], Material_0 constant* material_1 [[buffer(0)]], texture2d<float, access::sample> image_texture_1 [[texture(0)]], sampler image_sampler_1 [[sampler(0)]], Clip_0 constant* clip_1 [[buffer(1)]])
 {
-    thread KernelContext_0 kernelContext_3;
-    (&kernelContext_3)->material_0 = material_1;
-    (&kernelContext_3)->image_texture_0 = image_texture_1;
-    (&kernelContext_3)->image_sampler_0 = image_sampler_1;
-    (&kernelContext_3)->clip_0 = clip_1;
-    float2 _S15 = max(material_1->geometry_0.zw, float2(9.99999997475242708e-07f) );
-    float2 place_1 = (_S14.uv_0 - material_1->geometry_0.xy) / _S15;
-    thread uint texture_width_0;
-    thread uint texture_height_0;
-    (*((&texture_width_0)) = (image_texture_1).get_width(0)),(*((&texture_height_0)) = (image_texture_1).get_height(0));
-    float2 pixels_0 = _S15 / float2(pixel_size_0(_S14.uv_0)) ;
-    float _S16 = shape_coverage_0(_S14.uv_0, &kernelContext_3);
+    thread KernelContext_0 kernelContext_4;
+    (&kernelContext_4)->material_0 = material_1;
+    (&kernelContext_4)->image_texture_0 = image_texture_1;
+    (&kernelContext_4)->image_sampler_0 = image_sampler_1;
+    (&kernelContext_4)->clip_0 = clip_1;
+    float2 _S16 = max(material_1->geometry_0.zw, float2(9.99999997475242708e-07f) );
+    float2 place_1 = (_S15.uv_0 - material_1->geometry_0.xy) / _S16;
+    float2 pixels_0 = _S16 / float2(pixel_size_0(_S15.uv_0)) ;
+    float _S17 = shape_coverage_0(_S15.uv_0, &kernelContext_4);
     thread float2 coordinates_0 = place_1;
-    float2 half_texel_0 = float2(0.5f)  / float2(float(texture_width_0), float(texture_height_0));
-    bool _S17 = has_flag_0(4U, &kernelContext_3);
+    float2 _S18 = image_size_0(&kernelContext_4);
+    float2 half_texel_0 = float2(0.5f)  / _S18;
+    bool _S19 = has_flag_0(4U, &kernelContext_4);
     float coverage_0;
-    if(!_S17)
+    if(!_S19)
     {
-        float _S18 = place_1.x;
-        float coverage_1 = _S16 * axis_coverage_0(_S18, pixels_0.x);
-        float _S19 = half_texel_0.x;
-        coordinates_0.x = clamp(_S18, _S19, 1.0f - _S19);
+        float _S20 = place_1.x;
+        float coverage_1 = _S17 * axis_coverage_0(_S20, pixels_0.x);
+        float _S21 = half_texel_0.x;
+        coordinates_0.x = clamp(_S20, _S21, 1.0f - _S21);
         coverage_0 = coverage_1;
     }
     else
     {
-        coverage_0 = _S16;
+        coverage_0 = _S17;
     }
-    bool _S20 = has_flag_0(8U, &kernelContext_3);
-    if(!_S20)
+    bool _S22 = has_flag_0(8U, &kernelContext_4);
+    if(!_S22)
     {
-        float _S21 = place_1.y;
-        float coverage_2 = coverage_0 * axis_coverage_0(_S21, pixels_0.y);
-        float _S22 = half_texel_0.y;
-        coordinates_0.y = clamp(_S21, _S22, 1.0f - _S22);
+        float _S23 = place_1.y;
+        float coverage_2 = coverage_0 * axis_coverage_0(_S23, pixels_0.y);
+        float _S24 = half_texel_0.y;
+        coordinates_0.y = clamp(_S23, _S24, 1.0f - _S24);
         coverage_0 = coverage_2;
     }
-    float _S23 = _S14.color_0.w;
-    float4 _S24 = (((&kernelContext_3)->image_texture_0).sample(((&kernelContext_3)->image_sampler_0), (coordinates_0), gradient2d((dfdx(place_1)), (dfdy(place_1))))) * float4(_S14.color_0.xyz * float3(_S23) , _S23) * float4(coverage_0) ;
-    float _S25 = clip_coverage_0(_S14.point_1, &kernelContext_3);
-    pixelOutput_0 _S26 = { straight_0(_S24 * float4(_S25) ) };
-    return _S26;
+    float _S25 = _S15.color_0.w;
+    float4 _S26 = (((&kernelContext_4)->image_texture_0).sample(((&kernelContext_4)->image_sampler_0), (coordinates_0), gradient2d((dfdx(place_1)), (dfdy(place_1))))) * float4(_S15.color_0.xyz * float3(_S25) , _S25) * float4(coverage_0) ;
+    float _S27 = clip_coverage_0(_S15.point_1, &kernelContext_4);
+    pixelOutput_0 _S28 = { straight_0(_S26 * float4(_S27) ) };
+    return _S28;
 }
 
