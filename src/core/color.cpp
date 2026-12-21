@@ -492,8 +492,22 @@ std::expected<SpaceColor, ColorError> parse_lab(const Arguments& arguments,
     return color;
 }
 
+using NamedSpace = std::pair<std::string_view, ColorSpace>;
+
+// The space of `name` in a list, or null. A loop and not
+// std::ranges::find_if, whose iterator is not a pointer with all standard
+// libraries.
+const ColorSpace* find_space(std::span<const NamedSpace> spaces, std::string_view name) noexcept {
+    for (const NamedSpace& entry : spaces) {
+        if (equals_ignoring_ascii_case(name, entry.first)) {
+            return &entry.second;
+        }
+    }
+    return nullptr;
+}
+
 // The color spaces of the color() function.
-constexpr std::array<std::pair<std::string_view, ColorSpace>, 9> predefined_spaces = {
+constexpr std::array<NamedSpace, 9> predefined_spaces = {
     {
         {"srgb", ColorSpace::srgb},
         {"srgb-linear", ColorSpace::srgb_linear},
@@ -517,15 +531,12 @@ parse_predefined_color(std::span<const Token> inside) noexcept {
     if (inside.empty() || inside.front().type != TokenType::ident) {
         return std::unexpected(ColorError::invalid);
     }
-    const auto* const space =
-        std::ranges::find_if(predefined_spaces, [&](const auto& entry) noexcept {
-            return equals_ignoring_ascii_case(inside.front().value, entry.first);
-        });
+    const ColorSpace* space = find_space(predefined_spaces, inside.front().value);
     const std::expected<Arguments, ColorError> arguments = read_arguments(inside.subspan(1));
-    if (space == predefined_spaces.end() || !arguments || arguments->legacy) {
+    if (space == nullptr || !arguments || arguments->legacy) {
         return std::unexpected(ColorError::invalid);
     }
-    std::expected<SpaceColor, ColorError> color = start_color(space->second, *arguments);
+    std::expected<SpaceColor, ColorError> color = start_color(*space, *arguments);
     for (std::size_t index = 0; index < arguments->values.size(); ++index) {
         const Argument& value = arguments->values.at(index);
         if (!color || !is_one_of(value, number_kinds, false)) {
@@ -537,7 +548,7 @@ parse_predefined_color(std::span<const Token> inside) noexcept {
 }
 
 // The color functions with three values, and the space of each.
-constexpr std::array<std::pair<std::string_view, ColorSpace>, 9> color_functions = {
+constexpr std::array<NamedSpace, 9> color_functions = {
     {
         {"rgb", ColorSpace::srgb},
         {"rgba", ColorSpace::srgb},
@@ -558,25 +569,22 @@ std::expected<SpaceColor, ColorError> parse_color_function(std::string_view name
     if (equals_ignoring_ascii_case(name, "color")) {
         return parse_predefined_color(inside);
     }
-    const auto* const function =
-        std::ranges::find_if(color_functions, [&](const auto& entry) noexcept {
-            return equals_ignoring_ascii_case(name, entry.first);
-        });
-    if (function == color_functions.end()) {
+    const ColorSpace* space = find_space(color_functions, name);
+    if (space == nullptr) {
         return std::unexpected(ColorError::invalid);
     }
     const std::expected<Arguments, ColorError> arguments = read_arguments(inside);
     if (!arguments) {
         return std::unexpected(arguments.error());
     }
-    switch (function->second) {
+    switch (*space) {
     case ColorSpace::srgb:
         return parse_rgb(*arguments);
     case ColorSpace::hsl:
     case ColorSpace::hwb:
-        return parse_hue_function(*arguments, function->second);
+        return parse_hue_function(*arguments, *space);
     default:
-        return parse_lab(*arguments, function->second);
+        return parse_lab(*arguments, *space);
     }
 }
 

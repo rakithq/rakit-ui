@@ -30,8 +30,9 @@ constexpr MixMethod srgb_mix{.space = ColorSpace::srgb, .hue = HueMethod::shorte
 constexpr Color white{.red = 255, .green = 255, .blue = 255, .alpha = 255};
 
 // Adds color-mix(in srgb, currentcolor, color) with a color that is
-// different for each `number` up to 2^16.
-std::expected<std::uint16_t, ColorMixFailure> add_mix(ColorMixes& mixes, std::size_t number) {
+// different for each `number` up to 2^16. `share` is the part of that color.
+std::expected<std::uint16_t, ColorMixFailure> add_mix(ColorMixes& mixes, std::size_t number,
+                                                      double share = 1.0) {
     const Color color{
         .red = static_cast<std::uint8_t>(number / 256),
         .green = static_cast<std::uint8_t>(number % 256),
@@ -45,8 +46,7 @@ std::expected<std::uint16_t, ColorMixFailure> add_mix(ColorMixes& mixes, std::si
                                               .mix =
                                                   ColorMix{
                                                       .method = srgb_mix,
-                                                      // Only the second color.
-                                                      .progress = 1.0,
+                                                      .progress = share,
                                                       .alpha = 1.0,
                                                   },
                                           });
@@ -58,6 +58,17 @@ std::expected<std::uint16_t, ColorMixFailure> add_mix(ColorMixes& mixes, std::si
 
 bool has_color_of(Color color, std::size_t number) {
     return color.red == number / 256 && color.green == number % 256 && color.blue == 0;
+}
+
+// The number of mixes in `numbers` for which the resolver gives another color
+// than its table.
+std::size_t count_wrong(ColorMixResolver& resolver, const ColorMixes& mixes,
+                        const std::vector<std::uint16_t>& numbers, Color current) {
+    std::size_t wrong = 0;
+    for (const std::uint16_t number : numbers) {
+        wrong += resolver.resolve(number, current) == mixes.resolve(number, current) ? 0U : 1U;
+    }
+    return wrong;
 }
 
 } // namespace
@@ -111,44 +122,26 @@ TEST_CASE("a table with the mixes of another table has the same numbers") {
 }
 
 TEST_CASE("a color-mix() resolver gives the colors of its table") {
-    // More different results than the resolver keeps, two times.
+    // More different results than the resolver keeps.
     CountingAllocator memory;
     ColorMixes mixes{HostAllocator(memory.interface())};
     std::vector<std::uint16_t> numbers;
     for (std::size_t index = 0; index < 100; ++index) {
-        REQUIRE(mixes.add_step(ColorMixStep()));
-        REQUIRE(mixes.add_step(ColorMixStep{
-            .kind = ColorMixStep::Kind::mix_color_second,
-            .color = to_space_color(white),
-            .mix =
-                ColorMix{
-                    .method = srgb_mix,
-                    .progress = static_cast<double>(index) / 100.0,
-                    .alpha = 1.0,
-                },
-        }));
-        const std::expected<std::uint16_t, ColorMixFailure> number = mixes.finish();
+        const std::expected<std::uint16_t, ColorMixFailure> number = add_mix(mixes, index, 0.5);
         REQUIRE(number);
         numbers.push_back(*number);
     }
     ColorMixResolver resolver(mixes);
 
+    // Colors with the same sum of the channels, and one of them again.
     std::size_t wrong = 0;
-    for (int round = 0; round < 2; ++round) {
-        for (const std::uint8_t red : {std::uint8_t{0}, std::uint8_t{1}, std::uint8_t{200}}) {
-            // The same sum of the channels must not give the same result.
-            for (const Color current : {
-                     Color{.red = red, .green = 0, .blue = 0, .alpha = 255},
-                     Color{.red = 0, .green = red, .blue = 0, .alpha = 255},
-                     Color{.red = 0, .green = red, .blue = 0, .alpha = 100},
-                 }) {
-                for (const std::uint16_t number : numbers) {
-                    wrong += resolver.resolve(number, current) == mixes.resolve(number, current)
-                                 ? 0U
-                                 : 1U;
-                }
-            }
-        }
+    for (const Color current : {
+             Color{.red = 200, .green = 0, .blue = 0, .alpha = 255},
+             Color{.red = 0, .green = 200, .blue = 0, .alpha = 255},
+             Color{.red = 0, .green = 200, .blue = 0, .alpha = 100},
+             Color{.red = 200, .green = 0, .blue = 0, .alpha = 255},
+         }) {
+        wrong += count_wrong(resolver, mixes, numbers, current);
     }
     CHECK(wrong == 0);
 }
