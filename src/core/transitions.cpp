@@ -339,9 +339,7 @@ void inherit_paint(const Style& parent, const ColorMixes& mixes, Style& style) n
 // Gives background-color and accent-color of currentcolor, and each
 // color-mix() with currentcolor, the color of the element now.
 void follow_color(const ColorMixes& mixes, Style& style) noexcept {
-    if (!mixes.empty()) {
-        resolve_mixes(mixes, style);
-    }
+    resolve_mixes(mixes, style);
     if ((style.current_colors & current_background) != 0) {
         style.background_color = style.color;
     }

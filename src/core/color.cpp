@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <functional>
 #include <limits>
 #include <span>
 #include <string_view>
@@ -756,7 +755,7 @@ std::expected<void, ColorError> read_share(ComponentReader& reader, MixPart& par
         return {};
     }
     const double share = component.front().number / hundred;
-    if (part.has_share || !(share >= 0.0 && share <= 1.0)) {
+    if (part.has_share || share < 0.0 || share > 1.0) {
         return std::unexpected(ColorError::invalid);
     }
     part.share = share;
@@ -765,11 +764,11 @@ std::expected<void, ColorError> read_share(ComponentReader& reader, MixPart& par
     return {};
 }
 
+// NOLINTBEGIN(misc-no-recursion): max_mix_depth limits the depth.
 std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> component,
                                                       const CurrentColor& current,
                                                       int depth) noexcept;
 
-// NOLINTNEXTLINE(misc-no-recursion): max_mix_depth limits the depth.
 std::expected<MixPart, ColorError> read_mix_part(ComponentReader& reader,
                                                  const CurrentColor& current, int depth) noexcept {
     MixPart part{};
@@ -795,19 +794,28 @@ std::expected<MixPart, ColorError> read_mix_part(ComponentReader& reader,
 void add_mix_step(const MixColor& first, const MixColor& second, const ColorMix& mix,
                   ColorMixes& mixes) noexcept {
     if (first.has_current && second.has_current) {
-        mixes.add_step(ColorMixStep{.kind = ColorMixStep::Kind::mix_stack, .mix = mix});
+        mixes.add_step(ColorMixStep{
+            .kind = ColorMixStep::Kind::mix_stack,
+            .color = SpaceColor(),
+            .mix = mix,
+        });
     } else if (first.has_current) {
         mixes.add_step(ColorMixStep{
-            .kind = ColorMixStep::Kind::mix_color_second, .color = second.color, .mix = mix});
+            .kind = ColorMixStep::Kind::mix_color_second,
+            .color = second.color,
+            .mix = mix,
+        });
     } else if (second.has_current) {
         mixes.add_step(ColorMixStep{
-            .kind = ColorMixStep::Kind::mix_color_first, .color = first.color, .mix = mix});
+            .kind = ColorMixStep::Kind::mix_color_first,
+            .color = first.color,
+            .mix = mix,
+        });
     }
 }
 
 // Reads color-mix() (CSS Color 5, section 2). `inside` is the tokens between
 // its parentheses.
-// NOLINTNEXTLINE(misc-no-recursion): max_mix_depth limits the depth.
 std::expected<MixColor, ColorError>
 parse_color_mix(std::span<const Token> inside, const CurrentColor& current, int depth) noexcept {
     ComponentReader reader(inside);
@@ -851,7 +859,6 @@ parse_color_mix(std::span<const Token> inside, const CurrentColor& current, int 
 
 // Reads a color with the full precision of its form. `depth` is the number
 // of color-mix() functions around it.
-// NOLINTNEXTLINE(misc-no-recursion): max_mix_depth limits the depth.
 std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> component,
                                                       const CurrentColor& current,
                                                       int depth) noexcept {
@@ -866,7 +873,7 @@ std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> com
     case TokenType::ident:
         if (equals_ignoring_ascii_case(token.value, "currentcolor")) {
             if (current.mixes != nullptr) {
-                current.mixes->add_step(ColorMixStep{.kind = ColorMixStep::Kind::current});
+                current.mixes->add_step(ColorMixStep());
             }
             return MixColor{.color = to_space_color(current.color), .has_current = true};
         }
@@ -886,6 +893,8 @@ std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> com
         return std::unexpected(ColorError::invalid);
     }
 }
+
+// NOLINTEND(misc-no-recursion)
 
 // True for a function of the legacy syntax: rgb(), hsl(), hwb() and their
 // other names.
@@ -916,7 +925,7 @@ Color to_color(const SpaceColor& color) noexcept {
 std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component,
                                                   const CurrentColor& current) noexcept {
     if (component.size() == 1 && is_ident(component.front(), "currentcolor")) {
-        return ColorValue{.color = {}, .is_current = true};
+        return ColorValue{.color = Color(), .is_current = true, .mix = 0};
     }
     const std::expected<MixColor, ColorError> color = parse_space_color(component, current, 0);
     if (!color) {
@@ -925,7 +934,7 @@ std::expected<ColorValue, ColorError> parse_color(std::span<const Token> compone
         }
         return std::unexpected(color.error());
     }
-    ColorValue value{.color = to_color(color->color), .is_current = false};
+    ColorValue value{.color = to_color(color->color), .is_current = false, .mix = 0};
     const Token& token = component.front();
     value.color.legacy = token.type != TokenType::function || is_legacy_function(token.value);
     if (color->has_current && current.mixes != nullptr) {

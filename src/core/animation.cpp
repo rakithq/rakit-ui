@@ -264,7 +264,7 @@ bool is_whole_current(CurrentPart part) noexcept {
 ColorValue color_value(Color color, CurrentPart part, Color element,
                        const ColorMixes& mixes) noexcept {
     if (is_whole_current(part)) {
-        return ColorValue{.color = color, .is_current = true};
+        return ColorValue{.color = color, .is_current = true, .mix = 0};
     }
     return ColorValue{
         .color = with_current(color, part, element, mixes),
@@ -500,7 +500,7 @@ bool prepare_shadows(AnimatedValue& from, AnimatedValue& goal) noexcept {
             .y = 0.0F,
             .blur = 0.0F,
             .spread = 0.0F,
-            .color = ColorValue{.color = {}, .is_current = false},
+            .color = ColorValue{.color = Color(), .is_current = false, .mix = 0},
             .inset = long_list.shadows.at(index).inset,
         };
         short_list.shadow_current.at(index) = 0.0F;

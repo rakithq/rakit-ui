@@ -194,9 +194,9 @@ struct FontFamily {
 constexpr std::size_t max_font_families = 4;
 
 struct TextShadow {
-    float x;
-    float y;
-    float blur;
+    float x = 0.0F;
+    float y = 0.0F;
+    float blur = 0.0F;
     ColorValue color;
 };
 
@@ -204,12 +204,12 @@ struct TextShadow {
 constexpr std::size_t max_text_shadows = 4;
 
 struct BoxShadow {
-    float x;
-    float y;
-    float blur;
-    float spread;
+    float x = 0.0F;
+    float y = 0.0F;
+    float blur = 0.0F;
+    float spread = 0.0F;
     ColorValue color;
-    bool inset;
+    bool inset = false;
 };
 
 // The most shadows of a box-shadow list that the library keeps.
@@ -247,7 +247,7 @@ struct GradientStop {
     ColorValue color;
     // px or a percentage of the gradient line, when has_position is true.
     Length position;
-    bool has_position;
+    bool has_position = false;
     // A color hint: a position with no color, between two color stops.
     bool hint = false;
 };
@@ -708,10 +708,10 @@ struct Style {
     };
     std::array<BorderStyle, side_count> border_style{};
     std::array<ColorValue, side_count> border_color{
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
     };
     FlexDirection flex_direction = FlexDirection::row;
     FlexWrap flex_wrap = FlexWrap::nowrap;

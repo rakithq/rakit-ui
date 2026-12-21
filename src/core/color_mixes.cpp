@@ -2,14 +2,12 @@
 
 #include "core/color.hpp"
 #include "core/color_space.hpp"
-#include "core/error.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
-#include <expected>
 #include <limits>
 #include <span>
 

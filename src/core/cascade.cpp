@@ -1392,10 +1392,8 @@ class Cascader {
             }
         }
         mark_from_parent(winners, parent != nullptr, style);
-        if (!color_mixes_.empty()) {
-            // An inherited color-mix() has the color for the parent.
-            resolve_mixes(color_mixes_, style);
-        }
+        // An inherited color-mix() still has the color for the parent.
+        resolve_mixes(color_mixes_, style);
         return {};
     }
 

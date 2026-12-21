@@ -2,6 +2,7 @@
 
 #include "core/animation.hpp"
 #include "core/array.hpp"
+#include "core/color_mixes.hpp"
 #include "core/dom.hpp"
 #include "core/easing.hpp"
 #include "core/error.hpp"

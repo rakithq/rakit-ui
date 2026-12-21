@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <numbers>
 
 namespace rakit::ui {
 
@@ -35,19 +36,18 @@ constexpr double square_root(double value) noexcept {
 // The natural logarithm of a number above 0. The number must be a normal
 // double.
 constexpr double natural_logarithm(double value) noexcept {
-    constexpr int mantissa_bits = 52;
+    constexpr unsigned mantissa_bits = 52;
     constexpr std::uint64_t exponent_mask = 0x7FF;
     constexpr std::uint64_t exponent_bias = 1023;
-    constexpr double ln_two = 0.6931471805599453;
-    constexpr double square_root_of_two = 1.4142135623730951;
+    constexpr double ln_two = std::numbers::ln2;
     constexpr double half = 0.5;
     // value = part * 2^exponent, with a part from sqrt(1/2) to sqrt(2).
     const auto bits = std::bit_cast<std::uint64_t>(value);
     auto exponent = static_cast<double>((bits >> mantissa_bits) & exponent_mask) -
                     static_cast<double>(exponent_bias);
-    double part = std::bit_cast<double>((bits & ~(exponent_mask << mantissa_bits)) |
-                                        (exponent_bias << mantissa_bits));
-    if (part > square_root_of_two) {
+    auto part = std::bit_cast<double>((bits & ~(exponent_mask << mantissa_bits)) |
+                                      (exponent_bias << mantissa_bits));
+    if (part > std::numbers::sqrt2) {
         part *= half;
         exponent += 1.0;
     }
@@ -62,13 +62,13 @@ constexpr double natural_logarithm(double value) noexcept {
         term *= square;
         sum += term / static_cast<double>((2 * index) + 1);
     }
-    return (exponent * ln_two) + (2.0 * sum);
+    return (exponent * ln_two) + sum + sum;
 }
 
 // e to the power `value`. The smallest and the largest normal double limit
 // the result.
 constexpr double exponential(double value) noexcept {
-    constexpr double ln_two = 0.6931471805599453;
+    constexpr double ln_two = std::numbers::ln2;
     constexpr double half = 0.5;
     constexpr double max_value = 709.0;
     constexpr double min_value = -708.0;
@@ -86,7 +86,7 @@ constexpr double exponential(double value) noexcept {
         term *= rest / static_cast<double>(index);
         sum += term;
     }
-    constexpr int mantissa_bits = 52;
+    constexpr unsigned mantissa_bits = 52;
     constexpr std::int64_t exponent_bias = 1023;
     return sum * std::bit_cast<double>(static_cast<std::uint64_t>(exponent + exponent_bias)
                                        << mantissa_bits);

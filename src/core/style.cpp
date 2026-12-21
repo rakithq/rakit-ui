@@ -1060,7 +1060,7 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
     std::array<float, max_lengths> lengths{};
     std::size_t length_count = 0;
     bool has_color = false;
-    ColorValue color{.color = {}, .is_current = true};
+    ColorValue color{.color = Color(), .is_current = true, .mix = 0};
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
         const std::span<const Token> component = cursor.next_component();
         const Token& token = component[0];
@@ -1151,7 +1151,7 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
         .y = 0.0F,
         .blur = 0.0F,
         .spread = 0.0F,
-        .color = ColorValue{.color = {}, .is_current = true},
+        .color = ColorValue{.color = Color(), .is_current = true, .mix = 0},
         .inset = false,
     };
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
@@ -1627,7 +1627,7 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
         parse_length(*first, context, LengthRules{.allow_negative = true, .allow_percent = true});
     if (image.stop_count < max_gradient_stops) {
         image.stops.at(image.stop_count++) = GradientStop{
-            .color = ColorValue{.color = {}, .is_current = false},
+            .color = ColorValue{.color = Color(), .is_current = false, .mix = 0},
             .position = *position,
             .has_position = true,
             .hint = true,
@@ -2066,7 +2066,7 @@ std::expected<void, ValueResult> apply_sides(const Components& parts, Parse pars
 struct BorderParts {
     float width = 3.0F;
     BorderStyle style = BorderStyle::none;
-    ColorValue color{.color = {}, .is_current = true};
+    ColorValue color{.color = Color(), .is_current = true, .mix = 0};
 };
 
 std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
@@ -3228,6 +3228,9 @@ Length* length_value(Property property, Style& style) noexcept {
 }
 
 void resolve_mixes(const ColorMixes& mixes, Style& style) noexcept {
+    if (mixes.empty()) {
+        return;
+    }
     const auto resolve = [&](std::uint16_t mix, Color& color) noexcept {
         if (mix != 0) {
             color = mixes.resolve(mix, style.color);

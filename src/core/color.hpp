@@ -11,10 +11,10 @@ namespace rakit::ui {
 
 // A color with straight (not premultiplied) alpha.
 struct Color {
-    std::uint8_t red;
-    std::uint8_t green;
-    std::uint8_t blue;
-    std::uint8_t alpha;
+    std::uint8_t red = 0;
+    std::uint8_t green = 0;
+    std::uint8_t blue = 0;
+    std::uint8_t alpha = 0;
     // True for a color in a legacy syntax of CSS: a name, a hex color, or
     // rgb(), hsl() or hwb(). Two legacy colors mix in sRGB in a transition,
     // and all others mix in oklab (CSS Color 4, section 12.1).
@@ -27,7 +27,7 @@ struct Color {
 // the color property of the element.
 struct ColorValue {
     Color color;
-    bool is_current;
+    bool is_current = false;
     // For a color-mix() with currentcolor: its number in the ColorMixes of
     // the computed styles, and `color` is its color for this element. 0 for
     // all others.
@@ -41,7 +41,7 @@ struct CurrentColor {
     Color color;
     // Keeps each color-mix() with currentcolor, or null when the caller
     // needs no value that can resolve again.
-    ColorMixes* mixes;
+    ColorMixes* mixes = nullptr;
 };
 
 // The most color-mix() functions one inside the other.
