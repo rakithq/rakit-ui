@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: settings</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="bulma.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <section class="section">
+    <div class="level"><div class="level-left"><h1 class="title">Settings</h1></div><div class="level-right"><button class="button">Back</button></div></div>
+    <div class="columns">
+      <div class="column">
+        <div class="box">
+          <h2 class="subtitle">Audio</h2>
+          <div class="field is-horizontal"><div class="field-label"><label class="label">Volume</label></div><div class="field-body"><div class="field"><div class="control"><input type="range" value="80"></div></div></div></div>
+          <div class="field is-horizontal"><div class="field-label"><label class="label">Music</label></div><div class="field-body"><div class="field"><div class="control"><input type="range" value="60"></div></div></div></div>
+        </div>
+        <div class="box">
+          <h2 class="subtitle">Video</h2>
+          <div class="field"><label class="checkbox"><input type="checkbox" checked> Fullscreen</label></div>
+          <div class="field"><label class="checkbox"><input type="checkbox"> Vertical sync</label></div>
+        </div>
+      </div>
+      <div class="column">
+        <div class="box">
+          <h2 class="subtitle">Game</h2>
+          <div class="field"><label class="label">Player name</label><div class="control"><input class="input" value="Captain Reyes"></div><p class="help">Other players see this name.</p></div>
+          <label class="label">Language</label>
+          <div class="buttons has-addons"><button class="button is-link is-selected">English</button><button class="button">Deutsch</button><button class="button">Indonesia</button></div>
+        </div>
+        <div class="notification is-warning">Restart the game to use the new video settings.</div>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

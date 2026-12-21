@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: inventory</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="bulma.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <section class="section">
+    <div class="columns">
+      <div class="column"><p>Health</p><progress class="progress is-danger" value="72" max="100">72%</progress></div>
+      <div class="column"><p>Stamina</p><progress class="progress is-success" value="45" max="100">45%</progress></div>
+      <div class="column has-text-right"><span class="tag is-warning is-medium is-rounded">1,250 gold</span></div>
+    </div>
+    <div class="columns">
+      <div class="column is-8">
+        <div class="tabs"><ul><li class="is-active"><a>All</a></li><li><a>Weapons</a></li><li><a>Quest</a></li></ul></div>
+        <div class="fixed-grid has-4-cols"><div class="grid">
+          <div class="cell"><div class="box p-3"><strong>Rope</strong><br><span class="tag">x4</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Compass</strong><br><span class="tag">x1</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Lantern</strong><br><span class="tag">x2</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Bread</strong><br><span class="tag">x12</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Rum</strong><br><span class="tag">x3</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Map</strong><br><span class="tag">x1</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Saber</strong><br><span class="tag is-link">x1</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Flintlock</strong><br><span class="tag">x2</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Powder</strong><br><span class="tag">x30</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Spyglass</strong><br><span class="tag">x1</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Pearl</strong><br><span class="tag">x7</span></div></div>
+          <div class="cell"><div class="box p-3"><strong>Anchor</strong><br><span class="tag">x1</span></div></div>
+        </div></div>
+      </div>
+      <div class="column">
+        <div class="card">
+          <header class="card-header"><p class="card-header-title">Saber</p></header>
+          <div class="card-content"><div class="content"><p>A light blade for close fights.</p>
+            <table class="table is-fullwidth"><tbody><tr><th>Damage</th><td>34</td></tr><tr><th>Speed</th><td>1.2</td></tr><tr><th>Weight</th><td>2.5 kg</td></tr></tbody></table></div></div>
+          <footer class="card-footer"><a class="card-footer-item">Equip</a><a class="card-footer-item">Drop</a></footer>
+        </div>
+        <button class="button is-primary is-loading mt-4">Repair</button>
+      </div>
+    </div>
+  </section>
+</body>
+</html>

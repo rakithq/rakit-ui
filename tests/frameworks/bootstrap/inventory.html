@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: inventory</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="bootstrap.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <header class="container-fluid bg-body-tertiary py-3 px-4">
+    <div class="row align-items-center">
+      <div class="col"><div class="d-flex justify-content-between small"><span>Health</span><span>72 / 100</span></div><div class="progress"><div class="progress-bar bg-danger" style="width: 72%"></div></div></div>
+      <div class="col"><div class="d-flex justify-content-between small"><span>Stamina</span><span>45 / 100</span></div><div class="progress"><div class="progress-bar progress-bar-striped progress-bar-animated bg-success" style="width: 45%"></div></div></div>
+      <div class="col text-end"><span class="badge rounded-pill text-bg-warning">1,250 gold</span></div>
+    </div>
+  </header>
+  <main class="container-fluid p-4">
+    <div class="row g-4">
+      <section class="col-8">
+        <ul class="nav nav-tabs mb-3"><li class="nav-item"><a class="nav-link active" href="#">All</a></li><li class="nav-item"><a class="nav-link" href="#">Weapons</a></li><li class="nav-item"><a class="nav-link disabled">Quest</a></li></ul>
+        <div class="row row-cols-4 g-3">
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Rope</h6><span class="badge text-bg-secondary">x4</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Compass</h6><span class="badge text-bg-secondary">x1</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Lantern</h6><span class="badge text-bg-secondary">x2</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Bread</h6><span class="badge text-bg-secondary">x12</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Rum</h6><span class="badge text-bg-secondary">x3</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Map</h6><span class="badge text-bg-secondary">x1</span></div></div></div>
+          <div class="col"><div class="card h-100 border-primary"><div class="card-body p-2"><h6 class="card-title">Saber</h6><span class="badge text-bg-secondary">x1</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Flintlock</h6><span class="badge text-bg-secondary">x2</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Powder</h6><span class="badge text-bg-secondary">x30</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Spyglass</h6><span class="badge text-bg-secondary">x1</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Pearl</h6><span class="badge text-bg-secondary">x7</span></div></div></div>
+          <div class="col"><div class="card h-100"><div class="card-body p-2"><h6 class="card-title">Anchor</h6><span class="badge text-bg-secondary">x1</span></div></div></div>
+        </div>
+      </section>
+      <aside class="col-4"><div class="card shadow">
+        <div class="card-body"><h4 class="card-title">Saber</h4><p class="card-text">A light blade for close fights.</p></div>
+        <ul class="list-group list-group-flush">
+          <li class="list-group-item d-flex justify-content-between"><span>Damage</span><strong>34</strong></li>
+          <li class="list-group-item d-flex justify-content-between"><span>Speed</span><strong>1.2</strong></li>
+          <li class="list-group-item d-flex justify-content-between"><span>Weight</span><strong>2.5 kg</strong></li>
+        </ul>
+        <div class="card-body d-grid gap-2"><button class="btn btn-primary">Equip</button><button class="btn btn-danger" disabled>Drop</button><button class="btn btn-secondary"><span class="spinner-border spinner-border-sm"></span> Repairing</button></div>
+      </div></aside>
+    </div>
+  </main>
+</body>
+</html>

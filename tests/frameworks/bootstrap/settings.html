@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: settings</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="bootstrap.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <header class="d-flex align-items-center px-5 py-3">
+    <h1 class="flex-grow-1 mb-0">Settings</h1>
+    <button class="btn btn-secondary">Back</button>
+  </header>
+  <main class="container-fluid px-5">
+    <div class="card"><div class="card-header fw-bold">Audio</div>
+      <ul class="list-group list-group-flush">
+        <li class="list-group-item d-flex align-items-center"><label class="form-label flex-grow-1 mb-0" for="v">Volume</label><span class="badge text-bg-secondary me-3">80</span><input class="form-range w-25" type="range" id="v" value="80"></li>
+        <li class="list-group-item d-flex align-items-center"><label class="form-label flex-grow-1 mb-0" for="m">Music</label><span class="badge text-bg-secondary me-3">60</span><input class="form-range w-25" type="range" id="m" value="60"></li>
+      </ul>
+    </div>
+    <div class="card mt-3"><div class="card-header fw-bold">Video</div>
+      <div class="card-body">
+        <div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="f" checked><label class="form-check-label" for="f">Fullscreen</label></div>
+        <div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="s"><label class="form-check-label" for="s">Vertical sync</label></div>
+      </div>
+    </div>
+    <div class="row g-3 mt-1">
+      <div class="col-6"><label class="form-label" for="n">Player name</label>
+        <div class="input-group"><span class="input-group-text">Capt.</span><input class="form-control" id="n" value="Reyes"></div></div>
+      <div class="col-6"><label class="form-label">Language</label>
+        <div><div class="btn-group"><button class="btn btn-outline-primary active">English</button><button class="btn btn-outline-primary">Deutsch</button><button class="btn btn-outline-primary">Indonesia</button></div></div></div>
+    </div>
+  </main>
+</body>
+</html>

@@ -1,2 +1,5 @@
 * text=auto eol=lf
 *.bat text eol=crlf
+# Test pages with the CSS files of other projects: not part of the language
+# statistics.
+tests/frameworks/** linguist-vendored

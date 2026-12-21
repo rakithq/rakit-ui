@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="tailwind.css">
+</head>
+<body class="flex h-screen flex-col bg-linear-to-b from-slate-800 to-slate-950 text-slate-200">
+  <main class="flex min-h-0 grow gap-16 px-16">
+    <section class="flex w-96 flex-col pt-16">
+      <h1 class="text-6xl font-bold tracking-tight text-white">Iron Tide</h1>
+      <p class="mt-1 mb-8 text-lg text-slate-400">Player: Captain Reyes</p>
+      <nav class="space-y-3">
+        <button class="block w-full rounded-lg bg-orange-500 px-6 py-3 text-left text-xl font-bold text-slate-950 shadow-lg shadow-orange-500/30 transition hover:bg-orange-400 focus-visible:ring-2 focus-visible:ring-orange-200">Play</button>
+        <button class="block w-full rounded-lg bg-slate-800 px-6 py-3 text-left text-xl font-bold ring-1 ring-white/10 transition hover:translate-x-3 hover:bg-slate-700">Settings</button>
+        <button class="block w-full rounded-lg bg-slate-800 px-6 py-3 text-left text-xl font-bold ring-1 ring-white/10 transition hover:translate-x-3 hover:bg-slate-700">Quit</button>
+      </nav>
+    </section>
+    <aside class="ml-auto flex w-96 flex-col justify-end gap-4 pb-10 max-lg:hidden">
+      <article class="rounded-xl border border-white/10 bg-slate-900/80 p-5 shadow-xl">
+        <h2 class="text-lg font-bold text-orange-300">Patch 1.4</h2>
+        <p class="mt-1 text-sm text-slate-300">New boats, a photo mode and faster loading.</p>
+      </article>
+      <article class="rounded-xl border border-white/10 bg-slate-900/80 p-5 shadow-xl">
+        <h2 class="text-lg font-bold text-orange-300">Weekly event</h2>
+        <p class="mt-1 text-sm text-slate-300">Win three harbor races to get the golden sail.</p>
+      </article>
+    </aside>
+  </main>
+  <footer class="flex h-14 shrink-0 items-center gap-8 bg-black/50 px-16 text-sm text-slate-400">
+    <span><kbd class="rounded bg-slate-800 px-2 py-0.5 text-slate-200">Enter</kbd> select</span>
+    <span class="ml-auto">Version 1.4.0</span>
+  </footer>
+</body>
+</html>
