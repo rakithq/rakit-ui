@@ -1075,6 +1075,7 @@ class Expander {
         node.parent = task.parent;
         node.first_child = no_node;
         node.next_sibling = no_node;
+        node.previous_sibling = no_node;
         node.first_attribute = static_cast<std::uint32_t>(attributes_.size());
         node.attribute_count = 0;
         if (!nodes_.push_back(node) || !last_child_.push_back(no_node) ||
@@ -1156,6 +1157,7 @@ class Expander {
                 .parent = parent,
                 .first_child = no_node,
                 .next_sibling = no_node,
+                .previous_sibling = no_node,
                 .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
                 .attribute_count = 0,
                 .position = position,
@@ -1203,6 +1205,7 @@ class Expander {
                 .parent = parent,
                 .first_child = no_node,
                 .next_sibling = no_node,
+                .previous_sibling = no_node,
                 .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
                 .attribute_count = 0,
                 .position = source_->nodes()[source].position,
@@ -1346,19 +1349,7 @@ class Expander {
     }
 
     void link(NodeIndex live, NodeIndex parent) noexcept {
-        if (parent == no_node) {
-            if (last_top_ != no_node) {
-                nodes_[last_top_].next_sibling = live;
-            }
-            last_top_ = live;
-            return;
-        }
-        if (last_child_[parent] == no_node) {
-            nodes_[parent].first_child = live;
-        } else {
-            nodes_[last_child_[parent]].next_sibling = live;
-        }
-        last_child_[parent] = live;
+        link_after(nodes_.span(), live, parent == no_node ? last_top_ : last_child_[parent]);
     }
 
     // The {{ }} binding of the attribute at `number` of an element, or null.

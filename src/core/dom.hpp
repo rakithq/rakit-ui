@@ -41,11 +41,24 @@ struct Node {
     NodeIndex parent;
     NodeIndex first_child;
     NodeIndex next_sibling;
+    NodeIndex previous_sibling;
     std::uint32_t first_attribute;
     std::uint32_t attribute_count;
     // The place of the start tag or of the first character of the text.
     SourcePosition position;
 };
+
+// Links the new node `index`, which has its parent, after `last`: the last
+// child of the parent until now, or no_node. `last` becomes `index`.
+inline void link_after(std::span<Node> nodes, NodeIndex index, NodeIndex& last) noexcept {
+    if (last != no_node) {
+        nodes[last].next_sibling = index;
+        nodes[index].previous_sibling = last;
+    } else if (nodes[index].parent != no_node) {
+        nodes[nodes[index].parent].first_child = index;
+    }
+    last = index;
+}
 
 // The tab index of an element with no valid tabindex attribute.
 constexpr std::int64_t no_tab_index = std::numeric_limits<std::int64_t>::min();

@@ -179,8 +179,7 @@ TEST_CASE("a stylesheet link with a URL or a path from a root gives a warning an
 TEST_CASE("style sheet warnings give the file, line and column in the style sheet") {
     TestHost host;
     host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)");
-    host.files.add("menu.css",
-                   "div {\n  width: 10deg;\n  float: top;\n}\np:first-child { width: 1px }");
+    host.files.add("menu.css", "div {\n  width: 10deg;\n  float: top;\n}\np:has(b) { width: 1px }");
     const TestContext context(host);
     REQUIRE(context.ok());
     rkui_document document = 0;
@@ -190,7 +189,7 @@ TEST_CASE("style sheet warnings give the file, line and column in the style shee
           "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, or a "
           "length or percentage of 0 or more\n"
           "warning menu.css:3:3 the property 'float' is not supported\n"
-          "warning menu.css:5:1 the selector 'p:first-child' is not supported: the rule has no "
+          "warning menu.css:5:1 the selector 'p:has(b)' is not supported: the rule has no "
           "effect\n");
 }
 

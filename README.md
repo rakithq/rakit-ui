@@ -57,7 +57,9 @@ sample (right).*
   it as `<menu-item>`, and put the content of each use in its `<slot>`
   elements, with names and fallback content.
 - CSS files with the cascade, specificity, `!important`, custom
-  properties and `var()`, and `@media`.
+  properties and `var()`, and `@media`. The selectors include `:not()`,
+  `:is()`, `:nth-child()`, `:empty`, form states such as `:invalid`, and the
+  combinators `+` and `~`.
 - Colors: names, hex, `rgb()`, `hsl()` and `hwb()`, and the newer
   `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` and `color-mix()`,
   also with `currentcolor`
@@ -78,9 +80,9 @@ sample (right).*
   (hinted with FreeType), and large text gets SDF glyphs, so text stays
   sharp at all sizes.
 - Input: the pointer, the keyboard and the gamepad. `:hover`, `:active`,
-  `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
-  spatial navigation that moves the focus as Chrome does with spatial
-  navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
+  `:focus`, `:focus-visible` and `:disabled`, `data-on-click` and
+  `data-on-back` calls, and spatial navigation that moves the focus as
+  Chrome does with spatial navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
 - Sounds: `-rk-sound-hover`, `-focus`, `-press`, `-click`, `-back` and
   `-input` give a sound name to each event in CSS, and the UI gives the
   name to a sound callback of the game, which plays it with any audio

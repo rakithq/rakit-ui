@@ -16,13 +16,18 @@ rows took 557 ms. Each element also tested each CSS rule.
 ## Decision
 
 1. A change restyles only what it can change:
-   - a change of a state (hover, focus, active, checked) restyles that
-     element and its descendants, and only when a selector tests that
-     state;
+   - a change of a state (hover, focus, active, checked, a text input with
+     no text) restyles that element and its descendants, and only when a
+     selector tests that state;
+   - when a selector tests the state for an element after it, such as
+     `input:checked + label`, the change also restyles the later siblings of
+     the element and their descendants;
    - a change of a class or an attribute restyles all for now; a restyle of
      only that element and its descendants is the next step when a
      benchmark shows the need;
-   - a change of only the text of text nodes restyles nothing;
+   - a change of only the text of text nodes restyles nothing, but when a
+     style sheet has `:empty` and an element gets its first text or loses
+     its last one, it restyles all;
    - a change of the style sheets or the viewport restyles all, and a
      change of the language restyles all when it changes attributes (no
      selector can test the language, so a change of only text restyles
@@ -44,7 +49,9 @@ rows took 557 ms. Each element also tested each CSS rule.
 4. The CSS rules are indexed by the id, the class and the tag of their last
    compound. An element tests only the rules of its own id, classes and tag,
    and the rules with no such key. A filter of the keys of the ancestors
-   skips a selector whose ancestor parts no ancestor can match.
+   skips a selector whose ancestor parts no ancestor can match. The places
+   of the elements among their siblings, for `:nth-child()`, are counted
+   once for each cascade, and only when a style sheet needs them.
 5. Each step must show its gain in the C API benchmarks, and CI compares
    the benchmarks of each pull request with its base on the same runner.
    A pull request that makes a benchmark more than 10% slower, or that adds

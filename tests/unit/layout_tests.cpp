@@ -72,6 +72,7 @@ class Tree {
             .parent = parent,
             .first_child = no_node,
             .next_sibling = no_node,
+            .previous_sibling = no_node,
             .first_attribute = 0,
             .attribute_count = 0,
             .position = {.line = 1, .column = 1},
@@ -79,12 +80,7 @@ class Tree {
         styles_.push_back(style);
         last_children_.push_back(no_node);
         NodeIndex& last = parent == no_node ? last_root_ : last_children_.at(parent);
-        if (last != no_node) {
-            nodes_.at(last).next_sibling = index;
-        } else if (parent != no_node) {
-            nodes_.at(parent).first_child = index;
-        }
-        last = index;
+        link_after(nodes_, index, last);
         return index;
     }
 

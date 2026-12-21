@@ -15,6 +15,7 @@
 #include "core/style.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -31,6 +32,15 @@ constexpr std::uint8_t element_state_active = 2U;
 constexpr std::uint8_t element_state_focus = 4U;
 // A checkbox that is checked.
 constexpr std::uint8_t element_state_checked = 8U;
+// The element with the focus, when the player must see the focus.
+constexpr std::uint8_t element_state_focus_visible = 16U;
+// The element with the focus, and each element around it.
+constexpr std::uint8_t element_state_focus_within = 32U;
+// A text input with no text.
+constexpr std::uint8_t element_state_blank = 64U;
+// Not a state: only in the tested bits of a node, when a selector tested a
+// state of the node for an element after it, as in "input:checked + label".
+constexpr std::uint8_t tested_for_later_siblings = 128U;
 
 // A custom property of an element, such as "--accent: #f80", with each
 // var() in its value already replaced.
@@ -263,32 +273,78 @@ struct ElementStates {
     std::span<std::uint8_t> tested;
 };
 
+// The places of an element among the elements with the same parent, one for
+// each SiblingCount. The first place is 1.
+using SiblingPlaces = std::array<std::uint32_t, 4>;
+
+// The places of each node of `dom`, for a sheet that counts siblings (see
+// StyleSheet::tests_places()). Gives Error::out_of_memory when the host has
+// no memory.
+std::expected<Array<SiblingPlaces>, Error> count_siblings(const Dom& dom,
+                                                          const HostAllocator& allocator) noexcept;
+
 // Matches the selectors of a style sheet with the elements of a DOM and
-// their states, as the cascade does.
+// their states, as the cascade does. `places` are from count_siblings(), or
+// empty when no sheet counts siblings.
 class SelectorMatcher {
   public:
-    SelectorMatcher(const Dom& dom, const ElementStates& states) noexcept;
+    SelectorMatcher(const Dom& dom, const ElementStates& states,
+                    std::span<const SiblingPlaces> places = {}) noexcept;
 
     // True when `selector` matches the element at `index`.
     [[nodiscard]] bool matches(const StyleSheet& sheet, const Selector& selector,
-                               NodeIndex index) const noexcept;
+                               NodeIndex index) const noexcept {
+        return matches(sheet, selector, Subject{.node = index, .beside = false});
+    }
     // True when a selector of the selector list of `rule` matches the
     // element at `index`.
     [[nodiscard]] bool matches_rule(const StyleSheet& sheet, const Rule& rule,
                                     NodeIndex index) const noexcept;
 
   private:
+    // An element that a compound selector tests.
+    struct Subject {
+        NodeIndex node;
+        // The element that gets the style is not `node` and not in it, but
+        // after it: `node` is a sibling of that element or of a parent of it.
+        bool beside;
+    };
+
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
+    [[nodiscard]] bool matches(const StyleSheet& sheet, const Selector& selector,
+                               Subject subject) const noexcept;
+    // The nearest element before `index` that matches `compound`, with the
+    // same parent: for '+', only the element just before it. The node is
+    // no_node when there is none.
+    [[nodiscard]] Subject find_sibling(const StyleSheet& sheet, const Compound& compound,
+                                       NodeIndex index, Combinator combinator) const noexcept;
+    // The nearest ancestor of `index` that matches `compound`: for '>', only
+    // the parent.
+    [[nodiscard]] Subject find_ancestor(const StyleSheet& sheet, const Compound& compound,
+                                        NodeIndex index, Combinator combinator) const noexcept;
     [[nodiscard]] bool matches_compound(const StyleSheet& sheet, const Compound& compound,
-                                        NodeIndex index) const noexcept;
-    [[nodiscard]] bool has_state(NodeIndex index, std::uint8_t state) const noexcept;
+                                        Subject subject) const noexcept;
+    [[nodiscard]] bool matches_simple(const StyleSheet& sheet, const SimpleSelector& simple,
+                                      Subject subject) const noexcept;
+    [[nodiscard]] bool matches_list(const StyleSheet& sheet, const SimpleSelector& simple,
+                                    Subject subject) const noexcept;
+    [[nodiscard]] bool has_state(Subject subject, std::uint8_t state) const noexcept;
     [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
-                                            NodeIndex index) const noexcept;
+                                            Subject subject) const noexcept;
+    [[nodiscard]] bool matches_place(const SimpleSelector& simple, NodeIndex index) const noexcept;
+    [[nodiscard]] std::uint32_t place(NodeIndex index, SiblingCount count) const noexcept {
+        return std::span(places_[index])[static_cast<std::size_t>(count)];
+    }
+    // True for a required input with no text or no check.
+    [[nodiscard]] bool has_missing_value(Subject subject) const noexcept;
+    // True for an element with no element and no text in it.
+    [[nodiscard]] bool is_empty(const Node& element) const noexcept;
     [[nodiscard]] bool matches_attribute(const SimpleSelector& simple,
                                          const Node& element) const noexcept;
 
     const Dom* dom_;
     ElementStates states_;
+    std::span<const SiblingPlaces> places_;
     // The first html element with no parent, or no_node.
     NodeIndex html_ = no_node;
 };

@@ -60,12 +60,12 @@ struct CallRecorder {
 class InputFixture {
   public:
     // `setup` runs before the load, for example to make the models of the
-    // document.
+    // document. `head` comes before the HTML text.
     InputFixture(TestHost& host, std::string_view html, std::string_view css,
-                 const std::function<void(rkui_context*)>& setup = {})
+                 const std::function<void(rkui_context*)>& setup = {},
+                 std::string_view head = R"(<link rel="stylesheet" href="menu.css">)")
         : context_(host) {
-        host.files.add("menu.html",
-                       R"(<link rel="stylesheet" href="menu.css">)" + std::string(html));
+        host.files.add("menu.html", std::string(head) + std::string(html));
         host.files.add("menu.css", std::string(css));
         REQUIRE(context_.ok());
         if (setup) {

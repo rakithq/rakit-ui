@@ -267,10 +267,10 @@ TEST_CASE("cascade matches attribute selectors with and without a value, as in a
 
     CHECK(cascade.value("a", "height") == "2px");
     CHECK(cascade.value("a", "width") == "auto");
-    // HTML compares the value of type in any case.
+    // HTML compares the values of type and lang in any case.
     CHECK(cascade.value("b", "width") == "5px");
     CHECK(cascade.value("e", "height") == "3px");
-    CHECK(cascade.value("e", "width") == "auto");
+    CHECK(cascade.value("e", "width") == "4px");
     CHECK(cascade.value("c", "width") == "1px");
     CHECK(cascade.value("d", "width") == "auto");
     CHECK(cascade.diagnostics().empty());
@@ -539,14 +539,16 @@ TEST_CASE("cascade matches :host with nothing and keeps the other selectors of i
     }
 }
 
-TEST_CASE("cascade gives a pseudo-element with :host a warning, and drops :host with an argument") {
+TEST_CASE("cascade gives a pseudo-element with :host a warning, and drops a rule with :host() for "
+          "more than one compound") {
     const Cascade cascade(R"(<p id="a"></p>)",
-                          {":host::before { width: 1px }\np, :host(.x) { width: 2px }"});
+                          {":host::before { width: 1px }\np, :host(.x .y) { width: 2px }"});
 
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:6 the pseudo-element '::before' is not supported yet\n"
-          "warning a.css 2:4 the selector ':host(.x)' is not supported: the rule has no effect\n");
+          "warning a.css 2:4 the selector ':host(.x .y)' is not supported: the rule has no "
+          "effect\n");
 }
 
 TEST_CASE("cascade gives one warning for a list, and no warnings for declarations that no "
@@ -554,14 +556,14 @@ TEST_CASE("cascade gives one warning for a list, and no warnings for declaration
     const Cascade cascade(R"(<p id="a"></p>)",
                           {
                               "p::before, p::after { content: ''; width: 1px }\n"
-                              "p::after, p + p { width: 2px }\n"
+                              "p::after, p || p { width: 2px }\n"
                               "p, p:after { width: 3px }",
                           });
 
     CHECK(cascade.value("a", "width") == "3px");
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:2 the pseudo-element '::before' is not supported yet\n"
-          "warning a.css 2:11 the selector 'p + p' is not supported: the rule has no effect\n"
+          "warning a.css 2:11 the selector 'p || p' is not supported: the rule has no effect\n"
           "warning a.css 3:5 the pseudo-element ':after' is not supported yet\n");
 }
 
@@ -569,21 +571,112 @@ TEST_CASE("cascade drops a rule with a selector that it does not support, with a
     const Cascade cascade("<div id=\"a\"></div>",
                           {
                               "div { width: 1px }\n"
-                              "div, a:first-child { width: 2px }\n"
-                              "  [title~=x] { width: 3px }\n"
-                              "p + div, div ~ p { width: 4px }\n"
+                              "div, a:has(p) { width: 2px }\n"
+                              "  [title=x s] { width: 3px }\n"
+                              "p + > div, div ~ p { width: 4px }\n"
                               "> div { width: 5px } div > { width: 6px } div, { width: 7px }",
                           });
 
     CHECK(cascade.value("a", "width") == "1px");
-    CHECK(
-        cascade.diagnostics() ==
-        "warning a.css 2:6 the selector 'a:first-child' is not supported: the rule has no effect\n"
-        "warning a.css 3:3 the selector '[title~=x]' is not supported: the rule has no effect\n"
-        "warning a.css 4:1 the selector 'p + div' is not supported: the rule has no effect\n"
-        "warning a.css 5:1 the selector '> div' is not supported: the rule has no effect\n"
-        "warning a.css 5:22 the selector 'div >' is not supported: the rule has no effect\n"
-        "warning a.css 5:43 the selector 'div,' is not supported: the rule has no effect\n");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:6 the selector 'a:has(p)' is not supported: the rule has no effect\n"
+          "warning a.css 3:3 the selector '[title=x s]' is not supported: the rule has no effect\n"
+          "warning a.css 4:1 the selector 'p + > div' is not supported: the rule has no effect\n"
+          "warning a.css 5:1 the selector '> div' is not supported: the rule has no effect\n"
+          "warning a.css 5:22 the selector 'div >' is not supported: the rule has no effect\n"
+          "warning a.css 5:43 the selector 'div,' is not supported: the rule has no effect\n");
+}
+
+TEST_CASE("cascade gives :is(), :not() and :host() the specificity of their most specific "
+          "selector, and :where() none") {
+    struct Case {
+        std::string_view selector;
+        // A selector with the same specificity, and one that is less
+        // specific by the smallest step.
+        std::string_view same;
+        std::string_view less;
+    };
+    for (const Case& each : {
+             Case{.selector = ":is(p, .x, #none)", .same = "#a", .less = "p.x.x.x"},
+             Case{.selector = "p:not(.y, #none)", .same = "p#a", .less = "#a"},
+             Case{.selector = ":not(.y .z b)", .same = "p.x.x", .less = ".x.x"},
+             Case{.selector = "p:where(.x, #a)", .same = "p", .less = "*"},
+             Case{.selector = "p:is(:where(#a), :not(b))", .same = "body p", .less = "p"},
+             Case{.selector = "p:nth-child(1)", .same = "p.x", .less = ".x"},
+             Case{.selector = "p:is(:foo, #none, .x)", .same = "p#a", .less = "#a"},
+             Case{.selector = ":not(:host(b))", .same = "p.x", .less = ".x"},
+         }) {
+        const std::string selector(each.selector);
+        const std::string same(each.same);
+        const std::string less(each.less);
+        // With the same specificity, the last rule wins.
+        std::string sheet;
+        sheet.append(selector).append(" { width: 1px } ").append(less).append(" { width: 2px } ");
+        sheet.append(selector).append(" { height: 1px } ").append(same);
+        sheet.append(" { height: 2px } ").append(same).append(" { margin-top: 2px } ");
+        sheet.append(selector).append(" { margin-top: 1px }");
+        const Cascade cascade(R"(<body><p id="a" class="x"></p></body>)", {sheet});
+        CHECK(cascade.value("a", "width") == "1px");
+        CHECK(cascade.value("a", "height") == "2px");
+        CHECK(cascade.value("a", "margin-top") == "1px");
+    }
+}
+
+TEST_CASE("cascade gives a warning for a selector that :is() skips, and keeps the others") {
+    const Cascade cascade(R"(<p id="a"></p>)", {
+                                                   ":is(:foo, p, :bar) { width: 1px }\n"
+                                                   "p:where(b:has(i)) { width: 2px }\n"
+                                                   "p:not(p::before) { width: 3px }\n"
+                                                   "p:not(:is(:foo)) { height: 4px }",
+                                               });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "4px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:5 the selector ':foo' is not supported: it matches nothing\n"
+          "warning a.css 2:9 the selector 'b:has(i)' is not supported: it matches nothing\n"
+          "warning a.css 3:1 the selector 'p:not(p::before)' is not supported: the rule has no "
+          "effect\n"
+          "warning a.css 4:11 the selector ':foo' is not supported: it matches nothing\n");
+}
+
+TEST_CASE("cascade drops a rule with selector lists that are too deep in each other") {
+    const auto nested = [](std::size_t depth) {
+        std::string selector;
+        for (std::size_t level = 0; level < depth; ++level) {
+            selector += ":not(:not(";
+        }
+        selector += 'p';
+        selector.append(2 * depth, ')');
+        return selector;
+    };
+    std::string sheet = nested(8);
+    sheet.append(" { width: 1px } ").append(nested(9)).append(" { width: 2px } ");
+    sheet.append(nested(20000)).append(" { width: 3px }");
+    const Cascade cascade(R"(<p id="a"></p>)", {sheet});
+
+    CHECK(cascade.value("a", "width") == "1px");
+}
+
+TEST_CASE("cascade goes back to an older sibling or ancestor when the rest of a selector does not "
+          "match") {
+    const Cascade cascade(
+        R"(<div class="a"></div><div class="b"></div><div class="x"></div><div class="b"></div>)"
+        R"(<div id="end"></div>)"
+        R"(<section class="t"><div class="s"></div><div class="u"><section><div class="u">)"
+        R"(<p id="deep"></p></div></section></div></section>)",
+        {
+            ".a + .b ~ #end { width: 1px } .x + .x ~ #end { height: 1px }\n"
+            ".s + .u p { width: 2px } .t > .s ~ .u p { height: 2px }\n"
+            ".t > .u .u > p { margin-top: 3px } .s ~ .s + .u p { margin-left: 4px }",
+        });
+
+    CHECK(cascade.value("end", "width") == "1px");
+    CHECK(cascade.value("end", "height") == "auto");
+    CHECK(cascade.value("deep", "width") == "2px");
+    CHECK(cascade.value("deep", "height") == "2px");
+    CHECK(cascade.value("deep", "margin-top") == "3px");
+    CHECK(cascade.value("deep", "margin-left") == "0px");
 }
 
 TEST_CASE("cascade gives a warning for a rule with no selector and for a rule with no block") {
@@ -2553,6 +2646,33 @@ TEST_CASE("cascade keeps the states that the selectors test on each element") {
     CHECK(cascade.tested("list") == 0);
     CHECK(cascade.tested("a1") == 0);
     CHECK(cascade.tested("b") == rakit::ui::element_state_focus);
+}
+
+TEST_CASE("cascade notes when a selector tests a state for an element after it") {
+    const Cascade cascade(
+        R"(<div id="list"><p id="a"><b id="a1"></b></p><p id="b"></p><p id="c"><b id="c1"></b></p>)"
+        R"(</div>)",
+        {
+            "#a:hover ~ #c b { width: 1px } #b:focus { width: 2px } #list:hover > p + #b "
+            "{ width: 3px } #c:is(#b:active + p) { width: 4px }",
+        });
+    REQUIRE(cascade.ok());
+    using namespace rakit::ui;
+    CHECK(cascade.tested("a") == (element_state_hover | tested_for_later_siblings));
+    CHECK(cascade.tested("b") ==
+          (unsigned{element_state_focus} | element_state_active | tested_for_later_siblings));
+    // The p is in the list, so it is not after it.
+    CHECK(cascade.tested("list") == element_state_hover);
+    CHECK(cascade.tested("c") == 0);
+}
+
+TEST_CASE("cascade keeps the tested states of an element for a later sibling that it does not "
+          "compute again") {
+    Cascade cascade(R"(<p id="a"></p><p id="b"></p>)", {"#a:hover + #b { width: 1px }"});
+    REQUIRE(cascade.ok());
+    const unsigned before = cascade.tested("a");
+    (void)cascade.recompute({"a"});
+    CHECK(cascade.tested("a") == before);
 }
 
 TEST_CASE("cascade computes again the styles of the subtrees of the roots with the new states, "
