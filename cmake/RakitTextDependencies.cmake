@@ -7,6 +7,9 @@
 # with no network, set FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ and
 # FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE to folders with the same releases.
 #
+# The first server of FreeType is sometimes down, so FreeType has a second
+# address. CMake tries it when the first one fails or sends nothing for 30 s.
+#
 # Makes these object libraries:
 #   rakit_ui_harfbuzz  HarfBuzz
 #   rakit_ui_freetype  FreeType, only when RAKIT_UI_TEXT_RASTERIZER is freetype
@@ -34,7 +37,9 @@ set(_rakit_text_dependencies rakit_ui_harfbuzz)
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
     FetchContent_Declare(rakit_ui_freetype
         URL https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz
+            https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz
         URL_HASH SHA256=36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
+        INACTIVITY_TIMEOUT 30
         DOWNLOAD_EXTRACT_TIMESTAMP ON
         SOURCE_SUBDIR rakit-no-build)
     list(APPEND _rakit_text_dependencies rakit_ui_freetype)

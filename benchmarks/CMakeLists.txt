@@ -92,7 +92,9 @@ if(RAKIT_UI_BUILD_COMPARISON)
         set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
         FetchContent_Declare(rakit_bench_freetype
             URL https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz
+                https://downloads.sourceforge.net/project/freetype/freetype2/2.14.3/freetype-2.14.3.tar.xz
             URL_HASH SHA256=36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f
+            INACTIVITY_TIMEOUT 30
             DOWNLOAD_EXTRACT_TIMESTAMP ON
             EXCLUDE_FROM_ALL)
         set(_shared ${BUILD_SHARED_LIBS})
