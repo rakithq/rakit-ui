@@ -16,17 +16,25 @@ struct Color {
     std::uint8_t alpha;
 };
 
+// A color property value: a color, or currentcolor, which is the value of
+// the color property of the element.
+struct ColorValue {
+    Color color;
+    bool is_current;
+};
+
 // Why a component value is not a color.
-enum class ColorFunctionError : std::uint8_t {
-    // The component is not a color function, or its arguments are not
-    // correct for the function.
+enum class ColorError : std::uint8_t {
+    // The component is not one of the color forms, or the arguments of its
+    // function are not correct.
     invalid,
 };
 
-// Reads a color function of CSS Color 4: rgb(), rgba(), hsl(), hsla() or
-// hwb(). `component` is the function token and all tokens up to its ')'.
-// The result has 8 bits per channel, as a browser computes it.
-std::expected<Color, ColorFunctionError>
-parse_color_function(std::span<const Token> component) noexcept;
+// Reads a color of CSS Color 4: a name, transparent, currentcolor, a hex
+// color (#rgb, #rgba, #rrggbb or #rrggbbaa), or one of the functions rgb(),
+// rgba(), hsl(), hsla() and hwb(). `component` is one component value: one
+// token, or a function token and all tokens up to its ')'. The result has 8
+// bits per channel, as a browser computes it.
+std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component) noexcept;
 
 } // namespace rakit::ui

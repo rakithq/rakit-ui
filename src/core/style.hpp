@@ -17,13 +17,6 @@
 
 namespace rakit::ui {
 
-// A color property value: a color, or currentcolor, which is the value of
-// the color property of the element.
-struct ColorValue {
-    Color color;
-    bool is_current;
-};
-
 enum class LengthType : std::uint8_t {
     pixels,
     percent,
