@@ -117,6 +117,12 @@ add_library(rakit_ui_menu_game STATIC "${PROJECT_SOURCE_DIR}/samples/menu/menu_g
 target_include_directories(rakit_ui_menu_game PUBLIC "${PROJECT_SOURCE_DIR}/samples/menu")
 target_link_libraries(rakit_ui_menu_game PUBLIC rakit::ui)
 
+# The code of the text sample that scales a draw list (samples/text), for its
+# test.
+add_library(rakit_ui_scaled_list STATIC "${PROJECT_SOURCE_DIR}/samples/text/scaled_list.c")
+target_include_directories(rakit_ui_scaled_list PUBLIC "${PROJECT_SOURCE_DIR}/samples/text")
+target_link_libraries(rakit_ui_scaled_list PUBLIC rakit::ui)
+
 # The scissor rule of the SDL3 GPU backend. It needs no SDL, so all builds test
 # it, also the ones without the backend.
 add_library(rakit_ui_scissor STATIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu/scissor.c")
@@ -142,6 +148,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/localization_tests.cpp
         capi/menu_sample_tests.cpp
         capi/reload_tests.cpp
+        capi/scaled_list_tests.cpp
         capi/style_tests.cpp
         capi/scroll_tests.cpp
         capi/sound_tests.cpp
@@ -152,7 +159,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/transition_tests.cpp
         capi/version_tests.cpp
         capi/visual_style_tests.cpp
-    LIBRARIES rakit_ui_test_host rakit_ui_menu_game
+    LIBRARIES rakit_ui_test_host rakit_ui_menu_game rakit_ui_scaled_list
     SHARDS 16)
 
 # Module seams: the C++ interfaces of core modules, for fast unit tests.

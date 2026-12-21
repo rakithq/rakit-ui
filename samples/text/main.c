@@ -58,7 +58,7 @@
  *
  * Put "--scale S" first, with S from 1 to 8, to scale the UI up by S as a
  * game can do, for example in a zoom animation: the program multiplies the
- * positions of the draw list by S, and the library gives SDF glyphs for all
+ * draw list by S (scaled_list.c), and the library gives SDF glyphs for all
  * text (a bitmap text limit below 0), so the text stays sharp at each scale.
  * SDF glyphs get thin below about 12 device px, so the program does not
  * scale down. With --scale, the click and pointer places of --screenshot are
@@ -67,6 +67,7 @@
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
 #include "rakit_ui_sdl3_gpu.h"
+#include "scaled_list.h"
 
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
@@ -85,14 +86,7 @@ static float ui_scale = 1.0f;
 /* The first language of the texts, from --language. */
 static const char* start_language = "en";
 
-/* The copy of the draw list with scaled positions, for --scale. */
-typedef struct scaled_list {
-    rkui_vertex* vertices;
-    uint32_t vertex_capacity;
-    rkui_draw_command* commands;
-    uint32_t command_capacity;
-} scaled_list;
-
+/* The scaled copy of the draw list, for --scale. */
 static scaled_list scaled_copy;
 #define MAX_CLICKS 8
 
@@ -592,46 +586,6 @@ static int set_viewport(rkui_context* context, Uint32 width, Uint32 height) {
     return rkui_set_viewport(context, &viewport) == RKUI_OK;
 }
 
-/* Copies `list` into `copy` with the positions and the scissor rectangles
- * multiplied by ui_scale. Gives 0 when there is no memory. */
-static int scale_draw_list(const rkui_draw_list* list, scaled_list* copy, rkui_draw_list* out) {
-    uint32_t index;
-    if (list->vertex_count > copy->vertex_capacity) {
-        rkui_vertex* vertices =
-            SDL_realloc(copy->vertices, list->vertex_count * sizeof(rkui_vertex));
-        if (vertices == NULL) {
-            return 0;
-        }
-        copy->vertices = vertices;
-        copy->vertex_capacity = list->vertex_count;
-    }
-    if (list->command_count > copy->command_capacity) {
-        rkui_draw_command* commands =
-            SDL_realloc(copy->commands, list->command_count * sizeof(rkui_draw_command));
-        if (commands == NULL) {
-            return 0;
-        }
-        copy->commands = commands;
-        copy->command_capacity = list->command_count;
-    }
-    for (index = 0; index < list->vertex_count; ++index) {
-        copy->vertices[index] = list->vertices[index];
-        copy->vertices[index].x *= ui_scale;
-        copy->vertices[index].y *= ui_scale;
-    }
-    for (index = 0; index < list->command_count; ++index) {
-        copy->commands[index] = list->commands[index];
-        copy->commands[index].scissor.x *= ui_scale;
-        copy->commands[index].scissor.y *= ui_scale;
-        copy->commands[index].scissor.width *= ui_scale;
-        copy->commands[index].scissor.height *= ui_scale;
-    }
-    *out = *list;
-    out->vertices = copy->vertices;
-    out->commands = copy->commands;
-    return 1;
-}
-
 /* Runs one UI frame and records the copy and the draw into the command
  * buffer, with a dark clear color. */
 static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
@@ -650,7 +604,7 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
         return 0;
     }
     drawn = draw_list;
-    if (ui_scale != 1.0f && !scale_draw_list(&draw_list, &scaled_copy, &drawn)) {
+    if (ui_scale != 1.0f && !scaled_list_fill(&scaled_copy, &draw_list, ui_scale, &drawn)) {
         SDL_Log("cannot scale the UI frame");
         return 0;
     }
@@ -1272,8 +1226,7 @@ int main(int argc, char** argv) {
     }
     ok = screenshot != NULL ? save_screenshot(device, screenshot, &pointer)
                             : run_window(device, frames);
-    SDL_free(scaled_copy.vertices);
-    SDL_free(scaled_copy.commands);
+    scaled_list_free(&scaled_copy);
     SDL_DestroyGPUDevice(device);
     SDL_Quit();
     return ok ? 0 : 1;

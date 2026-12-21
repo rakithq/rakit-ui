@@ -22,7 +22,8 @@ add_custom_target(sample_fonts
     COMMENT "Copying the fonts of the samples"
     VERBATIM)
 
-add_executable(text text/main.c)
+# scaled_list.c has no SDL code, and a test of the C API also uses it.
+add_executable(text text/main.c text/scaled_list.c)
 target_link_libraries(text PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
 add_dependencies(text sample_fonts)
 add_custom_command(TARGET text POST_BUILD
