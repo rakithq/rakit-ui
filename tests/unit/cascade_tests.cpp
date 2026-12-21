@@ -1340,6 +1340,28 @@ TEST_CASE("cascade gives a child a color-mix() with currentcolor that uses its o
     CHECK(cascade.value("c", "text-shadow") == "rgb(26, 51, 77) 1px 1px 0px");
 }
 
+TEST_CASE("cascade reads 32 color-mix() functions one inside the other, and no more") {
+    // Each function has currentcolor on its left side, so all of them are
+    // open until the last one ends.
+    const auto nested = [](int depth) {
+        std::string text = "currentcolor";
+        for (int level = 0; level < depth; ++level) {
+            text = "color-mix(in srgb, currentcolor, " + text + ")";
+        }
+        return text;
+    };
+
+    const Cascade deepest(R"(<p id="a"></p>)",
+                          {"#a { color: #369; background-color: " + nested(32) + " }"});
+    const Cascade too_deep(R"(<p id="a"></p>)",
+                           {"#a { color: #369; background-color: " + nested(33) + " }"});
+
+    CHECK(deepest.value("a", "background-color") == "rgb(51, 102, 153)");
+    CHECK(deepest.diagnostics().empty());
+    CHECK(too_deep.value("a", "background-color") == "rgba(0, 0, 0, 0)");
+    CHECK(too_deep.diagnostics().starts_with("warning a.css 1:37 the value 'color-mix("));
+}
+
 TEST_CASE("cascade gives an error when it has no memory for a color-mix() with currentcolor") {
     // Each count of allocations before the failure gives an error or the
     // full styles, never a style without its mix.

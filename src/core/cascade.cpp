@@ -323,7 +323,6 @@ class Cascader {
         point_transitions();
         const std::size_t custom_count = custom_properties_.size();
         const std::size_t token_count = tokens_.size();
-        const std::size_t mix_count = color_mixes_.size();
         return ComputedStyles(ComputedStyles::Parts{
             .styles = std::move(styles_),
             .custom_properties = std::move(custom_properties_),
@@ -333,7 +332,6 @@ class Cascader {
             .color_mixes = std::move(color_mixes_),
             .full_custom_count = custom_count,
             .full_token_count = token_count,
-            .full_mix_count = mix_count,
         });
     }
 
@@ -347,14 +345,12 @@ class Cascader {
         // than the live ones, a full cascade frees them.
         constexpr std::size_t slack = 4096;
         if (parts.custom_properties.size() > (2 * parts.full_custom_count) + slack ||
-            parts.tokens.size() > (2 * parts.full_token_count) + slack ||
-            parts.color_mixes.size() > (2 * parts.full_mix_count) + slack) {
+            parts.tokens.size() > (2 * parts.full_token_count) + slack) {
             computed = ComputedStyles(std::move(parts));
             return std::unexpected(Error::invalid_argument);
         }
         const std::size_t full_custom_count = parts.full_custom_count;
         const std::size_t full_token_count = parts.full_token_count;
-        const std::size_t full_mix_count = parts.full_mix_count;
         styles_ = std::move(parts.styles);
         custom_properties_ = std::move(parts.custom_properties);
         tokens_ = std::move(parts.tokens);
@@ -371,7 +367,6 @@ class Cascader {
                 .color_mixes = std::move(color_mixes_),
                 .full_custom_count = full_custom_count,
                 .full_token_count = full_token_count,
-                .full_mix_count = full_mix_count,
             });
         };
         const std::span<const Node> nodes = dom_->nodes();

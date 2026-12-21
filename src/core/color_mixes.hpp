@@ -73,9 +73,6 @@ class ColorMixes {
         return std::exchange(out_of_memory_, false);
     }
 
-    // The number of steps of all mixes.
-    [[nodiscard]] std::size_t size() const noexcept { return steps_.size(); }
-
   private:
     struct Mix {
         std::uint16_t number;

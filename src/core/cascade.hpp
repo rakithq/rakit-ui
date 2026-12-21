@@ -61,20 +61,18 @@ class ComputedStyles {
         Array<std::uint8_t> tested;
         SoundNames sound_names;
         ColorMixes color_mixes;
-        // The sizes of the custom properties, the tokens and the mixes after the
+        // The sizes of the custom properties and of the tokens after the
         // last full cascade: recompute_styles() adds entries, and does not
         // remove the old ones.
         std::size_t full_custom_count;
         std::size_t full_token_count;
-        std::size_t full_mix_count;
     };
 
     explicit ComputedStyles(Parts parts) noexcept
         : styles_(std::move(parts.styles)), custom_properties_(std::move(parts.custom_properties)),
           tokens_(std::move(parts.tokens)), tested_(std::move(parts.tested)),
           sound_names_(std::move(parts.sound_names)), color_mixes_(std::move(parts.color_mixes)),
-          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count),
-          full_mix_count_(parts.full_mix_count) {}
+          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count) {}
 
     // Gives all arrays away. The object then has no styles.
     [[nodiscard]] Parts release_parts() noexcept {
@@ -87,7 +85,6 @@ class ComputedStyles {
             .color_mixes = std::move(color_mixes_),
             .full_custom_count = full_custom_count_,
             .full_token_count = full_token_count_,
-            .full_mix_count = full_mix_count_,
         };
     }
 
@@ -249,7 +246,6 @@ class ComputedStyles {
     ColorMixes color_mixes_;
     std::size_t full_custom_count_ = 0;
     std::size_t full_token_count_ = 0;
-    std::size_t full_mix_count_ = 0;
 };
 
 // The states of the elements for the cascade.

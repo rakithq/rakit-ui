@@ -795,6 +795,47 @@ TEST_CASE("a transition to a color-mix() with currentcolor follows a color trans
     CHECK(screen.computed("e", "background-color") == "rgb(128, 128, 128)");
 }
 
+TEST_CASE("a color-mix() with currentcolor that stays the same has no transition") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="e"></div>)",
+                              "#e { width: 10px; height: 10px; "
+                              "background-color: color-mix(in srgb, currentcolor, red); "
+                              "box-shadow: 0 0 color-mix(in srgb, currentcolor, red); "
+                              "transition: all 1s linear }\n"
+                              "#e:hover { width: 20px }");
+    REQUIRE(screen.ok());
+    EndRecorder ends{.screen = &screen, .lines = {}, .current = 0};
+    rkui_listener listener = 0;
+    REQUIRE(rkui_element_add_listener(screen.get(), screen.element("e"), RKUI_EVENT_TRANSITION_END,
+                                      &EndRecorder::record, &ends, &listener) == RKUI_OK);
+    CHECK(screen.move(5.0F, 5.0F) == 1);
+    step(screen, 0.0F);
+
+    step(screen, 1.0F);
+
+    REQUIRE(ends.lines.size() == 1);
+    CHECK(ends.lines.at(0) == "e width 1");
+}
+
+// As in Chrome, the alpha value stops at 1, and the premultiplied lightness
+// goes on: the gray gets lighter.
+TEST_CASE("an oklab transition past its end values keeps the alpha from 0 to 1") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<div id="e"></div>)",
+        "#e { width: 10px; height: 10px; "
+        "background-color: oklab(0.5 0 0 / 0.5); "
+        "transition: background-color 1s cubic-bezier(0.5, -1.5, 0.5, 2.5) }\n"
+        "#e.on { background-color: oklab(0.5 0 0) }");
+    REQUIRE(screen.ok());
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.8F);
+
+    CHECK(screen.computed("e", "background-color") == "rgb(124, 124, 124)");
+}
+
 // A transition keeps the color that its start value has when it starts. Chrome
 // resolves a start value with currentcolor at each frame.
 TEST_CASE("a transition from a color-mix() with currentcolor starts from its color") {
