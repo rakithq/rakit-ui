@@ -1560,6 +1560,19 @@ class Cascader {
 
 } // namespace
 
+SelectorMatcher::SelectorMatcher(const Dom& dom, const ElementStates& states) noexcept
+    : dom_(&dom), states_(states) {
+    const std::span<const Node> nodes = dom.nodes();
+    // The first node has no parent, and its siblings are the other ones.
+    for (NodeIndex index = nodes.empty() ? no_node : 0; index != no_node;
+         index = nodes[index].next_sibling) {
+        if (nodes[index].kind == NodeKind::element && nodes[index].name_or_text == "html") {
+            html_ = index;
+            break;
+        }
+    }
+}
+
 bool SelectorMatcher::matches_compound(const StyleSheet& sheet, const Compound& compound,
                                        NodeIndex index) const noexcept {
     const Node& element = node(index);
@@ -1657,6 +1670,11 @@ bool SelectorMatcher::matches_pseudo_class(PseudoClass pseudo_class,
         return has_state(index, element_state_focus);
     case PseudoClass::checked:
         return has_state(index, element_state_checked);
+    case PseudoClass::root:
+        // A browser puts all elements in an html element. In a document that
+        // has none, each element with no parent is a root, so that all
+        // elements get the variables of :root.
+        return html_ == no_node ? node(index).parent == no_node : index == html_;
     }
     std::unreachable();
 }

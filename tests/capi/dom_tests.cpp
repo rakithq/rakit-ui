@@ -52,7 +52,18 @@ TEST_CASE("query selector gives invalid argument for a selector that the CSS fil
     const InputFixture screen(host, R"x(<p class="item" id="b"></p>)x", "");
     REQUIRE(screen.ok());
 
-    for (const std::string_view selector : {"", "  ", "p + p", "p::before", ".item {", "p,", "#"}) {
+    for (const std::string_view selector : {
+             "",
+             "  ",
+             "p + p",
+             "p::-moz-any",
+             "p::before b",
+             "p::before, p + p",
+             ":host(p)",
+             ".item {",
+             "p,",
+             "#",
+         }) {
         rkui_element found = 7;
         CHECK(rkui_document_query_selector(screen.get(), screen.document(), selector.data(),
                                            selector.size(), &found) == RKUI_ERROR_INVALID_ARGUMENT);
@@ -142,6 +153,24 @@ data-class-first="name == 'Ana'">{{name}}</li></ul>)");
     CHECK(rkui_document_query_selector(screen.get(), screen.document(), ".first", 6, &first) ==
           RKUI_OK);
     CHECK(first == items[0]);
+}
+
+TEST_CASE("query selector finds the root element, and no element for a pseudo-element or :host, "
+          "as in a browser") {
+    TestHost host;
+    const InputFixture screen(host, R"x(<html id="a"><body><p id="b"></p></body></html>)x", "");
+    REQUIRE(screen.ok());
+
+    CHECK(query(screen, ":root") == screen.element("a"));
+    CHECK(query(screen, ":root p") == screen.element("b"));
+    CHECK(query(screen, "p:root") == 0);
+    CHECK(query(screen, "p::before") == 0);
+    CHECK(query(screen, ":host") == 0);
+    CHECK(query(screen, "p::before, :host, p") == screen.element("b"));
+    std::size_t count = 7;
+    CHECK(rkui_document_query_selector_all(screen.get(), screen.document(), "*::before", 9, nullptr,
+                                           0, &count) == RKUI_OK);
+    CHECK(count == 0);
 }
 
 TEST_CASE("query selector gives invalid handle for a document that is not loaded") {

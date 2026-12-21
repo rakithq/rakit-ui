@@ -700,10 +700,13 @@ RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rku
  *
  * The selectors are the same as in the style sheets: `*`, type, class, id,
  * compound selectors, the child and descendant combinators, selector lists
- * and the pseudo-classes :hover, :active, :focus, :enabled and :disabled. The
- * query uses the elements and attributes of the last rkui_update, and the
- * :hover, :active and :focus states of now: an input call changes them at
- * once.
+ * and the pseudo-classes :hover, :active, :focus, :enabled, :disabled,
+ * :checked and :root. In a document with no html element, :root matches each
+ * element with no parent. A selector with a pseudo-element such as ::before,
+ * or with :host, is valid but matches no element. The library does not
+ * support them with an argument, such as :host(p). The query uses the elements
+ * and attributes of the last rkui_update, and the :hover, :active and :focus
+ * states of now: an input call changes them at once.
  *
  * @param context The context of the document.
  * @param document The document.

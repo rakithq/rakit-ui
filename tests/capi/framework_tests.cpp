@@ -73,6 +73,8 @@ struct Counts {
     // Diagnostics with no line or no column, without the ones of images.
     int no_place = 0;
     int selectors = 0;
+    // Rules with a pseudo-element: the other selectors of the rule apply.
+    int pseudo_elements = 0;
     int at_rules = 0;
     int media_features = 0;
     int properties = 0;
@@ -128,6 +130,8 @@ Counts count_diagnostics(std::string_view text) {
         counts.no_place += has_place(rest) ? 0 : 1;
         if (message.starts_with("the selector ")) {
             ++counts.selectors;
+        } else if (message.starts_with("the pseudo-element ")) {
+            ++counts.pseudo_elements;
         } else if (message.starts_with("the at-rule ")) {
             ++counts.at_rules;
         } else if (message.starts_with("the media feature ")) {
@@ -184,6 +188,7 @@ std::string check_page(const Framework& framework, std::string_view page) {
     std::string row = std::string(framework.sheet) + " " + std::string(page);
     for (const int count : {
              counts.selectors,
+             counts.pseudo_elements,
              counts.at_rules,
              counts.media_features,
              counts.properties,
@@ -199,8 +204,8 @@ std::string check_page(const Framework& framework, std::string_view page) {
 } // namespace
 
 TEST_CASE("the pages of CSS frameworks load, and each skipped rule gives a warning with a place") {
-    std::string table =
-        "page | selectors | at-rules | media features | properties | HTML | images | others\n";
+    std::string table = "page | selectors | pseudo-elements | at-rules | media features | "
+                        "properties | HTML | images | others\n";
     for (const Framework& framework : frameworks) {
         for (const std::string_view page : pages) {
             table += check_page(framework, page);
