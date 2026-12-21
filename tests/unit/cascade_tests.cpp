@@ -723,6 +723,69 @@ TEST_CASE("cascade skips at-rules with a warning, and a charset rule with no war
                                    "warning a.css 4:7 the at-rule '@apply' is not supported\n");
 }
 
+TEST_CASE("cascade skips a nested rule with one warning, and keeps the declarations around it") {
+    const Cascade cascade("<div id=\"a\"></div>",
+                          {
+                              "div {\n"
+                              "  &:hover { height: 20px; }\n"
+                              "  height: 10px;\n"
+                              "  #--b:hover > p { height: 30px; width: 1px }\n"
+                              "  width: 100px;\n"
+                              "  a:hover { color: #0f0 }\n"
+                              "  background-color: #f00;\n"
+                              "  p { width: 2px }\n"
+                              "}",
+                          });
+
+    CHECK(cascade.value("a", "height") == "10px");
+    CHECK(cascade.value("a", "width") == "100px");
+    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:3 the nested rule '&:hover' is not supported\n"
+          "warning a.css 4:3 the nested rule '#--b:hover > p' is not supported\n"
+          "warning a.css 6:3 the nested rule 'a:hover' is not supported\n"
+          "warning a.css 8:3 the nested rule 'p' is not supported\n");
+}
+
+TEST_CASE("cascade reads a block in the value of a custom property, and not as a nested rule") {
+    const Cascade cascade(
+        "<div id=\"a\"></div>",
+        {"div { --a: {x:y; z:1}; --b :b {x} width: 1px; --c c { x:y } height: 2px }"});
+
+    CHECK(cascade.value("a", "--a") == "{x:y; z:1}");
+    CHECK(cascade.value("a", "--b") == "b {x} width: 1px");
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.diagnostics() == "warning a.css 1:47 the nested rule '--c c' is not supported\n");
+}
+
+TEST_CASE("cascade reads a value that is only a block as a value, and not as a nested rule") {
+    // The width with var() is valid until the cascade replaces the var(), so it wins over 5px.
+    const Cascade cascade(
+        R"(<div id="a"></div><p id="b"></p><b id="c"></b>)",
+        {
+            "div { width: 5px; width: {var(--x)}; }\n"
+            "p { width: 5px; width: {var(--x)} height: 2px; width: var(--x) {}; }\n"
+            "b { width: 5px; width: {var(--x)} }",
+        });
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("c", "width") == "auto");
+    CHECK(cascade.value("b", "width") == "5px");
+    CHECK(cascade.value("b", "height") == "2px");
+}
+
+TEST_CASE("cascade reads a style attribute with no nested rules, as a browser does") {
+    // A block in a style attribute ends at the next ';'.
+    const Cascade cascade("<div id=\"a\" style=\"height: 1px; &:hover { height: 2px } width: 3px; "
+                          "background-color: #f00\"></div>",
+                          {});
+
+    CHECK(cascade.value("a", "height") == "1px");
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
+}
+
 TEST_CASE("cascade decodes CSS escapes in names, as a browser does") {
     const Cascade cascade(
         R"(<div id="123" class="x a:b"></div><p id="b" class="&#x1F600; &#xFFFD;"></p>)",
