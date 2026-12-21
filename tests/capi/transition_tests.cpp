@@ -660,6 +660,72 @@ TEST_CASE("background-color and accent-color of currentcolor follow a color tran
     CHECK(screen.computed("child", "background-color") == "rgb(128, 128, 128)");
 }
 
+// The expected values come from Chrome 158. A color that is not in the legacy
+// syntax of CSS makes the transition mix in oklab (CSS Color 4, section 12).
+TEST_CASE("a color transition mixes in oklab when one of its colors is not a legacy color") {
+    struct Case {
+        const char* from;
+        const char* goal;
+        const char* middle;
+    };
+    constexpr std::array<Case, 11> cases = {{
+        {"red", "blue", "rgb(128, 0, 128)"},
+        {"#f00", "hsl(240 100% 50%)", "rgb(128, 0, 128)"},
+        {"rgb(255 0 0)", "hwb(240 0% 0%)", "rgb(128, 0, 128)"},
+        {"red", "rgb(0 0 255 / 0)", "rgba(255, 0, 0, 0.5)"},
+        {"oklch(0.628 0.2577 29.23)", "blue", "rgb(140, 83, 162)"},
+        {"red", "oklab(0.452 -0.0325 -0.3115)", "rgb(140, 83, 162)"},
+        {"lab(54.29 80.81 69.89)", "#00f", "rgb(140, 83, 162)"},
+        {"red", "lch(29.57 131.2 301.36)", "rgb(140, 83, 162)"},
+        {"color(srgb 1 0 0)", "blue", "rgb(140, 83, 162)"},
+        {"red", "color-mix(in srgb, blue, blue)", "rgb(140, 83, 162)"},
+        {"oklch(0.628 0.2577 29.23)", "transparent", "rgba(255, 0, 0, 0.5)"},
+    }};
+    for (const Case& colors : cases) {
+        TestHost host;
+        const InputFixture screen(host, R"(<div id="e"></div>)",
+                                  std::string("#e { width: 10px; height: 10px; "
+                                              "transition: all 1s linear; background-color: ") +
+                                      colors.from + "; box-shadow: 0 0 " + colors.from +
+                                      " }\n#e.on { background-color: " + colors.goal +
+                                      "; box-shadow: 0 0 " + colors.goal + " }");
+        REQUIRE(screen.ok());
+        set_class(screen, "e", "on", true);
+        step(screen, 0.0F);
+
+        step(screen, 0.5F);
+
+        const std::string middle = screen.computed("e", "background-color");
+        if (middle != colors.middle) {
+            std::printf("%s to %s: %s\n", colors.from, colors.goal, middle.c_str());
+        }
+        CHECK(middle == colors.middle);
+        CHECK(screen.computed("e", "box-shadow") == middle + " 0px 0px 0px 0px");
+    }
+}
+
+TEST_CASE("a color transition that stops in the middle of an oklab mix goes on in oklab") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="e"></div>)",
+                              "#e { width: 10px; height: 10px; background-color: red; "
+                              "transition: background-color 1s linear }\n"
+                              "#e.on { background-color: color(srgb 0 0 1) }\n"
+                              "#e.next { background-color: lime }");
+    REQUIRE(screen.ok());
+    set_class(screen, "e", "on", true);
+    step(screen, 0.0F);
+    step(screen, 0.5F);
+    set_class(screen, "e", "next", true);
+    step(screen, 0.0F);
+
+    step(screen, 0.5F);
+
+    // From rgb(140, 83, 162) to lime. Chrome gives rgb(125, 174, 131): it
+    // starts from the color before the rounding to bytes. The mix in sRGB
+    // is rgb(70, 169, 81).
+    CHECK(screen.computed("e", "background-color") == "rgb(124, 174, 130)");
+}
+
 // Chrome 158 mixes with currentcolor at each frame: at 0.5 s it gives
 // rgb(191, 64, 64) for both borders. The library keeps colors in bytes, so a
 // time with a color of whole bytes (0.4 s: rgb(102, 102, 102)) gives the

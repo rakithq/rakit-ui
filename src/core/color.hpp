@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/color_space.hpp"
 #include "core/css_tokenizer.hpp"
 
 #include <cstdint>
@@ -14,6 +15,12 @@ struct Color {
     std::uint8_t green;
     std::uint8_t blue;
     std::uint8_t alpha;
+    // True for a color in a legacy syntax of CSS: a name, a hex color, or
+    // rgb(), hsl() or hwb(). Two legacy colors mix in sRGB in a transition,
+    // and all others mix in oklab (CSS Color 4, section 12.1).
+    bool legacy = true;
+
+    bool operator==(const Color&) const = default;
 };
 
 // A color property value: a color, or currentcolor, which is the value of
@@ -29,6 +36,12 @@ enum class ColorError : std::uint8_t {
     // function are not correct.
     invalid,
 };
+
+// The sRGB color with full precision, and back to 8 bits per channel. A
+// color outside sRGB has each channel limited to the range from 0 to 1 (ADR
+// 0021). The result is a legacy color.
+SpaceColor to_space_color(Color color) noexcept;
+Color to_color(const SpaceColor& color) noexcept;
 
 // Reads a color of CSS Color 4 and 5: a name, transparent, currentcolor, a hex
 // color (#rgb, #rgba, #rrggbb or #rrggbbaa), or one of the functions rgb(),

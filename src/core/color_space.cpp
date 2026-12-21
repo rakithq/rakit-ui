@@ -672,7 +672,8 @@ SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second, double 
     } else if (target.missing[alpha_component]) {
         target.alpha = from.alpha;
     }
-    const double alpha = mix_values(from.alpha, target.alpha, progress);
+    // The progress of a transition can be outside 0 to 1.
+    const double alpha = std::clamp(mix_values(from.alpha, target.alpha, progress), 0.0, 1.0);
     result.alpha = no_alpha ? 0.0 : alpha;
     result.missing[alpha_component] = no_alpha;
 

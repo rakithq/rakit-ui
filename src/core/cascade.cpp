@@ -1142,17 +1142,12 @@ class Cascader {
     }
 
     static bool same_value_context(const ValueContext& first, const ValueContext& second) noexcept {
-        const auto same_color = [](Color one, Color two) noexcept {
-            return one.red == two.red && one.green == two.green && one.blue == two.blue &&
-                   one.alpha == two.alpha;
-        };
         return first.font_size == second.font_size &&
                first.root_font_size == second.root_font_size &&
                first.viewport.width == second.viewport.width &&
                first.viewport.height == second.viewport.height &&
                first.viewport.pixel_ratio == second.viewport.pixel_ratio &&
-               same_color(first.parent_color, second.parent_color) &&
-               same_color(first.color, second.color) &&
+               first.parent_color == second.parent_color && first.color == second.color &&
                first.parent_font_weight == second.parent_font_weight;
     }
 

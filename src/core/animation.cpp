@@ -1,6 +1,7 @@
 #include "core/animation.hpp"
 
 #include "core/color.hpp"
+#include "core/color_space.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"
 
@@ -172,9 +173,17 @@ Length mix_length(Length from, Length goal, double progress, bool non_negative) 
     return length_of(pixel_part, percent);
 }
 
-// Mixes two colors with premultiplied alpha, as CSS Color 4 interpolates
-// colors of the legacy sRGB syntax.
+// Mixes two colors with premultiplied alpha, as CSS Color 4, section 12.1,
+// interpolates colors: in sRGB when both are legacy colors, else in oklab.
 Color mix_color(Color from, Color goal, double progress) noexcept {
+    if (!from.legacy || !goal.legacy) {
+        Color mixed =
+            to_color(mix_colors(to_space_color(from), to_space_color(goal), progress,
+                                MixMethod{.space = ColorSpace::oklab, .hue = HueMethod::shorter}));
+        // The mix goes on in oklab when another transition starts from it.
+        mixed.legacy = false;
+        return mixed;
+    }
     const double from_alpha = static_cast<double>(from.alpha) / max_byte;
     const double to_alpha = static_cast<double>(goal.alpha) / max_byte;
     const double alpha = std::clamp(mix(from_alpha, to_alpha, progress), 0.0, 1.0);
@@ -195,11 +204,6 @@ Color mix_color(Color from, Color goal, double progress) noexcept {
         .blue = channel(from.blue, goal.blue),
         .alpha = static_cast<std::uint8_t>((alpha * max_byte) + half),
     };
-}
-
-bool same_color(Color first, Color second) noexcept {
-    return first.red == second.red && first.green == second.green && first.blue == second.blue &&
-           first.alpha == second.alpha;
 }
 
 Color resolved(const ColorValue& value, Color current) noexcept {
@@ -258,7 +262,7 @@ bool same_paint(Color first, float first_current, Color second, float second_cur
     if (first_current >= 1.0F && second_current >= 1.0F) {
         return true;
     }
-    return first_current == second_current && same_color(first, second);
+    return first_current == second_current && first == second;
 }
 
 // Mixes two colors with their parts of currentcolor (CSS Color 5: a mix

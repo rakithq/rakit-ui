@@ -339,18 +339,6 @@ std::uint8_t to_byte(double value) noexcept {
     return static_cast<std::uint8_t>((std::min(value, 1.0) * max_channel) + half + rounding);
 }
 
-// The color in sRGB with 8 bits per channel. A color outside sRGB has each
-// channel limited to the range from 0 to 1 (ADR 0021).
-Color to_color(const SpaceColor& color) noexcept {
-    const SpaceColor srgb = convert_color(color, ColorSpace::srgb);
-    return Color{
-        .red = to_byte(srgb.values[0]),
-        .green = to_byte(srgb.values[1]),
-        .blue = to_byte(srgb.values[2]),
-        .alpha = to_byte(srgb.alpha),
-    };
-}
-
 SpaceColor from_bytes(std::uint8_t red, std::uint8_t green, std::uint8_t blue,
                       std::uint8_t alpha) noexcept {
     return SpaceColor{
@@ -865,7 +853,31 @@ std::expected<SpaceColor, ColorError> parse_space_color(std::span<const Token> c
     }
 }
 
+// True for a function of the legacy syntax: rgb(), hsl(), hwb() and their
+// other names.
+bool is_legacy_function(std::string_view name) noexcept {
+    return std::ranges::any_of(color_functions, [name](const auto& entry) noexcept {
+        const auto& [function, space] = entry;
+        return equals_ignoring_ascii_case(name, function) &&
+               (space == ColorSpace::srgb || space == ColorSpace::hsl || space == ColorSpace::hwb);
+    });
+}
+
 } // namespace
+
+SpaceColor to_space_color(Color color) noexcept {
+    return from_bytes(color.red, color.green, color.blue, color.alpha);
+}
+
+Color to_color(const SpaceColor& color) noexcept {
+    const SpaceColor srgb = convert_color(color, ColorSpace::srgb);
+    return Color{
+        .red = to_byte(srgb.values[0]),
+        .green = to_byte(srgb.values[1]),
+        .blue = to_byte(srgb.values[2]),
+        .alpha = to_byte(srgb.alpha),
+    };
+}
 
 std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component) noexcept {
     if (component.size() == 1 && is_ident(component.front(), "currentcolor")) {
@@ -875,7 +887,10 @@ std::expected<ColorValue, ColorError> parse_color(std::span<const Token> compone
     if (!color) {
         return std::unexpected(color.error());
     }
-    return ColorValue{.color = to_color(*color), .is_current = false};
+    ColorValue value{.color = to_color(*color), .is_current = false};
+    const Token& token = component.front();
+    value.color.legacy = token.type != TokenType::function || is_legacy_function(token.value);
+    return value;
 }
 
 } // namespace rakit::ui
