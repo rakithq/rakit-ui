@@ -44,6 +44,31 @@ struct SpaceColor {
 // The same color in the space `space`. A missing component is 0.
 SpaceColor convert_color(const SpaceColor& color, ColorSpace space) noexcept;
 
+// The ways between two hues (CSS Color 4, section 12.4).
+enum class HueMethod : std::uint8_t {
+    shorter,
+    longer,
+    increasing,
+    decreasing,
+};
+
+// How to mix two colors.
+struct MixMethod {
+    ColorSpace space;
+    // Only for a space with a hue.
+    HueMethod hue;
+};
+
+// Mixes two colors with premultiplied alpha (CSS Color 4, section 12):
+// `progress` 0 gives `first` and 1 gives `second`. A component that is
+// missing in one color comes from the other color. The result is in the
+// space of `method`.
+SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second, double progress,
+                      const MixMethod& method) noexcept;
+
+// True for a space with a hue: lch, oklch, hsl or hwb.
+bool has_hue(ColorSpace space) noexcept;
+
 // A hue in degrees from 0 to 360: the rest after whole turns, exact as
 // fmod() is. As in Chrome, a hue above the largest float, infinity or NaN
 // gives 0.

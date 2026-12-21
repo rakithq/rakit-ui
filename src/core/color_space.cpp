@@ -97,6 +97,11 @@ constexpr RgbMatrices rec2020_matrices = {
 
 // The Bradford change between the white points D65 and D50 (CSS Color 4,
 // section 11).
+constexpr Matrix d65_to_d50 = {{
+    {1.0479297925449966, 0.022946870601609527, -0.050192266289205194},
+    {0.029627808770055674, 0.99043442675388, -0.01707379906341879},
+    {-0.009243040646204521, 0.015055191490298164, 0.751874281428137},
+}};
 constexpr Matrix d50_to_d65 = {{
     {0.9554734214880752, -0.023098454948764523, 0.06325924320057066},
     {-0.028369709333863583, 1.0099953980813041, 0.021041441191917306},
@@ -106,10 +111,20 @@ constexpr Vector d50_white = {0.9642956764295676, 1.0, 0.8251046025104602};
 
 // Oklab (CSS Color 4, section 9.2): XYZ to the cone responses, and their
 // cube roots to Oklab.
+constexpr Matrix xyz_to_lms = {{
+    {0.819022437996703, 0.3619062600528904, -0.1288737815209879},
+    {0.0329836539323885, 0.9292868615863434, 0.0361446663506424},
+    {0.0481771893596242, 0.2642395317527308, 0.6335478284694309},
+}};
 constexpr Matrix lms_to_xyz = {{
     {1.2268798758459243, -0.5578149944602172, 0.2813910456659647},
     {-0.04057574521480089, 1.1122868032803173, -0.07171105806551643},
     {-0.07637293667466004, -0.42149333240224324, 1.5869240198367818},
+}};
+constexpr Matrix lms_to_oklab = {{
+    {0.210454268309314, 0.7936177747023054, -0.0040720430116193},
+    {1.9779985324311684, -2.42859224204858, 0.450593709617411},
+    {0.0259040424655478, 0.7827717124575296, -0.8086757549230774},
 }};
 constexpr Matrix oklab_to_lms = {{
     {1.0, 0.396337777376175, 0.2158037573099136},
@@ -250,6 +265,20 @@ Vector lab_to_xyz(const Vector& lab) noexcept {
                         };
 }
 
+Vector xyz_to_lab(const Vector& xyz) noexcept {
+    Vector roots = d65_to_d50 * xyz;
+    for (std::size_t index = 0; index < roots.size(); ++index) {
+        const double ratio = roots.at(index) / d50_white.at(index);
+        roots.at(index) = ratio > lab_epsilon ? signed_power(ratio, third)
+                                              : ((lab_kappa * ratio) + lab_offset) / lab_lightness;
+    }
+    return {
+        (lab_lightness * roots[1]) - lab_offset,
+        lab_a_factor * (roots[0] - roots[1]),
+        lab_b_factor * (roots[1] - roots[2]),
+    };
+}
+
 Vector oklab_to_xyz(const Vector& oklab) noexcept {
     Vector lms = oklab_to_lms * oklab;
     for (double& value : lms) {
@@ -258,7 +287,23 @@ Vector oklab_to_xyz(const Vector& oklab) noexcept {
     return lms_to_xyz * lms;
 }
 
-// Lightness, chroma and hue to lightness, a and b.
+Vector xyz_to_oklab(const Vector& xyz) noexcept {
+    Vector lms = xyz_to_lms * xyz;
+    for (double& value : lms) {
+        value = signed_power(value, third);
+    }
+    return lms_to_oklab * lms;
+}
+
+// Lightness, a and b to lightness, chroma and hue, and back.
+Vector to_polar(const Vector& lab) noexcept {
+    return {
+        lab[0],
+        square_root((lab[1] * lab[1]) + (lab[2] * lab[2])),
+        wrapped_hue(angle_of(lab[2], lab[1])),
+    };
+}
+
 Vector from_polar(const Vector& lch) noexcept {
     const SineCosine angle = sine_cosine(lch[2]);
     return {lch[0], lch[1] * angle.cosine, lch[1] * angle.sine};
@@ -304,6 +349,71 @@ Vector hwb_to_srgb(const Vector& hwb) noexcept {
     return color;
 }
 
+// The hue of an sRGB color in degrees, or 0 for a gray (CSS Color 4,
+// section 7.2). The color can be outside sRGB.
+double srgb_hue(const Vector& rgb) noexcept {
+    constexpr double sector = 60.0;
+    constexpr double green_start = 2.0;
+    constexpr double blue_start = 4.0;
+    const double high = std::max({rgb[0], rgb[1], rgb[2]});
+    const double range = high - std::min({rgb[0], rgb[1], rgb[2]});
+    if (!(range > 0.0)) {
+        return 0.0;
+    }
+    if (high == rgb[0]) {
+        return wrapped_hue(sector * (rgb[1] - rgb[2]) / range);
+    }
+    if (high == rgb[1]) {
+        return sector * (((rgb[2] - rgb[0]) / range) + green_start);
+    }
+    return sector * (((rgb[0] - rgb[1]) / range) + blue_start);
+}
+
+Vector srgb_to_hsl(const Vector& rgb) noexcept {
+    constexpr double half = 0.5;
+    constexpr double half_turn = 180.0;
+    const double high = std::max({rgb[0], rgb[1], rgb[2]});
+    const double low = std::min({rgb[0], rgb[1], rgb[2]});
+    const double lightness = (high + low) * half;
+    const double room = std::min(lightness, 1.0 - lightness);
+    const double saturation = room == 0.0 ? 0.0 : (high - lightness) / room;
+    const double hue = srgb_hue(rgb);
+    // A color far outside sRGB can have a saturation below 0. The opposite
+    // hue with the positive saturation is the same color.
+    if (saturation < 0.0) {
+        return {wrapped_hue(hue + half_turn), -saturation, lightness};
+    }
+    return {hue, saturation, lightness};
+}
+
+Vector srgb_to_hwb(const Vector& rgb) noexcept {
+    return {
+        srgb_hue(rgb),
+        std::min({rgb[0], rgb[1], rgb[2]}),
+        1.0 - std::max({rgb[0], rgb[1], rgb[2]}),
+    };
+}
+
+// True for the forms of an sRGB color. A conversion between them does not go
+// through XYZ, so that it has almost no rounding.
+bool is_srgb_form(ColorSpace space) noexcept {
+    return space == ColorSpace::srgb || space == ColorSpace::hsl || space == ColorSpace::hwb;
+}
+
+Vector form_to_srgb(ColorSpace form, const Vector& values) noexcept {
+    if (form == ColorSpace::hsl) {
+        return hsl_to_srgb(values);
+    }
+    return form == ColorSpace::hwb ? hwb_to_srgb(values) : values;
+}
+
+Vector srgb_to_form(ColorSpace form, const Vector& rgb) noexcept {
+    if (form == ColorSpace::hsl) {
+        return srgb_to_hsl(rgb);
+    }
+    return form == ColorSpace::hwb ? srgb_to_hwb(rgb) : rgb;
+}
+
 // The color in XYZ with the white point D65, which connects all spaces.
 Vector to_xyz(ColorSpace space, const Vector& values) noexcept {
     switch (space) {
@@ -320,12 +430,178 @@ Vector to_xyz(ColorSpace space, const Vector& values) noexcept {
     case ColorSpace::oklch:
         return oklab_to_xyz(from_polar(values));
     case ColorSpace::hsl:
-        return rgb_to_xyz(rgb_space(ColorSpace::srgb), hsl_to_srgb(values));
     case ColorSpace::hwb:
-        return rgb_to_xyz(rgb_space(ColorSpace::srgb), hwb_to_srgb(values));
+        return rgb_to_xyz(rgb_space(ColorSpace::srgb), form_to_srgb(space, values));
     default:
         return rgb_to_xyz(rgb_space(space), values);
     }
+}
+
+Vector from_xyz(ColorSpace space, const Vector& xyz) noexcept {
+    switch (space) {
+    case ColorSpace::xyz_d65:
+        return xyz;
+    case ColorSpace::xyz_d50:
+        return d65_to_d50 * xyz;
+    case ColorSpace::lab:
+        return xyz_to_lab(xyz);
+    case ColorSpace::lch:
+        return to_polar(xyz_to_lab(xyz));
+    case ColorSpace::oklab:
+        return xyz_to_oklab(xyz);
+    case ColorSpace::oklch:
+        return to_polar(xyz_to_oklab(xyz));
+    case ColorSpace::hsl:
+    case ColorSpace::hwb:
+        return srgb_to_form(space, xyz_to_rgb(rgb_space(ColorSpace::srgb), xyz));
+    default:
+        return xyz_to_rgb(rgb_space(space), xyz);
+    }
+}
+
+// The types of components, as bits of a set. A missing component stays
+// missing in a space with a component of the same type (CSS Color 4,
+// section 12.2).
+using ComponentSet = std::uint16_t;
+// Also x, y and z.
+constexpr ComponentSet red_component = 1U << 0U;
+constexpr ComponentSet green_component = 1U << 1U;
+constexpr ComponentSet blue_component = 1U << 2U;
+constexpr ComponentSet lightness_component = 1U << 3U;
+// Chroma or saturation.
+constexpr ComponentSet colorfulness_component = 1U << 4U;
+constexpr ComponentSet hue_component = 1U << 5U;
+constexpr ComponentSet a_component = 1U << 6U;
+constexpr ComponentSet b_component = 1U << 7U;
+constexpr ComponentSet whiteness_component = 1U << 8U;
+constexpr ComponentSet blackness_component = 1U << 9U;
+
+std::array<ComponentSet, 3> component_types(ColorSpace space) noexcept {
+    switch (space) {
+    case ColorSpace::lab:
+    case ColorSpace::oklab:
+        return {lightness_component, a_component, b_component};
+    case ColorSpace::lch:
+    case ColorSpace::oklch:
+        return {lightness_component, colorfulness_component, hue_component};
+    case ColorSpace::hsl:
+        return {hue_component, colorfulness_component, lightness_component};
+    case ColorSpace::hwb:
+        return {hue_component, whiteness_component, blackness_component};
+    default:
+        return {red_component, green_component, blue_component};
+    }
+}
+
+// The types of the components that are missing in a color, and of those that
+// are then also missing in another space.
+ComponentSet missing_types(const SpaceColor& color) noexcept {
+    constexpr ComponentSet all = 0xFFFF;
+    constexpr unsigned rectangular = a_component | b_component;
+    constexpr unsigned polar = colorfulness_component | hue_component;
+    constexpr unsigned shade = lightness_component | colorfulness_component;
+    constexpr unsigned white_and_black = whiteness_component | blackness_component;
+    const std::array<ComponentSet, 3> types = component_types(color.space);
+    unsigned missing = 0;
+    for (std::size_t index = 0; index < types.size(); ++index) {
+        missing |= color.missing.at(index) ? types.at(index) : 0U;
+    }
+    if (missing == (unsigned{types[0]} | types[1] | types[2])) {
+        return all;
+    }
+    // a and b together say the same as chroma and hue together.
+    if ((missing & rectangular) == rectangular || (missing & polar) == polar) {
+        missing |= rectangular | polar;
+    }
+    // Whiteness and blackness together say the same as lightness and chroma
+    // together.
+    if ((missing & shade) == shade || (missing & white_and_black) == white_and_black) {
+        missing |= shade | white_and_black;
+    }
+    return static_cast<ComponentSet>(missing);
+}
+
+// The place of the hue in a space that has one.
+std::size_t hue_index(ColorSpace space) noexcept {
+    return is_srgb_form(space) ? 0 : 2;
+}
+
+// True when a color that comes from another space has no hue: it is a gray.
+// The limits are above the rounding of the conversion. As in Chrome, lch and
+// oklch have the same limit for the chroma.
+bool is_gray(ColorSpace space, const Vector& values) noexcept {
+    constexpr double chroma_limit = 0.02;
+    constexpr double srgb_limit = 1e-6;
+    if (!is_srgb_form(space)) {
+        return values[1] <= chroma_limit;
+    }
+    const Vector rgb = form_to_srgb(space, values);
+    return std::max({rgb[0], rgb[1], rgb[2]}) - std::min({rgb[0], rgb[1], rgb[2]}) <= srgb_limit;
+}
+
+// The color in the space of a mix, with the components that have no value in
+// that space.
+SpaceColor prepare_for_mix(const SpaceColor& color, ColorSpace space) noexcept {
+    if (color.space == space) {
+        return color;
+    }
+    SpaceColor result = convert_color(color, space);
+    const ComponentSet missing = missing_types(color);
+    const std::array<ComponentSet, 3> types = component_types(space);
+    for (std::size_t index = 0; index < types.size(); ++index) {
+        result.missing.at(index) = (types.at(index) & missing) != 0;
+    }
+    if (has_hue(space) && is_gray(space, result.values)) {
+        result.missing.at(hue_index(space)) = true;
+    }
+    return result;
+}
+
+// The lightness of 100% in a space of the lab type, or 0 for other spaces.
+double full_lightness(ColorSpace space) noexcept {
+    constexpr double lab_white = 100.0;
+    switch (space) {
+    case ColorSpace::lab:
+    case ColorSpace::lch:
+        return lab_white;
+    case ColorSpace::oklab:
+    case ColorSpace::oklch:
+        return 1.0;
+    default:
+        return 0.0;
+    }
+}
+
+// Adds a turn to one of the hues, so that the straight way between them is
+// the way of `method`.
+void adjust_hues(double& first, double& second, HueMethod method) noexcept {
+    constexpr double turn = 360.0;
+    constexpr double half_turn = 180.0;
+    const double difference = second - first;
+    bool raise_first = false;
+    bool raise_second = false;
+    switch (method) {
+    case HueMethod::shorter:
+        raise_first = difference > half_turn;
+        raise_second = difference < -half_turn;
+        break;
+    case HueMethod::longer:
+        raise_first = difference > 0.0 && difference < half_turn;
+        raise_second = difference > -half_turn && difference <= 0.0;
+        break;
+    case HueMethod::increasing:
+        raise_second = difference < 0.0;
+        break;
+    case HueMethod::decreasing:
+        raise_first = difference > 0.0;
+        break;
+    }
+    first += raise_first ? turn : 0.0;
+    second += raise_second ? turn : 0.0;
+}
+
+double mix_values(double first, double second, double progress) noexcept {
+    return (first * (1.0 - progress)) + (second * progress);
 }
 
 } // namespace
@@ -355,20 +631,71 @@ double wrapped_hue(double degrees) noexcept {
     return negative && rest > 0.0 ? turn - rest : rest;
 }
 
+bool has_hue(ColorSpace space) noexcept {
+    return space == ColorSpace::lch || space == ColorSpace::oklch || space == ColorSpace::hsl ||
+           space == ColorSpace::hwb;
+}
+
 SpaceColor convert_color(const SpaceColor& color, ColorSpace space) noexcept {
     if (color.space == space) {
         return color;
     }
     SpaceColor result{.space = space, .values = {}, .alpha = color.alpha, .missing = {}};
     result.missing[alpha_component] = color.missing[alpha_component];
-    if (space == ColorSpace::srgb && color.space == ColorSpace::hsl) {
-        // hsl() and hwb() are sRGB in another form: no XYZ, so that their
-        // channels have no rounding.
-        result.values = hsl_to_srgb(color.values);
-    } else if (space == ColorSpace::srgb && color.space == ColorSpace::hwb) {
-        result.values = hwb_to_srgb(color.values);
-    } else {
-        result.values = xyz_to_rgb(rgb_space(space), to_xyz(color.space, color.values));
+    result.values = is_srgb_form(space) && is_srgb_form(color.space)
+                        ? srgb_to_form(space, form_to_srgb(color.space, color.values))
+                        : from_xyz(space, to_xyz(color.space, color.values));
+    return result;
+}
+
+SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second, double progress,
+                      const MixMethod& method) noexcept {
+    SpaceColor from = prepare_for_mix(first, method.space);
+    SpaceColor target = prepare_for_mix(second, method.space);
+    SpaceColor result{.space = method.space, .values = {}, .alpha = 1.0, .missing = {}};
+    // A component that is missing in one color has the value of the other
+    // color. The result has no value for a component that both do not have.
+    for (std::size_t index = 0; index < result.values.size(); ++index) {
+        if (from.missing.at(index)) {
+            from.values.at(index) = target.values.at(index);
+        } else if (target.missing.at(index)) {
+            target.values.at(index) = from.values.at(index);
+        }
+        result.missing.at(index) = from.missing.at(index) && target.missing.at(index);
+    }
+    const bool no_alpha = from.missing[alpha_component] && target.missing[alpha_component];
+    if (no_alpha) {
+        from.alpha = 1.0;
+        target.alpha = 1.0;
+    } else if (from.missing[alpha_component]) {
+        from.alpha = target.alpha;
+    } else if (target.missing[alpha_component]) {
+        target.alpha = from.alpha;
+    }
+    const double alpha = mix_values(from.alpha, target.alpha, progress);
+    result.alpha = no_alpha ? 0.0 : alpha;
+    result.missing[alpha_component] = no_alpha;
+
+    const double lightness_limit = full_lightness(method.space);
+    // The hue is an angle, so it has no premultiplied form.
+    const std::size_t hue = has_hue(method.space) ? hue_index(method.space) : result.values.size();
+    for (std::size_t index = 0; index < result.values.size(); ++index) {
+        double start = from.values.at(index);
+        double end = target.values.at(index);
+        if (result.missing.at(index)) {
+            continue;
+        }
+        if (index == hue) {
+            adjust_hues(start, end, method.hue);
+            result.values.at(index) = wrapped_hue(mix_values(start, end, progress));
+        } else if (alpha > 0.0) {
+            double value = mix_values(start * from.alpha, end * target.alpha, progress);
+            // As in Chrome, the premultiplied lightness has limits.
+            if (index == 0 && lightness_limit > 0.0) {
+                value = std::clamp(value, 0.0, lightness_limit);
+            }
+            result.values.at(index) = value / alpha;
+        }
     }
     return result;
 }

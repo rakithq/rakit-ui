@@ -30,9 +30,10 @@ enum class ColorError : std::uint8_t {
     invalid,
 };
 
-// Reads a color of CSS Color 4: a name, transparent, currentcolor, a hex
+// Reads a color of CSS Color 4 and 5: a name, transparent, currentcolor, a hex
 // color (#rgb, #rgba, #rrggbb or #rrggbbaa), or one of the functions rgb(),
-// rgba(), hsl(), hsla(), hwb(), lab(), lch(), oklab(), oklch() and color().
+// rgba(), hsl(), hsla(), hwb(), lab(), lch(), oklab(), oklch(), color()
+// and color-mix().
 // `component` is one component value: one token, or a function token and all
 // tokens up to its ')'. The result is an sRGB color with 8 bits per channel.
 std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component) noexcept;

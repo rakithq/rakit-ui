@@ -895,7 +895,7 @@ TEST_CASE("cascade gives a warning for a color function that Chrome rejects") {
                             "warning a.css 1:47 the value '" + text +
                                 "' of 'background-color' is not supported: use a color name, "
                                 "#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), "
-                                "hwb(), lab(), lch(), oklab(), oklch(), color(), "
+                                "hwb(), lab(), lch(), oklab(), oklch(), color(), color-mix(), "
                                 "transparent or currentcolor\n";
         if (!kept || !warned) {
             std::printf("value: %s\n%s", text.c_str(), cascade.diagnostics().c_str());
@@ -928,6 +928,25 @@ void check_colors(std::span<const ColorCase> cases) {
                         computed.c_str(), cascade.diagnostics().c_str());
         }
         CHECK(same);
+    }
+}
+
+// Checks that each value gives a warning, and that the declaration before it
+// stays.
+void check_invalid_colors(std::span<const std::string_view> values) {
+    for (const std::string_view value : values) {
+        const std::string text(value);
+        const Cascade cascade(R"(<p id="a"></p>)",
+                              {"#a { background-color: red; background-color: " + text + " }"});
+
+        const bool kept = cascade.value("a", "background-color") == "rgb(255, 0, 0)";
+        const bool warned = cascade.diagnostics().starts_with("warning a.css 1:47 the value '" +
+                                                              text + "' of 'background-color'");
+        if (!kept || !warned) {
+            std::printf("value: %s\n%s", text.c_str(), cascade.diagnostics().c_str());
+        }
+        CHECK(kept);
+        CHECK(warned);
     }
 }
 
@@ -1045,20 +1064,193 @@ TEST_CASE("cascade gives a warning for a color space function that is not valid"
         "color(srgb 1 0 0) red",
         "colour(srgb 1 0 0)",
     };
-    for (const std::string_view value : values) {
-        const std::string text(value);
-        const Cascade cascade(R"(<p id="a"></p>)",
-                              {"#a { background-color: red; background-color: " + text + " }"});
+    check_invalid_colors(values);
+}
 
-        const bool kept = cascade.value("a", "background-color") == "rgb(255, 0, 0)";
-        const bool warned = cascade.diagnostics().starts_with("warning a.css 1:47 the value '" +
-                                                              text + "' of 'background-color'");
-        if (!kept || !warned) {
-            std::printf("value: %s\n%s", text.c_str(), cascade.diagnostics().c_str());
-        }
-        CHECK(kept);
-        CHECK(warned);
-    }
+TEST_CASE("cascade mixes two colors with color-mix() in each color space") {
+    constexpr std::array<ColorCase, 22> cases = {{
+        {"color-mix(in srgb, red, blue)", "rgb(128, 0, 128)"},
+        {"color-mix(in srgb, red 25%, blue)", "rgb(64, 0, 191)"},
+        {"color-mix(in srgb, red, blue 25%)", "rgb(191, 0, 64)"},
+        {"color-mix(in srgb, 25% red, blue)", "rgb(64, 0, 191)"},
+        {"color-mix(in srgb-linear, red, blue)", "rgb(188, 0, 188)"},
+        {"color-mix(in display-p3, red, lime)", "rgb(180, 150, 26)"},
+        // Green is 128 in Chrome, whose matrix for a98-rgb has fewer digits:
+        // there, the green of red is -0.006 and not 0.
+        {"color-mix(in a98-rgb, red, lime)", "rgb(200, 129, 0)"},
+        {"color-mix(in prophoto-rgb, red, blue)", "rgb(186, 3, 157)"},
+        {"color-mix(in rec2020, red, blue)", "rgb(162, 19, 147)"},
+        {"color-mix(in lab, red, blue)", "rgb(193, 0, 136)"},
+        {"color-mix(in lab, oklch(0.7 0.15 200), white)", "rgb(146, 221, 225)"},
+        {"color-mix(in oklab, red, blue)", "rgb(140, 83, 162)"},
+        {"color-mix(red, blue)", "rgb(140, 83, 162)"},
+        {"color-mix(in xyz, red, blue)", "rgb(188, 0, 188)"},
+        {"color-mix(in xyz-d50, red, blue)", "rgb(188, 0, 188)"},
+        {"color-mix(in xyz-d65, red, blue)", "rgb(188, 0, 188)"},
+        {"color-mix(in hsl, red, blue)", "rgb(255, 0, 255)"},
+        {"color-mix(in hsl, red 30%, lime 30%)", "rgba(255, 255, 0, 0.6)"},
+        {"color-mix(in hwb, red, blue)", "rgb(255, 0, 255)"},
+        {"color-mix(in lch, red, blue)", "rgb(245, 0, 134)"},
+        {"color-mix(in lch decreasing hue, red, blue)", "rgb(245, 0, 134)"},
+        {"color-mix(in oklch, red, blue)", "rgb(186, 0, 194)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade mixes hues with the hue method of color-mix()") {
+    constexpr std::array<ColorCase, 11> cases = {{
+        {"color-mix(in oklch shorter hue, red, blue)", "rgb(186, 0, 194)"},
+        {"color-mix(in oklch longer hue, red, blue)", "rgb(0, 147, 0)"},
+        {"color-mix(in oklch increasing hue, red, blue)", "rgb(0, 147, 0)"},
+        {"color-mix(in oklch decreasing hue, red, blue)", "rgb(186, 0, 194)"},
+        {"color-mix(in oklch longer hue, oklch(0.6 0.1 40), oklch(0.6 0.1 40))",
+         "rgb(35, 142, 169)"},
+        {"color-mix(in oklch longer hue, oklch(0.6 0.1 200), oklch(0.6 0.1 40))",
+         "rgb(137, 114, 179)"},
+        {"color-mix(in oklch longer hue, oklch(0.6 0.1 300), oklch(0.6 0.1 40))",
+         "rgb(51, 147, 119)"},
+        {"color-mix(in hsl shorter hue, hsl(350 100% 50%), hsl(30 100% 50%))", "rgb(255, 43, 0)"},
+        {"color-mix(in hsl increasing hue, hsl(350 100% 50%), hsl(30 100% 50%))",
+         "rgb(255, 43, 0)"},
+        {"color-mix(in hsl decreasing hue, hsl(30 100% 50%), hsl(30 100% 50%))",
+         "rgb(255, 128, 0)"},
+        {"COLOR-MIX(IN OKLCH LONGER HUE, RED, BLUE)", "rgb(0, 147, 0)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade reads the percentages and the alpha values of color-mix()") {
+    // A sum above 100% has no effect on the alpha value, and a sum below 100%
+    // makes the color more transparent.
+    constexpr std::array<ColorCase, 9> cases = {{
+        {"color-mix(in srgb, red 80%, blue 80%)", "rgb(128, 0, 128)"},
+        {"color-mix(in srgb, red 20%, blue 20%)", "rgba(128, 0, 128, 0.4)"},
+        {"color-mix(in srgb, red 0%, blue 0%)", "rgba(128, 0, 128, 0)"},
+        {"color-mix(in srgb, red 100%, blue)", "rgb(255, 0, 0)"},
+        {"color-mix(in srgb, red, blue 100%)", "rgb(0, 0, 255)"},
+        {"color-mix(in oklab, #3b82f6 50%, transparent)", "rgba(59, 130, 246, 0.5)"},
+        {"color-mix(in srgb, rgb(255 0 0 / 0.2), blue)", "rgba(43, 0, 213, 0.6)"},
+        {"color-mix(in oklch, rgb(255 0 0 / 0.5) 30%, transparent)", "rgba(255, 0, 0, 0.15)"},
+        {"color-mix(in srgb, transparent, transparent)", "rgba(0, 0, 0, 0)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade mixes nested colors, grays and colors outside sRGB with color-mix()") {
+    // A gray has no hue, so the hue of the other color stays. The result of
+    // an inner color-mix() keeps its full precision.
+    constexpr std::array<ColorCase, 11> cases = {{
+        // Red is 115.48 in Chrome, where white has a chroma of 0.00005 from
+        // float rounding. The exact value is above 115.5.
+        {"color-mix(in oklch, white, blue)", "rgb(116, 163, 255)"},
+        {"color-mix(in lch, blue, gray)", "rgb(110, 79, 192)"},
+        {"color-mix(in hsl, white, blue)", "rgb(159, 159, 223)"},
+        {"color-mix(in hwb, black, rgb(0 128 255))", "rgb(0, 64, 128)"},
+        {"color-mix(in oklab, color-mix(in srgb, red, blue), white 75%)", "rgb(226, 197, 223)"},
+        {"color-mix(in srgb, color-mix(in srgb, color-mix(in srgb, white, black), black), white)",
+         "rgb(159, 159, 159)"},
+        {"color-mix(in oklch, oklch(0.7 0.4 30), oklch(0.7 0.4 90))", "rgb(255, 0, 0)"},
+        {"color-mix(in hsl, hsl(120deg 10% 20%), hsl(30deg 30% 40%))", "rgb(84, 92, 61)"},
+        {"color-mix(in hwb, hwb(120 80% 60%), hwb(30 10% 20%))", "rgb(143, 153, 115)"},
+        {"color-mix(in hsl, color(display-p3 0 1 0), white 50%)", "rgb(16, 255, 54)"},
+        {"color-mix(in srgb, rgb(10.4 20.6 30.5), rgb(11.4 21.6 31.5))", "rgb(11, 21, 31)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade fills a missing component of color-mix() from the other color") {
+    // A missing component stays missing in a space with the same type of
+    // component: red and x, lightness, chroma and saturation, hue, or a and b.
+    constexpr std::array<ColorCase, 15> cases = {{
+        {"color-mix(in oklch, oklch(none 0.1 30), oklch(0.7 0.2 90))", "rgb(225, 133, 40)"},
+        {"color-mix(in oklch, oklch(0.5 none 30), oklch(0.7 0.2 90))", "rgb(209, 87, 0)"},
+        {"color-mix(in oklch, oklch(0.5 0.1 none), oklch(0.7 0.2 90))", "rgb(163, 122, 0)"},
+        {"color-mix(in oklch, oklch(0.5 0.1 none), oklch(0.7 0.2 none))", "rgb(197, 84, 124)"},
+        {"color-mix(in srgb, rgb(255 0 0 / none), rgb(0 0 255 / 0.5))", "rgba(128, 0, 128, 0.5)"},
+        {"color-mix(in srgb, rgb(255 0 0 / none), rgb(0 0 255 / none))", "rgba(128, 0, 128, 0)"},
+        {"color-mix(in srgb, color(srgb none 0.5 0), color(srgb 1 0 0))", "rgb(255, 64, 0)"},
+        {"color-mix(in display-p3, color(srgb none 0.5 0), color(display-p3 1 0 0))",
+         "rgb(255, 24, 0)"},
+        {"color-mix(in xyz, color(srgb none 0.5 0), color(xyz 1 0 0))", "rgb(255, 0, 65)"},
+        {"color-mix(in oklch, lab(none 20 30), oklch(0.7 0.2 90))", "rgb(255, 0, 0)"},
+        {"color-mix(in oklch, hsl(none 50% 50%), oklch(0.7 0.2 90))", "rgb(178, 127, 0)"},
+        {"color-mix(in oklch, hsl(30 none 50%), oklch(0.7 0.2 90))", "rgb(190, 132, 0)"},
+        {"color-mix(in oklab, lab(50 none 30), oklab(0.7 0.2 0.1))", "rgb(241, 59, 69)"},
+        {"color-mix(in hsl, color(srgb none 0.5 0), hsl(200 50% 50%))", "rgb(24, 167, 120)"},
+        {"color-mix(in lch, hwb(none 20% 20%), lch(50 40 200))", "rgb(0, 137, 146)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade fills a set of missing components of color-mix() from the other color") {
+    // The color without lightness is a and b together, chroma and hue
+    // together, or saturation and hue together. The color without hue is
+    // whiteness and blackness together, or lightness and chroma or saturation
+    // together. A color with no component at all adds nothing.
+    constexpr std::array<ColorCase, 15> cases = {{
+        {"color-mix(in oklch, lab(50 none none), oklch(0.6 0.1 200))", "rgb(0, 141, 147)"},
+        {"color-mix(in oklab, oklch(0.5 none none), oklab(0.6 0.1 0.2))", "rgb(196, 65, 0)"},
+        {"color-mix(in lab, hsl(none none 50%), lab(60 20 20))", "rgb(177, 122, 102)"},
+        {"color-mix(in hsl, lab(50 none none), hsl(200 50% 40%))", "rgb(55, 129, 166)"},
+        {"color-mix(in oklab, oklch(0.5 none 20), oklab(0.6 0.1 0.2))", "rgb(158, 97, 30)"},
+        {"color-mix(in oklab, oklch(0.5 0.1 none), oklab(0.6 0.1 0.2))", "rgb(178, 81, 28)"},
+        {"color-mix(in lch, #369, hwb(100 none none))", "rgb(0, 112, 113)"},
+        {"color-mix(in oklch, #369, hwb(100 none none))", "rgb(0, 116, 116)"},
+        {"color-mix(in hwb, #369, lch(none none 100))", "rgb(51, 102, 153)"},
+        {"color-mix(in hwb, #369, hsl(100 none none))", "rgb(51, 102, 153)"},
+        {"color-mix(in oklab, rgb(none none none), oklab(0.6 0.1 0.2))", "rgb(214, 82, 0)"},
+        {"color-mix(in hwb, hsl(none none none), hwb(200 50% 40%))", "rgb(128, 145, 153)"},
+        {"color-mix(in srgb, lab(none none none), color(srgb 0.6 0.4 0.2))", "rgb(153, 102, 51)"},
+        {"color-mix(in srgb, lab(none none 20), color(srgb 0.6 0.4 0.2))", "rgb(85, 50, 9)"},
+        {"color-mix(in xyz, rgb(none none 50), color(xyz 0.6 0.4 0.2))", "rgb(255, 116, 77)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade limits the lightness of a color-mix() result") {
+    // The colors outside sRGB have a lightness below 0% or above 100%.
+    constexpr std::array<ColorCase, 5> cases = {{
+        {"color-mix(in lch, color(srgb-linear -0.1 -0.2 -0.3), white)", "rgb(58, 0, 0)"},
+        {"color-mix(in lab, color(srgb-linear -0.1 -0.2 -0.3), white)", "rgb(58, 0, 0)"},
+        {"color-mix(in oklab, color(srgb-linear -0.1 -0.2 -0.3), oklab(0.8 0 0))", "rgb(12, 3, 0)"},
+        {"color-mix(in lab, color(srgb 2 2 2), color(srgb 2 1 2))", "rgb(255, 215, 255)"},
+        {"color-mix(in lch, color(srgb 2 1 2), color(srgb 2 1 2))", "rgb(255, 147, 255)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade gives a warning for a color-mix() that is not valid") {
+    const std::array<std::string_view, 28> values = {
+        "color-mix()",
+        "color-mix(in srgb)",
+        "color-mix(in srgb, red)",
+        "color-mix(in srgb, red, blue, lime)",
+        "color-mix(in srgb, red, blue,)",
+        "color-mix(in srgb red, blue)",
+        "color-mix(in srgb,, red, blue)",
+        "color-mix(srgb, red, blue)",
+        "color-mix(in, red, blue)",
+        "color-mix(in cmyk, red, blue)",
+        "color-mix(in srgb shorter hue, red, blue)",
+        "color-mix(in lch hue, red, blue)",
+        "color-mix(in lch shorter, red, blue)",
+        "color-mix(in lch hue shorter, red, blue)",
+        "color-mix(in lch specified hue, red, blue)",
+        "color-mix(in lch shorter hue hue, red, blue)",
+        "color-mix(in srgb, red -10%, blue)",
+        "color-mix(in srgb, red 110%, blue)",
+        "color-mix(in srgb, red 20, blue)",
+        "color-mix(in srgb, 20% red 20%, blue)",
+        "color-mix(in srgb, 20%, blue)",
+        "color-mix(in srgb, red none, blue)",
+        "color-mix(in srgb, red blue, lime)",
+        "color-mix(in srgb, rgb(1 2), blue)",
+        "color-mix(in srgb, nocolor, blue)",
+        "color-mix(in srgb, color-mix(in srgb, red), blue)",
+        "color-mix(in srgb, red, blue) red",
+        "color-mix(in srgb / red, blue)",
+    };
+    check_invalid_colors(values);
 }
 
 TEST_CASE("cascade reads a color function after the values of its var() calls") {
