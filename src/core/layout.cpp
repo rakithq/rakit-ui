@@ -49,7 +49,7 @@ struct SizeLimits {
 // and for a percentage of an indefinite basis. A percentage of a large
 // basis stays inside max_length, as a length does, so that sums of a few
 // sizes stay finite.
-float resolve(const Length& length, float basis) noexcept {
+float resolve(const Length& length, float basis, const Style& style) noexcept {
     if (length.type == LengthType::pixels) {
         return length.value;
     }
@@ -61,15 +61,17 @@ float resolve(const Length& length, float basis) noexcept {
         const float part = basis >= 0.0F ? basis * length.percent / hundred : 0.0F;
         return std::clamp(length.value + part, -max_length, max_length);
     }
+    if (length.type == LengthType::formula) {
+        return static_cast<float>(
+            resolve_length(length, static_cast<double>(std::max(basis, 0.0F)), style.formulas));
+    }
     return 0.0F;
 }
 
 // True when a size has a value in px: a length, or a percentage of a
 // definite basis.
 bool is_definite(const Length& length, float basis) noexcept {
-    return length.type == LengthType::pixels ||
-           ((length.type == LengthType::percent || length.type == LengthType::mixed) &&
-            basis >= 0.0F);
+    return length.type == LengthType::pixels || (length.has_percent() && basis >= 0.0F);
 }
 
 // The size of a number with no sign. <cmath> is not one of the headers of
@@ -494,10 +496,10 @@ class LayoutEngine {
             (content_height >= 0.0F ? content_height : limits.clamp(content.content_height)) +
             vertical_edges;
         share_free_space(style.inset[side_left], style.inset[side_right], style.margin[side_left],
-                         style.margin[side_right], width, box.width, box.margin.left,
+                         style.margin[side_right], width, box.width, style, box.margin.left,
                          box.margin.right);
         share_free_space(style.inset[side_top], style.inset[side_bottom], style.margin[side_top],
-                         style.margin[side_bottom], height, box.height, box.margin.top,
+                         style.margin[side_bottom], height, box.height, style, box.margin.top,
                          box.margin.bottom);
         Offset static_place = static_place_of(index);
         if (const NodeIndex parent = nodes_[index].parent;
@@ -508,10 +510,10 @@ class LayoutEngine {
         }
         box.x = left + place_between(style.inset[side_left], style.inset[side_right], width,
                                      box.margin.left, box.margin.right, box.width,
-                                     static_place.x - left);
+                                     static_place.x - left, style);
         box.y = top + place_between(style.inset[side_top], style.inset[side_bottom], height,
                                     box.margin.top, box.margin.bottom, box.height,
-                                    static_place.y - top);
+                                    static_place.y - top, style);
         scratch_[index].offset_node = scratch_[index].positioned_parent;
         scratch_[index].viewport_offset = scratch_[index].positioned_parent == no_node;
     }
@@ -529,7 +531,8 @@ class LayoutEngine {
         }
         // The available space is the holder less the insets that are not
         // auto.
-        const float available = size - resolve(start, size) - resolve(end, size) - margins - edges;
+        const float available =
+            size - resolve(start, size, style) - resolve(end, size, style) - margins - edges;
         if (!start.is_auto() && !end.is_auto()) {
             return std::max(available, 0.0F);
         }
@@ -544,13 +547,13 @@ class LayoutEngine {
     // section 5.1): equal margins, or start margin 0 when it is negative.
     static void share_free_space(const Length& start, const Length& end, const Length& margin_start,
                                  const Length& margin_end, float size, float box_size,
-                                 float& used_start, float& used_end) noexcept {
+                                 const Style& style, float& used_start, float& used_end) noexcept {
         if (start.is_auto() || end.is_auto() ||
             (!margin_start.is_auto() && !margin_end.is_auto())) {
             return;
         }
-        const float free =
-            size - resolve(start, size) - resolve(end, size) - box_size - used_start - used_end;
+        const float free = size - resolve(start, size, style) - resolve(end, size, style) -
+                           box_size - used_start - used_end;
         if (margin_start.is_auto() && margin_end.is_auto()) {
             used_start = std::max(free * half, 0.0F);
             used_end = free - used_start;
@@ -567,12 +570,12 @@ class LayoutEngine {
     // corner in the flow).
     [[nodiscard]] static float place_between(const Length& start, const Length& end, float size,
                                              float margin_start, float margin_end, float box_size,
-                                             float static_offset) noexcept {
+                                             float static_offset, const Style& style) noexcept {
         if (!start.is_auto()) {
-            return resolve(start, size) + margin_start;
+            return resolve(start, size, style) + margin_start;
         }
         if (!end.is_auto()) {
-            return size - resolve(end, size) - margin_end - box_size;
+            return size - resolve(end, size, style) - margin_end - box_size;
         }
         return static_offset + margin_start;
     }
@@ -886,11 +889,11 @@ class LayoutEngine {
         if (!has_definite_height(parent)) {
             height = indefinite;
         }
-        const auto offset = [](const Length& start, const Length& end, float size) noexcept {
+        const auto offset = [&style](const Length& start, const Length& end, float size) noexcept {
             if (!start.is_auto() && is_definite(start, size)) {
-                return resolve(start, size);
+                return resolve(start, size, style);
             }
-            return end.is_auto() || !is_definite(end, size) ? 0.0F : -resolve(end, size);
+            return end.is_auto() || !is_definite(end, size) ? 0.0F : -resolve(end, size, style);
         };
         return Offset{
             .x = offset(style.inset[side_left], style.inset[side_right], width),
@@ -907,7 +910,7 @@ class LayoutEngine {
             if (height.type == LengthType::pixels) {
                 return true;
             }
-            if (height.type != LengthType::percent) {
+            if (!height.has_percent()) {
                 return false;
             }
         }
@@ -959,8 +962,7 @@ class LayoutEngine {
         // is not known here: it counts as 0.
         const float edges = style.box_sizing == BoxSizing::border_box
                                 ? style.border_width(side_top) + style.border_width(side_bottom) +
-                                      resolve(style.padding[side_top], 0.0F) +
-                                      resolve(style.padding[side_bottom], 0.0F)
+                                      vertical(padding_of(style, indefinite))
                                 : 0.0F;
         return std::max(style.height.value - edges, 0.0F) * size.width / size.height;
     }
@@ -976,11 +978,10 @@ class LayoutEngine {
 
     // Percentages of paddings and margins are parts of the width of the
     // containing block, also for the top and the bottom.
-    // A mixed length of a transition can resolve below 0: a padding is 0
-    // then, as calc() in a browser.
+    // A calc() can resolve below 0: a padding is 0 then, as in a browser.
     [[nodiscard]] static Edges padding_of(const Style& style, float containing_width) noexcept {
         const auto padding = [&](std::size_t side) noexcept {
-            return std::max(resolve(style.padding.at(side), containing_width), 0.0F);
+            return std::max(resolve(style.padding.at(side), containing_width, style), 0.0F);
         };
         return Edges{
             .top = padding(side_top),
@@ -993,10 +994,10 @@ class LayoutEngine {
     // An auto margin is 0 here.
     [[nodiscard]] static Edges margin_of(const Style& style, float containing_width) noexcept {
         return Edges{
-            .top = resolve(style.margin[side_top], containing_width),
-            .right = resolve(style.margin[side_right], containing_width),
-            .bottom = resolve(style.margin[side_bottom], containing_width),
-            .left = resolve(style.margin[side_left], containing_width),
+            .top = resolve(style.margin[side_top], containing_width, style),
+            .right = resolve(style.margin[side_right], containing_width, style),
+            .bottom = resolve(style.margin[side_bottom], containing_width, style),
+            .left = resolve(style.margin[side_left], containing_width, style),
         };
     }
 
@@ -1009,10 +1010,10 @@ class LayoutEngine {
         const float to_content = style.box_sizing == BoxSizing::border_box ? edges : 0.0F;
         SizeLimits limits{.min = 0.0F, .max = no_limit};
         if (is_definite(max_size, basis)) {
-            limits.max = std::max(resolve(max_size, basis) - to_content, 0.0F);
+            limits.max = std::max(resolve(max_size, basis, style) - to_content, 0.0F);
         }
         if (is_definite(min_size, basis)) {
-            limits.min = std::max(resolve(min_size, basis) - to_content, 0.0F);
+            limits.min = std::max(resolve(min_size, basis, style) - to_content, 0.0F);
         }
         return limits;
     }
@@ -1020,7 +1021,7 @@ class LayoutEngine {
     // The content size from a width or height that has a value.
     [[nodiscard]] static float specified_content(const Length& size, float basis, float edges,
                                                  const Style& style) noexcept {
-        const float value = resolve(size, basis);
+        const float value = resolve(size, basis, style);
         return std::max(style.box_sizing == BoxSizing::border_box ? value - edges : value, 0.0F);
     }
 
@@ -2226,8 +2227,9 @@ class LayoutEngine {
                 result = side_by_side ? result + width : std::max(result, width);
                 ++count;
             }
-            if (side_by_side && count > 1 && style.column_gap.type == LengthType::pixels) {
-                result += style.column_gap.value * static_cast<float>(count - 1);
+            if (side_by_side && count > 1) {
+                result +=
+                    gap_of(style.column_gap, indefinite, style) * static_cast<float>(count - 1);
             }
         } else {
             result = block_intrinsic_width(index, max_content);
@@ -2266,11 +2268,13 @@ class LayoutEngine {
         case InlineItemKind::text:
             return unit_width_at(unit, position);
         case InlineItemKind::open:
-            return resolve(style.margin[side_left], indefinite) + style.border_width(side_left) +
-                   resolve(style.padding[side_left], indefinite);
+            return resolve(style.margin[side_left], indefinite, style) +
+                   style.border_width(side_left) +
+                   std::max(resolve(style.padding[side_left], indefinite, style), 0.0F);
         case InlineItemKind::close:
-            return resolve(style.margin[side_right], indefinite) + style.border_width(side_right) +
-                   resolve(style.padding[side_right], indefinite);
+            return resolve(style.margin[side_right], indefinite, style) +
+                   style.border_width(side_right) +
+                   std::max(resolve(style.padding[side_right], indefinite, style), 0.0F);
         case InlineItemKind::atomic:
             return outer_intrinsic_width(item.node, max_content);
         case InlineItemKind::line_break:
@@ -2645,9 +2649,9 @@ class LayoutEngine {
     }
 
     // A gap in px: normal is 0 in a flex container.
-    // A gap is 0 or more, also for a mixed length of a transition.
-    [[nodiscard]] static float gap_of(const Length& gap, float basis) noexcept {
-        return gap.type == LengthType::normal ? 0.0F : std::max(resolve(gap, basis), 0.0F);
+    // A gap is 0 or more, also for a calc() that resolves below 0.
+    [[nodiscard]] static float gap_of(const Length& gap, float basis, const Style& style) noexcept {
+        return gap.type == LengthType::normal ? 0.0F : std::max(resolve(gap, basis, style), 0.0F);
     }
 
     // Lays out the content of a flex container (CSS Flexbox 1, section 9).
@@ -2668,9 +2672,9 @@ class LayoutEngine {
             .main_size = row ? content_width : content_height,
             .cross_size = row ? content_height : content_width,
             .main_gap = gap_of(row ? style.column_gap : style.row_gap,
-                               row ? content_width : content_height),
+                               row ? content_width : content_height, style),
             .cross_gap = gap_of(row ? style.row_gap : style.column_gap,
-                                row ? content_height : content_width),
+                                row ? content_height : content_width, style),
         };
         const NodeIndex first = first_box(index);
         for (NodeIndex item = first; item != no_node; item = following_box(item)) {

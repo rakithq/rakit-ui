@@ -3,6 +3,7 @@
 #include "core/css_tokenizer.hpp"
 #include "core/source_cursor.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -129,9 +130,11 @@ std::expected<double, EasingError> single_number(std::span<const Token> argument
 }
 
 // True for a number token with no fraction and no exponent: an <integer>.
+// The result of a math function is a number that the parser makes an
+// integer.
 bool is_integer(const Token& token) noexcept {
     return token.type == TokenType::number &&
-           token.text.find_first_of(".eE") == std::string_view::npos;
+           (token.computed || token.text.find_first_of(".eE") == std::string_view::npos);
 }
 
 std::expected<Easing, EasingError> parse_cubic_bezier(std::span<const Token> component) noexcept {
@@ -182,7 +185,13 @@ std::expected<Easing, EasingError> parse_steps(std::span<const Token> component)
     }
     constexpr double max_steps = 1e6;
     const double minimum = easing.position == StepPosition::jump_none ? 2.0 : 1.0;
-    const double number = arguments[0][0].number;
+    double number = arguments[0][0].number;
+    if (arguments[0][0].computed) {
+        // To the nearest integer in the range.
+        constexpr double half = 0.5;
+        number = static_cast<double>(
+            static_cast<std::uint32_t>(std::clamp(number, 1.0, max_steps) + half));
+    }
     if (number < minimum || number > max_steps) {
         return std::unexpected(EasingError::invalid);
     }

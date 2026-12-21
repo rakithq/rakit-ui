@@ -3,8 +3,11 @@
 #include "core/color.hpp"
 #include "core/color_mixes.hpp"
 #include "core/css_tokenizer.hpp"
+#include "core/css_units.hpp"
 #include "core/easing.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
+#include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"
 
 #include <algorithm>
@@ -296,64 +299,6 @@ struct LengthRules {
     bool allow_percent;
 };
 
-struct UnitInfo {
-    std::string_view name;
-    // The factor to px. 0 for a unit that depends on the context.
-    double to_pixels;
-};
-
-constexpr double pixels_per_inch = 96.0;
-constexpr double centimeters_per_inch = 2.54;
-constexpr double points_per_inch = 72.0;
-constexpr double picas_per_inch = 6.0;
-constexpr double millimeters_per_centimeter = 10.0;
-constexpr double quarters_per_centimeter = 40.0;
-
-constexpr std::array<UnitInfo, 13> units = {
-    UnitInfo{.name = "px", .to_pixels = 1.0},
-    UnitInfo{.name = "em", .to_pixels = 0.0},
-    UnitInfo{.name = "rem", .to_pixels = 0.0},
-    UnitInfo{.name = "vw", .to_pixels = 0.0},
-    UnitInfo{.name = "vh", .to_pixels = 0.0},
-    UnitInfo{.name = "vmin", .to_pixels = 0.0},
-    UnitInfo{.name = "vmax", .to_pixels = 0.0},
-    UnitInfo{.name = "in", .to_pixels = pixels_per_inch},
-    UnitInfo{.name = "cm", .to_pixels = pixels_per_inch / centimeters_per_inch},
-    UnitInfo{
-        .name = "mm",
-        .to_pixels = pixels_per_inch / centimeters_per_inch / millimeters_per_centimeter,
-    },
-    UnitInfo{
-        .name = "q",
-        .to_pixels = pixels_per_inch / centimeters_per_inch / quarters_per_centimeter,
-    },
-    UnitInfo{.name = "pt", .to_pixels = pixels_per_inch / points_per_inch},
-    UnitInfo{.name = "pc", .to_pixels = pixels_per_inch / picas_per_inch},
-};
-
-// The px in one unit of a length that depends on the context, such as em.
-double context_unit(std::string_view unit, const ValueContext& context) noexcept {
-    constexpr double hundred = 100.0;
-    const auto width = static_cast<double>(context.viewport.width);
-    const auto height = static_cast<double>(context.viewport.height);
-    if (equals_ignoring_ascii_case(unit, "em")) {
-        return static_cast<double>(context.font_size);
-    }
-    if (equals_ignoring_ascii_case(unit, "rem")) {
-        return static_cast<double>(context.root_font_size);
-    }
-    if (equals_ignoring_ascii_case(unit, "vw")) {
-        return width / hundred;
-    }
-    if (equals_ignoring_ascii_case(unit, "vh")) {
-        return height / hundred;
-    }
-    if (equals_ignoring_ascii_case(unit, "vmin")) {
-        return std::min(width, height) / hundred;
-    }
-    return std::max(width, height) / hundred;
-}
-
 // Gives ValueResult::too_large for a value whose size is more than
 // max_length. A NaN or an infinite value is too large too.
 std::expected<float, ValueResult> limited(double value) noexcept {
@@ -364,44 +309,69 @@ std::expected<float, ValueResult> limited(double value) noexcept {
     return static_cast<float>(value);
 }
 
+// `value` as limited() gives it, from `token` or a part of it. The result of
+// a math function goes to the nearest value in the range (CSS Values 4,
+// section 10.12).
+std::expected<float, ValueResult> limited(const Token& token, double value) noexcept {
+    constexpr auto limit = static_cast<double>(max_length);
+    return limited(token.computed ? std::clamp(value, -limit, limit) : value);
+}
+
+// The number of `token` for a value of 0 or more. A negative number is not
+// valid, but the result of a math function goes to 0.
+std::expected<double, ValueResult> non_negative_number(const Token& token) noexcept {
+    if (token.number >= 0.0) {
+        return token.number;
+    }
+    if (!token.computed) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return 0.0;
+}
+
+// True for a 0 with no unit that the author wrote, which can be a length or
+// an angle.
+bool is_plain_zero(const Token& token) noexcept {
+    return token.type == TokenType::number && token.number == 0.0 && !token.computed;
+}
+
+// The number of a dimension in px, degrees or seconds. Gives
+// ValueResult::invalid when the unit is not of the kind `kind`.
+std::expected<double, ValueResult> dimension_value(const Token& token, UnitKind kind,
+                                                   const ValueContext& context) noexcept {
+    const CssUnit unit =
+        token.type == TokenType::dimension ? find_unit(token.value, context) : CssUnit();
+    if (unit.kind != kind) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return token.number * unit.factor;
+}
+
 // A length such as "10px", "1.5em" or "0", or a percentage such as "50%".
 LengthResult parse_length(const Token& token, const ValueContext& context,
                           LengthRules rules) noexcept {
-    if (token.type == TokenType::number && token.number == 0.0) {
+    if (is_plain_zero(token)) {
         return pixels(0.0F);
     }
+    if (token.type == TokenType::math_length && rules.allow_percent) {
+        // It can be negative. The layout and the paint then use 0 where a
+        // negative value is not allowed.
+        return context.math_lengths[static_cast<std::size_t>(token.number)];
+    }
     const bool percent = token.type == TokenType::percentage && rules.allow_percent;
-    if ((!percent && token.type != TokenType::dimension) ||
-        (!rules.allow_negative && token.number < 0.0)) {
+    std::expected<double, ValueResult> number = token.number;
+    if (!percent) {
+        number = dimension_value(token, UnitKind::length, context);
+    }
+    if (!number || (!rules.allow_negative && token.number < 0.0 && !token.computed)) {
         return std::unexpected(ValueResult::invalid);
     }
-    if (percent) {
-        const std::expected<float, ValueResult> value = limited(token.number);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-        return Length{.value = *value, .type = LengthType::percent};
-    }
-    // CSS units do not depend on case.
-    // A loop and not std::ranges::find_if, whose iterator is not a pointer
-    // with all standard libraries.
-    const UnitInfo* unit = nullptr;
-    for (const UnitInfo& info : units) {
-        if (equals_ignoring_ascii_case(token.value, info.name)) {
-            unit = &info;
-            break;
-        }
-    }
-    if (unit == nullptr) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    const double factor =
-        unit->to_pixels != 0.0 ? unit->to_pixels : context_unit(token.value, context);
-    const std::expected<float, ValueResult> value = limited(token.number * factor);
+    const std::expected<float, ValueResult> value =
+        limited(token, rules.allow_negative ? *number : std::max(*number, 0.0));
     if (!value) {
         return std::unexpected(value.error());
     }
-    return pixels(*value);
+    return Length{.value = *value, .type = percent ? LengthType::percent : LengthType::pixels};
 }
 
 // A width or a height: auto, or a length or percentage of 0 or more.
@@ -498,13 +468,28 @@ float font_size_keyword(const Token& token) noexcept {
     return 0.0F;
 }
 
+// The nearest integer. A value in the middle goes up, as in Chrome.
+double rounded_up_at_half(double value) noexcept {
+    constexpr double half = 0.5;
+    const std::array<double, 2> arguments = {value + half, 1.0};
+    return apply_math(MathFunction::round_down, arguments);
+}
+
+// The px of a length of 0 or more whose percentage is a part of the font
+// size.
+std::expected<float, ValueResult> length_of_font_size(const Token& token, const Length& length,
+                                                      const ValueContext& context) noexcept {
+    const double size =
+        resolve_length(length, static_cast<double>(context.font_size), context.formulas);
+    return limited(token, std::max(size, 0.0));
+}
+
 // The font size: em and percentages are parts of the font size of the
 // parent, in `context.font_size`.
 std::expected<float, ValueResult> parse_font_size(const Token& token,
                                                   const ValueContext& context) noexcept {
     // A browser uses this ratio between two sizes for smaller and larger.
     constexpr float relative_ratio = 1.2F;
-    constexpr double hundred = 100.0;
     if (const float keyword = font_size_keyword(token); keyword != 0.0F) {
         return keyword;
     }
@@ -519,11 +504,7 @@ std::expected<float, ValueResult> parse_font_size(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    if (length->type == LengthType::percent) {
-        return limited(static_cast<double>(context.font_size) * static_cast<double>(length->value) /
-                       hundred);
-    }
-    return length->value;
+    return length_of_font_size(token, *length, context);
 }
 
 // An alpha value: a number or a percentage, clamped to the range from 0 to 1.
@@ -548,27 +529,35 @@ std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style)
         style.z_index = 0;
         return {};
     }
+    // The text of an integer has only digits and a sign.
     std::string_view digits = token.text;
     if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
         digits.remove_prefix(1);
     }
-    if (token.type != TokenType::number || digits.empty() ||
-        !std::ranges::all_of(
-            digits, [](char character) noexcept { return character >= '0' && character <= '9'; })) {
+    const bool is_integer =
+        !digits.empty() && std::ranges::all_of(digits, [](char character) noexcept {
+            return character >= '0' && character <= '9';
+        });
+    if (token.type != TokenType::number || (!token.computed && !is_integer)) {
         return std::unexpected(ValueResult::invalid);
     }
-    style.z_index_auto = false;
-    style.z_index = static_cast<std::int32_t>(
+    const double number =
         std::clamp(token.number, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
-                   static_cast<double>(std::numeric_limits<std::int32_t>::max())));
+                   static_cast<double>(std::numeric_limits<std::int32_t>::max()));
+    style.z_index_auto = false;
+    style.z_index = static_cast<std::int32_t>(rounded_up_at_half(number));
     return {};
 }
 
 std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
-    if (token.type != TokenType::number || token.number < 0.0) {
+    if (token.type != TokenType::number) {
         return std::unexpected(ValueResult::invalid);
     }
-    return limited(token.number);
+    const std::expected<double, ValueResult> number = non_negative_number(token);
+    if (!number) {
+        return std::unexpected(number.error());
+    }
+    return limited(token, *number);
 }
 
 // Why a component is not a color, as the result of its value.
@@ -888,9 +877,10 @@ std::expected<float, ValueResult> parse_font_weight(const Token& token,
         }
         return parent < black_limit ? normal_font_weight : bold_font_weight;
     }
-    if (token.type == TokenType::number && token.number >= static_cast<double>(min_font_weight) &&
-        token.number <= static_cast<double>(max_font_weight)) {
-        return static_cast<float>(token.number);
+    const double weight = std::clamp(token.number, static_cast<double>(min_font_weight),
+                                     static_cast<double>(max_font_weight));
+    if (token.type == TokenType::number && (token.computed || token.number == weight)) {
+        return static_cast<float>(weight);
     }
     return std::unexpected(ValueResult::invalid);
 }
@@ -918,15 +908,11 @@ std::expected<FontStyle, ValueResult> parse_font_style(const Components& parts) 
 // 0 or more. A percentage is a part of the font size of the element.
 std::expected<LineHeight, ValueResult> parse_line_height(const Token& token,
                                                          const ValueContext& context) noexcept {
-    constexpr double hundred = 100.0;
     if (is_ident(token, "normal")) {
         return LineHeight{.value = 0.0F, .type = LineHeightType::normal};
     }
     if (token.type == TokenType::number) {
-        if (token.number < 0.0) {
-            return std::unexpected(ValueResult::invalid);
-        }
-        const std::expected<float, ValueResult> factor = limited(token.number);
+        const std::expected<float, ValueResult> factor = parse_factor(token);
         if (!factor) {
             return std::unexpected(factor.error());
         }
@@ -937,15 +923,11 @@ std::expected<LineHeight, ValueResult> parse_line_height(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    if (length->type == LengthType::percent) {
-        const std::expected<float, ValueResult> pixels = limited(
-            static_cast<double>(context.font_size) * static_cast<double>(length->value) / hundred);
-        if (!pixels) {
-            return std::unexpected(pixels.error());
-        }
-        return LineHeight{.value = *pixels, .type = LineHeightType::pixels};
+    const std::expected<float, ValueResult> pixels = length_of_font_size(token, *length, context);
+    if (!pixels) {
+        return std::unexpected(pixels.error());
     }
-    return LineHeight{.value = length->value, .type = LineHeightType::pixels};
+    return LineHeight{.value = *pixels, .type = LineHeightType::pixels};
 }
 
 // A letter spacing: normal or a length, which can be negative.
@@ -1289,28 +1271,15 @@ std::span<const Token> function_arguments(std::span<const Token> tokens,
 
 // An angle in degrees: deg, grad, rad or turn, or 0 with no unit.
 std::expected<float, ValueResult> parse_angle(const Token& token) noexcept {
-    constexpr double degrees_per_grad = 0.9;
-    constexpr double degrees_per_radian = 57.29577951308232;
-    constexpr double degrees_per_turn = 360.0;
-    if (token.type == TokenType::number && token.number == 0.0) {
+    if (is_plain_zero(token)) {
         return 0.0F;
     }
-    if (token.type != TokenType::dimension) {
-        return std::unexpected(ValueResult::invalid);
+    const std::expected<double, ValueResult> degrees =
+        dimension_value(token, UnitKind::angle, ValueContext());
+    if (!degrees) {
+        return std::unexpected(degrees.error());
     }
-    double factor = 0.0;
-    if (equals_ignoring_ascii_case(token.value, "deg")) {
-        factor = 1.0;
-    } else if (equals_ignoring_ascii_case(token.value, "grad")) {
-        factor = degrees_per_grad;
-    } else if (equals_ignoring_ascii_case(token.value, "rad")) {
-        factor = degrees_per_radian;
-    } else if (equals_ignoring_ascii_case(token.value, "turn")) {
-        factor = degrees_per_turn;
-    } else {
-        return std::unexpected(ValueResult::invalid);
-    }
-    return limited(token.number * factor);
+    return limited(token, *degrees);
 }
 
 // The direction of a linear gradient: an angle, or "to" and one or two sides.
@@ -1400,6 +1369,40 @@ std::expected<PositionPart, ValueResult> parse_position_part(const Token& token,
     return PositionPart{.length = *length, .axis = 0};
 }
 
+// Reads the offset of `axis` in `position` after its side keyword: a length
+// or a percentage. A formula from the right or bottom side becomes one from
+// the left or top side, as in Chrome, so that a transition finds all formulas
+// from the same side.
+std::expected<void, ValueResult> parse_side_offset(const Token& token, const ValueContext& context,
+                                                   std::size_t axis, Position& position) noexcept {
+    const LengthResult read =
+        parse_length(token, context, LengthRules{.allow_negative = true, .allow_percent = true});
+    if (!read) {
+        return std::unexpected(read.error());
+    }
+    Length& offset = position.offsets.at(axis);
+    offset = *read;
+    if (offset.type != LengthType::formula || !position.from_end.at(axis)) {
+        return {};
+    }
+    position.from_end.at(axis) = false;
+    if (context.formulas == nullptr) {
+        return {};
+    }
+    const std::expected<std::uint16_t, FormulaFailure> number =
+        context.formulas->add_from_end(LengthFormulas::Operand{
+            .formula = offset.formula,
+            .progress = 0.0,
+            .pixels = 0.0,
+            .percent = 0.0,
+        });
+    if (!number) {
+        return std::unexpected(value_result(number.error()));
+    }
+    offset.formula = *number;
+    return {};
+}
+
 // A position of 3 or 4 values from `parts[first]`: a side keyword of each
 // axis, each one with an offset after it, or center with no offset.
 std::expected<Position, ValueResult> parse_side_position(const Components& parts, std::size_t first,
@@ -1436,13 +1439,12 @@ std::expected<Position, ValueResult> parse_side_position(const Components& parts
         // An offset is a length or a percentage, not a keyword.
         const Token* next = index < parts.size() ? parts.single(index) : nullptr;
         if (next != nullptr && next->type != TokenType::ident) {
-            const LengthResult offset = parse_length(
-                *next, context, LengthRules{.allow_negative = true, .allow_percent = true});
-            if (!offset) {
+            ++index;
+            if (const std::expected<void, ValueResult> offset =
+                    parse_side_offset(*next, context, axis, position);
+                !offset) {
                 return std::unexpected(offset.error());
             }
-            position.offsets.at(axis) = *offset;
-            ++index;
         }
     }
     if (centers + static_cast<std::size_t>(given[0]) + static_cast<std::size_t>(given[1]) != 2) {
@@ -1547,7 +1549,7 @@ std::expected<void, ValueResult> check_radial_lengths(const RadialParts& parts,
     image.size = RadialSize::lengths;
     const RadialShape shape = parts.length_count == 1 ? RadialShape::circle : RadialShape::ellipse;
     if ((image.has_shape && image.shape != shape) ||
-        (shape == RadialShape::circle && image.radii[0].type == LengthType::percent)) {
+        (shape == RadialShape::circle && image.radii[0].type != LengthType::pixels)) {
         return std::unexpected(ValueResult::invalid);
     }
     image.shape = shape;
@@ -1846,7 +1848,7 @@ std::expected<void, ValueResult> read_transform_argument(const Token& token, std
         if (token.type != TokenType::number) {
             return std::unexpected(ValueResult::invalid);
         }
-        return use_value(limited(token.number), function.factor.at(axis));
+        return use_value(limited(token, token.number), function.factor.at(axis));
     case TransformKind::rotate:
         return use_value(parse_angle(token), function.angle);
     case TransformKind::matrix:
@@ -2435,23 +2437,21 @@ apply_nine_slice(std::span<const Token> value, const ValueContext& context, Styl
 
 // A <time> in seconds: a dimension in s or ms.
 std::expected<float, ValueResult> parse_time(const Token& token) noexcept {
-    constexpr double milliseconds_per_second = 1000.0;
-    if (token.type != TokenType::dimension) {
-        return std::unexpected(ValueResult::invalid);
+    const std::expected<double, ValueResult> seconds =
+        dimension_value(token, UnitKind::time, ValueContext());
+    if (!seconds) {
+        return std::unexpected(seconds.error());
     }
-    if (equals_ignoring_ascii_case(token.value, "s")) {
-        return limited(token.number);
-    }
-    if (equals_ignoring_ascii_case(token.value, "ms")) {
-        return limited(token.number / milliseconds_per_second);
-    }
-    return std::unexpected(ValueResult::invalid);
+    return limited(token, *seconds);
 }
 
 // A time of 0 or more, for a duration.
 std::expected<float, ValueResult> parse_duration(const Token& token) noexcept {
     const std::expected<float, ValueResult> time = parse_time(token);
     if (time && *time < 0.0F) {
+        if (token.computed) {
+            return 0.0F;
+        }
         return std::unexpected(ValueResult::invalid);
     }
     return time;
@@ -3708,14 +3708,56 @@ TransitionItem read_transition_item(const TransitionTokens& value, Property long
     return result;
 }
 
-double resolve_length(Length length, double size) noexcept {
+double resolve_length(Length length, double size, const LengthFormulas* formulas) noexcept {
     constexpr double hundred = 100.0;
+    if (length.type == LengthType::formula) {
+        return formulas == nullptr
+                   ? 0.0
+                   : formulas->resolve(length.formula, static_cast<double>(length.value), size,
+                                       static_cast<double>(max_length));
+    }
     if (length.type == LengthType::mixed) {
         return static_cast<double>(length.value) +
                (static_cast<double>(length.percent) * size / hundred);
     }
     return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
                                               : static_cast<double>(length.value);
+}
+
+ValueResult value_result(FormulaFailure failure) noexcept {
+    return failure == FormulaFailure::out_of_memory ? ValueResult::out_of_memory
+                                                    : ValueResult::invalid;
+}
+
+void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept {
+    const auto keep = [&formulas](std::span<const Length> lengths) noexcept {
+        for (const Length& length : lengths) {
+            formulas.keep(length.formula);
+        }
+    };
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        if (const Length* length = length_value(static_cast<Property>(number), style);
+            length != nullptr) {
+            formulas.keep(length->formula);
+        }
+    }
+    for (const CornerRadius& radius : style.radii) {
+        formulas.keep(radius.horizontal.formula);
+        formulas.keep(radius.vertical.formula);
+    }
+    keep(style.background_image.radii);
+    keep(style.background_image.position.offsets);
+    for (const GradientStop& stop :
+         std::span(style.background_image.stops).first(style.background_image.stop_count)) {
+        formulas.keep(stop.position.formula);
+    }
+    keep(style.background_size.lengths);
+    keep(style.background_position.offsets);
+    keep(style.transform_origin);
+    for (const TransformFunction& function :
+         std::span(style.transforms).first(style.transform_count)) {
+        keep(function.offset);
+    }
 }
 
 MatrixParts matrix_of(const TransformFunction& function) noexcept {

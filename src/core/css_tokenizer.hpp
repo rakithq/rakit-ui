@@ -39,6 +39,9 @@ enum class TokenType : std::uint8_t {
     close_paren,
     open_curly,
     close_curly,
+    // Not a token of CSS Syntax: the result of a math function that is a
+    // length with a percentage. resolve_math() makes it.
+    math_length,
 };
 
 struct Token {
@@ -46,13 +49,18 @@ struct Token {
     // For a hash: true when its name is a valid identifier, so that it can be
     // an id selector.
     bool hash_is_id;
+    // True for the result of a math function, which has other rules than a
+    // number of the author: it goes into the range of the property, and 0 is
+    // not a length.
+    bool computed = false;
     // All characters of the token in the source.
     std::string_view text;
     // The name of an ident, a function (with no '('), an at-keyword (with no
     // '@') or a hash (with no '#'); the content of a string or url; the unit
     // of a dimension; the character of a delim.
     std::string_view value;
-    // The value of a number, percentage or dimension.
+    // The value of a number, percentage or dimension. For a math_length, the
+    // index of its length in ValueContext::math_lengths.
     double number;
     // The place of the first character in the source file.
     SourcePosition position;

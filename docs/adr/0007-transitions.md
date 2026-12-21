@@ -37,8 +37,9 @@ author checks the screens in a browser, so the values must follow Chrome.
    transition follows a data-for copy as hover does.
 5. Mixing: colors with premultiplied alpha in sRGB (in oklab when one of them
    is not a legacy color, [ADR 0021](0021-css-color-spaces.md)); px with a
-   percentage as a mixed length (px plus a percentage, as `calc()`), which
-   layout and paint resolve; `auto` and other keywords change at once. Transform lists mix
+   percentage as a mixed length (px plus a percentage, as `calc()`), and
+   other math functions with a percentage as a length formula
+   ([ADR 0022](0022-css-math-functions.md)), which layout and paint resolve; `auto` and other keywords change at once. Transform lists mix
    function by function while the kinds are the same; from the first other
    kind, the rest of each list becomes one 2D matrix in parts (translate,
    rotate, shear, scale) that mix, as Chrome does. A percentage in a

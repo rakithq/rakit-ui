@@ -14,6 +14,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/paint_order.hpp"
 #include "core/shape_cache.hpp"
@@ -91,16 +92,17 @@ class Document {
              Array<StyleSheetInput> sheets, InlineStyles inline_styles, ComputedStyles computed,
              InlineContent inline_content, Array<GlyphPlace> places, Array<LayoutBox> boxes,
              Array<LayoutScratch> scratch, Array<std::uint8_t> states, Array<ControlState> controls,
-             Array<NodeIndex> bound_of_source, const HostAllocator& allocator) noexcept
+             Array<NodeIndex> bound_of_source, OwnedLengthFormulas formulas,
+             const HostAllocator& allocator) noexcept
         : source_(std::move(source)), plan_(std::move(plan)), tree_(std::move(tree)),
           sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
-          inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
-          inline_content_(std::move(inline_content)), places_(std::move(places)),
-          boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          styled_states_(allocator, RKUI_MEMORY_TAG_DOCUMENT), controls_(std::move(controls)),
-          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
-          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
+          formulas_(std::move(formulas)), inline_styles_(std::move(inline_styles)),
+          computed_(std::move(computed)), inline_content_(std::move(inline_content)),
+          places_(std::move(places)), boxes_(std::move(boxes)), scratch_(std::move(scratch)),
+          states_(std::move(states)), styled_states_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
+          remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
           sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -460,6 +462,9 @@ class Document {
     void put_back(const StyleBackup& backup) noexcept;
     // Ends a restyle: notes the states and shows the new styles.
     void finish_restyle(const Viewport& viewport) noexcept;
+    // Frees the formulas that no style and no transition uses, when there can
+    // be many of them. Call it only when no other styles use the table.
+    void sweep_formulas() noexcept;
     // Makes the shown styles again after a change of the styles or the
     // text.
     void show_after_change(const Viewport& viewport) noexcept;
@@ -543,6 +548,9 @@ class Document {
     StyleSheetList sheet_list_;
     // The sheets for the cascade, with sinks that drop all diagnostics.
     Array<StyleSheetInput> sheets_;
+    // The formulas of the lengths of the computed styles, the shown styles
+    // and the transitions.
+    OwnedLengthFormulas formulas_;
     InlineStyles inline_styles_;
     ComputedStyles computed_;
     InlineContent inline_content_;

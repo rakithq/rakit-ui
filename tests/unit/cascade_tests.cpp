@@ -877,12 +877,14 @@ TEST_CASE("cascade reads hwb() colors") {
 TEST_CASE("cascade gives a warning for a color function that Chrome rejects") {
     // Each declaration is not valid in Chrome, so the earlier one stays.
     const std::array<std::string_view, 26> values = {
-        "rgb(100%, 128, 0)", "rgb(none, 0, 0)",     "rgb(none, none, none)", "rgb(1, 2, 3,)",
-        "rgb(1,, 2, 3)",     "rgb(1, 2, 3, 4, 5)",  "rgb(1 2, 3)",           "rgb(10px 0 0)",
-        "rgb(1 2)",          "rgb(1 2 3 4)",        "rgb(1 2 3 /)",          "rgb(/ 1 2 3)",
-        "rgb(1 / 2 3)",      "rgb(1 2 3 / 4 5)",    "rgb(1 2 3 * 0.5)",      "rgb(1 2 3 / 1deg)",
-        "rgb(calc(1) 2 3)",  "rgb(1 2 3) red",      "hsl(120, 100, 50)",     "hsl(none, 100%, 50%)",
-        "hsl(1px 2% 3%)",    "hsl(10% 50% 50%)",    "hsl(0 50% 50% / 1deg)", "hwb(120, 0%, 0%)",
+        "rgb(100%, 128, 0)", "rgb(none, 0, 0)",       "rgb(none, none, none)",
+        "rgb(1, 2, 3,)",     "rgb(1,, 2, 3)",         "rgb(1, 2, 3, 4, 5)",
+        "rgb(1 2, 3)",       "rgb(10px 0 0)",         "rgb(1 2)",
+        "rgb(1 2 3 4)",      "rgb(1 2 3 /)",          "rgb(/ 1 2 3)",
+        "rgb(1 / 2 3)",      "rgb(1 2 3 / 4 5)",      "rgb(1 2 3 * 0.5)",
+        "rgb(1 2 3 / 1deg)", "rgb(calc(1px) 2 3)",    "rgb(1 2 3) red",
+        "hsl(120, 100, 50)", "hsl(none, 100%, 50%)",  "hsl(1px 2% 3%)",
+        "hsl(10% 50% 50%)",  "hsl(0 50% 50% / 1deg)", "hwb(120, 0%, 0%)",
         "hwb(10% 0% 0%)",    "hwb(0 0% 0% / 1deg)",
     };
     for (const std::string_view value : values) {
@@ -1036,8 +1038,8 @@ TEST_CASE("cascade reads color() in each color space") {
 }
 
 TEST_CASE("cascade gives a warning for a color space function that is not valid") {
-    // Chrome does not accept these values, except calc() and the form with
-    // from, which Rakit does not read.
+    // Chrome does not accept these values, except the form with from, which
+    // Rakit does not read.
     const std::array<std::string_view, 26> values = {
         "lab(50, 20, 20)",
         "lab(50 20)",
@@ -1051,7 +1053,7 @@ TEST_CASE("cascade gives a warning for a color space function that is not valid"
         "oklab(0.5, 0.1, 0.1)",
         "oklch(0.5 0.1 20%)",
         "oklch(0.5 0.1)",
-        "oklch(calc(0.5) 0.1 20)",
+        "oklch(calc(0.5px) 0.1 20)",
         "oklch(from red l c h)",
         "color()",
         "color(srgb)",

@@ -8,6 +8,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/length_formulas.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -60,6 +61,9 @@ class Transitions {
         // order: `before` has one style for each of them, in the same order,
         // and the nodes stay the same (`remap` is empty).
         std::span<const NodeIndex> nodes;
+        // The formulas of the lengths of `before` and `after`. The
+        // transitions add theirs.
+        LengthFormulas* formulas;
     };
 
     // Starts, changes and stops the transitions after a style change (CSS
@@ -81,6 +85,9 @@ class Transitions {
     // Gives Error::out_of_memory when the host has no memory.
     [[nodiscard]] std::expected<Array<StyleOverride>, Error>
     overrides(const HostAllocator& allocator) const noexcept;
+
+    // Keeps the formulas of the running transitions in a sweep.
+    void keep_formulas(LengthFormulas& formulas) const noexcept;
 
     // True when a running transition changes a property for which
     // `test` is true.
@@ -147,6 +154,7 @@ class Transitions {
         // The border box size of the last layout.
         float width;
         float height;
+        LengthFormulas* formulas;
     };
     static ElementChange element_change(const StyleChange& change, const Style& before,
                                         NodeIndex node) noexcept;

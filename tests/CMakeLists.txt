@@ -134,6 +134,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/input_tests.cpp
         capi/layout_tests.cpp
         capi/localization_tests.cpp
+        capi/math_function_tests.cpp
         capi/menu_sample_tests.cpp
         capi/reload_tests.cpp
         capi/style_tests.cpp
@@ -161,6 +162,8 @@ rakit_add_test(rakit_ui_unit_tests
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
         unit/layout_tests.cpp
+        unit/length_formulas_tests.cpp
+        unit/math_operations_tests.cpp
         unit/spatial_navigation_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host)
 # The bits that rkui_get_build_options() must give for the CMake options of

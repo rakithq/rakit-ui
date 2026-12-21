@@ -7,6 +7,7 @@
 #include "core/easing.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/length_formulas.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"
 
@@ -169,6 +170,7 @@ Transitions::ElementChange Transitions::element_change(const StyleChange& change
             has_box && change.boxes[node].displayed && is_rendered(*change.dom, change.after, node),
         .width = has_box ? change.boxes[node].width : 0.0F,
         .height = has_box ? change.boxes[node].height : 0.0F,
+        .formulas = change.formulas,
     };
 }
 
@@ -278,7 +280,12 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
     }
     AnimatedValue from = before;
     AnimatedValue goal = after;
-    if (!prepare_interpolation(property, from, goal, element.width, element.height)) {
+    const std::expected<bool, Error> prepared = prepare_interpolation(
+        property, from, goal, element.width, element.height, *element.formulas);
+    if (!prepared) {
+        return std::unexpected(prepared.error());
+    }
+    if (!*prepared) {
         return changed;
     }
     if (const std::expected<void, Error> reserved = running_.reserve_one_more(); !reserved) {
@@ -402,6 +409,15 @@ Transitions::overrides(const HostAllocator& allocator) const noexcept {
         });
     }
     return list;
+}
+
+void Transitions::keep_formulas(LengthFormulas& formulas) const noexcept {
+    for (const Running& running : running_.span()) {
+        for (const AnimatedValue* value :
+             {&running.from, &running.goal, &running.end, &running.reversing_start}) {
+            rakit::ui::keep_formulas(*value, formulas);
+        }
+    }
 }
 
 double Transitions::eased_progress(const Running& running) noexcept {

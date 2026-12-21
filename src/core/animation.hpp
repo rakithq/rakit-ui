@@ -2,10 +2,13 @@
 
 #include "core/color.hpp"
 #include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/length_formulas.hpp"
 #include "core/style.hpp"
 
 #include <array>
 #include <cstdint>
+#include <expected>
 
 namespace rakit::ui {
 
@@ -86,10 +89,14 @@ bool same_animated(Property property, const AnimatedValue& first,
 // lists get
 // the same length, and transform lists with other functions become a 2D
 // matrix after their common start. A percentage in a translate that goes
-// into a matrix is a part of the border box size `width` x `height`. Gives
-// false when the values cannot mix: then the property changes at once.
-bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& goal, float width,
-                           float height) noexcept;
+// into a matrix is a part of the border box size `width` x `height`. Two
+// lengths with a formula get one formula in `formulas`, which has the
+// formulas of both values, so that interpolate() needs no memory. Gives
+// false when the values cannot mix: then the property changes at once. Gives
+// Error::out_of_memory when the host has no memory.
+std::expected<bool, Error> prepare_interpolation(Property property, AnimatedValue& from,
+                                                 AnimatedValue& goal, float width, float height,
+                                                 LengthFormulas& formulas) noexcept;
 
 // The value at `progress` between two prepared values: 0 gives `from` and 1
 // gives `goal`. A progress out of 0 to 1 (from a cubic-bezier() that goes
@@ -97,5 +104,8 @@ bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue
 // property.
 AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& goal,
                           double progress) noexcept;
+
+// Keeps the formula of each length of `value` in a sweep of `formulas`.
+void keep_formulas(const AnimatedValue& value, LengthFormulas& formulas) noexcept;
 
 } // namespace rakit::ui
