@@ -32,9 +32,9 @@ enum class ColorError : std::uint8_t {
 
 // Reads a color of CSS Color 4: a name, transparent, currentcolor, a hex
 // color (#rgb, #rgba, #rrggbb or #rrggbbaa), or one of the functions rgb(),
-// rgba(), hsl(), hsla() and hwb(). `component` is one component value: one
-// token, or a function token and all tokens up to its ')'. The result has 8
-// bits per channel, as a browser computes it.
+// rgba(), hsl(), hsla(), hwb(), lab(), lch(), oklab(), oklch() and color().
+// `component` is one component value: one token, or a function token and all
+// tokens up to its ')'. The result is an sRGB color with 8 bits per channel.
 std::expected<ColorValue, ColorError> parse_color(std::span<const Token> component) noexcept;
 
 } // namespace rakit::ui

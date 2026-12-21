@@ -2922,10 +2922,10 @@ std::expected<Property, ValueResult> find_property(std::string_view name) noexce
 // The values of a property that takes a color.
 constexpr std::string_view color_values =
     "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-    "transparent or currentcolor";
+    "lab(), lch(), oklab(), oklch(), color(), transparent or currentcolor";
 constexpr std::string_view auto_or_color_values =
     "auto, a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-    "transparent or currentcolor";
+    "lab(), lch(), oklab(), oklch(), color(), transparent or currentcolor";
 
 std::string_view expected_value(Property property) noexcept {
     switch (property) {

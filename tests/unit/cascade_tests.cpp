@@ -895,7 +895,8 @@ TEST_CASE("cascade gives a warning for a color function that Chrome rejects") {
                             "warning a.css 1:47 the value '" + text +
                                 "' of 'background-color' is not supported: use a color name, "
                                 "#rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), "
-                                "hwb(), transparent or currentcolor\n";
+                                "hwb(), lab(), lch(), oklab(), oklch(), color(), "
+                                "transparent or currentcolor\n";
         if (!kept || !warned) {
             std::printf("value: %s\n%s", text.c_str(), cascade.diagnostics().c_str());
         }
@@ -904,13 +905,145 @@ TEST_CASE("cascade gives a warning for a color function that Chrome rejects") {
     }
 }
 
-TEST_CASE("cascade gives a warning for a color function that it does not read") {
-    // Chrome reads these functions, but Rakit does not read them yet.
-    const std::array<std::string_view, 4> values = {
-        "lab(50% 0 0)",
-        "oklch(0.5 0.1 120)",
-        "color(srgb 1 0 0)",
-        "color-mix(in srgb, red, blue)",
+// A color, and the computed background-color that Rakit gives for it: the
+// color that Chrome 158 draws, in bytes.
+struct ColorCase {
+    std::string_view css;
+    std::string_view computed;
+};
+
+// Checks the computed background-color of each case, and that no case gives
+// a warning. The color of the element is rgb(51, 102, 153).
+void check_colors(std::span<const ColorCase> cases) {
+    for (const ColorCase& color : cases) {
+        const Cascade cascade(R"(<p id="a"></p>)", {"#a { color: #369; background-color: " +
+                                                    std::string(color.css) + " }"});
+
+        const std::string computed = cascade.value("a", "background-color");
+        const bool same = computed == color.computed && cascade.diagnostics().empty();
+        if (!same) {
+            std::printf("%.*s\n  expected %.*s\n  computed %s\n%s",
+                        static_cast<int>(color.css.size()), color.css.data(),
+                        static_cast<int>(color.computed.size()), color.computed.data(),
+                        computed.c_str(), cascade.diagnostics().c_str());
+        }
+        CHECK(same);
+    }
+}
+
+TEST_CASE("cascade reads lab() and lch() colors") {
+    constexpr std::array<ColorCase, 18> cases = {{
+        {"lab(50 40 -20)", "rgb(171, 90, 154)"},
+        {"lab(90 -10 60 / 0.5)", "rgba(235, 230, 106, 0.5)"},
+        // Colors outside sRGB: each channel has its own limit.
+        {"lab(50 150 0)", "rgb(255, 0, 128)"},
+        {"lab(100% 100% -100%)", "rgb(255, 121, 255)"},
+        // none is a missing value, which is 0.
+        {"lab(none 20 20)", "rgb(39, 0, 0)"},
+        {"lab(50 20 20 / none)", "rgba(158, 105, 86, 0)"},
+        {"LAB(50% 20% -20%)", "rgb(145, 104, 162)"},
+        // The lightness is from 0 to 100.
+        {"lab(150 0 0)", "rgb(255, 255, 255)"},
+        {"lab(-10 20 20)", "rgb(39, 0, 0)"},
+        {"lch(60 50 120deg)", "rgb(118, 156, 62)"},
+        {"lch(40 80 0.5turn / 50%)", "rgba(0, 120, 92, 0.5)"},
+        {"lch(50 200 30)", "rgb(255, 0, 3)"},
+        {"lch(50% 100% 0)", "rgb(255, 0, 128)"},
+        {"lch(50 30 none)", "rgb(166, 98, 120)"},
+        // The chroma is not below 0, and a hue is an angle on a circle.
+        {"lch(50 -10 30)", "rgb(119, 119, 119)"},
+        {"lch(50 10 -30)", "rgb(131, 114, 128)"},
+        {"lch(50 10 330)", "rgb(131, 114, 128)"},
+        {"lch(50 10 1e40)", "rgb(136, 113, 119)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade reads oklab() and oklch() colors") {
+    constexpr std::array<ColorCase, 15> cases = {{
+        {"oklab(0.6 0.1 -0.1)", "rgb(159, 99, 186)"},
+        {"oklab(80% 40% 0%)", "rgb(255, 142, 185)"},
+        {"oklab(0.5 none 0.1 / 0.25)", "rgba(121, 96, 6, 0.25)"},
+        {"oklab(1.5 0 0)", "rgb(255, 255, 255)"},
+        {"oklab(-0.5 0 0)", "rgb(0, 0, 0)"},
+        {"oklch(0.628 0.2577 29.23)", "rgb(255, 0, 0)"},
+        {"oklch(0.7 0.4 30)", "rgb(255, 0, 0)"},
+        {"oklch(70% 0.1 200)", "rgb(64, 177, 183)"},
+        {"oklch(0.637 0.237 25.331)", "rgb(251, 44, 54)"},
+        {"oklch(0.985 0 0)", "rgb(250, 250, 250)"},
+        {"oklch(0.5 0.1 none)", "rgb(144, 73, 97)"},
+        {"oklch(0.5 0.1 0.25turn)", "rgb(121, 96, 6)"},
+        {"oklch(0.5 0.1 1rad)", "rgb(141, 83, 34)"},
+        {"oklch(0.5 -0.1 0)", "rgb(99, 99, 99)"},
+        {"oklch(0.5 100% 0)", "rgb(240, 0, 90)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade reads color() in each color space") {
+    constexpr std::array<ColorCase, 25> cases = {{
+        {"color(srgb 0.2 0.4 0.6)", "rgb(51, 102, 153)"},
+        {"color(srgb 50% 120% -10%)", "rgb(128, 255, 0)"},
+        {"color(SRGB none none none / 50%)", "rgba(0, 0, 0, 0.5)"},
+        {"color(srgb-linear 0.2 0.4 0.6)", "rgb(124, 170, 203)"},
+        {"color(display-p3 1 0 0)", "rgb(255, 0, 0)"},
+        {"color(display-p3 0.3 0.6 0.2 / 0.5)", "rgba(36, 155, 25, 0.5)"},
+        {"color(a98-rgb 0.5 0.2 0.8)", "rgb(147, 48, 209)"},
+        {"color(prophoto-rgb 0.4 0.4 0.4)", "rgb(121, 121, 121)"},
+        // The curve of prophoto-rgb has no line near 0, as in Chrome.
+        {"color(prophoto-rgb 0.02 0.03 0.04)", "rgb(0, 7, 11)"},
+        {"color(rec2020 0 1 0)", "rgb(0, 255, 0)"},
+        {"color(rec2020 0.5 0.5 0.5)", "rgb(139, 139, 139)"},
+        {"color(rec2020 0.05 0.08 0.09)", "rgb(19, 37, 39)"},
+        {"color(xyz 0.2 0.3 0.4)", "rgb(0, 167, 164)"},
+        {"color(xyz-d50 0.2 0.3 0.4)", "rgb(0, 168, 189)"},
+        {"color(xyz-d65 0.2 0.3 0.4)", "rgb(0, 167, 164)"},
+        {"color(xyz 50% 50% 50%)", "rgb(204, 183, 180)"},
+        // A channel below 0 has the curve of its positive value.
+        {"color(srgb-linear -0.5 0.5 1.5)", "rgb(0, 188, 255)"},
+        {"color(display-p3 -0.5 0.5 1.5)", "rgb(0, 132, 255)"},
+        {"color(a98-rgb -0.5 0.5 1.5)", "rgb(0, 129, 255)"},
+        {"color(prophoto-rgb -0.5 0.01 1.5)", "rgb(0, 69, 255)"},
+        {"color(rec2020 -0.5 0.05 1.5)", "rgb(0, 45, 255)"},
+        // Numbers past the range of a float.
+        {"color(srgb 1e40 0 0)", "rgb(255, 0, 0)"},
+        {"color(xyz 1e30 1e30 1e30)", "rgb(255, 255, 255)"},
+        {"color(srgb 1 0 0 / 2)", "rgb(255, 0, 0)"},
+        {"color(srgb 1 0 0 / -1)", "rgba(255, 0, 0, 0)"},
+    }};
+    check_colors(cases);
+}
+
+TEST_CASE("cascade gives a warning for a color space function that is not valid") {
+    // Chrome does not accept these values, except calc() and the form with
+    // from, which Rakit does not read.
+    const std::array<std::string_view, 26> values = {
+        "lab(50, 20, 20)",
+        "lab(50 20)",
+        "lab(50 20 20 20)",
+        "lab(50deg 20 20)",
+        "lab(50 20deg 20)",
+        "lab(50 20 20 / 1deg)",
+        "lab(50 20 20 /)",
+        "lch(50 10 20%)",
+        "lch(50 10deg 20)",
+        "oklab(0.5, 0.1, 0.1)",
+        "oklch(0.5 0.1 20%)",
+        "oklch(0.5 0.1)",
+        "oklch(calc(0.5) 0.1 20)",
+        "oklch(from red l c h)",
+        "color()",
+        "color(srgb)",
+        "color(srgb 1 0)",
+        "color(srgb 1 0 0 0)",
+        "color(srgb 1, 0, 0)",
+        "color(srgb 1 0deg 0)",
+        "color(1 0 0)",
+        "color(srgb/1 0 0)",
+        "color(lab 50 20 20)",
+        "color(--profile 1 0 0)",
+        "color(srgb 1 0 0) red",
+        "colour(srgb 1 0 0)",
     };
     for (const std::string_view value : values) {
         const std::string text(value);

@@ -1,5 +1,6 @@
 #include "core/color.hpp"
 
+#include "core/color_space.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/source_cursor.hpp"
 
@@ -305,13 +306,9 @@ class ArgumentReader {
     bool expect_value_ = true;
 };
 
-// Reads the arguments of a function: the tokens after the function token, up
-// to the ')'. A comma in the arguments selects the legacy form.
-std::expected<Arguments, ColorError> read_arguments(std::span<const Token> component) noexcept {
-    std::span<const Token> inside = component.subspan(1);
-    if (!inside.empty() && inside.back().type == TokenType::close_paren) {
-        inside = inside.first(inside.size() - 1);
-    }
+// Reads the arguments of a function: `inside` is the tokens between its
+// parentheses. A comma selects the legacy form.
+std::expected<Arguments, ColorError> read_arguments(std::span<const Token> inside) noexcept {
     ArgumentReader reader(std::ranges::any_of(
         inside, [](const Token& token) noexcept { return token.type == TokenType::comma; }));
     for (const Token& token : inside) {
@@ -322,35 +319,45 @@ std::expected<Arguments, ColorError> read_arguments(std::span<const Token> compo
     return reader.finish();
 }
 
-// A channel value from 0 to 255, rounded to the nearest whole number. NaN
-// gives 0.
-std::uint8_t to_channel(double value) noexcept {
+// A number of a color as a double. As in Chrome, the largest float limits
+// its size, so that the color math never gives infinity.
+double finite(double value) noexcept {
+    constexpr auto limit = static_cast<double>(std::numeric_limits<float>::max());
+    return std::clamp(value, -limit, limit);
+}
+
+// The 8-bit value of a channel from 0 to 1, rounded to the nearest whole
+// number. NaN gives 0. The color math has an error far below `rounding`,
+// which must not move a value such as 127.5 down.
+std::uint8_t to_byte(double value) noexcept {
     constexpr double half = 0.5;
+    constexpr double rounding = 1e-9;
     if (!(value > 0.0)) {
         return 0;
     }
-    return static_cast<std::uint8_t>(std::min(value, max_channel) + half);
+    return static_cast<std::uint8_t>((std::min(value, 1.0) * max_channel) + half + rounding);
 }
 
-// A fraction limited to the range from 0 to 1. NaN gives 0.
-double unit_fraction(double value) noexcept {
-    if (!(value > 0.0)) {
-        return 0.0;
-    }
-    return std::min(value, 1.0);
+// The color in sRGB with 8 bits per channel. A color outside sRGB has each
+// channel limited to the range from 0 to 1 (ADR 0021).
+Color to_color(const SpaceColor& color) noexcept {
+    const SpaceColor srgb = convert_color(color, ColorSpace::srgb);
+    return Color{
+        .red = to_byte(srgb.values[0]),
+        .green = to_byte(srgb.values[1]),
+        .blue = to_byte(srgb.values[2]),
+        .alpha = to_byte(srgb.alpha),
+    };
 }
 
-// The alpha channel of a color: a number from 0 to 1 or a percentage. A
-// color with no alpha value is opaque.
-std::uint8_t alpha_channel(const Arguments& arguments) noexcept {
-    constexpr double hundred = 100.0;
-    if (!arguments.has_alpha) {
-        return to_channel(max_channel);
-    }
-    const Argument& alpha = arguments.alpha;
-    const double fraction =
-        alpha.kind == ArgumentKind::percentage ? alpha.value / hundred : alpha.value;
-    return to_channel(unit_fraction(fraction) * max_channel);
+SpaceColor from_bytes(std::uint8_t red, std::uint8_t green, std::uint8_t blue,
+                      std::uint8_t alpha) noexcept {
+    return SpaceColor{
+        .space = ColorSpace::srgb,
+        .values = {red / max_channel, green / max_channel, blue / max_channel},
+        .alpha = alpha / max_channel,
+        .missing = {},
+    };
 }
 
 // True when the kind of `argument` is one of `kinds`. The legacy form has no
@@ -364,120 +371,12 @@ bool is_one_of(const Argument& argument, const std::array<ArgumentKind, Count>& 
     return std::ranges::find(kinds, argument.kind) != kinds.end();
 }
 
-// The kinds of an rgb() channel, and of an alpha value.
+// The kinds of a component that is not a hue, and of an alpha value.
 constexpr std::array<ArgumentKind, 3> number_kinds = {
     ArgumentKind::number,
     ArgumentKind::percentage,
     ArgumentKind::none,
 };
-
-bool has_valid_alpha(const Arguments& arguments) noexcept {
-    return !arguments.has_alpha || is_one_of(arguments.alpha, number_kinds, arguments.legacy);
-}
-
-std::expected<Color, ColorError> parse_rgb(const Arguments& arguments) noexcept {
-    constexpr double hundred = 100.0;
-    for (const Argument& value : arguments.values) {
-        if (!is_one_of(value, number_kinds, arguments.legacy)) {
-            return std::unexpected(ColorError::invalid);
-        }
-        // The legacy form has only numbers or only percentages.
-        if (arguments.legacy && value.kind != arguments.values[0].kind) {
-            return std::unexpected(ColorError::invalid);
-        }
-    }
-    if (!has_valid_alpha(arguments)) {
-        return std::unexpected(ColorError::invalid);
-    }
-    std::array<std::uint8_t, 3> channels{};
-    for (std::size_t index = 0; index < channels.size(); ++index) {
-        const Argument& value = arguments.values.at(index);
-        channels.at(index) =
-            to_channel(value.kind == ArgumentKind::percentage ? value.value * max_channel / hundred
-                                                              : value.value);
-    }
-    return Color{
-        .red = channels[0],
-        .green = channels[1],
-        .blue = channels[2],
-        .alpha = alpha_channel(arguments),
-    };
-}
-
-// A hue in degrees from 0 to 360: the rest after whole turns, exact as
-// fmod() is. As in Chrome, a hue above the largest float, infinity or NaN
-// gives 0.
-double wrapped_hue(double degrees) noexcept {
-    constexpr double turn = 360.0;
-    constexpr double half = 0.5;
-    const bool negative = degrees < 0.0;
-    double rest = negative ? -degrees : degrees;
-    // Also false for NaN.
-    const bool in_range = rest <= static_cast<double>(std::numeric_limits<float>::max());
-    if (!in_range) {
-        return 0.0;
-    }
-    // Long division in base 2: each step is a turn times a power of 2. A step
-    // at or below the rest and above half of it gives an exact difference.
-    double step = turn;
-    while (step + step <= rest) {
-        step += step;
-    }
-    while (step >= turn) {
-        if (rest >= step) {
-            rest -= step;
-        }
-        step *= half;
-    }
-    return negative ? turn - rest : rest;
-}
-
-struct Rgb {
-    double red;
-    double green;
-    double blue;
-};
-
-// The sRGB color of a hue, a saturation from 0 to 1 and a lightness (CSS
-// Color 4, section 7.1). Each channel is from 0 to 1 when the lightness is.
-// A lightness below 0 gives channels of 0 or less, and above 1 gives
-// channels of 1 or more, so to_channel() limits them to black or white.
-Rgb hsl_to_rgb(double hue, double saturation, double lightness) noexcept {
-    constexpr double sector = 30.0;
-    constexpr double sectors = 12.0;
-    constexpr double third = 3.0;
-    constexpr double ninth = 9.0;
-    const double amount = saturation * (lightness < 1.0 - lightness ? lightness : 1.0 - lightness);
-    const auto channel = [&](double start) noexcept {
-        double place = start + (hue / sector);
-        if (place >= sectors) {
-            place -= sectors;
-        }
-        const double rise = place - third;
-        const double fall = ninth - place;
-        double step = rise < fall ? rise : fall;
-        step = step < 1.0 ? step : 1.0;
-        step = step > -1.0 ? step : -1.0;
-        return lightness - (amount * step);
-    };
-    constexpr double red_start = 0.0;
-    constexpr double green_start = 8.0;
-    constexpr double blue_start = 4.0;
-    return Rgb{
-        .red = channel(red_start),
-        .green = channel(green_start),
-        .blue = channel(blue_start),
-    };
-}
-
-Color to_color(const Rgb& rgb, std::uint8_t alpha) noexcept {
-    return Color{
-        .red = to_channel(rgb.red * max_channel),
-        .green = to_channel(rgb.green * max_channel),
-        .blue = to_channel(rgb.blue * max_channel),
-        .alpha = alpha,
-    };
-}
 
 constexpr std::array<ArgumentKind, 3> hue_kinds = {
     ArgumentKind::number,
@@ -485,122 +384,237 @@ constexpr std::array<ArgumentKind, 3> hue_kinds = {
     ArgumentKind::none,
 };
 
-// A percentage of hsl() or hwb() as a fraction of 1, with no limits. The
-// modern form also takes a number, which is the same as a percentage.
-std::expected<double, ColorError> read_fraction(const Argument& argument, bool legacy) noexcept {
+// The value of a component that takes a number or a percentage. 100% is the
+// number `full`.
+double component_value(const Argument& argument, double full) noexcept {
     constexpr double hundred = 100.0;
+    return finite(argument.kind == ArgumentKind::percentage ? argument.value * full / hundred
+                                                            : argument.value);
+}
+
+// Starts a color from its function: the space, the alpha value from 0 to 1,
+// and the components that are none. A color with no alpha value is opaque.
+std::expected<SpaceColor, ColorError> start_color(ColorSpace space,
+                                                  const Arguments& arguments) noexcept {
+    SpaceColor color{.space = space, .values = {}, .alpha = 1.0, .missing = {}};
+    for (std::size_t index = 0; index < arguments.values.size(); ++index) {
+        color.missing.at(index) = arguments.values.at(index).kind == ArgumentKind::none;
+    }
+    if (arguments.has_alpha) {
+        if (!is_one_of(arguments.alpha, number_kinds, arguments.legacy)) {
+            return std::unexpected(ColorError::invalid);
+        }
+        color.alpha = std::clamp(component_value(arguments.alpha, 1.0), 0.0, 1.0);
+        color.missing[alpha_component] = arguments.alpha.kind == ArgumentKind::none;
+    }
+    return color;
+}
+
+std::expected<SpaceColor, ColorError> parse_rgb(const Arguments& arguments) noexcept {
+    for (const Argument& value : arguments.values) {
+        // The legacy form has only numbers or only percentages.
+        if (!is_one_of(value, number_kinds, arguments.legacy) ||
+            (arguments.legacy && value.kind != arguments.values[0].kind)) {
+            return std::unexpected(ColorError::invalid);
+        }
+    }
+    std::expected<SpaceColor, ColorError> color = start_color(ColorSpace::srgb, arguments);
+    if (color) {
+        for (std::size_t index = 0; index < arguments.values.size(); ++index) {
+            const double value = component_value(arguments.values.at(index), max_channel);
+            color->values.at(index) = std::clamp(value, 0.0, max_channel) / max_channel;
+        }
+    }
+    return color;
+}
+
+// True when the arguments are a hue and two percentages, as in hsl() and
+// hwb(). The modern form also takes numbers, which are the same as
+// percentages.
+bool is_hue_and_percentages(const Arguments& arguments) noexcept {
     constexpr std::array<ArgumentKind, 1> legacy_kinds = {ArgumentKind::percentage};
-    constexpr std::array<ArgumentKind, 3> modern_kinds = {
-        ArgumentKind::percentage,
-        ArgumentKind::number,
-        ArgumentKind::none,
+    const auto is_percentage = [&](const Argument& argument) noexcept {
+        return arguments.legacy ? is_one_of(argument, legacy_kinds, true)
+                                : is_one_of(argument, number_kinds, false);
     };
-    const bool valid =
-        legacy ? is_one_of(argument, legacy_kinds, true) : is_one_of(argument, modern_kinds, false);
-    if (!valid) {
-        return std::unexpected(ColorError::invalid);
-    }
-    return argument.value / hundred;
+    return is_one_of(arguments.values[0], hue_kinds, arguments.legacy) &&
+           is_percentage(arguments.values[1]) && is_percentage(arguments.values[2]);
 }
 
-std::expected<Color, ColorError> parse_hsl(const Arguments& arguments) noexcept {
-    const std::expected<double, ColorError> saturation =
-        read_fraction(arguments.values[1], arguments.legacy);
-    const std::expected<double, ColorError> lightness =
-        read_fraction(arguments.values[2], arguments.legacy);
-    if (!is_one_of(arguments.values[0], hue_kinds, arguments.legacy) || !saturation || !lightness ||
-        !has_valid_alpha(arguments)) {
+// hsl() and hwb(). hwb() has only the modern form.
+std::expected<SpaceColor, ColorError> parse_hue_function(const Arguments& arguments,
+                                                         ColorSpace space) noexcept {
+    constexpr double hundred = 100.0;
+    if (!is_hue_and_percentages(arguments) || (space == ColorSpace::hwb && arguments.legacy)) {
         return std::unexpected(ColorError::invalid);
     }
-    const double hue = wrapped_hue(arguments.values[0].value);
-    return to_color(hsl_to_rgb(hue, unit_fraction(*saturation), *lightness),
-                    alpha_channel(arguments));
+    std::expected<SpaceColor, ColorError> color = start_color(space, arguments);
+    if (color) {
+        const double second = component_value(arguments.values[1], hundred) / hundred;
+        const double third = component_value(arguments.values[2], hundred) / hundred;
+        // As in Chrome, the lightness has no limits, and white and black have
+        // only the lower limit 0.
+        color->values = {
+            wrapped_hue(arguments.values[0].value),
+            space == ColorSpace::hsl ? std::clamp(second, 0.0, 1.0) : std::max(second, 0.0),
+            space == ColorSpace::hsl ? third : std::max(third, 0.0),
+        };
+    }
+    return color;
 }
 
-// hwb() has only the modern form.
-std::expected<Color, ColorError> parse_hwb(const Arguments& arguments) noexcept {
-    const std::expected<double, ColorError> white_value = read_fraction(arguments.values[1], false);
-    const std::expected<double, ColorError> black_value = read_fraction(arguments.values[2], false);
-    if (arguments.legacy || !is_one_of(arguments.values[0], hue_kinds, false) || !white_value ||
-        !black_value || !has_valid_alpha(arguments)) {
+// The numbers that are 100% in lab(), lch(), oklab() or oklch(): of the
+// lightness, and of a and b or the chroma.
+struct LabRange {
+    double lightness;
+    double color;
+};
+
+// lab(), lch(), oklab() and oklch(). They have only the modern form.
+std::expected<SpaceColor, ColorError> parse_lab(const Arguments& arguments,
+                                                ColorSpace space) noexcept {
+    constexpr LabRange lab_range = {.lightness = 100.0, .color = 125.0};
+    constexpr LabRange lch_range = {.lightness = 100.0, .color = 150.0};
+    constexpr LabRange oklab_range = {.lightness = 1.0, .color = 0.4};
+    LabRange range = oklab_range;
+    if (space == ColorSpace::lab) {
+        range = lab_range;
+    } else if (space == ColorSpace::lch) {
+        range = lch_range;
+    }
+    const bool polar = space == ColorSpace::lch || space == ColorSpace::oklch;
+    if (arguments.legacy || !is_one_of(arguments.values[0], number_kinds, false) ||
+        !is_one_of(arguments.values[1], number_kinds, false) ||
+        !is_one_of(arguments.values[2], polar ? hue_kinds : number_kinds, false)) {
         return std::unexpected(ColorError::invalid);
     }
-    // As in Chrome, white and black have a lower limit of 0 and no upper
-    // limit.
-    const double white = std::max(*white_value, 0.0);
-    const double black = std::max(*black_value, 0.0);
-    const std::uint8_t alpha = alpha_channel(arguments);
-    // White and black of 1 or more together give a gray.
-    if (white + black >= 1.0) {
-        const double gray = white / (white + black);
-        return to_color(Rgb{.red = gray, .green = gray, .blue = gray}, alpha);
+    std::expected<SpaceColor, ColorError> color = start_color(space, arguments);
+    if (color) {
+        const double lightness = component_value(arguments.values[0], range.lightness);
+        const double second = component_value(arguments.values[1], range.color);
+        color->values = {
+            std::clamp(lightness, 0.0, range.lightness),
+            polar ? std::max(second, 0.0) : second,
+            polar ? wrapped_hue(arguments.values[2].value)
+                  : component_value(arguments.values[2], range.color),
+        };
     }
-    constexpr double half = 0.5;
-    const Rgb pure = hsl_to_rgb(wrapped_hue(arguments.values[0].value), 1.0, half);
-    const double rest = 1.0 - white - black;
-    return to_color(
-        Rgb{
-            .red = (pure.red * rest) + white,
-            .green = (pure.green * rest) + white,
-            .blue = (pure.blue * rest) + white,
-        },
-        alpha);
+    return color;
 }
 
-// Reads rgb(), rgba(), hsl(), hsla() or hwb(). `component` is the function
-// token and all tokens up to its ')'.
-std::expected<Color, ColorError> parse_color_function(std::span<const Token> component) noexcept {
+// The color spaces of the color() function.
+constexpr std::array<std::pair<std::string_view, ColorSpace>, 9> predefined_spaces = {
+    {
+        {"srgb", ColorSpace::srgb},
+        {"srgb-linear", ColorSpace::srgb_linear},
+        {"display-p3", ColorSpace::display_p3},
+        {"a98-rgb", ColorSpace::a98_rgb},
+        {"prophoto-rgb", ColorSpace::prophoto_rgb},
+        {"rec2020", ColorSpace::rec2020},
+        {"xyz", ColorSpace::xyz_d65},
+        {"xyz-d50", ColorSpace::xyz_d50},
+        {"xyz-d65", ColorSpace::xyz_d65},
+    },
+};
+
+// Reads color(): `inside` is the name of a color space and three values with
+// no limits.
+std::expected<SpaceColor, ColorError>
+parse_predefined_color(std::span<const Token> inside) noexcept {
+    while (!inside.empty() && inside.front().type == TokenType::whitespace) {
+        inside = inside.subspan(1);
+    }
+    if (inside.empty() || inside.front().type != TokenType::ident) {
+        return std::unexpected(ColorError::invalid);
+    }
+    const auto* const space =
+        std::ranges::find_if(predefined_spaces, [&](const auto& entry) noexcept {
+            return equals_ignoring_ascii_case(inside.front().value, entry.first);
+        });
+    const std::expected<Arguments, ColorError> arguments = read_arguments(inside.subspan(1));
+    if (space == predefined_spaces.end() || !arguments || arguments->legacy) {
+        return std::unexpected(ColorError::invalid);
+    }
+    std::expected<SpaceColor, ColorError> color = start_color(space->second, *arguments);
+    for (std::size_t index = 0; index < arguments->values.size(); ++index) {
+        const Argument& value = arguments->values.at(index);
+        if (!color || !is_one_of(value, number_kinds, false)) {
+            return std::unexpected(ColorError::invalid);
+        }
+        color->values.at(index) = component_value(value, 1.0);
+    }
+    return color;
+}
+
+// The color functions with three values, and the space of each.
+constexpr std::array<std::pair<std::string_view, ColorSpace>, 9> color_functions = {
+    {
+        {"rgb", ColorSpace::srgb},
+        {"rgba", ColorSpace::srgb},
+        {"hsl", ColorSpace::hsl},
+        {"hsla", ColorSpace::hsl},
+        {"hwb", ColorSpace::hwb},
+        {"lab", ColorSpace::lab},
+        {"lch", ColorSpace::lch},
+        {"oklab", ColorSpace::oklab},
+        {"oklch", ColorSpace::oklch},
+    },
+};
+
+// Reads a color function. `component` is the function token and all tokens
+// up to its ')'.
+std::expected<SpaceColor, ColorError>
+parse_color_function(std::span<const Token> component) noexcept {
+    std::span<const Token> inside = component.subspan(1);
+    if (!inside.empty() && inside.back().type == TokenType::close_paren) {
+        inside = inside.first(inside.size() - 1);
+    }
     const std::string_view name = component[0].value;
-    enum class Kind : std::uint8_t { rgb, hsl, hwb };
-    Kind kind = Kind::rgb;
-    if (equals_ignoring_ascii_case(name, "rgb") || equals_ignoring_ascii_case(name, "rgba")) {
-        kind = Kind::rgb;
-    } else if (equals_ignoring_ascii_case(name, "hsl") ||
-               equals_ignoring_ascii_case(name, "hsla")) {
-        kind = Kind::hsl;
-    } else if (equals_ignoring_ascii_case(name, "hwb")) {
-        kind = Kind::hwb;
-    } else {
+    if (equals_ignoring_ascii_case(name, "color")) {
+        return parse_predefined_color(inside);
+    }
+    const auto* const function =
+        std::ranges::find_if(color_functions, [&](const auto& entry) noexcept {
+            return equals_ignoring_ascii_case(name, entry.first);
+        });
+    if (function == color_functions.end()) {
         return std::unexpected(ColorError::invalid);
     }
-    const std::expected<Arguments, ColorError> arguments = read_arguments(component);
+    const std::expected<Arguments, ColorError> arguments = read_arguments(inside);
     if (!arguments) {
         return std::unexpected(arguments.error());
     }
-    switch (kind) {
-    case Kind::rgb:
+    switch (function->second) {
+    case ColorSpace::srgb:
         return parse_rgb(*arguments);
-    case Kind::hsl:
-        return parse_hsl(*arguments);
-    case Kind::hwb:
-        return parse_hwb(*arguments);
+    case ColorSpace::hsl:
+    case ColorSpace::hwb:
+        return parse_hue_function(*arguments, function->second);
+    default:
+        return parse_lab(*arguments, function->second);
     }
-    return std::unexpected(ColorError::invalid);
 }
 
 // Reads a color name or transparent.
-std::expected<Color, ColorError> parse_named_color(std::string_view name) noexcept {
+std::expected<SpaceColor, ColorError> parse_named_color(std::string_view name) noexcept {
     if (equals_ignoring_ascii_case(name, "transparent")) {
-        return Color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+        return from_bytes(0, 0, 0, 0);
     }
     constexpr unsigned red_shift = 16;
     constexpr unsigned green_shift = 8;
     constexpr std::uint32_t byte_mask = 0xFF;
     for (const NamedColor& named : named_colors) {
         if (equals_ignoring_ascii_case(name, named.name)) {
-            return Color{
-                .red = static_cast<std::uint8_t>((named.rgb >> red_shift) & byte_mask),
-                .green = static_cast<std::uint8_t>((named.rgb >> green_shift) & byte_mask),
-                .blue = static_cast<std::uint8_t>(named.rgb & byte_mask),
-                .alpha = opaque,
-            };
+            return from_bytes(static_cast<std::uint8_t>((named.rgb >> red_shift) & byte_mask),
+                              static_cast<std::uint8_t>((named.rgb >> green_shift) & byte_mask),
+                              static_cast<std::uint8_t>(named.rgb & byte_mask), opaque);
         }
     }
     return std::unexpected(ColorError::invalid);
 }
 
 // Reads the digits of a hex color, without the '#'.
-std::expected<Color, ColorError> parse_hex_color(std::string_view text) noexcept {
+std::expected<SpaceColor, ColorError> parse_hex_color(std::string_view text) noexcept {
     if (!std::ranges::all_of(text, is_hex_digit)) {
         return std::unexpected(ColorError::invalid);
     }
@@ -626,12 +640,7 @@ std::expected<Color, ColorError> parse_hex_color(std::string_view text) noexcept
                                                     : (hex_digit_value(part[0]) * digit_base) +
                                                           hex_digit_value(part[1]));
     };
-    return Color{
-        .red = channel(0),
-        .green = channel(1),
-        .blue = channel(2),
-        .alpha = channel(3),
-    };
+    return from_bytes(channel(0), channel(1), channel(2), channel(3));
 }
 
 } // namespace
@@ -644,7 +653,7 @@ std::expected<ColorValue, ColorError> parse_color(std::span<const Token> compone
     if (token.type == TokenType::ident && equals_ignoring_ascii_case(token.value, "currentcolor")) {
         return ColorValue{.color = {}, .is_current = true};
     }
-    std::expected<Color, ColorError> color = std::unexpected(ColorError::invalid);
+    std::expected<SpaceColor, ColorError> color = std::unexpected(ColorError::invalid);
     if (token.type == TokenType::function) {
         color = parse_color_function(component);
     } else if (token.type == TokenType::ident) {
@@ -655,7 +664,7 @@ std::expected<ColorValue, ColorError> parse_color(std::span<const Token> compone
     if (!color) {
         return std::unexpected(color.error());
     }
-    return ColorValue{.color = *color, .is_current = false};
+    return ColorValue{.color = to_color(*color), .is_current = false};
 }
 
 } // namespace rakit::ui
