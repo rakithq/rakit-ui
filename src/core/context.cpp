@@ -1312,6 +1312,7 @@ void keep_scroll(const Document& old, Document& now) noexcept {
 
 void Context::set_focus_quietly(const PointerTarget& target) noexcept {
     focus_target_ = target;
+    documents_[target.slot].document->set_focus_visible(focus_visible_);
     set_target_state(focus_target_, &Document::set_focus, target.node);
     focus_handle_ = element_handle(target.slot, target.node);
     focus_source_ = documents_[target.slot].document->source_of(target.node);
@@ -1597,8 +1598,17 @@ std::expected<void, Error> Context::visit_matches(std::uint64_t document, std::s
         return std::unexpected(query.error());
     }
     const Document& tree = *slot->document;
-    const SelectorMatcher matcher(tree.dom(),
-                                  ElementStates{.bits = tree.states(), .all = 0, .tested = {}});
+    Array<SiblingPlaces> places(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if ((*query)->tests_places()) {
+        std::expected<Array<SiblingPlaces>, Error> counted = count_siblings(tree.dom(), allocator_);
+        if (!counted) {
+            allocator_.destroy(*query, RKUI_MEMORY_TAG_DOCUMENT);
+            return std::unexpected(counted.error());
+        }
+        places = std::move(*counted);
+    }
+    const SelectorMatcher matcher(
+        tree.dom(), ElementStates{.bits = tree.states(), .all = 0, .tested = {}}, places.span());
     const Rule& rule = (*query)->rules().front();
     const std::span<const Node> nodes = tree.dom().nodes();
     const auto slot_index = static_cast<std::uint32_t>(slot - documents_.data());
@@ -3046,6 +3056,7 @@ void Context::note_key_input() noexcept {
     if ((!focus_visible_ && has_focus())) {
         dirty_ = true;
         full_paint_ = true;
+        documents_[focus_target_.slot].document->set_focus_visible(true);
     }
     focus_visible_ = true;
 }
@@ -3701,6 +3712,9 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
     }
     focus_target_ = target;
     focus_visible_ = !pointer_input_;
+    if (has_focus()) {
+        documents_[focus_target_.slot].document->set_focus_visible(focus_visible_);
+    }
     set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
     focus_handle_ = 0;
     focus_source_ = no_node;

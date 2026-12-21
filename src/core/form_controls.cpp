@@ -19,6 +19,69 @@
 #include <string_view>
 
 namespace rakit::ui {
+namespace {
+
+// Which of the HTML rules for an input apply to its type.
+struct InputRules {
+    bool can_be_required = false;
+    // The player types its value, so it can have the readonly attribute.
+    bool can_be_read_only = false;
+    bool can_have_placeholder = false;
+    bool can_be_valid = false;
+};
+
+struct InputTypeRules {
+    std::string_view type;
+    InputRules rules;
+};
+
+constexpr InputRules date_rules{
+    .can_be_required = true,
+    .can_be_read_only = true,
+    .can_be_valid = true,
+};
+
+constexpr std::array input_types = {
+    InputTypeRules{.type = "hidden", .rules = {}},
+    InputTypeRules{.type = "button", .rules = {}},
+    InputTypeRules{.type = "reset", .rules = {}},
+    InputTypeRules{.type = "submit", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "image", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "range", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "color", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "checkbox", .rules = {.can_be_required = true, .can_be_valid = true}},
+    InputTypeRules{.type = "radio", .rules = {.can_be_required = true}},
+    InputTypeRules{.type = "file", .rules = {.can_be_required = true}},
+    InputTypeRules{.type = "date", .rules = date_rules},
+    InputTypeRules{.type = "month", .rules = date_rules},
+    InputTypeRules{.type = "week", .rules = date_rules},
+    InputTypeRules{.type = "time", .rules = date_rules},
+    InputTypeRules{.type = "datetime-local", .rules = date_rules},
+};
+
+// The rules of a node: all false when it is not an input. An input with no
+// type, or with a type that is not in the list, has the rules of a text
+// input.
+InputRules input_rules(const Dom& dom, const Node& node) noexcept {
+    if (node.kind != NodeKind::element || node.name_or_text != "input") {
+        return InputRules{};
+    }
+    if (const Attribute* type = dom.find_attribute(node, "type"); type != nullptr) {
+        for (const InputTypeRules& known : input_types) {
+            if (equals_ignoring_ascii_case(type->value, known.type)) {
+                return known.rules;
+            }
+        }
+    }
+    return InputRules{
+        .can_be_required = true,
+        .can_be_read_only = true,
+        .can_have_placeholder = true,
+        .can_be_valid = true,
+    };
+}
+
+} // namespace
 
 ControlType control_type(const Dom& dom, const Node& node) noexcept {
     if (node.kind != NodeKind::element || node.name_or_text != "input") {
@@ -32,6 +95,38 @@ ControlType control_type(const Dom& dom, const Node& node) noexcept {
         return ControlType::range;
     }
     return ControlType::text;
+}
+
+bool is_required(const Dom& dom, const Node& node) noexcept {
+    return input_rules(dom, node).can_be_required &&
+           dom.find_attribute(node, "required") != nullptr;
+}
+
+bool takes_typed_text(const Dom& dom, const Node& node) noexcept {
+    return input_rules(dom, node).can_be_read_only;
+}
+
+bool is_read_write(const Dom& dom, const Node& node) noexcept {
+    return takes_typed_text(dom, node) && dom.find_attribute(node, "readonly") == nullptr &&
+           !dom.is_disabled(node);
+}
+
+bool has_placeholder(const Dom& dom, const Node& node) noexcept {
+    return input_rules(dom, node).can_have_placeholder &&
+           dom.find_attribute(node, "placeholder") != nullptr;
+}
+
+bool has_validity(const Dom& dom, const Node& node) noexcept {
+    if (dom.is_disabled(node)) {
+        return false;
+    }
+    if (node.kind == NodeKind::element && node.name_or_text == "button") {
+        // A button with no type, or with an unknown one, is a submit button.
+        const Attribute* type = dom.find_attribute(node, "type");
+        return type == nullptr || (!equals_ignoring_ascii_case(type->value, "button") &&
+                                   !equals_ignoring_ascii_case(type->value, "reset"));
+    }
+    return input_rules(dom, node).can_be_valid && dom.find_attribute(node, "readonly") == nullptr;
 }
 
 std::expected<double, NotNumber> parse_html_number(std::string_view text) noexcept {

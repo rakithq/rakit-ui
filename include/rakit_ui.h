@@ -698,15 +698,27 @@ RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rku
  * @brief Finds the first element of a document, in document order, that a
  * CSS selector list matches, as querySelector does in a browser.
  *
- * The selectors are the same as in the style sheets: `*`, type, class, id,
- * compound selectors, the child and descendant combinators, selector lists
- * and the pseudo-classes :hover, :active, :focus, :enabled, :disabled,
- * :checked and :root. In a document with no html element, :root matches each
- * element with no parent. A selector with a pseudo-element such as ::before,
- * or with :host, is valid but matches no element. The library does not
- * support them with an argument, such as :host(p). The query uses the elements
- * and attributes of the last rkui_update, and the :hover, :active and :focus
- * states of now: an input call changes them at once.
+ * The selectors are the same as in the style sheets:
+ * - `*`, type, class, id and attribute selectors, compound selectors, and
+ *   selector lists;
+ * - the combinators for a descendant (white space), a child (`>`), the next
+ *   sibling (`+`) and a later sibling (`~`);
+ * - :is(), :where() and :not() with a selector list;
+ * - :root, :empty, :first-child, :last-child, :only-child, :nth-child(),
+ *   :nth-last-child(), and the same ones for the type, such as
+ *   :first-of-type and :nth-of-type();
+ * - :hover, :active, :focus, :focus-visible, :focus-within, :enabled,
+ *   :disabled, :checked, :required, :optional, :read-only, :read-write,
+ *   :placeholder-shown, :indeterminate, :valid and :invalid. Only the
+ *   required attribute makes an element :invalid.
+ *
+ * The library does not support :has(), and no `of` in :nth-child(). In a
+ * document with no html element, :root matches each element with no parent, and
+ * the elements such as link and style before the content are not siblings of the
+ * content, because a browser puts them into the head. A selector with a pseudo-element such as
+ * ::before, or with :host, is valid but matches no element. The query uses the elements and
+ * attributes of the last rkui_update, and the states of now, such as :hover and :focus: an input
+ * call changes them at once.
  *
  * @param context The context of the document.
  * @param document The document.

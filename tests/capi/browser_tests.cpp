@@ -1,10 +1,16 @@
 // Compares the boxes of the library with boxes that headless Chrome recorded
 // for the fixtures in tests/browser.
 #include "browser_boxes.hpp"
+#include "input_fixture.hpp"
+#include "query.hpp"
 #include "rakit_test.hpp"
+#include "rakit_ui.h"
+#include "test_host.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -506,4 +512,39 @@ TEST_CASE("boxes with a scale, a turn or a part-pixel move have the soft edges o
     const rakit::test::ImageScore turned = score("turned");
     CHECK(turned.score <= 0.4);
     CHECK(turned.worst <= 16);
+}
+
+TEST_CASE("each selector finds the same elements as in Chrome") {
+    // scripts/record-browser-selectors.py writes the file.
+    std::istringstream lines(rakit::test::read_browser_file("selectors.matches.txt"));
+    rakit::test::TestHost host;
+    // The page has no style sheet: its document type and its elements stay as
+    // they are.
+    const rakit::test::InputFixture screen(host, rakit::test::read_browser_file("selectors.html"),
+                                           "", {}, "");
+    REQUIRE(screen.ok());
+
+    int count = 0;
+    std::string differences;
+    for (std::string line; std::getline(lines, line);) {
+        const std::size_t tab = line.find('\t');
+        if (tab == std::string::npos) {
+            CHECK((line.empty() || line.starts_with("# ")));
+            continue;
+        }
+        ++count;
+        const std::string selector = line.substr(0, tab);
+        const std::string expected = line.substr(tab + 1);
+        if (const std::string actual =
+                rakit::test::matches_of(screen.get(), screen.document(), selector);
+            actual != expected) {
+            differences.append(selector).append("\n  Chrome: ").append(expected);
+            differences.append("\n  Rakit:  ").append(actual).append("\n");
+        }
+    }
+    CHECK(count > 300);
+    if (!differences.empty()) {
+        std::fprintf(stderr, "%s", differences.c_str());
+    }
+    CHECK(differences.empty());
 }

@@ -9,6 +9,7 @@
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math_functions.hpp"
@@ -263,11 +264,13 @@ RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t 
         sheet.compounds().subspan(selector.first_compound, selector.compound_count);
     const auto [kind, text] = compound_key(sheet, compounds[0]);
     std::uint64_t ancestors = 0;
-    // The other compounds match ancestors, with a child or a descendant
-    // combinator.
-    for (const Compound& compound : compounds.subspan(1)) {
-        const auto [other_kind, other_text] = compound_key(sheet, compound);
-        if (other_kind != KeyKind::universal) {
+    // A compound before a child or a descendant combinator matches an
+    // ancestor of the element. The ones before '+' and '~' do not.
+    for (std::size_t left = 1; left < compounds.size(); ++left) {
+        const Combinator combinator = compounds[left - 1].combinator;
+        const auto [other_kind, other_text] = compound_key(sheet, compounds[left]);
+        if (other_kind != KeyKind::universal &&
+            (combinator == Combinator::child || combinator == Combinator::descendant)) {
             ancestors |= key_bit(other_kind, other_text);
         }
     }
@@ -298,6 +301,7 @@ class Cascader {
           first_keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           matches_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           ancestor_bits_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          places_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_declaration_numbers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -410,11 +414,13 @@ class Cascader {
                 break;
             }
         }
-        matcher_ = SelectorMatcher(*dom_, ElementStates{
-                                              .bits = states_.bits,
-                                              .all = states_.all,
-                                              .tested = tested_.span(),
-                                          });
+        matcher_ = SelectorMatcher(*dom_,
+                                   ElementStates{
+                                       .bits = states_.bits,
+                                       .all = states_.all,
+                                       .tested = tested_.span(),
+                                   },
+                                   places_.span());
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             if (again[index] == 0) {
                 continue;
@@ -424,8 +430,11 @@ class Cascader {
                 put_back();
                 return added;
             }
-            // The children set the bits of their selectors again.
-            tested_[index] = 0;
+            // The children set the bits of their selectors again. A later
+            // sibling can keep its style, so the bits that it set stay.
+            if ((tested_[index] & tested_for_later_siblings) == 0) {
+                tested_[index] = 0;
+            }
             styles_[index] = initial_style();
             if (const std::expected<void, Error> computed_node = compute_node(index);
                 !computed_node) {
@@ -449,11 +458,13 @@ class Cascader {
         for (std::size_t index = 0; index < count; ++index) {
             tested_.push_back_within_capacity(0);
         }
-        matcher_ = SelectorMatcher(*dom_, ElementStates{
-                                              .bits = states_.bits,
-                                              .all = states_.all,
-                                              .tested = tested_.span(),
-                                          });
+        matcher_ = SelectorMatcher(*dom_,
+                                   ElementStates{
+                                       .bits = states_.bits,
+                                       .all = states_.all,
+                                       .tested = tested_.span(),
+                                   },
+                                   places_.span());
         return {};
     }
 
@@ -544,7 +555,25 @@ class Cascader {
                 flags_->push_back_within_capacity(0);
             }
         }
+        if (const std::expected<void, Error> counted = count_places(); !counted) {
+            return counted;
+        }
         return evaluate_media();
+    }
+
+    // Counts the siblings of each node when a sheet needs it.
+    std::expected<void, Error> count_places() noexcept {
+        if (std::ranges::none_of(sheets_, [](const StyleSheetInput& input) noexcept {
+                return input.sheet->tests_places();
+            })) {
+            return {};
+        }
+        std::expected<Array<SiblingPlaces>, Error> places = count_siblings(*dom_, allocator_);
+        if (!places) {
+            return std::unexpected(places.error());
+        }
+        places_ = std::move(*places);
+        return {};
     }
 
     // Makes the rule index, so that each element tests only the selectors
@@ -1515,6 +1544,8 @@ class Cascader {
     Array<RuleMatch> matches_;
     // For each node, the key bits of all of its ancestors.
     Array<std::uint64_t> ancestor_bits_;
+    // The places of each node when a sheet counts siblings, or empty.
+    Array<SiblingPlaces> places_;
     Array<CustomWinner> custom_winners_;
     Array<Token> scratch_;
     Array<std::uint32_t> first_declaration_numbers_;
@@ -1558,10 +1589,108 @@ class Cascader {
     std::expected<void, ValueResult> applied_result_;
 };
 
+// True for a node that a browser puts into the head when it comes before the
+// content of a page (HTML, "The before head insertion mode").
+bool is_head_content(const Node& node) noexcept {
+    if (node.kind == NodeKind::text) {
+        return std::ranges::all_of(node.name_or_text, is_white_space);
+    }
+    constexpr std::array<std::string_view, 8> names = {
+        "base", "link", "meta", "noscript", "script", "style", "template", "title",
+    };
+    return std::ranges::contains(names, node.name_or_text);
+}
+
+// True for the first top-level element of the content of a document with no
+// html element. A browser puts the elements before it into the head, so they
+// are not its siblings.
+bool starts_content(const Dom& dom, NodeIndex index) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    if (nodes[index].parent != no_node || is_head_content(nodes[index])) {
+        return false;
+    }
+    NodeIndex before = nodes[index].previous_sibling;
+    while (before != no_node && is_head_content(nodes[before])) {
+        before = nodes[before].previous_sibling;
+    }
+    return before == no_node;
+}
+
+// The nearest element before `index` with the same parent, or no_node.
+NodeIndex previous_element(const Dom& dom, NodeIndex index) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    NodeIndex before = nodes[index].previous_sibling;
+    while (before != no_node && nodes[before].kind != NodeKind::element) {
+        before = nodes[before].previous_sibling;
+    }
+    return before == no_node || starts_content(dom, index) ? no_node : before;
+}
+
+// The nearest element after `index` with the same parent, or no_node.
+NodeIndex next_element(const Dom& dom, NodeIndex index) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    NodeIndex after = nodes[index].next_sibling;
+    while (after != no_node && nodes[after].kind != NodeKind::element) {
+        after = nodes[after].next_sibling;
+    }
+    return after == no_node || starts_content(dom, after) ? no_node : after;
+}
+
 } // namespace
 
-SelectorMatcher::SelectorMatcher(const Dom& dom, const ElementStates& states) noexcept
-    : dom_(&dom), states_(states) {
+std::expected<Array<SiblingPlaces>, Error> count_siblings(const Dom& dom,
+                                                          const HostAllocator& allocator) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    Array<SiblingPlaces> places(allocator, RKUI_MEMORY_TAG_DOCUMENT);
+    if (const std::expected<void, Error> reserved = places.reserve(nodes.size()); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    const auto place_of = [&places](NodeIndex index,
+                                    SiblingCount count) noexcept -> std::uint32_t& {
+        return std::span(places[index])[static_cast<std::size_t>(count)];
+    };
+    // A node comes before its later siblings. The search for the same type
+    // stops at the nearest element of that type, which has the count of the
+    // ones before it.
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        places.push_back_within_capacity(SiblingPlaces{1, 1, 1, 1});
+        if (nodes[index].kind != NodeKind::element) {
+            continue;
+        }
+        NodeIndex before = previous_element(dom, index);
+        if (before != no_node) {
+            place_of(index, SiblingCount::child) = place_of(before, SiblingCount::child) + 1;
+        }
+        while (before != no_node && nodes[before].name_or_text != nodes[index].name_or_text) {
+            before = previous_element(dom, before);
+        }
+        if (before != no_node) {
+            place_of(index, SiblingCount::of_type) = place_of(before, SiblingCount::of_type) + 1;
+        }
+    }
+    for (auto index = static_cast<NodeIndex>(nodes.size()); index-- > 0;) {
+        if (nodes[index].kind != NodeKind::element) {
+            continue;
+        }
+        NodeIndex after = next_element(dom, index);
+        if (after != no_node) {
+            place_of(index, SiblingCount::last_child) =
+                place_of(after, SiblingCount::last_child) + 1;
+        }
+        while (after != no_node && nodes[after].name_or_text != nodes[index].name_or_text) {
+            after = next_element(dom, after);
+        }
+        if (after != no_node) {
+            place_of(index, SiblingCount::last_of_type) =
+                place_of(after, SiblingCount::last_of_type) + 1;
+        }
+    }
+    return places;
+}
+
+SelectorMatcher::SelectorMatcher(const Dom& dom, const ElementStates& states,
+                                 std::span<const SiblingPlaces> places) noexcept
+    : dom_(&dom), states_(states), places_(places) {
     const std::span<const Node> nodes = dom.nodes();
     // The first node has no parent, and its siblings are the other ones.
     for (NodeIndex index = nodes.empty() ? no_node : 0; index != no_node;
@@ -1573,157 +1702,286 @@ SelectorMatcher::SelectorMatcher(const Dom& dom, const ElementStates& states) no
     }
 }
 
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
 bool SelectorMatcher::matches_compound(const StyleSheet& sheet, const Compound& compound,
-                                       NodeIndex index) const noexcept {
-    const Node& element = node(index);
-    for (const SimpleSelector& simple :
-         sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count)) {
-        switch (simple.kind) {
-        case SimpleSelectorKind::universal:
-            break;
-        case SimpleSelectorKind::type:
-            // Element names are in lower case, and type selectors do not
-            // depend on ASCII case.
-            if (!equals_ignoring_ascii_case(simple.name, element.name_or_text)) {
-                return false;
-            }
-            break;
-        case SimpleSelectorKind::id: {
-            const Attribute* id_attribute = dom_->find_attribute(element, "id");
-            if (id_attribute == nullptr || id_attribute->value != simple.name) {
-                return false;
-            }
-            break;
-        }
-        case SimpleSelectorKind::class_name: {
-            const Attribute* classes = dom_->find_attribute(element, "class");
-            // Class names depend on case, as in a browser.
-            if (classes == nullptr ||
-                !any_word(classes->value,
-                          [&](std::string_view word) noexcept { return word == simple.name; })) {
-                return false;
-            }
-            break;
-        }
-        case SimpleSelectorKind::pseudo_class:
-            if (!matches_pseudo_class(simple.pseudo_class, index)) {
-                return false;
-            }
-            break;
-        case SimpleSelectorKind::attribute:
-            if (!matches_attribute(simple, element)) {
-                return false;
-            }
-            break;
+                                       Subject subject) const noexcept {
+    return std::ranges::all_of(
+        sheet.simple_selectors().subspan(compound.first_simple, compound.simple_count),
+        // NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+        [&](const SimpleSelector& simple) noexcept {
+            return matches_simple(sheet, simple, subject);
+        });
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+bool SelectorMatcher::matches_simple(const StyleSheet& sheet, const SimpleSelector& simple,
+                                     Subject subject) const noexcept {
+    const Node& element = node(subject.node);
+    switch (simple.kind) {
+    case SimpleSelectorKind::universal:
+        return true;
+    case SimpleSelectorKind::type:
+        // Element names are in lower case, and type selectors do not depend
+        // on ASCII case.
+        return equals_ignoring_ascii_case(simple.name, element.name_or_text);
+    case SimpleSelectorKind::id: {
+        const Attribute* id_attribute = dom_->find_attribute(element, "id");
+        return id_attribute != nullptr && id_attribute->value == simple.name;
+    }
+    case SimpleSelectorKind::class_name: {
+        const Attribute* classes = dom_->find_attribute(element, "class");
+        // Class names depend on case, as in a browser.
+        return classes != nullptr && any_word(classes->value, [&](std::string_view word) noexcept {
+                   return word == simple.name;
+               });
+    }
+    case SimpleSelectorKind::pseudo_class:
+        return matches_pseudo_class(simple.pseudo_class, subject);
+    case SimpleSelectorKind::attribute:
+        return matches_attribute(simple, element);
+    case SimpleSelectorKind::position:
+        return matches_place(simple, subject.node);
+    case SimpleSelectorKind::selector_list:
+        return matches_list(sheet, simple, subject);
+    }
+    std::unreachable();
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+bool SelectorMatcher::matches_list(const StyleSheet& sheet, const SimpleSelector& simple,
+                                   Subject subject) const noexcept {
+    const bool none = simple.list_test == ListTest::none;
+    for (const Selector& selector :
+         sheet.selectors().subspan(simple.first_selector, simple.selector_count)) {
+        if (matches(sheet, selector, subject)) {
+            return !none;
         }
     }
-    return true;
+    return none;
+}
+
+bool SelectorMatcher::matches_place(const SimpleSelector& simple, NodeIndex index) const noexcept {
+    // The place is step * n + offset for an n of 0 or more.
+    const std::int64_t distance = std::int64_t{place(index, simple.count)} - simple.offset;
+    if (simple.step == 0) {
+        return distance == 0;
+    }
+    return distance % simple.step == 0 && distance / simple.step >= 0;
 }
 
 bool SelectorMatcher::matches_attribute(const SimpleSelector& simple,
                                         const Node& element) const noexcept {
     // Attribute names are in lower case, and the selector name does not
     // depend on ASCII case.
-    for (const Attribute& attribute : dom_->attributes(element)) {
-        if (!equals_ignoring_ascii_case(simple.name, attribute.name)) {
-            continue;
-        }
-        // HTML compares the value of type in any case, as for [type=x i].
-        const AttributeMatch match =
-            simple.attribute_match == AttributeMatch::equals && attribute.name == "type"
-                ? AttributeMatch::equals_ignoring_case
-                : simple.attribute_match;
-        switch (match) {
-        case AttributeMatch::exists:
-            return true;
-        case AttributeMatch::equals:
-            return attribute.value == simple.value;
-        case AttributeMatch::equals_ignoring_case:
-            return std::ranges::equal(attribute.value, simple.value, [](char left, char right) {
-                return to_ascii_lower(left) == to_ascii_lower(right);
-            });
-        }
+    const std::span<const Attribute> attributes = dom_->attributes(element);
+    const auto found =
+        std::ranges::find_if(attributes, [&simple](const Attribute& attribute) noexcept {
+            return equals_ignoring_ascii_case(simple.name, attribute.name);
+        });
+    if (found == attributes.end()) {
+        return false;
     }
-    return false;
+    const std::string_view value = found->value;
+    const std::string_view wanted = simple.value;
+    const auto same_character = [&simple](char left, char right) noexcept {
+        return simple.any_case ? to_ascii_lower(left) == to_ascii_lower(right) : left == right;
+    };
+    const auto same = [&](std::string_view text) noexcept {
+        return std::ranges::equal(text, wanted, same_character);
+    };
+    // The operators that look at a part of the value never find an empty
+    // text.
+    switch (simple.attribute_match) {
+    case AttributeMatch::exists:
+        return true;
+    case AttributeMatch::equals:
+        return same(value);
+    case AttributeMatch::has_word:
+        return any_word(value, same);
+    case AttributeMatch::equals_or_starts_with_dash:
+        return same(value) || (value.size() > wanted.size() && value[wanted.size()] == '-' &&
+                               same(value.substr(0, wanted.size())));
+    case AttributeMatch::starts_with:
+        return !wanted.empty() && same(value.substr(0, wanted.size()));
+    case AttributeMatch::ends_with:
+        return !wanted.empty() && value.size() >= wanted.size() &&
+               same(value.substr(value.size() - wanted.size()));
+    case AttributeMatch::contains:
+        return !wanted.empty() && !std::ranges::search(value, wanted, same_character).empty();
+    }
+    std::unreachable();
 }
 
-bool SelectorMatcher::has_state(NodeIndex index, std::uint8_t state) const noexcept {
+bool SelectorMatcher::has_state(Subject subject, std::uint8_t state) const noexcept {
+    const NodeIndex index = subject.node;
     if (!states_.tested.empty()) {
-        states_.tested[index] = static_cast<std::uint8_t>(states_.tested[index] | state);
+        const unsigned beside = subject.beside ? tested_for_later_siblings : 0U;
+        states_.tested[index] = static_cast<std::uint8_t>(beside | states_.tested[index] | state);
     }
     return (states_.all & state) != 0 ||
            (!states_.bits.empty() && (states_.bits[index] & state) != 0);
 }
 
+bool SelectorMatcher::has_missing_value(Subject subject) const noexcept {
+    const Node& element = node(subject.node);
+    if (!is_required(*dom_, element)) {
+        return false;
+    }
+    return control_type(*dom_, element) == ControlType::checkbox
+               ? !has_state(subject, element_state_checked)
+               : has_state(subject, element_state_blank);
+}
+
+bool SelectorMatcher::is_empty(const Node& element) const noexcept {
+    // The text of a text input is a child here, but not in a browser.
+    if (element.name_or_text == "input") {
+        return true;
+    }
+    for (NodeIndex child = element.first_child; child != no_node;
+         child = node(child).next_sibling) {
+        if (node(child).kind == NodeKind::element || !node(child).name_or_text.empty()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool SelectorMatcher::matches_pseudo_class(PseudoClass pseudo_class,
-                                           NodeIndex index) const noexcept {
+                                           Subject subject) const noexcept {
+    const NodeIndex index = subject.node;
+    const Node& element = node(index);
     switch (pseudo_class) {
     case PseudoClass::hover:
-        return has_state(index, element_state_hover);
+        return has_state(subject, element_state_hover);
     case PseudoClass::active:
-        return has_state(index, element_state_active);
+        return has_state(subject, element_state_active);
     case PseudoClass::disabled:
-        return dom_->is_disabled(node(index));
+        return dom_->is_disabled(element);
     case PseudoClass::enabled:
-        return dom_->is_enabled(node(index));
+        return dom_->is_enabled(element);
     case PseudoClass::focus:
-        return has_state(index, element_state_focus);
+        return has_state(subject, element_state_focus);
+    case PseudoClass::focus_visible:
+        return has_state(subject, element_state_focus_visible);
+    case PseudoClass::focus_within:
+        return has_state(subject, element_state_focus_within);
     case PseudoClass::checked:
-        return has_state(index, element_state_checked);
+        return has_state(subject, element_state_checked);
     case PseudoClass::root:
         // A browser puts all elements in an html element. In a document that
         // has none, each element with no parent is a root, so that all
         // elements get the variables of :root.
-        return html_ == no_node ? node(index).parent == no_node : index == html_;
+        return html_ == no_node ? element.parent == no_node : index == html_;
+    case PseudoClass::host:
+        return false;
+    case PseudoClass::first_child:
+        return previous_element(*dom_, index) == no_node;
+    case PseudoClass::last_child:
+        return next_element(*dom_, index) == no_node;
+    case PseudoClass::only_child:
+        return previous_element(*dom_, index) == no_node && next_element(*dom_, index) == no_node;
+    case PseudoClass::only_of_type:
+        return place(index, SiblingCount::of_type) == 1 &&
+               place(index, SiblingCount::last_of_type) == 1;
+    case PseudoClass::empty:
+        return is_empty(element);
+    case PseudoClass::required:
+        return is_required(*dom_, element);
+    case PseudoClass::optional:
+        return Dom::is_form_control(element) && !is_required(*dom_, element);
+    case PseudoClass::read_only:
+        return !is_read_write(*dom_, element);
+    case PseudoClass::read_write:
+        return is_read_write(*dom_, element);
+    case PseudoClass::placeholder_shown:
+        return has_placeholder(*dom_, element) && has_state(subject, element_state_blank);
+    case PseudoClass::indeterminate:
+        return element.name_or_text == "progress" &&
+               dom_->find_attribute(element, "value") == nullptr;
+    case PseudoClass::valid:
+        return has_validity(*dom_, element) && !has_missing_value(subject);
+    case PseudoClass::invalid:
+        return has_validity(*dom_, element) && has_missing_value(subject);
     }
     std::unreachable();
 }
 
-// Matches the compounds from right to left. After a failed child
-// combinator, the search goes back only to the last descendant
-// combinator: a chain of child combinators is fixed, so a match higher
-// up can only start at a higher ancestor there. This needs no recursion,
-// and its time grows only with depth times compounds.
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+SelectorMatcher::Subject SelectorMatcher::find_sibling(const StyleSheet& sheet,
+                                                       const Compound& compound, NodeIndex index,
+                                                       Combinator combinator) const noexcept {
+    Subject sibling{.node = previous_element(*dom_, index), .beside = true};
+    while (sibling.node != no_node && !matches_compound(sheet, compound, sibling)) {
+        sibling.node = combinator == Combinator::next_sibling
+                           ? no_node
+                           : previous_element(*dom_, sibling.node);
+    }
+    return sibling;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+SelectorMatcher::Subject SelectorMatcher::find_ancestor(const StyleSheet& sheet,
+                                                        const Compound& compound, NodeIndex index,
+                                                        Combinator combinator) const noexcept {
+    Subject ancestor{.node = node(index).parent, .beside = false};
+    while (ancestor.node != no_node && !matches_compound(sheet, compound, ancestor)) {
+        ancestor.node = combinator == Combinator::child ? no_node : node(ancestor.node).parent;
+    }
+    return ancestor;
+}
+
+// Matches the compounds from right to left. When a combinator finds no
+// element, the search goes back to the last '~' with the same parent, or
+// else to the last descendant combinator, and looks for the next element
+// there. An older '~' or descendant combinator cannot help: it can only find
+// elements that the last one looks at too. So this needs no recursion for the
+// compounds, only for the lists in pseudo-classes.
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
 bool SelectorMatcher::matches(const StyleSheet& sheet, const Selector& selector,
-                              NodeIndex index) const noexcept {
+                              Subject subject) const noexcept {
     const std::span<const Compound> compounds =
         sheet.compounds().subspan(selector.first_compound, selector.compound_count);
-    if (!matches_compound(sheet, compounds[0], index)) {
+    if (selector.matches_nothing || !matches_compound(sheet, compounds[0], subject)) {
         return false;
     }
-    std::size_t current = 0;
-    NodeIndex matched = index;
-    // The compound after the last descendant combinator, and the
-    // ancestor that it matched.
-    std::size_t retry_compound = 0;
-    NodeIndex retry_node = no_node;
-    while (current + 1 < compounds.size()) {
-        if (compounds[current].combinator == Combinator::child) {
-            const NodeIndex parent = node(matched).parent;
-            if (parent != no_node && matches_compound(sheet, compounds[current + 1], parent)) {
-                matched = parent;
-                ++current;
+    // Where the search continues: the compound to the right of the next
+    // combinator, and the element to start from.
+    struct Place {
+        std::size_t compound;
+        NodeIndex node;
+    };
+    Place retry_sibling{.compound = 0, .node = no_node};
+    Place retry_ancestor{.compound = 0, .node = no_node};
+    Place current{.compound = 0, .node = subject.node};
+    while (current.compound + 1 < compounds.size()) {
+        const Combinator combinator = compounds[current.compound].combinator;
+        const Compound& next = compounds[current.compound + 1];
+        const bool beside =
+            combinator == Combinator::next_sibling || combinator == Combinator::subsequent_sibling;
+        const NodeIndex found = beside ? find_sibling(sheet, next, current.node, combinator).node
+                                       : find_ancestor(sheet, next, current.node, combinator).node;
+        if (found == no_node) {
+            // Other siblings have the same parent, so they help only for '+'.
+            if (combinator == Combinator::next_sibling && retry_sibling.node != no_node) {
+                current = retry_sibling;
                 continue;
             }
-            if (retry_node == no_node) {
+            if (combinator == Combinator::descendant || retry_ancestor.node == no_node) {
                 return false;
             }
-            // Look for the compound after the descendant combinator
-            // higher up than the last match.
-            current = retry_compound - 1;
-            matched = retry_node;
+            current = retry_ancestor;
+            retry_sibling.node = no_node;
+            continue;
         }
-        NodeIndex ancestor = node(matched).parent;
-        while (ancestor != no_node && !matches_compound(sheet, compounds[current + 1], ancestor)) {
-            ancestor = node(ancestor).parent;
+        if (combinator == Combinator::subsequent_sibling) {
+            retry_sibling = Place{.compound = current.compound, .node = found};
+        } else if (!beside) {
+            retry_sibling.node = no_node;
         }
-        if (ancestor == no_node) {
-            return false;
+        if (combinator == Combinator::descendant) {
+            retry_ancestor = Place{.compound = current.compound, .node = found};
         }
-        matched = ancestor;
-        ++current;
-        retry_compound = current;
-        retry_node = ancestor;
+        current = Place{.compound = current.compound + 1, .node = found};
     }
     return true;
 }

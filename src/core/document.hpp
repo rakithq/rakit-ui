@@ -315,9 +315,13 @@ class Document {
     bool set_hover(NodeIndex node) noexcept;
     // Gives :active to `node` and its parents, as set_hover() gives :hover.
     bool set_active(NodeIndex node) noexcept;
-    // Gives :focus to `node` only, and takes it from the element before.
-    // no_node takes it away. Gives true when an element changed.
+    // Gives :focus to `node` only, and :focus-within to `node` and its
+    // parents, and takes them from the element before. no_node takes them
+    // away. Gives true when an element changed.
     bool set_focus(NodeIndex node) noexcept;
+    // Says if the element with the focus matches :focus-visible: true after
+    // input from keys. A text input always matches it.
+    void set_focus_visible(bool visible) noexcept;
     // Gives :active to `node` only, for a press of the accept key, as a
     // browser does for Space. It stays with the :active of the pointer.
     bool set_key_active(NodeIndex node) noexcept;
@@ -454,7 +458,8 @@ class Document {
         Array<NodeIndex> nodes;
     };
     // Marks the roots of restyle_changed(): the nodes whose changed states a
-    // selector tests, and in `again` these and their children. Gives the
+    // selector tests, with their later siblings when it tests the state for
+    // them, and in `again` these and their children. Gives the
     // number of nodes in `again`. The arrays have room for all nodes.
     std::size_t mark_restyle(Array<std::uint8_t>& roots, Array<std::uint8_t>& again) const noexcept;
     std::expected<StyleBackup, Error> back_up_styles(std::span<const std::uint8_t> again,
@@ -611,6 +616,8 @@ class Document {
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;
+    // See set_focus_visible().
+    bool focus_visible_ = false;
     // The element with :hover that the pointer is over, or no_node.
     NodeIndex hover_node_ = no_node;
     // The element with :active that a press started on, or no_node.

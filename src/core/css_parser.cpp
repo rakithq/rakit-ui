@@ -18,6 +18,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -311,6 +312,234 @@ const PseudoElement* find_pseudo_element(const Token& token) noexcept {
     return nullptr;
 }
 
+// The pseudo-classes with no argument.
+struct PseudoClassName {
+    std::string_view name;
+    PseudoClass pseudo_class;
+};
+
+constexpr std::array pseudo_classes = {
+    PseudoClassName{.name = "hover", .pseudo_class = PseudoClass::hover},
+    PseudoClassName{.name = "active", .pseudo_class = PseudoClass::active},
+    PseudoClassName{.name = "disabled", .pseudo_class = PseudoClass::disabled},
+    PseudoClassName{.name = "enabled", .pseudo_class = PseudoClass::enabled},
+    PseudoClassName{.name = "focus", .pseudo_class = PseudoClass::focus},
+    PseudoClassName{.name = "focus-visible", .pseudo_class = PseudoClass::focus_visible},
+    PseudoClassName{.name = "focus-within", .pseudo_class = PseudoClass::focus_within},
+    PseudoClassName{.name = "checked", .pseudo_class = PseudoClass::checked},
+    PseudoClassName{.name = "root", .pseudo_class = PseudoClass::root},
+    PseudoClassName{.name = "host", .pseudo_class = PseudoClass::host},
+    PseudoClassName{.name = "first-child", .pseudo_class = PseudoClass::first_child},
+    PseudoClassName{.name = "last-child", .pseudo_class = PseudoClass::last_child},
+    PseudoClassName{.name = "only-child", .pseudo_class = PseudoClass::only_child},
+    PseudoClassName{.name = "only-of-type", .pseudo_class = PseudoClass::only_of_type},
+    PseudoClassName{.name = "empty", .pseudo_class = PseudoClass::empty},
+    PseudoClassName{.name = "required", .pseudo_class = PseudoClass::required},
+    PseudoClassName{.name = "optional", .pseudo_class = PseudoClass::optional},
+    PseudoClassName{.name = "read-only", .pseudo_class = PseudoClass::read_only},
+    PseudoClassName{.name = "read-write", .pseudo_class = PseudoClass::read_write},
+    PseudoClassName{.name = "placeholder-shown", .pseudo_class = PseudoClass::placeholder_shown},
+    PseudoClassName{.name = "indeterminate", .pseudo_class = PseudoClass::indeterminate},
+    PseudoClassName{.name = "valid", .pseudo_class = PseudoClass::valid},
+    PseudoClassName{.name = "invalid", .pseudo_class = PseudoClass::invalid},
+};
+
+// True for a pseudo-class that can come after a pseudo-element with states.
+bool is_pointer_or_focus_state(PseudoClass pseudo_class) noexcept {
+    return pseudo_class == PseudoClass::hover || pseudo_class == PseudoClass::active ||
+           pseudo_class == PseudoClass::focus || pseudo_class == PseudoClass::focus_visible ||
+           pseudo_class == PseudoClass::focus_within;
+}
+
+// The pseudo-classes that count siblings.
+struct SiblingCountName {
+    std::string_view name;
+    SiblingCount count;
+};
+
+constexpr std::array counting_functions = {
+    SiblingCountName{.name = "nth-child", .count = SiblingCount::child},
+    SiblingCountName{.name = "nth-last-child", .count = SiblingCount::last_child},
+    SiblingCountName{.name = "nth-of-type", .count = SiblingCount::of_type},
+    SiblingCountName{.name = "nth-last-of-type", .count = SiblingCount::last_of_type},
+};
+
+// The pseudo-classes with a selector list.
+struct ListTestName {
+    std::string_view name;
+    ListTest test;
+};
+
+constexpr std::array list_functions = {
+    ListTestName{.name = "is", .test = ListTest::any},
+    ListTestName{.name = "where", .test = ListTest::any_with_no_specificity},
+    ListTestName{.name = "not", .test = ListTest::none},
+    ListTestName{.name = "host", .test = ListTest::host},
+};
+
+// True when a selector that is not valid drops out of the list, and not the
+// full rule.
+bool is_forgiving(ListTest test) noexcept {
+    return test == ListTest::any || test == ListTest::any_with_no_specificity;
+}
+
+// The item of `names` with the name `name` in any ASCII case, or null.
+template <class Names>
+const Names::value_type* find_name(const Names& names, std::string_view name) noexcept {
+    for (const auto& known : names) {
+        if (equals_ignoring_ascii_case(name, known.name)) {
+            return &known;
+        }
+    }
+    return nullptr;
+}
+
+// True for an attribute whose value compares in any ASCII case in an HTML
+// document (HTML, "Case-sensitivity of selectors").
+bool has_value_of_any_case(std::string_view attribute) noexcept {
+    constexpr std::array<std::string_view, 46> names = {
+        "accept",     "accept-charset", "align",     "alink",    "axis",     "bgcolor", "charset",
+        "checked",    "clear",          "codetype",  "color",    "compact",  "declare", "defer",
+        "dir",        "direction",      "disabled",  "enctype",  "face",     "frame",   "hreflang",
+        "http-equiv", "lang",           "language",  "link",     "media",    "method",  "multiple",
+        "nohref",     "noresize",       "noshade",   "nowrap",   "readonly", "rel",     "rev",
+        "rules",      "scope",          "scrolling", "selected", "shape",    "target",  "text",
+        "type",       "valign",         "valuetype", "vlink",
+    };
+    return std::ranges::any_of(names, [attribute](std::string_view name) noexcept {
+        return equals_ignoring_ascii_case(attribute, name);
+    });
+}
+
+// Why a text is not an integer.
+enum class NotInteger : std::uint8_t {
+    not_valid,
+};
+
+// The integer of `text`: a sign or none, then only digits. A number outside
+// the 32-bit range becomes the nearest number in it.
+std::expected<std::int32_t, NotInteger> parse_integer(std::string_view text) noexcept {
+    const bool negative = text.starts_with('-');
+    if (negative || text.starts_with('+')) {
+        text.remove_prefix(1);
+    }
+    if (text.empty()) {
+        return std::unexpected(NotInteger::not_valid);
+    }
+    constexpr std::int64_t limit = std::numeric_limits<std::int32_t>::max();
+    constexpr std::int64_t decimal = 10;
+    std::int64_t value = 0;
+    for (const char character : text) {
+        if (!is_ascii_digit(character)) {
+            return std::unexpected(NotInteger::not_valid);
+        }
+        value = std::min((value * decimal) + (character - '0'), limit);
+    }
+    return static_cast<std::int32_t>(negative ? -value : value);
+}
+
+// Reads the B of An+B. `rest` is the text after the 'n' in the same token,
+// such as "-1" of "2n-1", and `after` are the tokens after it.
+std::expected<std::int32_t, NotInteger> read_offset(std::string_view rest,
+                                                    std::span<const Token> after) noexcept {
+    after = trim_white_space(after);
+    if (rest.size() > 1) {
+        // "n-1": the token has all of the offset.
+        if (!rest.starts_with('-') || !after.empty()) {
+            return std::unexpected(NotInteger::not_valid);
+        }
+        return parse_integer(rest);
+    }
+    if (!rest.empty() && rest != "-") {
+        return std::unexpected(NotInteger::not_valid);
+    }
+    // A sign that is not in the token of the number.
+    bool has_sign = rest == "-";
+    bool negative = has_sign;
+    if (!has_sign && !after.empty() && (is_delim(after[0], '+') || is_delim(after[0], '-'))) {
+        has_sign = true;
+        negative = is_delim(after[0], '-');
+        after = trim_white_space(after.subspan(1));
+    }
+    if (after.empty() && !has_sign) {
+        return 0;
+    }
+    if (after.size() != 1 || after[0].type != TokenType::number) {
+        return std::unexpected(NotInteger::not_valid);
+    }
+    // The number needs one sign, in its token or before it.
+    const std::string_view text = after[0].text;
+    if ((text.starts_with('+') || text.starts_with('-')) == has_sign) {
+        return std::unexpected(NotInteger::not_valid);
+    }
+    return parse_integer(text).transform(
+        [negative](std::int32_t value) noexcept { return negative ? -value : value; });
+}
+
+// The places step * n + offset of An+B, for each n of 0 or more.
+struct Places {
+    std::int32_t step;
+    std::int32_t offset;
+};
+
+// Reads the argument of :nth-child(): odd, even, B or An+B (CSS Syntax 3,
+// section 6).
+std::expected<Places, NotInteger> read_places(std::span<const Token> argument) noexcept {
+    constexpr std::unexpected not_valid(NotInteger::not_valid);
+    if (argument.empty()) {
+        return not_valid;
+    }
+    // A '+' can come before a name such as "n", with no white space.
+    const bool plus = argument.size() > 1 && is_delim(argument[0], '+') &&
+                      argument[1].type == TokenType::ident && !argument[1].value.starts_with('-');
+    const Token& first = argument[plus ? 1 : 0];
+    const std::span<const Token> after = argument.subspan(plus ? 2 : 1);
+    if (!plus && after.empty() && (is_ident(first, "odd") || is_ident(first, "even"))) {
+        return Places{.step = 2, .offset = is_ident(first, "odd") ? 1 : 0};
+    }
+    const auto places_of = [](std::int32_t step) noexcept {
+        return
+            [step](std::int32_t offset) noexcept { return Places{.step = step, .offset = offset}; };
+    };
+    if (first.type == TokenType::number && after.empty()) {
+        return parse_integer(first.text).transform(places_of(0));
+    }
+    std::string_view name = first.value;
+    std::int32_t step = 1;
+    if (first.type == TokenType::dimension) {
+        const std::expected<std::int32_t, NotInteger> value =
+            parse_integer(first.text.substr(0, first.text.size() - name.size()));
+        if (!value) {
+            return not_valid;
+        }
+        step = *value;
+    } else if (first.type != TokenType::ident) {
+        return not_valid;
+    } else if (name.starts_with('-')) {
+        step = -1;
+        name.remove_prefix(1);
+    }
+    if (name.empty() || to_ascii_lower(name[0]) != 'n') {
+        return not_valid;
+    }
+    return read_offset(name.substr(1), after).transform(places_of(step));
+}
+
+constexpr std::uint32_t type_specificity = 1;
+constexpr std::uint32_t class_specificity = 1U << specificity_bits;
+constexpr std::uint32_t id_specificity = 1U << (2 * specificity_bits);
+
+// The specificity that two parts of a selector have together.
+std::uint32_t add_specificity(std::uint32_t left, std::uint32_t right) noexcept {
+    std::uint32_t sum = 0;
+    for (std::uint32_t shift = 0; shift <= 2 * specificity_bits; shift += specificity_bits) {
+        const std::uint32_t part =
+            ((left >> shift) & max_specificity_part) + ((right >> shift) & max_specificity_part);
+        sum |= std::min(part, max_specificity_part) << shift;
+    }
+    return sum;
+}
+
 } // namespace
 
 // Reads a style sheet from its tokens.
@@ -340,8 +569,7 @@ class StyleSheetParser {
         return sheet_->rules_
             .push_back(Rule{
                 .first_selector = first_selector_,
-                .selector_count =
-                    static_cast<std::uint32_t>(sheet_->selectors_.size()) - first_selector_,
+                .selector_count = selector_count_,
                 .first_declaration = 0,
                 .declaration_count = 0,
                 .media_block = 0,
@@ -439,7 +667,7 @@ class StyleSheetParser {
         }
         // A rule can have a valid list with no selector that can match: its
         // declarations have no use, so they also give no warnings.
-        if (*selectors && sheet_->selectors_.size() != first_selector_) {
+        if (*selectors && selector_count_ != 0) {
             const auto first_declaration = static_cast<std::uint32_t>(sheet_->declarations_.size());
             if (const std::expected<void, Error> parsed =
                     declarations.parse(TokenRange{.begin = open + 1, .end = block_last});
@@ -448,8 +676,7 @@ class StyleSheetParser {
             }
             if (const std::expected<void, Error> added = sheet_->rules_.push_back(Rule{
                     .first_selector = first_selector_,
-                    .selector_count =
-                        static_cast<std::uint32_t>(sheet_->selectors_.size()) - first_selector_,
+                    .selector_count = selector_count_,
                     .first_declaration = first_declaration,
                     .declaration_count = static_cast<std::uint32_t>(sheet_->declarations_.size()) -
                                          first_declaration,
@@ -759,63 +986,266 @@ class StyleSheetParser {
 
     // Reads the selector list of a rule. Gives false, with a warning, when a
     // selector is not valid or not supported: then a browser drops the full
-    // rule. A selector that is valid but can match nothing does not go into
-    // the sheet, so the list can be empty.
+    // rule. When no element can match a selector of the list, the list does
+    // not go into the sheet, and selector_count_ is 0.
     std::expected<bool, Error> parse_selector_list(TokenRange range) noexcept {
         first_selector_ = static_cast<std::uint32_t>(sheet_->selectors_.size());
+        selector_count_ = 0;
         pseudo_element_ = TokenRange{.begin = 0, .end = 0};
-        const auto first_compound = static_cast<std::uint32_t>(sheet_->compounds_.size());
-        const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
-        const auto drop = [&] noexcept {
-            sheet_->selectors_.truncate(first_selector_);
-            sheet_->compounds_.truncate(first_compound);
-            sheet_->simple_selectors_.truncate(first_simple);
-        };
+        skipped_ = TokenRange{.begin = 0, .end = 0};
+        const ListEnd start = list_end();
         const TokenRange all = trim(tokens_, range);
         if (all.empty()) {
             diagnostics_.report(Severity::warning, tokens_[range.end].position,
                                 "expected a selector before '{'");
             return false;
         }
-        std::size_t index = all.begin;
-        while (true) {
-            const std::size_t comma = find_top_level(
-                tokens_, TokenRange{.begin = index, .end = all.end}, TokenType::comma);
-            const TokenRange selector = trim(tokens_, TokenRange{.begin = index, .end = comma});
-            const std::expected<bool, Error> parsed = parse_selector(selector);
-            if (!parsed) {
-                drop();
-                return parsed;
-            }
-            if (!*parsed) {
-                const std::span<const Token> text =
-                    selector.empty()
-                        ? tokens_.subspan(all.begin, all.end - all.begin)
-                        : tokens_.subspan(selector.begin, selector.end - selector.begin);
-                diagnostics_.report(Severity::warning, text.front().position,
-                                    MessageBuilder()
-                                        .append("the selector '")
-                                        .append(source_text(text))
-                                        .append("' is not supported: the rule has no effect")
-                                        .view());
-                drop();
-                return false;
-            }
-            if (comma == all.end) {
-                break;
-            }
-            index = comma + 1;
+        const std::expected<bool, Error> parsed = read_list(all, false, 0);
+        if (!parsed) {
+            cut(start);
+            return parsed;
+        }
+        if (!*parsed) {
+            warn_selector(failed_.empty() ? all : failed_,
+                          "' is not supported: the rule has no effect");
+            cut(start);
+            return false;
         }
         if (!pseudo_element_.empty()) {
-            const std::span<const Token> text =
-                tokens_.subspan(pseudo_element_.begin, pseudo_element_.end - pseudo_element_.begin);
-            warn(text.front().position, MessageBuilder()
-                                            .append("the pseudo-element '")
-                                            .append(source_text(text))
-                                            .append("' is not supported yet")
-                                            .view());
+            warn(tokens_[pseudo_element_.begin].position,
+                 MessageBuilder()
+                     .append("the pseudo-element '")
+                     .append(source_text(tokens_of(pseudo_element_)))
+                     .append("' is not supported yet")
+                     .view());
         }
+        if (!skipped_.empty()) {
+            warn_selector(skipped_, "' is not supported: it matches nothing");
+        }
+        if (std::ranges::all_of(
+                sheet_->selectors_.span().subspan(first_selector_, list_size_),
+                [](const Selector& each) noexcept { return each.matches_nothing; })) {
+            cut(start);
+            return true;
+        }
+        selector_count_ = list_size_;
+        note_tests(start.simple_selectors);
         return true;
+    }
+
+    // Tells the sheet what the simple selectors from `first` on test.
+    void note_tests(std::size_t first) noexcept {
+        for (const SimpleSelector& simple : sheet_->simple_selectors_.span().subspan(first)) {
+            const bool pseudo = simple.kind == SimpleSelectorKind::pseudo_class;
+            if (simple.kind == SimpleSelectorKind::position ||
+                (pseudo && simple.pseudo_class == PseudoClass::only_of_type)) {
+                sheet_->tests_places_ = true;
+            }
+            if (pseudo && simple.pseudo_class == PseudoClass::empty) {
+                sheet_->tests_empty_ = true;
+            }
+        }
+    }
+
+    [[nodiscard]] std::span<const Token> tokens_of(TokenRange range) const noexcept {
+        return tokens_.subspan(range.begin, range.end - range.begin);
+    }
+
+    void warn_selector(TokenRange selector, std::string_view problem) const noexcept {
+        warn(tokens_[selector.begin].position, MessageBuilder()
+                                                   .append("the selector '")
+                                                   .append(source_text(tokens_of(selector)))
+                                                   .append(problem)
+                                                   .view());
+    }
+
+    // The sizes of the selector arrays of the sheet.
+    struct ListEnd {
+        std::size_t selectors;
+        std::size_t compounds;
+        std::size_t simple_selectors;
+    };
+
+    [[nodiscard]] ListEnd list_end() const noexcept {
+        return ListEnd{
+            .selectors = sheet_->selectors_.size(),
+            .compounds = sheet_->compounds_.size(),
+            .simple_selectors = sheet_->simple_selectors_.size(),
+        };
+    }
+
+    // Removes all that came into the selector arrays after `end`.
+    void cut(const ListEnd& end) noexcept {
+        sheet_->selectors_.truncate(end.selectors);
+        sheet_->compounds_.truncate(end.compounds);
+        sheet_->simple_selectors_.truncate(end.simple_selectors);
+    }
+
+    // The item of the list `all` that starts at `index`. Moves `index` to
+    // the next item, or past the end of `all` after the last one.
+    [[nodiscard]] TokenRange next_item(TokenRange all, std::size_t& index) const noexcept {
+        const std::size_t comma =
+            find_top_level(tokens_, TokenRange{.begin = index, .end = all.end}, TokenType::comma);
+        const TokenRange item = trim(tokens_, TokenRange{.begin = index, .end = comma});
+        index = comma + 1;
+        return item;
+    }
+
+    // The deepest nesting of lists in pseudo-classes such as :not(). A deeper
+    // list is not supported, so that the parser and the matcher stay inside a
+    // small stack.
+    static constexpr int max_list_depth = 16;
+
+    // A selector in an :is() or :where() that is not valid or not supported.
+    static constexpr Selector skipped_selector{
+        .first_compound = 0,
+        .compound_count = 0,
+        .specificity = 0,
+        .matches_nothing = true,
+    };
+
+    void note_skipped(TokenRange item) noexcept {
+        if (skipped_.empty()) {
+            skipped_ = item;
+        }
+    }
+
+    // Reads the selectors of the list `all`, which is not empty, into the
+    // sheet one after another, and then the lists in their pseudo-classes.
+    // Sets list_size_. When a selector is not valid or not supported, a
+    // `forgiving` list, as in :is(), gets skipped_selector in its place; for
+    // another list, this sets failed_ and gives false.
+    // NOLINTNEXTLINE(misc-no-recursion): max_list_depth limits the depth.
+    std::expected<bool, Error> read_list(TokenRange all, bool forgiving, int depth) noexcept {
+        const auto first = static_cast<std::uint32_t>(sheet_->selectors_.size());
+        for (std::size_t index = all.begin; index <= all.end;) {
+            const TokenRange item = next_item(all, index);
+            const ListEnd start = list_end();
+            const std::expected<bool, Error> parsed = parse_selector(item, depth != 0);
+            if (!parsed) {
+                return parsed;
+            }
+            if (*parsed) {
+                continue;
+            }
+            if (!forgiving) {
+                failed_ = item;
+                return false;
+            }
+            cut(start);
+            note_skipped(item);
+            if (const std::expected<void, Error> added =
+                    sheet_->selectors_.push_back(skipped_selector);
+                !added) {
+                return std::unexpected(added.error());
+            }
+        }
+        const auto count = static_cast<std::uint32_t>(sheet_->selectors_.size()) - first;
+        std::size_t index = all.begin;
+        for (std::uint32_t number = first; number < first + count; ++number) {
+            const TokenRange item = next_item(all, index);
+            const std::expected<bool, Error> read = read_inner_lists(number, depth);
+            if (!read) {
+                return read;
+            }
+            if (*read) {
+                continue;
+            }
+            if (!forgiving) {
+                failed_ = item;
+                return false;
+            }
+            note_skipped(item);
+            sheet_->selectors_[number] = skipped_selector;
+        }
+        list_size_ = count;
+        return true;
+    }
+
+    // Reads the lists in the pseudo-classes of the selector `number`, and
+    // sets its specificity. Gives false when such a list makes the selector
+    // not valid or not supported.
+    // NOLINTNEXTLINE(misc-no-recursion): max_list_depth limits the depth.
+    std::expected<bool, Error> read_inner_lists(std::uint32_t number, int depth) noexcept {
+        // The arrays can move in each step, so this keeps no references.
+        const Selector selector = sheet_->selectors_[number];
+        std::uint32_t specificity = 0;
+        for (std::uint32_t offset = 0; offset < selector.compound_count; ++offset) {
+            const Compound compound = sheet_->compounds_[selector.first_compound + offset];
+            for (std::uint32_t index = compound.first_simple;
+                 index < compound.first_simple + compound.simple_count; ++index) {
+                if (sheet_->simple_selectors_[index].kind == SimpleSelectorKind::selector_list) {
+                    const std::expected<bool, Error> read = read_inner_list(index, depth + 1);
+                    if (!read || !*read) {
+                        return read;
+                    }
+                }
+                specificity =
+                    add_specificity(specificity, specificity_of(sheet_->simple_selectors_[index]));
+            }
+        }
+        sheet_->selectors_[number].specificity = specificity;
+        return true;
+    }
+
+    // Reads the list of the simple selector `number` from its tokens.
+    // NOLINTNEXTLINE(misc-no-recursion): max_list_depth limits the depth.
+    std::expected<bool, Error> read_inner_list(std::uint32_t number, int depth) noexcept {
+        const SimpleSelector simple = sheet_->simple_selectors_[number];
+        const TokenRange all{
+            .begin = simple.first_selector,
+            .end = std::size_t{simple.first_selector} + simple.selector_count,
+        };
+        const bool forgiving = is_forgiving(simple.list_test);
+        const auto first = static_cast<std::uint32_t>(sheet_->selectors_.size());
+        std::uint32_t count = 0;
+        if (depth > max_list_depth || (all.empty() && !forgiving)) {
+            return false;
+        }
+        if (!all.empty()) {
+            const std::expected<bool, Error> read = read_list(all, forgiving, depth);
+            if (!read || !*read) {
+                return read;
+            }
+            count = list_size_;
+        }
+        // The argument of :host() is one compound selector.
+        if (simple.list_test == ListTest::host &&
+            (count != 1 || sheet_->selectors_[first].compound_count != 1)) {
+            return false;
+        }
+        sheet_->simple_selectors_[number].first_selector = first;
+        sheet_->simple_selectors_[number].selector_count = count;
+        return true;
+    }
+
+    // The specificity of a simple selector. Its list is already in the sheet.
+    [[nodiscard]] std::uint32_t specificity_of(const SimpleSelector& simple) const noexcept {
+        switch (simple.kind) {
+        case SimpleSelectorKind::universal:
+            return 0;
+        case SimpleSelectorKind::type:
+            return type_specificity;
+        case SimpleSelectorKind::id:
+            return id_specificity;
+        case SimpleSelectorKind::class_name:
+        case SimpleSelectorKind::pseudo_class:
+        case SimpleSelectorKind::attribute:
+        case SimpleSelectorKind::position:
+            return class_specificity;
+        case SimpleSelectorKind::selector_list:
+            break;
+        }
+        if (simple.list_test == ListTest::any_with_no_specificity) {
+            return 0;
+        }
+        // The list counts as its most specific selector.
+        std::uint32_t most = 0;
+        for (const Selector& selector :
+             sheet_->selectors_.span().subspan(simple.first_selector, simple.selector_count)) {
+            most = std::max(most, selector.specificity);
+        }
+        return simple.list_test == ListTest::host ? add_specificity(class_specificity, most) : most;
     }
 
     // Reads the pseudo-element at `index` and the states after it, and moves
@@ -837,66 +1267,142 @@ class StyleSheetParser {
             pseudo_element_ = TokenRange{.begin = index, .end = name + 1};
         }
         index = name + 1;
-        while (found->has_states && index < range.end) {
-            const std::expected<PseudoClass, NoPseudoClass> state = read_pseudo_class(range, index);
-            if (!state || (*state != PseudoClass::hover && *state != PseudoClass::active &&
-                           *state != PseudoClass::focus)) {
-                break;
-            }
-            index += 2;
+        while (read_pseudo_element_state(range, index, found->has_states)) {
         }
         return true;
     }
 
-    // The counts of a specificity.
-    struct SpecificityCounts {
-        std::uint32_t ids;
-        std::uint32_t classes;
-        std::uint32_t types;
-    };
-
-    // Why the tokens at an index are not a pseudo-class.
-    enum class NoPseudoClass : std::uint8_t {
-        no_match,
-    };
-
-    // The pseudo-class of the colon at `index` and the ident after it, when
-    // the library supports it. Pseudo-class names do not depend on ASCII
-    // case.
-    [[nodiscard]] std::expected<PseudoClass, NoPseudoClass>
-    read_pseudo_class(TokenRange range, std::size_t index) const noexcept {
-        if (tokens_[index].type != TokenType::colon || index + 1 >= range.end) {
-            return std::unexpected(NoPseudoClass::no_match);
+    // Reads a pseudo-class after a pseudo-element, and moves `index` after
+    // it: a state such as :hover when `has_states`, or an :is() or :where(),
+    // which are valid with any list. Gives false when there is none.
+    [[nodiscard]] bool read_pseudo_element_state(TokenRange range, std::size_t& index,
+                                                 bool has_states) const noexcept {
+        if (index + 1 >= range.end || tokens_[index].type != TokenType::colon) {
+            return false;
         }
         const Token& name = tokens_[index + 1];
-        if (is_ident(name, "hover")) {
-            return PseudoClass::hover;
+        if (name.type == TokenType::function) {
+            const ListTestName* const list = find_name(list_functions, name.value);
+            if (list == nullptr || !is_forgiving(list->test)) {
+                return false;
+            }
+            index = std::min(block_end(tokens_.first(range.end), index + 1), range.end);
+            return true;
         }
-        if (is_ident(name, "active")) {
-            return PseudoClass::active;
+        const PseudoClassName* const state =
+            name.type == TokenType::ident ? find_name(pseudo_classes, name.value) : nullptr;
+        if (!has_states || state == nullptr || !is_pointer_or_focus_state(state->pseudo_class)) {
+            return false;
         }
-        if (is_ident(name, "disabled")) {
-            return PseudoClass::disabled;
+        index += 2;
+        return true;
+    }
+
+    // Reads the pseudo-class at the colon at `index` into `simple`, and moves
+    // `index` to its last token. Gives false when the library does not
+    // support it. Pseudo-class names do not depend on ASCII case. The list in
+    // a pseudo-class such as :not() stays as tokens for read_inner_list().
+    [[nodiscard]] bool read_pseudo_class(TokenRange range, std::size_t& index,
+                                         SimpleSelector& simple) const noexcept {
+        if (tokens_[index].type != TokenType::colon || index + 1 >= range.end) {
+            return false;
         }
-        if (is_ident(name, "enabled")) {
-            return PseudoClass::enabled;
+        const Token& name = tokens_[index + 1];
+        simple.name = name.value;
+        if (name.type == TokenType::function) {
+            return read_pseudo_function(range, ++index, simple);
         }
-        if (is_ident(name, "focus")) {
-            return PseudoClass::focus;
+        if (name.type != TokenType::ident) {
+            return false;
         }
-        if (is_ident(name, "checked")) {
-            return PseudoClass::checked;
+        ++index;
+        if (const PseudoClassName* const found = find_name(pseudo_classes, name.value);
+            found != nullptr) {
+            simple.kind = SimpleSelectorKind::pseudo_class;
+            simple.pseudo_class = found->pseudo_class;
+            return true;
         }
-        if (is_ident(name, "root")) {
-            return PseudoClass::root;
+        simple.kind = SimpleSelectorKind::position;
+        simple.offset = 1;
+        simple.count =
+            is_ident(name, "first-of-type") ? SiblingCount::of_type : SiblingCount::last_of_type;
+        return is_ident(name, "first-of-type") || is_ident(name, "last-of-type");
+    }
+
+    // Reads the pseudo-class with an argument whose function token is at
+    // `index`, as read_pseudo_class() does.
+    [[nodiscard]] bool read_pseudo_function(TokenRange range, std::size_t& index,
+                                            SimpleSelector& simple) const noexcept {
+        const std::string_view name = tokens_[index].value;
+        const std::size_t end = std::min(block_end(tokens_.first(range.end), index), range.end);
+        // A function that the text does not close ends at the end of the
+        // text.
+        const std::size_t last =
+            tokens_[end - 1].type == TokenType::close_paren && end - 1 != index ? end - 1 : end;
+        const TokenRange argument = trim(tokens_, TokenRange{.begin = index + 1, .end = last});
+        index = end - 1;
+        if (const SiblingCountName* const found = find_name(counting_functions, name);
+            found != nullptr) {
+            simple.kind = SimpleSelectorKind::position;
+            simple.count = found->count;
+            const std::expected<Places, NotInteger> places = read_places(tokens_of(argument));
+            if (!places) {
+                return false;
+            }
+            simple.step = places->step;
+            simple.offset = places->offset;
+            return true;
         }
-        return std::unexpected(NoPseudoClass::no_match);
+        const ListTestName* const found = find_name(list_functions, name);
+        if (found == nullptr) {
+            return false;
+        }
+        simple.kind = SimpleSelectorKind::selector_list;
+        simple.list_test = found->test;
+        simple.first_selector = static_cast<std::uint32_t>(argument.begin);
+        simple.selector_count = static_cast<std::uint32_t>(argument.end - argument.begin);
+        return true;
+    }
+
+    // Reads the operator of an attribute selector at `index`, such as '=' or
+    // '^=', and moves `index` after it. Gives AttributeMatch::exists when
+    // there is none.
+    [[nodiscard]] AttributeMatch read_attribute_match(TokenRange range,
+                                                      std::size_t& index) const noexcept {
+        if (index < range.end && is_delim(tokens_[index], '=')) {
+            ++index;
+            return AttributeMatch::equals;
+        }
+        // The two characters must be together, also with no comment between
+        // them.
+        if (index + 1 >= range.end || !is_delim(tokens_[index + 1], '=') ||
+            tokens_[index].text.data() + 1 != tokens_[index + 1].text.data()) {
+            return AttributeMatch::exists;
+        }
+        struct Operator {
+            char character;
+            AttributeMatch match;
+        };
+        constexpr std::array operators = {
+            Operator{.character = '~', .match = AttributeMatch::has_word},
+            Operator{.character = '|', .match = AttributeMatch::equals_or_starts_with_dash},
+            Operator{.character = '^', .match = AttributeMatch::starts_with},
+            Operator{.character = '$', .match = AttributeMatch::ends_with},
+            Operator{.character = '*', .match = AttributeMatch::contains},
+        };
+        for (const Operator& known : operators) {
+            if (is_delim(tokens_[index], known.character)) {
+                index += 2;
+                return known.match;
+            }
+        }
+        return AttributeMatch::exists;
     }
 
     // Reads an attribute selector from the '[' at `index`: [name],
-    // [name=value] or [name=value i], where value is an ident or a string.
-    // Moves `index` to the ']'. Gives false when the tokens are not such a
-    // selector.
+    // [name=value] or [name=value i], where value is an ident or a string,
+    // also with another operator such as '^='. Moves `index` to the ']'.
+    // Gives false when the tokens are not such a selector.
     [[nodiscard]] bool read_attribute(TokenRange range, std::size_t& index,
                                       SimpleSelector& simple) const noexcept {
         std::size_t cursor = index + 1;
@@ -911,26 +1417,22 @@ class StyleSheetParser {
         }
         simple.kind = SimpleSelectorKind::attribute;
         simple.name = tokens_[cursor].value;
-        simple.attribute_match = AttributeMatch::exists;
         ++cursor;
         skip_white_space();
-        if (cursor < range.end && is_delim(tokens_[cursor], '=')) {
-            ++cursor;
+        simple.attribute_match = read_attribute_match(range, cursor);
+        if (simple.attribute_match != AttributeMatch::exists) {
             skip_white_space();
             if (cursor >= range.end || (tokens_[cursor].type != TokenType::ident &&
                                         tokens_[cursor].type != TokenType::string)) {
                 return false;
             }
             simple.value = tokens_[cursor].value;
-            simple.attribute_match = AttributeMatch::equals;
+            simple.any_case = has_value_of_any_case(simple.name);
             ++cursor;
             skip_white_space();
-            if (cursor < range.end && tokens_[cursor].type == TokenType::ident) {
-                if (is_ident(tokens_[cursor], "i")) {
-                    simple.attribute_match = AttributeMatch::equals_ignoring_case;
-                } else if (!is_ident(tokens_[cursor], "s")) {
-                    return false;
-                }
+            // Chrome does not read the 's' flag.
+            if (cursor < range.end && is_ident(tokens_[cursor], "i")) {
+                simple.any_case = true;
                 ++cursor;
                 skip_white_space();
             }
@@ -942,60 +1444,53 @@ class StyleSheetParser {
         return true;
     }
 
-    // Reads the simple selectors of one compound from `index`, and moves
-    // `index` after them. Gives the number of simple selectors: 0 when the
-    // tokens at `index` do not start a compound. Sets `matches_nothing` when
-    // no element can match the compound.
-    std::expected<std::uint32_t, Error> parse_compound(TokenRange range, std::size_t& index,
-                                                       SpecificityCounts& counts,
-                                                       bool& matches_nothing) noexcept {
-        std::uint32_t count = 0;
-        while (index < range.end) {
-            const Token& token = tokens_[index];
-            SimpleSelector simple{
-                .kind = SimpleSelectorKind::type,
-                .name = token.value,
-                .pseudo_class = PseudoClass::hover,
-                .value = {},
-                .attribute_match = AttributeMatch::exists,
-            };
-            if (count == 0 && token.type == TokenType::ident) {
-                ++counts.types;
-            } else if (count == 0 && is_delim(token, '*')) {
-                simple.kind = SimpleSelectorKind::universal;
-            } else if (token.type == TokenType::hash && token.hash_is_id) {
-                simple.kind = SimpleSelectorKind::id;
-                ++counts.ids;
-            } else if (is_delim(token, '.') && index + 1 < range.end &&
-                       tokens_[index + 1].type == TokenType::ident) {
-                ++index;
-                simple.kind = SimpleSelectorKind::class_name;
-                simple.name = tokens_[index].value;
-                ++counts.classes;
-            } else if (token.type == TokenType::open_square) {
-                if (!read_attribute(range, index, simple)) {
-                    break;
-                }
-                ++counts.classes;
-            } else if (const std::expected<PseudoClass, NoPseudoClass> pseudo =
-                           read_pseudo_class(range, index);
-                       pseudo) {
-                ++index;
-                simple.kind = SimpleSelectorKind::pseudo_class;
-                simple.name = tokens_[index].value;
-                simple.pseudo_class = *pseudo;
-                ++counts.classes;
-            } else if (token.type == TokenType::colon && index + 1 < range.end &&
-                       is_ident(tokens_[index + 1], "host")) {
-                // The library has no shadow trees, so no element is a host.
-                index += 2;
-                ++count;
-                matches_nothing = true;
-                continue;
-            } else {
-                break;
+    // Reads the simple selector at `index` into `simple`, and moves `index`
+    // to its last token. `first` is true at the start of a compound, where a
+    // type selector or '*' can be. Gives false when there is none.
+    [[nodiscard]] bool read_simple(TokenRange range, std::size_t& index, bool first,
+                                   SimpleSelector& simple) const noexcept {
+        const Token& token = tokens_[index];
+        simple.name = token.value;
+        if (token.type == TokenType::ident) {
+            simple.kind = SimpleSelectorKind::type;
+            return first;
+        }
+        if (is_delim(token, '*')) {
+            simple.kind = SimpleSelectorKind::universal;
+            return first;
+        }
+        if (token.type == TokenType::hash) {
+            simple.kind = SimpleSelectorKind::id;
+            return token.hash_is_id;
+        }
+        if (is_delim(token, '.')) {
+            if (index + 1 >= range.end || tokens_[index + 1].type != TokenType::ident) {
+                return false;
             }
             ++index;
+            simple.kind = SimpleSelectorKind::class_name;
+            simple.name = tokens_[index].value;
+            return true;
+        }
+        if (token.type == TokenType::open_square) {
+            return read_attribute(range, index, simple);
+        }
+        return read_pseudo_class(range, index, simple);
+    }
+
+    // Reads the simple selectors of one compound from `index`, and moves
+    // `index` after them. Gives the number of simple selectors: 0 when the
+    // tokens at `index` do not start a compound.
+    std::expected<std::uint32_t, Error> parse_compound(TokenRange range,
+                                                       std::size_t& index) noexcept {
+        std::uint32_t count = 0;
+        while (index < range.end) {
+            SimpleSelector simple{.kind = SimpleSelectorKind::universal, .name = {}, .value = {}};
+            std::size_t last = index;
+            if (!read_simple(range, last, count == 0, simple)) {
+                break;
+            }
+            index = last + 1;
             ++count;
             if (const std::expected<void, Error> added =
                     sheet_->simple_selectors_.push_back(simple);
@@ -1006,9 +1501,9 @@ class StyleSheetParser {
         return count;
     }
 
-    // Reads the combinator after a compound at `index`: white space, '>' or
-    // both. Gives false when there is none, or when no compound comes after
-    // it.
+    // Reads the combinator after a compound at `index`: white space, or '>',
+    // '+' or '~' with or without white space around it. Gives false when
+    // there is none, or when no compound comes after it.
     bool parse_combinator(TokenRange range, std::size_t& index,
                           Combinator& combinator) const noexcept {
         const std::size_t before = index;
@@ -1019,44 +1514,51 @@ class StyleSheetParser {
         };
         skip_white_space();
         combinator = Combinator::descendant;
-        if (index < range.end && is_delim(tokens_[index], '>')) {
-            combinator = Combinator::child;
+        if (index < range.end) {
+            if (is_delim(tokens_[index], '>')) {
+                combinator = Combinator::child;
+            } else if (is_delim(tokens_[index], '+')) {
+                combinator = Combinator::next_sibling;
+            } else if (is_delim(tokens_[index], '~')) {
+                combinator = Combinator::subsequent_sibling;
+            }
+        }
+        if (combinator != Combinator::descendant) {
             ++index;
             skip_white_space();
         }
         return index != before && index != range.end;
     }
 
-    // Reads one complex selector. Gives false when it is not valid or not
-    // supported. A selector that can match nothing does not go into the
-    // sheet.
-    std::expected<bool, Error> parse_selector(TokenRange range) noexcept {
+    // True for :host and :host().
+    static bool is_host(const SimpleSelector& simple) noexcept {
+        return simple.kind == SimpleSelectorKind::selector_list
+                   ? simple.list_test == ListTest::host
+                   : simple.kind == SimpleSelectorKind::pseudo_class &&
+                         simple.pseudo_class == PseudoClass::host;
+    }
+
+    // Reads one complex selector, but not the lists in its pseudo-classes
+    // (see read_inner_lists()). Gives false when it is not valid or not
+    // supported. A selector in the list of a pseudo-class (`inner`) cannot
+    // have a pseudo-element.
+    std::expected<bool, Error> parse_selector(TokenRange range, bool inner) noexcept {
         if (range.empty()) {
             return false;
         }
         const auto first_compound = static_cast<std::uint32_t>(sheet_->compounds_.size());
-        const auto selector_first_simple =
-            static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
-        bool matches_nothing = false;
-        SpecificityCounts counts{.ids = 0, .classes = 0, .types = 0};
+        const std::size_t selector_first_simple = sheet_->simple_selectors_.size();
+        bool has_pseudo_element = false;
         std::size_t index = range.begin;
         Combinator combinator = Combinator::none;
         while (true) {
             const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
-            const std::expected<std::uint32_t, Error> simple_count =
-                parse_compound(range, index, counts, matches_nothing);
+            const std::expected<std::uint32_t, Error> simple_count = parse_compound(range, index);
             if (!simple_count) {
                 return std::unexpected(simple_count.error());
             }
-            // Nothing can come after a pseudo-element.
-            if (read_pseudo_element(range, index)) {
-                matches_nothing = true;
-                if (index != range.end) {
-                    return false;
-                }
-                break;
-            }
-            if (*simple_count == 0) {
+            has_pseudo_element = !inner && read_pseudo_element(range, index);
+            if (*simple_count == 0 && !has_pseudo_element) {
                 return false;
             }
             if (const std::expected<void, Error> added = sheet_->compounds_.push_back(Compound{
@@ -1070,28 +1572,23 @@ class StyleSheetParser {
             if (index == range.end) {
                 break;
             }
-            if (!parse_combinator(range, index, combinator)) {
+            // Nothing can come after a pseudo-element.
+            if (has_pseudo_element || !parse_combinator(range, index, combinator)) {
                 return false;
             }
-        }
-        if (matches_nothing) {
-            sheet_->compounds_.truncate(first_compound);
-            sheet_->simple_selectors_.truncate(selector_first_simple);
-            return true;
         }
         // The compounds are stored from right to left. Each compound keeps
         // the combinator to its left, which is the next compound now.
         const std::span<Compound> compounds = sheet_->compounds_.span().subspan(first_compound);
         std::ranges::reverse(compounds);
-        const auto clamp = [](std::uint32_t count) noexcept {
-            return count < max_specificity_part ? count : max_specificity_part;
-        };
+        const bool has_host = std::ranges::any_of(
+            sheet_->simple_selectors_.span().subspan(selector_first_simple), is_host);
         return sheet_->selectors_
             .push_back(Selector{
                 .first_compound = first_compound,
                 .compound_count = static_cast<std::uint32_t>(compounds.size()),
-                .specificity = (clamp(counts.ids) << (2 * specificity_bits)) |
-                               (clamp(counts.classes) << specificity_bits) | clamp(counts.types),
+                .specificity = 0,
+                .matches_nothing = has_pseudo_element || has_host,
             })
             .transform([] noexcept { return true; });
     }
@@ -1100,9 +1597,18 @@ class StyleSheetParser {
     std::span<const Token> tokens_;
     DiagnosticSink diagnostics_;
     MathScratch math_;
+    // The selectors of the last selector list of a rule.
     std::uint32_t first_selector_ = 0;
-    // The first pseudo-element of the last selector list, or empty.
+    std::uint32_t selector_count_ = 0;
+    // The first pseudo-element of that list, or empty.
     TokenRange pseudo_element_{.begin = 0, .end = 0};
+    // The first selector that an :is() or :where() of that list skips, or
+    // empty.
+    TokenRange skipped_{.begin = 0, .end = 0};
+    // The number of selectors of the last read_list(), and the selector that
+    // made it give false.
+    std::uint32_t list_size_ = 0;
+    TokenRange failed_{.begin = 0, .end = 0};
 };
 
 CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {

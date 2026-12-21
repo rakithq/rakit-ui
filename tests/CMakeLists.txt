@@ -151,6 +151,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/menu_sample_tests.cpp
         capi/reload_tests.cpp
         capi/scaled_list_tests.cpp
+        capi/selector_state_tests.cpp
         capi/style_tests.cpp
         capi/scroll_tests.cpp
         capi/sound_tests.cpp
