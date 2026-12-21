@@ -519,7 +519,8 @@ enum class Property : std::uint8_t {
     border_radius,
     transition,
     inset,
-    // Shorthands of two logical sides.
+    // Shorthands of two logical sides. The ones up to border_block_color
+    // take one value for each side.
     margin_inline,
     margin_block,
     padding_inline,
@@ -593,8 +594,10 @@ constexpr std::size_t sound_event_of(Property property) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(Property::rk_sound_hover);
 }
 
+// `property` must be a physical property or a shorthand of two sides: see
+// physical_property().
 constexpr bool is_shorthand(Property property) noexcept {
-    return static_cast<std::size_t>(property) >= longhand_count && property < first_logical_name;
+    return static_cast<std::size_t>(property) >= longhand_count;
 }
 
 // The physical property of a logical name such as margin-inline-start, and

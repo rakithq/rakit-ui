@@ -159,12 +159,16 @@ class ComputedStyles {
             }
             return {};
         }
-        // A shorthand has no computed value of its own.
         const std::expected<Property, ValueResult> found = find_property(name);
-        if (!found || is_shorthand(*found)) {
+        if (!found) {
             return std::unexpected(Error::invalid_argument);
         }
+        // A shorthand has no computed value of its own. A logical name such
+        // as border-inline-start can also be the name of a shorthand.
         const Property property = physical_property(*found);
+        if (is_shorthand(property)) {
+            return std::unexpected(Error::invalid_argument);
+        }
         // The number of a sound name is a place in the table of these
         // computed styles. The shown styles can come from another cascade,
         // and a transition never changes a sound.
