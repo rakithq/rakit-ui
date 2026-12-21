@@ -1,6 +1,7 @@
 # 1. Use a small own test runner, not a third-party test framework
 
-Status: accepted (2026-12-04)
+Status: accepted (2026-12-04). ADR 0017 adds the runner to the family
+files, which are the same in all libraries.
 
 ## Context
 
@@ -19,7 +20,9 @@ the program in place of the test case).
 
 Each library has a small test runner in `tests/support/rakit_test.hpp` and
 `tests/support/rakit_test_main.cpp`: `TEST_CASE`, `CHECK`, `REQUIRE`, a name
-filter, and `--list`. CTest runs each test program.
+filter, `--list`, and `--shard`. CTest runs each test program. `--shard 2/8`
+runs the second of 8 parts of the test cases, so CTest can run one slow
+program as tests that run at the same time (`SHARDS` of `rakit_add_test`).
 
 ## Consequences
 

@@ -1,3 +1,8 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo/rakit-ui-wordmark-dark.svg">
+  <img alt="Rakit UI" src="docs/images/logo/rakit-ui-wordmark-light.svg" height="72">
+</picture>
+
 # Rakit UI
 
 **Game UI in HTML and CSS. No browser and no JavaScript.**
@@ -12,7 +17,7 @@ draws the draw list that the library returns, with its own renderer.
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.1.1.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.2.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
@@ -58,6 +63,11 @@ sample (right).*
   `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
   spatial navigation that moves the focus as Chrome does with spatial
   navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
+- Sounds: `-rk-sound-hover`, `-focus`, `-press`, `-click`, `-back` and
+  `-input` give a sound name to each event in CSS, and the UI gives the
+  name to a sound callback of the game, which plays it with any audio
+  library ([ADR 0020](docs/adr/0020-sound-hooks.md)). The UI has no audio
+  code.
 - Data binding: the game gives named data models by pointer, and the UI
   reads them with `{{ }}` in text and attributes, `data-if`, `data-for`
   and `data-class-NAME`. Expressions have comparisons, `&&`, `||`, `!` and
@@ -138,9 +148,7 @@ The first configure downloads the pinned releases of HarfBuzz and FreeType
 (`cmake/RakitTextDependencies.cmake`). For a build with no network, set
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
-releases. `-DRAKIT_UI_TEXT_RASTERIZER=stb` uses stb_truetype in place of
-FreeType; stb_truetype does not check font files, so use it only with fonts
-that ship with the game. A program that ships Rakit UI also gives the notices in
+releases. A program that ships Rakit UI also gives the notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ```sh
@@ -150,6 +158,23 @@ cmake --workflow --preset ci-sanitize-msvc  # Windows, from a developer prompt
 
 Other presets: `debug`, `release`, `sanitize`, `abi`, `samples`. Use
 `cmake --list-presets` to see all.
+
+### Build options
+
+Build options change the compiled library, but never the public header or
+the ABI ([docs/c-api-rules.md](docs/c-api-rules.md), section 10).
+`rkui_get_build_options()` gives the options of a compiled library.
+
+| Option | CMake option | Values |
+| --- | --- | --- |
+| `RKUI_TEXT_RASTERIZER` | `RAKIT_UI_TEXT_RASTERIZER` | `RKUI_TEXT_RASTERIZER_FREETYPE` (`freetype`, default), or `RKUI_TEXT_RASTERIZER_STB` (`stb`): stb_truetype in place of FreeType. stb_truetype needs no download, but it does not check font files, so use it only with fonts that ship with the game. |
+
+With CMake, set the CMake option, for example
+`-DRAKIT_UI_TEXT_RASTERIZER=stb`. With another build system, compile the
+source files of the library with a user config file:
+[config/rakit_ui_config_example.h](config/rakit_ui_config_example.h) tells
+how, and [tests/foreign_build/CMakeLists.txt](tests/foreign_build/CMakeLists.txt)
+shows such a build, with the settings of the third-party code.
 
 ## Samples
 
@@ -178,7 +203,16 @@ build/samples/samples/menu                           # main menu and settings sc
 The menu sample is the milestone 1 demo: a main menu and a settings screen
 from one HTML file and one CSS file, with mouse, keyboard and gamepad, and
 hot reload. Its game code (`samples/menu/menu_game.c`) has no SDL code, and
-a C API test runs it with the same files.
+a C API test runs it with the same files. Its controls play sounds:
+`menu.css` names them, and `samples/menu/menu_sounds.c` plays the WAV files
+of those names with SDL3 audio. The sounds are from "Interface Sounds" by
+Kenney (CC0, see `samples/menu/sounds/CREDITS.txt`).
+
+![The sounds of the menu sample: each caption is the event and the sound name that the game got](docs/images/menu-sounds.gif)
+
+*The sounds of the menu sample. Each orange caption shows a sound that the
+game got from the sound callback: the event and the sound name from
+`menu.css`. The pointer is drawn on the frames.*
 
 ![The menu sample: main menu and settings screen](docs/images/menu-sample.png)
 
@@ -196,7 +230,9 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
   overlay of the element boxes and the memory report per memory tag.
 - `include/rakit_ui_desktop.h` and `src/desktop/`: the optional desktop
   helpers (the default file interface and the file watch for hot reload).
-  The only module with OS calls.
+  The only module with OS calls. The generic file code is shared with the
+  other Rakit libraries
+  ([ADR 0019](docs/adr/0019-desktop-helpers-as-family-files.md)).
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
 - `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
@@ -207,9 +243,13 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
   [docs/adr/0004-coverage-glyphs-for-small-text.md](docs/adr/0004-coverage-glyphs-for-small-text.md)).
 - `third_party/`: stb_truetype.
 - `src/capi/`: the C API over the core.
+- `src/rkui_build_options.h` and `config/`: the build options, and an example
+  user config file.
 - `tests/capi/`: tests through the C API, with the headless test host in
   `tests/support/`.
 - `tests/unit/`: unit tests at the C++ interfaces of core modules.
+- `tests/foreign_build/`: the library built as another build system builds
+  it, with a user config file.
 
 ## Code style
 
@@ -230,10 +270,12 @@ scripts/run-clang-tidy.sh build/clang
 
 ```sh
 sh scripts/abi-check.sh develop
+sh scripts/abi-check.sh --options
 ```
 
 It needs Linux, Python 3, and `abidiff` and `abidw` (package
-`abigail-tools`).
+`abigail-tools`). The second command checks that the build options do not
+change the ABI.
 
 ## Releases
 

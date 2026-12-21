@@ -6,8 +6,8 @@ Status: accepted (2026-12-08).
 
 The milestone 1 targets are an update of less than 0.5 ms when one value
 of a 1,000-element screen changes, no allocation in an update with no
-change, and a load of a 50 KB screen in less than 5 ms. The benchmarks of
-M1-18 (docs/benchmarks.md) showed that each change did all the work again:
+change, and a load of a 50 KB screen in less than 5 ms. The benchmarks
+(docs/benchmarks.md) showed that each change did all the work again:
 it bound the whole tree again, computed all styles, shaped all text with
 HarfBuzz, laid out all boxes and made the whole draw list. One change in
 the 1,000-element screen took 5.6 ms, and one change in a list of 2,000

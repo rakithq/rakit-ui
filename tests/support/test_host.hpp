@@ -1,7 +1,7 @@
 // Headless test host: the host side of the C API, for tests.
 //
 // It gives a context description with a counting allocator, files from
-// memory and a diagnostics recorder. Later tickets add a fake texture
+// memory and a diagnostics recorder. Later changes add a fake texture
 // interface and scripted input.
 #pragma once
 
@@ -178,6 +178,8 @@ class TestHost {
     FakeTextures textures;
     // The lookup function for data-l10n text. All zero: none.
     rkui_localization localization{};
+    // The function that plays the sounds of -rk-sound-*. All zero: none.
+    rkui_sound_callback sounds{};
 
     // A valid context description that uses the objects of this host.
     rkui_context_desc context_desc() noexcept;
@@ -203,9 +205,5 @@ class TestContext {
     rkui_context* context_ = nullptr;
     rkui_result result_ = RKUI_ERROR_INVALID_ARGUMENT;
 };
-
-// The number of calls to the global operator new in this program so far.
-// The library must not call it: it must use the host allocator.
-std::size_t global_new_calls() noexcept;
 
 } // namespace rakit::test

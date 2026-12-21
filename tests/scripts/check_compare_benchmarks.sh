@@ -37,13 +37,14 @@ fake() {
 }
 
 # Runs the script on two fakes and checks its exit status and that its
-# output has a text.
+# output has a text. The benchmark update_unchanged must not allocate, as in
+# a library with a "frame with no change" target.
 check() {
     description=$1
     expected_status=$2
     expected_text=$3
     shift 3
-    output=$(python3 "$script" --rounds 2 "$@" 2>&1)
+    output=$(python3 "$script" --rounds 2 --no-allocation update_unchanged "$@" 2>&1)
     status=$?
     if [ "$status" -ne "$expected_status" ] || ! printf '%s' "$output" | grep -qF -- "$expected_text"; then
         echo "FAIL: $description (status $status)"
@@ -96,13 +97,43 @@ check "with no base, an allocation in a frame with no change fails" 1 "must be 0
 check "with no base, a program that fails is a tool error" 2 "failed (139)" --no-base "$work/crashing"
 check "with no base, a new build with no update_unchanged fails" 1 "| missing |" --no-base "$work/no_unchanged"
 check "a line with no allocations is a tool error" 2 "allocations" "$work/base" "$work/no_allocations"
+check "a second benchmark with no allocation must be there" 1 "| \`parse\` | | | | missing |" --no-allocation parse "$work/base" "$work/same"
+check "a second benchmark with no allocation passes" 0 "| ok |" --no-allocation parse "$work/added" "$work/added"
+rows=$(python3 "$script" --rounds 1 --no-allocation update_unchanged --no-allocation update_unchanged \
+    "$work/base" "$work/allocating" 2>/dev/null | grep -c "must be 0")
+if [ "$rows" -ne 1 ]; then
+    echo "FAIL: a --no-allocation name given twice gives $rows rows"
+    failures=$((failures + 1))
+else
+    echo "ok: a --no-allocation name given twice gives one row"
+fi
+
+# Without --no-allocation, allocations do not count.
+output=$(python3 "$script" --rounds 1 "$work/base" "$work/allocating" 2>&1)
+status=$?
+if [ "$status" -ne 0 ] || printf '%s' "$output" | grep -qF "must be 0"; then
+    echo "FAIL: without --no-allocation, an allocation fails (status $status)"
+    printf '%s\n' "$output"
+    failures=$((failures + 1))
+else
+    echo "ok: without --no-allocation, an allocation passes"
+fi
+output=$(python3 "$script" --rounds 1 --no-base "$work/no_unchanged" 2>&1)
+status=$?
+if [ "$status" -ne 0 ]; then
+    echo "FAIL: without --no-allocation, no benchmark is required (status $status)"
+    printf '%s\n' "$output"
+    failures=$((failures + 1))
+else
+    echo "ok: without --no-allocation, no benchmark is required"
+fi
 
 # Each row of a table has as many cells as its header, so that the result
 # text shows in a rendered table.
 for case in "--no-base $work/allocating" "--no-base $work/no_unchanged" \
     "$work/base $work/allocating" "$work/base $work/renamed"; do
     # shellcheck disable=SC2086 # the case holds several arguments
-    widths=$(python3 "$script" --rounds 1 $case 2>/dev/null |
+    widths=$(python3 "$script" --rounds 1 --no-allocation update_unchanged $case 2>/dev/null |
         awk -F'|' '/^\|/ { print NF }' | sort -u | wc -l)
     if [ "$widths" -ne 1 ]; then
         echo "FAIL: the table of '$case' has rows of other widths"

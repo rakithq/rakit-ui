@@ -59,6 +59,12 @@
       }
     },
     {
+      "name": "abi-options",
+      "displayName": "As abi, with each build option at a value that is not its default",
+      "inherits": "abi",
+      "cacheVariables": { "RAKIT_UI_TEXT_RASTERIZER": "stb" }
+    },
+    {
       "name": "samples",
       "displayName": "Debug with the SDL3 GPU backend and the samples (needs SDL3)",
       "inherits": "debug",
@@ -84,6 +90,7 @@
     { "name": "sanitize", "configurePreset": "sanitize" },
     { "name": "sanitize-msvc", "configurePreset": "sanitize-msvc" },
     { "name": "abi", "configurePreset": "abi" },
+    { "name": "abi-options", "configurePreset": "abi-options" },
     { "name": "ci-sanitize", "configurePreset": "ci-sanitize" },
     { "name": "ci-sanitize-msvc", "configurePreset": "ci-sanitize-msvc" },
     { "name": "ci-release", "configurePreset": "ci-release" },
@@ -96,7 +103,7 @@
       "name": "base",
       "hidden": true,
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error" }
+      "execution": { "noTestsAction": "error", "jobs": 4 }
     },
     { "name": "debug", "inherits": "base", "configurePreset": "debug" },
     { "name": "release", "inherits": "base", "configurePreset": "release" },

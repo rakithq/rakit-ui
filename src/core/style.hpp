@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/color.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
 #include "core/source_cursor.hpp"
@@ -15,14 +16,6 @@
 #include <utility>
 
 namespace rakit::ui {
-
-// A color with straight (not premultiplied) alpha.
-struct Color {
-    std::uint8_t red;
-    std::uint8_t green;
-    std::uint8_t blue;
-    std::uint8_t alpha;
-};
 
 // A color property value: a color, or currentcolor, which is the value of
 // the color property of the element.
@@ -486,6 +479,13 @@ enum class Property : std::uint8_t {
     background_position,
     background_repeat,
     rk_nine_slice,
+    // The sounds of the events, in the order of rkui_sound_event.
+    rk_sound_hover,
+    rk_sound_focus,
+    rk_sound_press,
+    rk_sound_click,
+    rk_sound_back,
+    rk_sound_input,
     transition_property,
     transition_duration,
     transition_timing_function,
@@ -514,6 +514,17 @@ enum class Property : std::uint8_t {
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
 constexpr std::size_t property_count = static_cast<std::size_t>(Property::inset) + 1;
 constexpr std::size_t nav_direction_count = 4;
+// The events of the sound hooks: one -rk-sound-* property for each one.
+constexpr std::size_t sound_event_count = 6;
+
+constexpr bool is_sound_property(Property property) noexcept {
+    return property >= Property::rk_sound_hover && property <= Property::rk_sound_input;
+}
+
+// The event of a -rk-sound-* property, as an rkui_sound_event value.
+constexpr std::size_t sound_event_of(Property property) noexcept {
+    return static_cast<std::size_t>(property) - static_cast<std::size_t>(Property::rk_sound_hover);
+}
 
 constexpr bool is_shorthand(Property property) noexcept {
     return static_cast<std::size_t>(property) >= longhand_count;
@@ -772,6 +783,11 @@ struct Style {
     // list of the computed styles.
     std::uint32_t first_custom = 0;
     std::uint32_t custom_count = 0;
+    // The sound of each event, in the order of rkui_sound_event: the number
+    // of its name in the sound names of the computed styles (SoundNames), or
+    // 0 for none. A number, and not the name, keeps the style small. The
+    // fields after custom_count do not change the layout (same_layout()).
+    std::array<std::uint16_t, sound_event_count> sounds{};
 
     // The computed border width of a side: 0 when the side has no style.
     [[nodiscard]] float border_width(std::size_t side) const noexcept {
@@ -858,6 +874,11 @@ std::expected<Property, ValueResult> find_property(std::string_view name) noexce
 
 // What a valid value of `property` looks like, for a warning.
 std::string_view expected_value(Property property) noexcept;
+
+// The value of a -rk-sound-* property: a quoted name, or an empty name for
+// none. A name with a backslash or with no characters is not valid.
+std::expected<std::string_view, ValueResult>
+parse_sound_name(std::span<const Token> value) noexcept;
 
 // Sets `property` of `style` from the tokens of a value: no white space at
 // the start or the end, no var() and no CSS-wide keyword. A shorthand sets

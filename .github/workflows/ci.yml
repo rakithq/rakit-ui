@@ -1,8 +1,10 @@
 name: CI
 
 on:
+  # A feature branch gets its checks from its pull request (a draft is enough),
+  # so that each commit runs once.
   push:
-    branches: ["**"]
+    branches: [develop, main]
   pull_request:
   workflow_dispatch:
 
@@ -68,6 +70,9 @@ jobs:
           command -v ninja >/dev/null || missing="$missing ninja-build"
           command -v "$CC" >/dev/null || missing="$missing $CC"
           if [ -n "$missing" ]; then
+            # The package server of Microsoft sometimes refuses a runner, and
+            # no package comes from it.
+            sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
             sudo apt-get update && sudo apt-get install -y $missing
           fi
 
@@ -86,6 +91,13 @@ jobs:
           cmd /c "`"$vcvars`" >nul && set" | ForEach-Object {
             if ($_ -match '^([^=]+)=(.*)$') { "$($matches[1])=$($matches[2])" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8 }
           }
+
+      # ccache cannot keep the files of MSVC debug builds that use /Zi.
+      - name: Use the compiler cache
+        if: runner.os != 'Windows'
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: ${{ matrix.preset }}-${{ matrix.os }}-${{ matrix.cc }}
 
       - name: Show tools
         run: |
@@ -120,9 +132,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja
-        run: sudo apt-get update && sudo apt-get install -y ninja-build
-
       # find_package(SDL3) looks in SDL3_ROOT. actions/cache does not accept
       # a path with "..", so it is not next to the checkout.
       - name: Set the SDL3 folder
@@ -146,6 +155,11 @@ jobs:
             -DSDL_UNIX_CONSOLE_BUILD=ON -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF
           cmake --build "$RUNNER_TEMP/SDL-build"
           cmake --install "$RUNNER_TEMP/SDL-build"
+
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: samples-ubuntu-24.04-gcc-14
 
       # The runner has no GPU, so the job builds the samples but does not run
       # them.
@@ -282,6 +296,11 @@ jobs:
           cmake --build "$RUNNER_TEMP/SDL/build"
           cmake --install "$RUNNER_TEMP/SDL/build"
 
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: samples-macos-15-clang
+
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
 
@@ -339,6 +358,39 @@ jobs:
           git add -A
           sh scripts/check-format.sh
 
+  # The family files must be the same as in the template
+  # (docs/adr/0017-family-files-copied-into-each-library.md). A difference
+  # gives a warning, not a failure: a fix can be in a library before it is in
+  # the template.
+  family:
+    name: Family files (against rakit-template)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      # Only the template has init-library.sh, and it has nothing to compare.
+      # A failed checkout must not block a merge: the job only warns.
+      - name: Check out the template
+        if: hashFiles('scripts/init-library.sh') == ''
+        continue-on-error: true
+        uses: actions/checkout@v7
+        with:
+          repository: rakithq/rakit-template
+          ref: develop
+          path: family-template
+
+      - name: Compare the family files with the template
+        if: hashFiles('scripts/init-library.sh') == ''
+        run: |
+          status=0
+          sh scripts/check-family-files.sh family-template >family-files.txt || status=$?
+          cat family-files.txt
+          if [ "$status" -eq 1 ]; then
+            echo "::warning title=Family files::$(grep -c . family-files.txt) family file(s) are not the same as in rakit-template develop. Copy them from the template, or put the change into the template first."
+          elif [ "$status" -ne 0 ]; then
+            echo "::warning title=Family files::Cannot compare the family files with rakit-template develop (exit status $status)."
+          fi
+
   abi:
     name: ABI check (C API)
     runs-on: ubuntu-24.04
@@ -351,7 +403,11 @@ jobs:
           fetch-depth: 0
 
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build abigail-tools
+        run: |
+          # The package server of Microsoft sometimes refuses a runner, and no
+          # package comes from it.
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.*
+          sudo apt-get update && sudo apt-get install -y abigail-tools
 
       - name: Find the base to compare with
         id: base
@@ -374,10 +430,17 @@ jobs:
           echo "ref=$base" >> "$GITHUB_OUTPUT"
           echo "Base: ${base:-none}"
 
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: abi-ubuntu-24.04-gcc-14
+
       - name: Compare ABI with base
         if: steps.base.outputs.ref != ''
         env:
           BASE: ${{ steps.base.outputs.ref }}
+          # The compiler cache needs the same paths in each run.
+          RAKIT_ABI_WORK_DIR: ${{ runner.temp }}/abi-check
         run: |
           # A planned break is marked the Conventional Commits way:
           # "type!: ..." or a "BREAKING CHANGE:" (or "BREAKING-CHANGE:") footer.
@@ -391,19 +454,27 @@ jobs:
         if: steps.base.outputs.ref == ''
         run: echo "No base commit found; the ABI check has nothing to compare."
 
+      - name: Compare ABI of the build options
+        env:
+          # The compiler cache needs the same paths in each run.
+          RAKIT_ABI_WORK_DIR: ${{ runner.temp }}/abi-options
+        # Build options must not change the ABI (docs/c-api-rules.md,
+        # section 10).
+        run: sh scripts/abi-check.sh --options
+
   benchmarks:
     name: C API benchmarks (against the base)
     runs-on: ubuntu-24.04
     env:
       CC: gcc-14
       CXX: g++-14
+      # The benchmarks that must not allocate (scripts/compare-benchmarks.py):
+      # the milestone 1 target of no allocation in a frame with no change.
+      NO_ALLOCATION: --no-allocation update_unchanged
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-
-      - name: Install Ninja
-        run: command -v ninja || (sudo apt-get update && sudo apt-get install -y ninja-build)
 
       - name: Find the base to compare with
         id: base
@@ -430,6 +501,11 @@ jobs:
           echo "ref=$base" >> "$GITHUB_OUTPUT"
           echo "Base: ${base:-none}"
 
+      - name: Use the compiler cache
+        uses: ./.github/actions/compiler-cache
+        with:
+          key: benchmarks-ubuntu-24.04-gcc-14
+
       # Both builds run on the same runner, in turns: shared runners are
       # noisy, so only a comparison on one machine is fair. The absolute
       # targets are checked on the reference machine (docs/benchmarks.md).
@@ -453,11 +529,12 @@ jobs:
         if: steps.base.outputs.ref != ''
         run: |
           python3 scripts/compare-benchmarks.py build/bench-base/benchmarks/rakit_ui_benchmarks \
-            build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"
+            build/bench-new/benchmarks/rakit_ui_benchmarks $NO_ALLOCATION \
+            --summary "$GITHUB_STEP_SUMMARY"
 
-      # Also with no base, the zero-allocation target is checked.
+      # Also with no base, the benchmarks that must not allocate are checked.
       - name: Run the benchmarks (no base to compare with)
         if: steps.base.outputs.ref == ''
         run: |
-          python3 scripts/compare-benchmarks.py --no-base --rounds 1 \
+          python3 scripts/compare-benchmarks.py --no-base --rounds 1 $NO_ALLOCATION \
             build/bench-new/benchmarks/rakit_ui_benchmarks --summary "$GITHUB_STEP_SUMMARY"

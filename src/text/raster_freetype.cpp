@@ -1,5 +1,10 @@
 // Glyph outlines with FreeType: the default value of the build option
-// RAKIT_UI_TEXT_RASTERIZER. FreeType also gives light hinting.
+// RKUI_TEXT_RASTERIZER (src/rkui_build_options.h). FreeType also gives light
+// hinting. With the other value, the file compiles to nothing.
+#include "rkui_build_options.h"
+
+#if RKUI_TEXT_RASTERIZER == RKUI_TEXT_RASTERIZER_FREETYPE
+
 #include "text/raster.hpp"
 
 #include "core/error.hpp"
@@ -258,3 +263,5 @@ std::expected<void, Error> raster_outline(const RasterFace* face, std::uint32_t 
 }
 
 } // namespace rakit::ui
+
+#endif

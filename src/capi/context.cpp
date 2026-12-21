@@ -193,6 +193,7 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
                             .index_size = settings->index_size == 0 ? 2 : settings->index_size,
                             .textures = settings->textures,
                             .localization = settings->localization,
+                            .sounds = settings->sounds,
                         });
     if (!context) {
         MemoryMeter::destroy(*metered);

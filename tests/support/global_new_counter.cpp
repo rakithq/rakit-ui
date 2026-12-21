@@ -4,7 +4,7 @@
 //
 // Limit: a shared library on Windows has its own operator new, so the count
 // sees only a static library there. CI tests the static library.
-#include "test_host.hpp"
+#include "global_new_counter.hpp"
 
 #include <atomic>
 #include <cstdint>

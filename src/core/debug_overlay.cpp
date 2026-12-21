@@ -1,13 +1,13 @@
 // The debug overlay: draw commands that show the boxes of the elements, on
 // top of all documents (docs/adr/0012-debug-overlay-and-memory-report.md).
 
+#include "core/color.hpp"
 #include "core/context.hpp"
 #include "core/document.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/layout.hpp"
 #include "core/math.hpp"
-#include "core/style.hpp"
 #include "rakit_ui.h"
 #include "rakit_ui_debug.h"
 

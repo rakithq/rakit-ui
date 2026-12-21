@@ -2,12 +2,14 @@
 
 #include "core/animation.hpp"
 #include "core/array.hpp"
+#include "core/color.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/sound_names.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
 #include "core/text_writer.hpp"
@@ -297,7 +299,7 @@ class Cascader {
           reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sound_names_(allocator),
           flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
@@ -325,6 +327,7 @@ class Cascader {
             .custom_properties = std::move(custom_properties_),
             .tokens = std::move(tokens_),
             .tested = std::move(tested_),
+            .sound_names = std::move(sound_names_),
             .full_custom_count = custom_count,
             .full_token_count = token_count,
         });
@@ -350,12 +353,14 @@ class Cascader {
         custom_properties_ = std::move(parts.custom_properties);
         tokens_ = std::move(parts.tokens);
         tested_ = std::move(parts.tested);
+        sound_names_ = std::move(parts.sound_names);
         const auto put_back = [&] noexcept {
             computed = ComputedStyles(ComputedStyles::Parts{
                 .styles = std::move(styles_),
                 .custom_properties = std::move(custom_properties_),
                 .tokens = std::move(tokens_),
                 .tested = std::move(tested_),
+                .sound_names = std::move(sound_names_),
                 .full_custom_count = full_custom_count,
                 .full_token_count = full_token_count,
             });
@@ -1194,6 +1199,9 @@ class Cascader {
             }
             value = trim_white_space(scratch_.span());
         }
+        if (is_sound_property(property)) {
+            return compute_sound(property, value, winner, parent, style);
+        }
         // A shorthand sets all of its longhands in a copy; this longhand
         // takes its part. The next longhand of the same shorthand takes its
         // part from the same copy, when nothing that the value reads
@@ -1236,6 +1244,42 @@ class Cascader {
             property <= Property::transition_delay) {
             return keep_transition_tokens(property, value, style);
         }
+        return {};
+    }
+
+    // Sets the sound of a -rk-sound-* property: the number of its name in
+    // the sound names of these computed styles.
+    std::expected<void, Error> compute_sound(Property property, std::span<const Token> value,
+                                             const Candidate& winner, const Style* parent,
+                                             Style& style) noexcept {
+        const Declaration& declaration = *winner.declaration;
+        const std::expected<std::string_view, ValueResult> name = parse_sound_name(value);
+        std::expected<std::uint16_t, SoundNameFailure> number = std::uint16_t{0};
+        if (name && !name->empty()) {
+            number = sound_names_.add(*name);
+        }
+        if (!number && number.error() == SoundNameFailure::out_of_memory) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (!name || !number) {
+            // The parser checked each value with no var() and gave its
+            // warning. A full table gives a warning for each value, with no
+            // copy of the name, which can be long.
+            MessageBuilder message;
+            if (name) {
+                message.append("the sound names are larger than ");
+                write_decimal(message, SoundNames::max_bytes, 0, 0);
+                message.append(" bytes: '").append(declaration.name).append("' has no sound");
+                warn(winner, message.view());
+            } else if (declaration.has_var) {
+                append_value_warning(message, value, declaration.name, declaration.property,
+                                     name.error());
+                warn(winner, message.view());
+            }
+            copy_unset(property, parent, style);
+            return {};
+        }
+        std::span(style.sounds)[sound_event_of(property)] = *number;
         return {};
     }
 
@@ -1418,6 +1462,7 @@ class Cascader {
     Array<std::uint8_t> media_results_;
     // For each node, the states that a selector tested on it.
     Array<std::uint8_t> tested_;
+    SoundNames sound_names_;
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.

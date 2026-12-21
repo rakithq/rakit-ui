@@ -31,6 +31,7 @@ add_library(rakit_ui_core OBJECT
     src/core/binding.cpp
     src/core/box_transform.cpp
     src/core/cascade.cpp
+    src/core/color.cpp
     src/core/context.cpp
     src/core/css_parser.cpp
     src/core/css_tokenizer.cpp
@@ -71,6 +72,11 @@ add_library(rakit_ui_text OBJECT
     src/text/sdf.cpp)
 target_include_directories(rakit_ui_text PUBLIC include src)
 target_link_libraries(rakit_ui_text PRIVATE rakit_ui_harfbuzz)
+# The CMake value of the build option RKUI_TEXT_RASTERIZER
+# (src/rkui_build_options.h).
+string(TOUPPER "RKUI_TEXT_RASTERIZER_${RAKIT_UI_TEXT_RASTERIZER}" _text_rasterizer)
+set(RAKIT_UI_BUILD_OPTIONS RKUI_CMAKE_TEXT_RASTERIZER=${_text_rasterizer})
+target_compile_definitions(rakit_ui_text PRIVATE ${RAKIT_UI_BUILD_OPTIONS})
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
     target_link_libraries(rakit_ui_text PRIVATE rakit_ui_freetype)
     set(RAKIT_UI_RASTER_OBJECTS $<TARGET_OBJECTS:rakit_ui_freetype>)
@@ -78,10 +84,14 @@ if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
     # rasterizer, which needs no download.
     add_library(rakit_ui_text_stb_commands OBJECT EXCLUDE_FROM_ALL src/text/raster_stb.cpp)
     target_include_directories(rakit_ui_text_stb_commands PRIVATE include src)
+    target_compile_definitions(rakit_ui_text_stb_commands PRIVATE
+        RKUI_CMAKE_TEXT_RASTERIZER=RKUI_TEXT_RASTERIZER_STB)
     target_include_directories(rakit_ui_text_stb_commands SYSTEM PRIVATE third_party/stb
         "${rakit_ui_harfbuzz_SOURCE_DIR}/src")
 else()
     target_link_libraries(rakit_ui_text PRIVATE rakit_ui_stb)
+    target_include_directories(rakit_ui_stb PRIVATE src)
+    target_compile_definitions(rakit_ui_stb PRIVATE ${RAKIT_UI_BUILD_OPTIONS})
     set(RAKIT_UI_RASTER_OBJECTS $<TARGET_OBJECTS:rakit_ui_stb>)
 endif()
 # The objects of the text module and of its third-party code.
@@ -104,6 +114,7 @@ set(RAKIT_UI_IMAGE_OBJECTS
 
 # The public library: the stable C API over the core.
 add_library(rakit_ui
+    src/capi/build_options.cpp
     src/capi/context.cpp
     src/capi/debug.cpp
     src/capi/version.cpp
@@ -112,14 +123,19 @@ add_library(rakit_ui
     ${RAKIT_UI_IMAGE_OBJECTS})
 add_library(rakit::ui ALIAS rakit_ui)
 target_include_directories(rakit_ui PRIVATE src)
+target_compile_definitions(rakit_ui PRIVATE ${RAKIT_UI_BUILD_OPTIONS})
 rakit_configure_library(rakit_ui PREFIX RKUI VERSION ${PROJECT_VERSION})
 
 # Desktop helpers: the default desktop file interface and the file watch for
 # hot reload. The only module that calls the operating system, so it is a
-# library of its own.
+# library of its own. The generic code comes from the desktop family files
+# (docs/adr/0019-desktop-helpers-as-family-files.md).
 add_library(rakit_ui_desktop
+    src/desktop/file_system.cpp
     src/desktop/files.cpp
-    src/desktop/watch.cpp)
+    src/desktop/native_path.cpp
+    src/desktop/watch.cpp
+    src/desktop/watch_list.cpp)
 add_library(rakit::ui_desktop ALIAS rakit_ui_desktop)
 target_include_directories(rakit_ui_desktop PRIVATE src)
 rakit_configure_library(rakit_ui_desktop PREFIX RKUI_DESKTOP VERSION ${PROJECT_VERSION})

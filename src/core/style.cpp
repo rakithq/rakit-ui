@@ -1,5 +1,6 @@
 #include "core/style.hpp"
 
+#include "core/color.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
 #include "core/math.hpp"
@@ -13,6 +14,7 @@
 #include <limits>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 namespace rakit::ui {
@@ -108,6 +110,12 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "background-position", .property = Property::background_position},
     PropertyInfo{.name = "background-repeat", .property = Property::background_repeat},
     PropertyInfo{.name = "-rk-nine-slice", .property = Property::rk_nine_slice},
+    PropertyInfo{.name = "-rk-sound-hover", .property = Property::rk_sound_hover},
+    PropertyInfo{.name = "-rk-sound-focus", .property = Property::rk_sound_focus},
+    PropertyInfo{.name = "-rk-sound-press", .property = Property::rk_sound_press},
+    PropertyInfo{.name = "-rk-sound-click", .property = Property::rk_sound_click},
+    PropertyInfo{.name = "-rk-sound-back", .property = Property::rk_sound_back},
+    PropertyInfo{.name = "-rk-sound-input", .property = Property::rk_sound_input},
     PropertyInfo{.name = "transition-property", .property = Property::transition_property},
     PropertyInfo{.name = "transition-duration", .property = Property::transition_duration},
     PropertyInfo{
@@ -721,9 +729,21 @@ constexpr std::array<NamedColor, 148> named_colors = {
     },
 };
 
-// A color as a name, transparent, currentcolor, or in hex: #rgb, #rgba,
-// #rrggbb or #rrggbbaa.
-std::expected<ColorValue, ValueResult> parse_color(const Token& token) noexcept {
+// A color as a name, transparent, currentcolor, in hex (#rgb, #rgba, #rrggbb
+// or #rrggbbaa), or a color function such as rgb(). `component` is one
+// component value: one token, or a function and its arguments.
+std::expected<ColorValue, ValueResult> parse_color(std::span<const Token> component) noexcept {
+    if (component.empty()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (component[0].type == TokenType::function) {
+        const std::expected<Color, ColorFunctionError> color = parse_color_function(component);
+        if (!color) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return ColorValue{.color = *color, .is_current = false};
+    }
+    const Token& token = component[0];
     constexpr std::uint8_t opaque = 0xFF;
     if (token.type == TokenType::ident) {
         if (equals_ignoring_ascii_case(token.value, "transparent")) {
@@ -789,8 +809,9 @@ std::expected<ColorValue, ValueResult> parse_color(const Token& token) noexcept 
 
 // A color in which currentcolor is `current`: the color of the element, or
 // of its parent for the color property itself.
-std::expected<Color, ValueResult> parse_resolved_color(const Token& token, Color current) noexcept {
-    const std::expected<ColorValue, ValueResult> color = parse_color(token);
+std::expected<Color, ValueResult> parse_resolved_color(std::span<const Token> component,
+                                                       Color current) noexcept {
+    const std::expected<ColorValue, ValueResult> color = parse_color(component);
     if (!color) {
         return std::unexpected(color.error());
     }
@@ -1156,6 +1177,16 @@ class TokenCursor {
         skip();
         return token;
     }
+    // The next component value: one token, or a function or block with all
+    // its tokens.
+    std::span<const Token> next_component() noexcept {
+        const std::size_t start = index_;
+        const std::size_t end =
+            opens_block(tokens_[start].type) ? block_end(tokens_, start) : start + 1;
+        index_ = end;
+        skip();
+        return tokens_.subspan(start, end - start);
+    }
     // The tokens that are left, with no white space at the start.
     [[nodiscard]] std::span<const Token> rest() const noexcept { return tokens_.subspan(index_); }
 
@@ -1249,13 +1280,14 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
     bool has_color = false;
     ColorValue color{.color = {}, .is_current = true};
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
-        const Token& token = cursor.next();
+        const std::span<const Token> component = cursor.next_component();
+        const Token& token = component[0];
         // A color comes before all lengths or after all of them.
         const bool color_place =
             !has_color &&
             (length_count == 0 ||
              (length_count >= 2 && (cursor.done() || cursor.peek().type == TokenType::comma)));
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(token);
+        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(component);
             parsed && color_place) {
             color = *parsed;
             has_color = true;
@@ -1340,13 +1372,14 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
         .inset = false,
     };
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
-        const Token& token = cursor.next();
+        const std::span<const Token> component = cursor.next_component();
+        const Token& token = component[0];
         if (is_ident(token, "inset") && !shadow.inset) {
             shadow.inset = true;
             lengths_done = length_count > 0;
             continue;
         }
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(token);
+        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(component);
             parsed && !has_color) {
             shadow.color = *parsed;
             has_color = true;
@@ -1790,17 +1823,17 @@ struct StopList {
 std::expected<void, ValueResult> read_stop_argument(const Components& parts,
                                                     const ValueContext& context, StopList& list,
                                                     Image& image) noexcept {
-    const Token* first = parts.single(0);
-    if (first == nullptr || parts.size() > 3) {
+    if (parts.size() == 0 || parts.size() > 3) {
         return std::unexpected(ValueResult::invalid);
     }
-    const std::expected<ColorValue, ValueResult> color = parse_color(*first);
+    const std::expected<ColorValue, ValueResult> color = parse_color(parts[0]);
     if (color) {
         list.last_was_hint = false;
         ++list.color_count;
         return add_color_stop(parts, *color, context, image, list.too_many);
     }
-    if (parts.size() != 1 || list.last_was_hint ||
+    const Token* first = parts.single(0);
+    if (first == nullptr || parts.size() != 1 || list.last_was_hint ||
         !parse_length(*first, context,
                       LengthRules{.allow_negative = true, .allow_percent = true})) {
         return std::unexpected(ValueResult::invalid);
@@ -1861,8 +1894,7 @@ std::expected<void, ValueResult> parse_gradient(std::span<const Token> arguments
         return std::unexpected(ValueResult::invalid);
     }
     // The first argument is a color stop when it starts with a color.
-    const Token* token = first.single(0);
-    if (token != nullptr && parse_color(*token)) {
+    if (parse_color(first[0])) {
         return read_color_stops(arguments, 0, context, image);
     }
     const std::expected<void, ValueResult> start =
@@ -2215,11 +2247,16 @@ std::expected<void, ValueResult> apply_sides(const Components& parts, Parse pars
     }
     std::array<T, side_count> values{};
     for (std::size_t index = 0; index < parts.size(); ++index) {
-        const Token* token = parts.single(index);
-        if (token == nullptr) {
-            return std::unexpected(ValueResult::invalid);
+        std::expected<T, ValueResult> value = std::unexpected(ValueResult::invalid);
+        if constexpr (std::is_invocable_v<Parse, std::span<const Token>>) {
+            value = parse(parts[index]);
+        } else {
+            const Token* token = parts.single(index);
+            if (token == nullptr) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            value = parse(*token);
         }
-        const auto value = parse(*token);
         if (!value) {
             return std::unexpected(value.error());
         }
@@ -2259,11 +2296,10 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
     bool has_style = false;
     bool has_color = false;
     for (std::size_t index = 0; index < parts.size(); ++index) {
-        const Token* token = parts.single(index);
-        if (token == nullptr) {
-            return std::unexpected(ValueResult::invalid);
-        }
-        const std::expected<float, ValueResult> width = parse_line_width(*token, context);
+        // A width or a style is one token. A color can be a function, whose
+        // first token is not a width or a style.
+        const Token& token = parts[index][0];
+        const std::expected<float, ValueResult> width = parse_line_width(token, context);
         if (width) {
             if (has_width) {
                 return std::unexpected(ValueResult::invalid);
@@ -2275,7 +2311,7 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
         if (width.error() == ValueResult::too_large) {
             return std::unexpected(ValueResult::too_large);
         }
-        if (const auto line = parse_keyword(*token, border_style_words); line) {
+        if (const auto line = parse_keyword(token, border_style_words); line) {
             if (has_style) {
                 return std::unexpected(ValueResult::invalid);
             }
@@ -2283,7 +2319,7 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
             has_style = true;
             continue;
         }
-        const std::expected<ColorValue, ValueResult> color = parse_color(*token);
+        const std::expected<ColorValue, ValueResult> color = parse_color(parts[index]);
         if (!color || has_color) {
             return std::unexpected(ValueResult::invalid);
         }
@@ -2924,6 +2960,36 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     default:
         break;
     }
+    // A color is one component value, which can be a function.
+    const std::span<const Token> component =
+        parts.size() == 1 ? parts[0] : std::span<const Token>();
+    switch (property) {
+    case Property::color:
+        return use_value(parse_resolved_color(component, context.parent_color), style.color);
+    case Property::border_top_color:
+    case Property::border_right_color:
+    case Property::border_bottom_color:
+    case Property::border_left_color:
+        return use_value(
+            parse_color(component),
+            std::span(style.border_color)[offset_from(property, Property::border_top_color)]);
+    case Property::background_color:
+        return use_value(parse_resolved_color(component, context.color), style.background_color);
+    case Property::accent_color: {
+        if (component.size() == 1 && is_ident(component[0], "auto")) {
+            style.accent_color_auto = true;
+            return {};
+        }
+        const std::expected<void, ValueResult> used =
+            use_value(parse_resolved_color(component, context.color), style.accent_color);
+        if (used) {
+            style.accent_color_auto = false;
+        }
+        return used;
+    }
+    default:
+        break;
+    }
     // Each other longhand has a value of one token.
     const Token* token = parts.size() == 1 ? parts.single(0) : nullptr;
     if (token == nullptr) {
@@ -2935,8 +3001,6 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     switch (property) {
     case Property::font_size:
         return use_value(parse_font_size(*token, context), style.font_size);
-    case Property::color:
-        return use_value(parse_resolved_color(*token, context.parent_color), style.color);
     case Property::font_weight:
         return use_value(parse_font_weight(*token, context), style.font_weight);
     case Property::line_height:
@@ -3004,12 +3068,6 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     case Property::border_left_style:
         return use_value(parse_keyword(*token, border_style_words),
                          std::span(style.border_style)[side_of(Property::border_top_style)]);
-    case Property::border_top_color:
-    case Property::border_right_color:
-    case Property::border_bottom_color:
-    case Property::border_left_color:
-        return use_value(parse_color(*token),
-                         std::span(style.border_color)[side_of(Property::border_top_color)]);
     case Property::flex_direction:
         return use_value(parse_keyword(*token, flex_direction_words), style.flex_direction);
     case Property::flex_wrap:
@@ -3024,20 +3082,6 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_gap(*token, context), style.row_gap);
     case Property::column_gap:
         return use_value(parse_gap(*token, context), style.column_gap);
-    case Property::background_color:
-        return use_value(parse_resolved_color(*token, context.color), style.background_color);
-    case Property::accent_color: {
-        if (is_ident(*token, "auto")) {
-            style.accent_color_auto = true;
-            return {};
-        }
-        const std::expected<void, ValueResult> used =
-            use_value(parse_resolved_color(*token, context.color), style.accent_color);
-        if (used) {
-            style.accent_color_auto = false;
-        }
-        return used;
-    }
     case Property::opacity:
         return use_value(parse_alpha(*token), style.opacity);
     case Property::rk_nav_up:
@@ -3101,12 +3145,20 @@ std::expected<Property, ValueResult> find_property(std::string_view name) noexce
     return std::unexpected(ValueResult::unknown_property);
 }
 
+// The values of a property that takes a color.
+constexpr std::string_view color_values =
+    "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
+    "transparent or currentcolor";
+constexpr std::string_view auto_or_color_values =
+    "auto, a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
+    "transparent or currentcolor";
+
 std::string_view expected_value(Property property) noexcept {
     switch (property) {
     case Property::font_size:
         return "a length or percentage of 0 or more, or a size keyword such as medium";
     case Property::color:
-        return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
+        return color_values;
     case Property::font_family:
         return "font family names, as strings or up to 6 identifiers, separated by commas";
     case Property::font_weight:
@@ -3178,7 +3230,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::border_right_color:
     case Property::border_bottom_color:
     case Property::border_left_color:
-        return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
+        return color_values;
     case Property::flex_direction:
         return "row, row-reverse, column or column-reverse";
     case Property::flex_wrap:
@@ -3199,10 +3251,9 @@ std::string_view expected_value(Property property) noexcept {
     case Property::align_content:
         return "a value such as stretch, flex-start or space-between";
     case Property::background_color:
-        return "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or currentcolor";
+        return color_values;
     case Property::accent_color:
-        return "auto, a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, transparent or "
-               "currentcolor";
+        return auto_or_color_values;
     case Property::rk_nav_up:
     case Property::rk_nav_down:
     case Property::rk_nav_left:
@@ -3233,6 +3284,13 @@ std::string_view expected_value(Property property) noexcept {
         return "repeat, no-repeat, repeat-x or repeat-y";
     case Property::rk_nine_slice:
         return "none, or url() and 1 to 4 numbers of 0 or more";
+    case Property::rk_sound_hover:
+    case Property::rk_sound_focus:
+    case Property::rk_sound_press:
+    case Property::rk_sound_click:
+    case Property::rk_sound_back:
+    case Property::rk_sound_input:
+        return "none, or a sound name in quotes such as \"ui_move\", with no backslash";
     case Property::margin:
     case Property::inset:
         return "1 to 4 lengths, percentages or auto";
@@ -3291,6 +3349,20 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_transform(value, context, style);
     case Property::rk_nine_slice:
         return apply_nine_slice(value, context, style);
+    case Property::rk_sound_hover:
+    case Property::rk_sound_focus:
+    case Property::rk_sound_press:
+    case Property::rk_sound_click:
+    case Property::rk_sound_back:
+    case Property::rk_sound_input: {
+        // The cascade keeps the name in the sound names of the computed
+        // styles: here the value is only checked.
+        const std::expected<std::string_view, ValueResult> name = parse_sound_name(value);
+        if (!name) {
+            return std::unexpected(name.error());
+        }
+        return {};
+    }
     case Property::transition_property:
     case Property::transition_duration:
     case Property::transition_timing_function:
@@ -3528,6 +3600,16 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::rk_nine_slice:
         target.nine_slice = from.nine_slice;
         return;
+    case Property::rk_sound_hover:
+    case Property::rk_sound_focus:
+    case Property::rk_sound_press:
+    case Property::rk_sound_click:
+    case Property::rk_sound_back:
+    case Property::rk_sound_input: {
+        const std::size_t event = sound_event_of(property);
+        std::span(target.sounds)[event] = std::span(from.sounds)[event];
+        return;
+    }
     case Property::transition_property:
     case Property::transition_duration:
     case Property::transition_timing_function:
@@ -3804,6 +3886,24 @@ MatrixParts matrix_of(const TransformFunction& function) noexcept {
         .e = function.offset[0].value,
         .f = function.offset[1].value,
     };
+}
+
+std::expected<std::string_view, ValueResult>
+parse_sound_name(std::span<const Token> value) noexcept {
+    const std::span<const Token> tokens = trim_white_space(value);
+    if (tokens.size() != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const Token& token = tokens[0];
+    if (is_ident(token, "none")) {
+        return std::string_view();
+    }
+    // The tokenizer keeps the escapes of a string, so a name with a
+    // backslash would not be the name that the author sees.
+    if (token.type != TokenType::string || token.value.empty() || token.value.contains('\\')) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return token.value;
 }
 
 std::string_view property_name(Property property) noexcept {

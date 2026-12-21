@@ -295,6 +295,7 @@ rkui_context_desc TestHost::context_desc() noexcept {
     desc.diagnostics = diagnostics.interface();
     desc.textures = textures.interface();
     desc.localization = localization;
+    desc.sounds = sounds;
     return desc;
 }
 

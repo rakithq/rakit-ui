@@ -35,9 +35,9 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKUI_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKUI_VERSION_MINOR 1
+#define RKUI_VERSION_MINOR 2
 /** @brief The patch version of this header. */
-#define RKUI_VERSION_PATCH 1
+#define RKUI_VERSION_PATCH 0
 
 /** @brief Casts a value to uint32_t, with a C++ cast in C++ and a C cast in C. */
 #ifdef __cplusplus
@@ -65,12 +65,39 @@ extern "C" {
 /**
  * @brief Gives the version of the compiled library.
  *
- * This is the only function that does not return a result code, because it
- * cannot fail. A host can compare the result with RKUI_VERSION.
+ * It does not return a result code, because it cannot fail
+ * (docs/c-api-rules.md, rule 5.5). A host can compare the result with
+ * RKUI_VERSION.
  *
  * @return The version of the library, packed with RKUI_MAKE_VERSION.
  */
 RKUI_API uint32_t rkui_get_version(void);
+
+/* ------------------------------------------------------------------------
+ * Build options
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief The library reads glyph outlines with stb_truetype in place of
+ * FreeType (the build option RKUI_TEXT_RASTERIZER). stb_truetype does not
+ * check font files, so use only fonts that you trust, and it gives no
+ * hinting.
+ */
+#define RKUI_BUILD_OPTION_TEXT_RASTERIZER_STB RKUI_U32(0x1u)
+
+/**
+ * @brief Gives the build options of the compiled library.
+ *
+ * Build options are choices that change the compiled library, for example the
+ * code that reads glyph outlines. They never change this header or the ABI
+ * (docs/c-api-rules.md, section 10). A host or a language binding can use
+ * this function to check what a prebuilt library can do. It does not return
+ * a result code, because it cannot fail.
+ *
+ * @return A set of RKUI_BUILD_OPTION_* bits. A build with the default
+ * options gives 0.
+ */
+RKUI_API uint32_t rkui_get_build_options(void);
 
 /* ------------------------------------------------------------------------
  * Results
@@ -350,6 +377,79 @@ typedef struct rkui_localization {
 } rkui_localization;
 
 /* ------------------------------------------------------------------------
+ * Sounds
+ * ------------------------------------------------------------------------ */
+
+/**
+ * @brief An event of the player that can play a sound. Each event has a CSS
+ * property that names its sound, for example
+ * `button { -rk-sound-focus: "ui_move"; }`.
+ */
+typedef uint32_t rkui_sound_event;
+enum {
+    /**
+     * @brief The pointer went onto the element (rkui_pointer_move):
+     * `-rk-sound-hover`.
+     */
+    RKUI_SOUND_HOVER = 0,
+    /**
+     * @brief rkui_navigate moved the focus to the element:
+     * `-rk-sound-focus`. A focus move by the pointer or by rkui_set_focus
+     * gives no focus sound.
+     */
+    RKUI_SOUND_FOCUS = 1,
+    /**
+     * @brief A press of the primary pointer button or of the accept button
+     * started :active on the element: `-rk-sound-press`.
+     */
+    RKUI_SOUND_PRESS = 2,
+    /** @brief The element got a click, as for `data-on-click`: `-rk-sound-click`. */
+    RKUI_SOUND_CLICK = 3,
+    /** @brief The back button went to the element, as for `data-on-back`: `-rk-sound-back`. */
+    RKUI_SOUND_BACK = 4,
+    /**
+     * @brief The player changed the value of a form control, as for
+     * `data-on-input`: `-rk-sound-input`.
+     */
+    RKUI_SOUND_INPUT = 5
+};
+
+/** @brief A sound that the UI asks the game to play (see rkui_sound_callback). */
+typedef struct rkui_sound rkui_sound;
+
+/**
+ * @brief The host function that plays the sounds of the `-rk-sound-*`
+ * properties, with the audio library of the game.
+ *
+ * The library calls the function during the input call that causes the
+ * event, for example rkui_navigate, before the listeners and the function of
+ * the `data-on-EVENT` attribute of the same event. So a click that closes a
+ * screen still plays its sound. The function can only read: the functions
+ * that change the context return RKUI_ERROR_BUSY.
+ *
+ * Each event plays one sound or none: the sound of the nearest element, from
+ * the target of the event up to the root, whose style has a sound for the
+ * event. `none` gives the element no sound of its own, so the sound of a
+ * parent still plays. For hover, only the elements that got :hover with this
+ * move count;
+ * an element that a scroll moves under a pointer that did not move gives no
+ * sound. A range that the player drags can also change in rkui_update, when
+ * the update moves it under the held pointer: its input sound then plays
+ * during rkui_update. The name comes from the styles of the last rkui_update, that is from the
+ * state before the event: write `.button { -rk-sound-press: "ui_press"; }`,
+ * not a rule with :active. The library does not limit how often sounds come;
+ * the audio library can limit the instances of a sound.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_sound_callback {
+    /** @brief A value that the library gives back to the function. */
+    void* user_data;
+    /** @brief Plays one sound. Null: the library plays no sounds. */
+    void (*play)(void* user_data, const rkui_sound* sound);
+} rkui_sound_callback;
+
+/* ------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------ */
 
@@ -400,6 +500,11 @@ typedef struct rkui_context_desc {
      * with data-l10n shows its key.
      */
     rkui_localization localization;
+    /**
+     * @brief The function that plays the sounds of the `-rk-sound-*`
+     * properties. All zero: no sounds.
+     */
+    rkui_sound_callback sounds;
 } rkui_context_desc;
 
 /**
@@ -540,6 +645,36 @@ RKUI_API rkui_result rkui_file_changed(rkui_context* context, const char* path, 
  * one text in it.
  */
 typedef uint64_t rkui_element;
+
+/**
+ * @brief A sound that the UI asks the game to play, for the function of
+ * rkui_sound_callback.
+ *
+ * The library makes this struct and sets struct_size. A host reads only the
+ * fields that struct_size covers. The struct and the name are valid only
+ * during the call to the function.
+ */
+struct rkui_sound {
+    /** @brief The size of this struct in the library. */
+    uint32_t struct_size;
+    /** @brief The event, for example RKUI_SOUND_FOCUS. */
+    rkui_sound_event event;
+    /**
+     * @brief The name of the sound from the style (UTF-8, no zero), as it is
+     * in the file: a name with a backslash (a CSS escape) gives a warning.
+     */
+    const char* name;
+    /** @brief The length of `name` in bytes. It is not 0. */
+    size_t name_length;
+    /** @brief The document of the element. */
+    rkui_document document;
+    /**
+     * @brief The element whose style gives the sound: the target of the
+     * event, or its nearest parent with a sound for the event. For a pan,
+     * read its box with rkui_element_get_layout.
+     */
+    rkui_element element;
+};
 
 /**
  * @brief Finds the first element of a document, in document order, with an

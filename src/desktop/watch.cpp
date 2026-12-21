@@ -1,84 +1,26 @@
-#include "rakit_ui_desktop.h"
-
 #include "desktop/file_system.hpp"
+#include "desktop/files.hpp"
+#include "desktop/watch_list.hpp"
 #include "rakit_ui.h"
+#include "rakit_ui_desktop.h"
 
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
-#include <cstring>
+#include <new>
 #include <string_view>
 
-using rakit::ui::desktop::FileStamp;
-
-namespace {
-
-// A file changes when its stamp is new and then stays the same for this
-// time: an editor can write a file in more than one step.
-constexpr std::chrono::milliseconds settle_time{100};
-
-// A file that the file interface of a watch gave.
-struct WatchedFile {
-    // The path as the library gave it, from malloc, with no terminating
-    // zero.
-    char* path = nullptr;
-    std::size_t path_size = 0;
-    // The state of the file at its last read or reported change.
-    FileStamp base;
-    // A new state that must stay the same for settle_time.
-    FileStamp pending;
-    bool has_pending = false;
-    std::chrono::steady_clock::time_point pending_since;
-
-    [[nodiscard]] std::string_view name() const noexcept { return {path, path_size}; }
-};
-
-} // namespace
+using rakit::ui::desktop::WatchList;
 
 struct rkui_desktop_watch {
-    WatchedFile* files = nullptr;
-    std::size_t count = 0;
-    std::size_t capacity = 0;
+    // A new document can read a changed style sheet before the poll reports
+    // the change. The read keeps the recorded state, so the poll still
+    // reports the change and the context reloads the documents that read the
+    // old style sheet.
+    WatchList files;
 };
 
 namespace {
-
-// Records the state of the file at `path` before a read. Gives false when
-// there is no memory for a new record.
-bool record(rkui_desktop_watch& watch, std::string_view path) noexcept {
-    const FileStamp stamp = rakit::ui::desktop::stamp_file(path);
-    for (std::size_t index = 0; index < watch.count; ++index) {
-        WatchedFile& file = watch.files[index];
-        if (file.name() == path) {
-            file.base = stamp;
-            file.has_pending = false;
-            return true;
-        }
-    }
-    if (watch.count == watch.capacity) {
-        constexpr std::size_t first_capacity = 8;
-        const std::size_t capacity = watch.capacity == 0 ? first_capacity : watch.capacity * 2;
-        void* larger = std::realloc(watch.files, capacity * sizeof(WatchedFile));
-        if (larger == nullptr) {
-            return false;
-        }
-        watch.files = static_cast<WatchedFile*>(larger);
-        watch.capacity = capacity;
-    }
-    auto* name = static_cast<char*>(std::malloc(path.empty() ? 1 : path.size()));
-    if (name == nullptr) {
-        return false;
-    }
-    std::memcpy(name, path.data(), path.size());
-    WatchedFile& file = watch.files[watch.count];
-    file = WatchedFile();
-    file.path = name;
-    file.path_size = path.size();
-    file.base = stamp;
-    ++watch.count;
-    return true;
-}
 
 rkui_result load(void* user_data, const char* path, std::size_t path_length, const void** out_data,
                  std::size_t* out_size) noexcept {
@@ -93,15 +35,33 @@ rkui_result load(void* user_data, const char* path, std::size_t path_length, con
     const std::string_view name(path, path_length);
     // The state comes before the read: a change during the read gives one
     // more reload, never a lost one.
-    if (!record(*static_cast<rkui_desktop_watch*>(user_data), name)) {
+    if (!static_cast<rkui_desktop_watch*>(user_data)->files.record(name)) {
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
-    return rakit::ui::desktop::read_file(name, out_data, out_size);
+    return rakit::ui::desktop::load_file(name, out_data, out_size);
 }
 
 void release(void* /*user_data*/, const void* data, std::size_t /*size*/) noexcept {
     rakit::ui::desktop::free_file(data);
 }
+
+// The reload of one poll: the context and the result of the first failed
+// reload.
+struct Reload {
+    rkui_context* context = nullptr;
+    std::uint32_t changed = 0;
+    rkui_result first = RKUI_OK;
+
+    static bool changed_file(void* user_data, std::string_view path) noexcept {
+        auto& reload = *static_cast<Reload*>(user_data);
+        ++reload.changed;
+        const rkui_result result = rkui_file_changed(reload.context, path.data(), path.size());
+        if (reload.first == RKUI_OK) {
+            reload.first = result;
+        }
+        return true;
+    }
+};
 
 } // namespace
 
@@ -109,24 +69,17 @@ extern "C" rkui_result rkui_desktop_watch_create(rkui_desktop_watch** out_watch)
     if (out_watch == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
-    auto* watch = static_cast<rkui_desktop_watch*>(std::malloc(sizeof(rkui_desktop_watch)));
+    auto* watch = new (std::nothrow) rkui_desktop_watch();
     *out_watch = watch;
     if (watch == nullptr) {
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
-    *watch = rkui_desktop_watch{};
     return RKUI_OK;
 }
 
+// NOLINTNEXTLINE(misc-const-correctness): the public header gives the type of the handle.
 extern "C" void rkui_desktop_watch_destroy(rkui_desktop_watch* watch) {
-    if (watch == nullptr) {
-        return;
-    }
-    for (std::size_t index = 0; index < watch->count; ++index) {
-        std::free(watch->files[index].path);
-    }
-    std::free(watch->files);
-    std::free(watch);
+    delete watch;
 }
 
 // NOLINTNEXTLINE(misc-const-correctness): the file interface changes the watch.
@@ -151,38 +104,13 @@ extern "C" rkui_result rkui_desktop_watch_poll(rkui_desktop_watch* watch, rkui_c
     if (watch == nullptr || context == nullptr) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
-    const auto now = std::chrono::steady_clock::now();
-    rkui_result first = RKUI_OK;
-    // A reload reads files through this watch, which can add records and
-    // move the array: use indices.
-    for (std::size_t index = 0; index < watch->count; ++index) {
-        WatchedFile& file = watch->files[index];
-        const FileStamp stamp = rakit::ui::desktop::stamp_file(file.name());
-        if (stamp == file.base) {
-            continue;
-        }
-        if (!file.has_pending || stamp != file.pending) {
-            file.pending = stamp;
-            file.has_pending = true;
-            file.pending_since = now;
-            continue;
-        }
-        if (now - file.pending_since < settle_time) {
-            continue;
-        }
-        file.base = stamp;
-        file.has_pending = false;
-        if (out_changed != nullptr) {
-            ++*out_changed;
-        }
-        const rkui_result result = rkui_file_changed(context, file.path, file.path_size);
-        if (first == RKUI_OK) {
-            first = result;
-        }
-    }
+    // A reload reads files through this watch, which can add records while
+    // the poll runs: the watch list allows this.
+    Reload reload{.context = context};
+    watch->files.poll(std::chrono::steady_clock::now(), &Reload::changed_file, &reload);
     // On failure, the count is zero (c-api-rules.md, rule 5.2).
-    if (first != RKUI_OK && out_changed != nullptr) {
-        *out_changed = 0;
+    if (out_changed != nullptr && reload.first == RKUI_OK) {
+        *out_changed = reload.changed;
     }
-    return first;
+    return reload.first;
 }

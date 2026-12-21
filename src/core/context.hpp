@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/binding.hpp"
 #include "core/cascade.hpp"
+#include "core/color.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/document.hpp"
@@ -44,6 +45,7 @@ struct HostInterfaces {
     std::uint32_t index_size = 2;
     rkui_texture_interface textures;
     rkui_localization localization;
+    rkui_sound_callback sounds;
 };
 
 // All state of the library for one host. There is no global state.
@@ -735,8 +737,28 @@ class Context {
     void click(const PointerTarget& press, const PointerTarget& release) noexcept;
     // Clicks the element of `target`: toggles a checkbox, then gives click,
     // and input and change after a toggle. Gives the element after the
-    // events, with no node when it is gone or disabled.
-    PointerTarget activate(const PointerTarget& target) noexcept;
+    // events, with no node when it is gone or disabled. Plays the click
+    // sound when `click_sound` is false, and sets it when a sound played.
+    PointerTarget activate(const PointerTarget& target, bool& click_sound) noexcept;
+    // Plays the sound of `event` (an rkui_sound_event value) of the nearest
+    // element from `node` of the document in `slot` up to the root, with
+    // the sound callback of the host. The walk stops before `stop`, a parent
+    // of `node` or no_node. Gives true when an element had a sound.
+    bool play_sound(rkui_sound_event event, std::uint32_t slot, NodeIndex node,
+                    NodeIndex stop = no_node) noexcept;
+    // Plays the hover sound of the elements that got :hover with the last
+    // pointer move: from the new hover target up to the elements that also
+    // held `before`, the hover target before the move.
+    void play_hover_sound(const PointerTarget& before) noexcept;
+    // pointer_move, with the hover sound only when `hover_sound` is true.
+    bool move_pointer(float x_position, float y_position, bool hover_sound) noexcept;
+    // Plays the press sound of a press at `target`, when the press is not
+    // in a disabled form control.
+    void play_press_sound(const PointerTarget& target) noexcept;
+    // The control that a click on `node` also clicks: the labeled control
+    // of `node` when `node` is not in that control, else no_node.
+    [[nodiscard]] static NodeIndex label_click_control(const Document& document,
+                                                       NodeIndex node) noexcept;
     // The form control of the nearest label at or above `node`: the element
     // of its for attribute, or its first form control. no_node when there is
     // none.
