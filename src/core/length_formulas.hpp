@@ -59,6 +59,10 @@ struct FormulaStep {
     [[nodiscard]] std::size_t operand_count() const noexcept;
 };
 
+// The first step of the part whose last step is before `end`: its operands,
+// and then the last step.
+std::size_t start_of_part(std::span<const FormulaStep> steps, std::size_t end) noexcept;
+
 // Why LengthFormulas did not keep a formula.
 enum class FormulaFailure : std::uint8_t {
     out_of_memory,

@@ -103,6 +103,8 @@ TEST_CASE("calc() gives the computed values of a browser") {
             {"width", "calc(0px / 0 + 10%)", "0%"},
             {"width", "calc(0% * infinity + 10px)", "0%"},
             {"margin-left", "calc(-infinity * 0% - 10%)", "0%"},
+            // The largest percentage of the library, and below the largest
+            // number of a timing function. Those of a browser are larger.
             {"width", "calc(10% * infinity)", "16777216%"},
             {"width", "calc(10% / 0)", "16777216%"},
             {
@@ -312,7 +314,7 @@ TEST_CASE("min(), max() and clamp() give the computed values of a browser") {
 }
 
 TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
-    constexpr std::array<MathCase, 40> cases = {
+    constexpr std::array<MathCase, 58> cases = {
         {
             {"width", "round(23px, 10px)", "20px"},
             {"width", "round(25px, 10px)", "30px"},
@@ -354,6 +356,25 @@ TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
             {"width", "round(nearest, 33%, 10px)", "round(33%, 10px)"},
             {"width", "round(to-zero, 33%, 10px)", "round(to-zero, 33%, 10px)"},
             {"width", "calc(10px * round(1.2, 0.5))", "10px"},
+            // Decimal numbers: each one is the nearest double.
+            {"width", "round(up, 0.75rem, 0.25rem)", "12px"},
+            {"opacity", "round(up, 0.75, 0.25)", "0.75"},
+            {"opacity", "round(up, .75e0, 25e-2)", "0.75"},
+            {"z-index", "round(up, 1.75 * 4)", "7"},
+            {"width", "calc(100px * sign(0.75 - 3 / 4))", "0px"},
+            {"margin-left", "calc(100px * round(up, -6.8, 0.2))", "-660px"},
+            {"margin-left", "calc(100px * round(up, 14.4, 0.3))", "1470px"},
+            {"margin-left", "calc(100px * round(up, 5.1, 0.15))", "510px"},
+            {"margin-left", "calc(100px * round(down, 0.6, 0.01))", "59px"},
+            {"margin-left", "calc(100px * round(down, -0.75, 0.15))", "-90px"},
+            {"margin-left", "calc(100px * mod(1, 0.2))", "20px"},
+            {"margin-left", "calc(100px * mod(-1, 0.2))", "0px"},
+            {"margin-left", "calc(100px * mod(-1, 0.25))", "0px"},
+            {"margin-left", "calc(100px * rem(-1, 0.2))", "-20px"},
+            {"margin-left", "calc(100px * rem(7.5, 2))", "150px"},
+            {"margin-left", "calc(100px * mod(-7.5, 2))", "50px"},
+            {"margin-left", "calc(100px * mod(7.5, -2))", "-50px"},
+            {"margin-left", "calc(1px * mod(1e15, 7))", "6px"},
         },
     };
     check_values(cases);
@@ -747,6 +768,83 @@ TEST_CASE("a document with too many different math functions gives a warning") {
     CHECK(host.diagnostics.text().contains(
         "the document has too many different math functions with a percentage: the value "
         "'min(100%, 65599px)' of 'width' has no effect"));
+}
+
+TEST_CASE("the text of a math function with a percentage of a number can be read again") {
+    // A browser keeps 100% / 1000px as the author wrote it.
+    constexpr std::array<MathCase, 4> cases = {
+        {
+            {
+                "width",
+                "calc(100px * clamp(0, 100% / 1000px, 1))",
+                "calc(100px * clamp(0, 0.1% / 1px, 1))",
+            },
+            {
+                "width",
+                "calc(100px * clamp(0, 0.1% / 1px, 1))",
+                "calc(100px * clamp(0, 0.1% / 1px, 1))",
+            },
+            {
+                "width",
+                "calc(100px * max(2 * sin(50% / 100px), 1 + 10% / 10px))",
+                "calc(100px * max(2 * sin(0.5% / 1px), 1% / 1px + 1))",
+            },
+            {
+                "width",
+                "calc(100px * max(2 * sin(0.5% / 1px), 1% / 1px + 1))",
+                "calc(100px * max(2 * sin(0.5% / 1px), 1% / 1px + 1))",
+            },
+        },
+    };
+    check_values(cases);
+}
+
+// The boxes that a document paints in and after a transition, while another
+// element changes its math function `changes` times.
+static std::string paint_with_changes(int changes) {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+        "#a, #b { width: 100px; height: 40px; background-repeat: no-repeat }\n"
+        "#a { border-radius: min(50%, 8px) / max(25%, 7px); "
+        "background-image: linear-gradient(90deg, #f00 min(50%, 31px), #00f max(9%, 81px)); "
+        "background-size: min(50%, 32px) max(10%, 9px); "
+        "background-position: min(50%, 6px) max(50%, 5px); "
+        "transform: translate(min(50%, 33px), max(1%, 4px)) rotate(30deg); "
+        "transform-origin: max(10%, 21px) min(100%, 3px) }\n"
+        "#b { background-image: radial-gradient(max(10%, 25px) min(50%, 15px) at min(10%, 9px) "
+        "max(5%, 12px), #f00, #00f); transform: translate(min(50%, 11px), max(1%, 13px)); "
+        "border-top-left-radius: min(50%, 14px); margin-left: min(50%, 16px); "
+        "transition: transform 1s linear, border-radius 1s linear, margin-left 1s linear }\n"
+        "#b.on { transform: translate(max(1%, 41px), min(50%, 19px)); "
+        "border-top-left-radius: max(1%, 4px); margin-left: max(1%, 46px) }");
+    if (!screen.ok()) {
+        return "no document";
+    }
+    turn(screen, "b", true);
+    CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
+    const rkui_element element = screen.element("c");
+    for (int number = 0; number < changes; ++number) {
+        const std::string style = "width: min(100%, " + std::to_string(200 + number) + "px)";
+        CHECK(rkui_element_set_attribute(screen.get(), element, "style", 5, style.data(),
+                                         style.size()) == RKUI_OK);
+        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    }
+    std::string text;
+    for (int step = 0; step < 4; ++step) {
+        CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
+        rkui_draw_list draw_list{};
+        draw_list.struct_size = sizeof(rkui_draw_list);
+        CHECK(rkui_render(screen.get(), &draw_list) == RKUI_OK);
+        text += draw_list_text(draw_list);
+    }
+    return text;
+}
+
+TEST_CASE("math functions stay as they are when the library frees others") {
+    const std::string expected = paint_with_changes(1);
+    CHECK(expected.size() > 100);
+    CHECK(paint_with_changes(1500) == expected);
 }
 
 TEST_CASE("math functions that change again and again do not need more and more memory") {

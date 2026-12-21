@@ -21,7 +21,8 @@ and in the library.
    nine predefined RGB and XYZ spaces of CSS Color 4 (`xyz` is another name of
    `xyz-d65`), and `color-mix()` in each of these spaces and in `hsl` and
    `hwb`, with the four hue methods. `calc()` in a color and relative colors
-   (`oklch(from ...)`) are not part of this change.
+   (`oklch(from ...)`) are not part of this change
+   ([ADR 0022](0022-css-math-functions.md) adds `calc()`).
 
 2. A color outside sRGB: the library converts it to sRGB and then limits each
    channel to the range from 0 to 1. Chrome does the same. CSS Color 4,

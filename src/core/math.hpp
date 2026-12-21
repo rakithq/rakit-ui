@@ -17,6 +17,24 @@ constexpr double sqrt_two = 1.4142135623730951;
 constexpr double ln_two = 0.6931471805599453;
 // NOLINTEND(modernize-use-std-numbers)
 
+constexpr double degrees_per_radian = 57.29577951308232;
+
+// The size of a number with no sign.
+constexpr double size_of(double value) noexcept {
+    return value < 0.0 ? -value : value;
+}
+
+// The largest integer that is not above `value`. NaN stays NaN.
+constexpr double floor_of(double value) noexcept {
+    // A double of this size and above has no fraction. Also true for NaN.
+    constexpr double max_fraction = 4503599627370496.0;
+    if (!(size_of(value) < max_fraction)) {
+        return value;
+    }
+    const auto whole = static_cast<double>(static_cast<std::int64_t>(value));
+    return whole > value ? whole - 1.0 : whole;
+}
+
 // The square root of a number that is 0 or more: Newton steps from a first
 // value that is 1 or the number. 0 for a negative number or NaN.
 constexpr double square_root(double value) noexcept {
@@ -166,7 +184,6 @@ constexpr SineCosine sine_cosine(double degrees) noexcept {
 constexpr double angle_of(double y_value, double x_value) noexcept {
     constexpr double half_turn = 180.0;
     constexpr double quarter_turn = 90.0;
-    constexpr double degrees_per_radian = 57.29577951308232;
     const double x_size = x_value < 0.0 ? -x_value : x_value;
     const double y_size = y_value < 0.0 ? -y_value : y_value;
     // Also true for NaN.

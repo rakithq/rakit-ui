@@ -14,25 +14,6 @@ namespace {
 constexpr double infinity = std::numeric_limits<double>::infinity();
 constexpr double not_a_number = std::numeric_limits<double>::quiet_NaN();
 
-double size_of(double value) noexcept {
-    return value < 0.0 ? -value : value;
-}
-
-// The largest integer that is not above `value`.
-double floor_of(double value) noexcept {
-    // A double of this size and above has no fraction. Also true for NaN.
-    constexpr double max_fraction = 4503599627370496.0;
-    if (!(size_of(value) < max_fraction)) {
-        return value;
-    }
-    const auto whole = static_cast<double>(static_cast<std::int64_t>(value));
-    return whole > value ? whole - 1.0 : whole;
-}
-
-double truncated(double value) noexcept {
-    return value < 0.0 ? -floor_of(-value) : floor_of(value);
-}
-
 double least(std::span<const double> arguments) noexcept {
     double result = arguments.front();
     for (const double argument : arguments) {
@@ -66,6 +47,24 @@ double round_to_infinity(MathFunction function, double value) noexcept {
     return 0.0;
 }
 
+// What is left of `value` after the largest multiple of `step` inside it, for
+// two finite numbers from 0 up. Each subtraction is exact, as in fmod(), so
+// the result has no rounding error: for 1 and 0.2 it is a little less than
+// 0.2, because the double 0.2 is a little more than the decimal number.
+double exact_remainder(double value, double step) noexcept {
+    constexpr double half = 0.5;
+    double part = step;
+    while (part <= value * half) {
+        part += part;
+    }
+    for (; part >= step; part *= half) {
+        if (value >= part) {
+            value -= part;
+        }
+    }
+    return value;
+}
+
 // A value between two multiples of the step goes to one of them. A value in
 // the middle goes up.
 double round_to_step(MathFunction function, double value, double step) noexcept {
@@ -79,8 +78,15 @@ double round_to_step(MathFunction function, double value, double step) noexcept 
         return value;
     }
     const double size = size_of(step);
-    const double lower = floor_of(value / size) * size;
-    const double upper = -floor_of(-value / size) * size;
+    const double rest = exact_remainder(size_of(value), size);
+    if (rest == 0.0) {
+        return value;
+    }
+    // As in Chrome, also when a rounding error makes the rest very small:
+    // round(up, 14.4, 0.3) is 14.7.
+    const double near_zero = value < 0.0 ? value + rest : value - rest;
+    const double lower = value < 0.0 ? near_zero - size : near_zero;
+    const double upper = value < 0.0 ? near_zero : near_zero + size;
     switch (function) {
     case MathFunction::round_up:
         return upper;
@@ -98,12 +104,13 @@ double remainder_of(MathFunction function, double value, double step) noexcept {
     if (!is_finite(value) || is_nan(step) || step == 0.0) {
         return not_a_number;
     }
+    const bool same_sign = (value < 0.0) == (step < 0.0);
     if (!is_finite(step)) {
-        const bool same_sign = (value < 0.0) == (step < 0.0);
         return function == MathFunction::rem || same_sign || value == 0.0 ? value : not_a_number;
     }
-    const double steps = value / step;
-    return value - (step * (function == MathFunction::mod ? floor_of(steps) : truncated(steps)));
+    const double size = exact_remainder(size_of(value), size_of(step));
+    const double rest = value < 0.0 ? -size : size;
+    return function == MathFunction::rem || same_sign || size == 0.0 ? rest : rest + step;
 }
 
 double sine(double degrees) noexcept {
@@ -350,7 +357,6 @@ bool is_finite(double value) noexcept {
 }
 
 double apply_math(MathFunction function, std::span<const double> arguments) noexcept {
-    constexpr double degrees_per_radian = 57.29577951308232;
     const double first = arguments.front();
     switch (function) {
     case MathFunction::min:

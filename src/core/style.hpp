@@ -1134,23 +1134,12 @@ template <class Writer> class FormulaWriter {
         in_product,
     };
 
-    // A part is the steps that end before `end`: its operands, and then its
-    // last step. Gives the start of the part.
-    [[nodiscard]] std::size_t start_of(std::size_t end) const noexcept {
-        std::size_t missing = 1;
-        while (missing > 0) {
-            --end;
-            missing = missing - 1 + steps_[end].operand_count();
-        }
-        return end;
-    }
-
     // The end of the operand `index` of the part that ends before `end`.
     [[nodiscard]] std::size_t operand_end(std::size_t end, std::size_t index) const noexcept {
         const std::size_t count = steps_[end - 1].operand_count();
         std::size_t place = end - 1;
         for (std::size_t skipped = index + 1; skipped < count; ++skipped) {
-            place = start_of(place);
+            place = start_of_part(steps_, place);
         }
         return place;
     }
@@ -1187,15 +1176,19 @@ template <class Writer> class FormulaWriter {
             write_with_unit(value, step.unit);
             return;
         }
+        // Such a number comes from a division, as in 100% / 1000px. The text
+        // divides too, because a percentage alone is a length.
+        const bool is_ratio = step.unit == FormulaUnit::number;
         const bool is_sum = value != 0.0;
-        writer_->append(is_sum && place == Place::in_product ? "(" : "");
+        const bool has_parentheses = (is_sum || is_ratio) && place == Place::in_product;
+        writer_->append(has_parentheses ? "(" : "");
         write_value(step.percent * weight);
-        writer_->append("%");
+        writer_->append(is_ratio ? "% / 1px" : "%");
         if (is_sum) {
             writer_->append(value < 0.0 ? " - " : " + ");
             write_with_unit(value < 0.0 ? -value : value, step.unit);
         }
-        writer_->append(is_sum && place == Place::in_product ? ")" : "");
+        writer_->append(has_parentheses ? ")" : "");
     }
 
     // Writes one end of a mix with its weight, and " + " before it when it

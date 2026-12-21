@@ -42,16 +42,6 @@ double mix(double from, double goal, double progress) noexcept {
     return (from * (1.0 - progress)) + (goal * progress);
 }
 
-// The first step of the part whose last step is before `end`.
-std::size_t start_of_part(std::span<const FormulaStep> steps, std::size_t end) noexcept {
-    std::size_t missing = 1;
-    while (missing > 0) {
-        --end;
-        missing = missing - 1 + steps[end].operand_count();
-    }
-    return end;
-}
-
 } // namespace
 
 // By the bits of the numbers, so that a NaN is the same as itself.
@@ -78,6 +68,15 @@ std::size_t FormulaStep::operand_count() const noexcept {
         return count;
     }
     return 0;
+}
+
+std::size_t start_of_part(std::span<const FormulaStep> steps, std::size_t end) noexcept {
+    std::size_t missing = 1;
+    while (missing > 0) {
+        --end;
+        missing = missing - 1 + steps[end].operand_count();
+    }
+    return end;
 }
 
 bool LengthFormulas::fits(std::span<const FormulaStep> steps) noexcept {

@@ -19,6 +19,7 @@ pushed 341 73 50 5
 centered 133.328125 87 133.328125 5
 tall 0 101 100 80
 part-height 0 101 100 23
+lowered 0 105.59375 9 5
 full-height 0 124 100 40
 low-height 0 164 100 0
 no-height 0 181 200 5
@@ -52,6 +53,9 @@ least-child 100 464 40 5
 least-row 100 484 60 5
 least-row-item 100 484 30 5
 least-row-child 100 484 45 5
+around 400 0 40 5
+inline 400 5 40 0
+inline-child 400 0 40 5
 open 0 514 800 36
 open-sum 0 514 800 11
 open-larger 0 525 800 12

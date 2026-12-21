@@ -1,5 +1,6 @@
 #include "core/css_units.hpp"
 
+#include "core/math.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
 
@@ -24,7 +25,6 @@ constexpr double picas_per_inch = 6.0;
 constexpr double millimeters_per_centimeter = 10.0;
 constexpr double quarters_per_centimeter = 40.0;
 constexpr double degrees_per_grad = 0.9;
-constexpr double degrees_per_radian = 57.29577951308232;
 constexpr double degrees_per_turn = 360.0;
 constexpr double milliseconds_per_second = 1000.0;
 

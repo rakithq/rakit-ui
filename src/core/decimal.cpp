@@ -348,8 +348,39 @@ class Decimal {
 
 } // namespace
 
+namespace {
+
+// The value of a short decimal, which most numbers in a file are: its digits
+// and the power of ten are exact doubles, so one division gives the nearest
+// double. Gives a negative number for another decimal.
+double short_decimal(std::string_view text) noexcept {
+    constexpr std::size_t max_characters = 16;
+    if (text.size() > max_characters) {
+        return -1.0;
+    }
+    std::uint64_t digits = 0;
+    std::uint64_t scale = 1;
+    bool saw_point = false;
+    for (const char character : text) {
+        if (character == '.' && !saw_point) {
+            saw_point = true;
+            continue;
+        }
+        if (character < '0' || character > '9') {
+            return -1.0;
+        }
+        digits = (digits * ten) + static_cast<std::uint64_t>(character - '0');
+        scale *= saw_point ? ten : 1;
+    }
+    constexpr std::uint64_t max_exact = std::uint64_t{1} << 53U;
+    return digits > max_exact ? -1.0 : static_cast<double>(digits) / static_cast<double>(scale);
+}
+
+} // namespace
+
 double decimal_to_double(std::string_view text) noexcept {
-    return std::bit_cast<double>(Decimal(text).to_bits());
+    const double value = short_decimal(text);
+    return value >= 0.0 ? value : std::bit_cast<double>(Decimal(text).to_bits());
 }
 
 namespace {

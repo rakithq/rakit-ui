@@ -177,10 +177,6 @@ constexpr Matrix oklab_to_lms = {
     },
 };
 
-double size_of(double value) noexcept {
-    return value < 0.0 ? -value : value;
-}
-
 double with_sign(double size, double value) noexcept {
     return value < 0.0 ? -size : size;
 }

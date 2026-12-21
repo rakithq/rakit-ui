@@ -1,6 +1,7 @@
 #include "core/easing.hpp"
 
 #include "core/css_tokenizer.hpp"
+#include "core/math.hpp"
 #include "core/source_cursor.hpp"
 
 #include <algorithm>
@@ -346,13 +347,6 @@ std::expected<Easing, EasingError> parse_linear(std::span<const Token> component
     easing.kind = EasingKind::linear_points;
     easing.keyword = EasingKeyword::none;
     return easing;
-}
-
-// The largest integer that is not more than `value`, for a value in the
-// range of int64. <cmath> is not one of the headers of the core.
-double floor_of(double value) noexcept {
-    const auto whole = static_cast<double>(static_cast<std::int64_t>(value));
-    return whole > value ? whole - 1.0 : whole;
 }
 
 // The polynomial form ((cubic p + square) p + linear) p of the x or y of a

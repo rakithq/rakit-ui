@@ -82,7 +82,9 @@ comparison.
   library made simpler, the text can be shorter than in Chrome.
 - The tests compare the library with Chrome 158. These differences stay:
   - The largest length is 16777216px, as for a written length. In Chrome it is
-    33554428px.
+    33554428px. The same limit holds for a percentage (`calc(10% * infinity)`),
+    and the numbers of a timing function go to 1000000. Those of Chrome are
+    much larger.
   - `sin()`, `cos()` and `tan()` of a number that comes from a percentage, such
     as `sin(10% / 40px)`, use radians, as CSS Values 4, section 10.4, says.
     Chrome uses degrees there.
@@ -96,6 +98,13 @@ comparison.
     `clamp(0px, (100% - 300px) * infinity, 8px)`, uses the sign of the sum when
     the size is known. Chrome gives the same result for each size.
   - `letter-spacing` takes no percentage, also not in `calc()`.
+- Each style has a pointer to the formulas, which is 8 more bytes for each
+  element, also in a document with no math function. The other way, the table
+  as an argument of each function that reads a length, changes many functions
+  for a small gain.
+- The library now reads each decimal number of a style sheet as the nearest
+  double. Before, `0.75` was a little too large, and
+  `round(up, 0.75rem, 0.25rem)` gave 16px and not 12px.
 - `round()`, `mod()` and the others give values that a browser before 2024 does
   not have. An author who checks a screen in a browser needs a current one.
 - The new functions are a new feature: a new minor version
