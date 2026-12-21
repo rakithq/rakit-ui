@@ -888,7 +888,7 @@ TEST_CASE("math functions stay as they are when the library frees others") {
         // A change of :hover computes one style again, and keeps the others.
         static_cast<void>(screen.move(5.0F, number % 2 == 0 ? 5.0F : 300.0F));
         CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
-        differences += paint() == expected ? 0 : 1;
+        differences += paint() == expected ? 0U : 1U;
     }
     CHECK(differences == 0);
 }

@@ -191,9 +191,9 @@ TEST_CASE("a transition that starts again to formulas with different functions s
         double error = 0.0;
         // A simple generator, so that each run has the same goals.
         std::uint32_t state = 1;
-        const auto next = [&state](std::uint32_t count) {
+        const auto next = [&state](std::size_t count) {
             state = (state * 1103515245U) + 12345U;
-            return (state >> 16U) % count;
+            return static_cast<std::size_t>(state >> 16U) % count;
         };
         for (int index = 0; index < 1500; ++index) {
             const MathFunction function = functions.at(next(functions.size()));
