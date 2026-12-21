@@ -22,6 +22,16 @@ sample (right).*
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
 
+## Documentation
+
+- [Getting started](docs/getting-started.md): add the library with CMake, and
+  show a first menu in a window.
+- [Draw with your own renderer](docs/custom-renderer.md): the draw list, the
+  materials and the textures, for the renderer of your engine.
+- [include/rakit_ui.h](include/rakit_ui.h): the full C API, with a comment on
+  each function.
+- [docs/adr](docs/adr): the reasons for the design.
+
 ## Why
 
 - **Skills that UI authors have.** Screens are HTML and CSS files, so a
@@ -141,7 +151,8 @@ my_draw(&draw_list); /* vertices, indices and draw commands */
 ```
 
 Each function gives an `rkui_result`; the example does not check them. For
-a full program, see [samples/text/main.c](samples/text/main.c).
+a full program, see [Getting started](docs/getting-started.md) and
+[samples/text/main.c](samples/text/main.c).
 
 ## Build
 
