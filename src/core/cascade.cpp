@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -74,10 +75,6 @@ constexpr int max_variable_chain = 128;
 // up the memory of the host.
 constexpr std::size_t max_document_tokens = std::size_t{1} << 18U;
 
-// The token count of a custom property that has no value: it was in a cycle,
-// or a var() in it had no value.
-constexpr std::uint32_t missing_value = std::numeric_limits<std::uint32_t>::max();
-
 // Why a value has no result after var() substitution.
 enum class SubstitutionFailure : std::uint8_t {
     // A var() names a variable with no value, and has no fallback.
@@ -101,6 +98,18 @@ enum class NoMatch : std::uint8_t {
     no_selector,
 };
 
+// The cascade order of a declaration: the one with the larger key wins.
+struct CascadeKey {
+    // From the high bits: important, style attribute, origin, and the place
+    // of the layer.
+    std::uint32_t level;
+    std::uint32_t specificity;
+    // The place in the sheets.
+    std::uint32_t order;
+
+    friend auto operator<=>(const CascadeKey&, const CascadeKey&) noexcept = default;
+};
+
 // One declaration that applies to the element: it comes from a rule whose
 // selector matches, or from the style attribute.
 struct Candidate {
@@ -113,9 +122,7 @@ struct Candidate {
     // The index of the declaration in all declarations, for the warning
     // flags.
     std::uint32_t declaration_number;
-    // The cascade order: a candidate with a larger key wins. From the high
-    // bits: important, style attribute, specificity, place in the sheets.
-    std::uint64_t key;
+    CascadeKey key;
 };
 
 // The state of a custom property of the current element during var()
@@ -131,6 +138,8 @@ struct CustomWinner {
     // The index of the custom property in the custom property list.
     std::uint32_t entry;
     ResolveState state;
+    // The @property rule of its name, or null.
+    const RegisteredProperty* registered;
 };
 
 // The value of a variable, or why it has none.
@@ -191,6 +200,7 @@ struct RuleKey {
     KeyKind kind;
     // The id, class or element name; empty for universal.
     std::string_view text;
+    // The first rule of its chain.
     std::uint32_t rule;
     std::uint32_t selector;
     // The ancestor bits (key_bit()) of the keys of the other compounds of the
@@ -199,11 +209,25 @@ struct RuleKey {
     std::uint64_t ancestors;
 };
 
-// A rule that matched the element, and the specificity of the selector that
-// matched.
+// A rule that matched the element, and the highest specificity of its
+// selectors that matched. The rules after it in its chain match too.
 struct RuleMatch {
     std::uint32_t rule;
     std::uint32_t specificity;
+};
+
+// "No rule" in a RuleChain.
+constexpr std::uint32_t no_rule = std::numeric_limits<std::uint32_t>::max();
+
+// The rules with the same selector list make a chain, and only the first one
+// is in the rule index. A style rule with nested rules has more than one rule
+// with its list.
+struct RuleChain {
+    std::uint32_t next = no_rule;
+    // The round (see Cascader::match_rules()) when the rule matched last, and
+    // its index in the list of matches of that round.
+    std::uint32_t round = 0;
+    std::uint32_t match = 0;
 };
 
 // Orders keys by kind, then by text. Element names do not depend on ASCII
@@ -222,25 +246,30 @@ bool key_less(KeyKind kind, std::string_view text, KeyKind other_kind,
         });
 }
 
-// One of 64 bits for a key, from a hash of its kind and text (element names
-// in lower case). The bits of all ancestors of an element make a small
-// filter: a selector whose other compounds need a key that no ancestor has
-// cannot match, with no walk up the tree.
-std::uint64_t key_bit(KeyKind kind, std::string_view text) noexcept {
+// A hash of the kind and the text of a key (element names in lower case).
+std::uint64_t key_hash(KeyKind kind, std::string_view text) noexcept {
     constexpr std::uint64_t offset_basis = 0xCBF29CE484222325U;
     constexpr std::uint64_t prime = 0x100000001B3U;
-    constexpr unsigned bit_mask = 63;
     std::uint64_t hash = (offset_basis ^ static_cast<std::uint64_t>(kind)) * prime;
     for (const char character : text) {
         const char letter = kind == KeyKind::type ? to_ascii_lower(character) : character;
         hash = (hash ^ static_cast<unsigned char>(letter)) * prime;
     }
     constexpr unsigned spread_shift = 32;
-    return std::uint64_t{1} << ((hash ^ (hash >> spread_shift)) & bit_mask);
+    return hash ^ (hash >> spread_shift);
+}
+
+// One of 64 bits for a key, from its hash. The bits of all ancestors of an element make a small
+// filter: a selector whose other compounds need a key that no ancestor has
+// cannot match, with no walk up the tree.
+std::uint64_t key_bit(KeyKind kind, std::string_view text) noexcept {
+    constexpr unsigned bit_mask = 63;
+    return std::uint64_t{1} << (key_hash(kind, text) & bit_mask);
 }
 
 // The most selective part of a compound: an id, else a class, else an
 // element name, else universal.
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
 std::pair<KeyKind, std::string_view> compound_key(const StyleSheet& sheet,
                                                   const Compound& compound) noexcept {
     std::pair<KeyKind, std::string_view> key{KeyKind::universal, {}};
@@ -253,6 +282,18 @@ std::pair<KeyKind, std::string_view> compound_key(const StyleSheet& sheet,
             key = {KeyKind::class_name, simple.name};
         } else if (simple.kind == SimpleSelectorKind::type && key.first == KeyKind::universal) {
             key = {KeyKind::type, simple.name};
+        } else if (simple.kind == SimpleSelectorKind::selector_list &&
+                   simple.list_test == ListTest::nesting && simple.selector_count == 1) {
+            // '&' with one selector: an element matches that selector.
+            const Selector& around = sheet.selectors()[simple.first_selector];
+            const std::pair<KeyKind, std::string_view> other =
+                compound_key(sheet, sheet.compounds()[around.first_compound]);
+            if (other.first == KeyKind::id) {
+                return other;
+            }
+            if (other.first > key.first) {
+                key = other;
+            }
         }
     }
     return key;
@@ -283,6 +324,92 @@ RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t 
     };
 }
 
+// Finds the place of each layer of a document in the cascade order.
+class LayerOrder {
+  public:
+    explicit LayerOrder(const HostAllocator& allocator) noexcept
+        : layers_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          buckets_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+
+    // Makes room for `count` calls of add(), and adds layer 0: the document
+    // itself, which is around all layers.
+    std::expected<void, Error> reserve(std::size_t count) noexcept {
+        // At least half of the buckets stay empty.
+        const std::size_t bucket_count = std::bit_ceil(2 * (count + 1));
+        if (const std::expected<void, Error> reserved = layers_.reserve(count + 1); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = buckets_.reserve(bucket_count); !reserved) {
+            return reserved;
+        }
+        for (std::size_t bucket = 0; bucket < bucket_count; ++bucket) {
+            buckets_.push_back_within_capacity(0);
+        }
+        layers_.push_back_within_capacity(Layer{.name = {}, .parent = 0, .size = 1, .place = 0});
+        return {};
+    }
+
+    // Gives the number of the layer `name` in the layer `parent`. Adds the
+    // layer when it is new. A layer with an empty name is always new.
+    std::uint32_t add(std::string_view name, std::uint32_t parent) noexcept {
+        const auto number = static_cast<std::uint32_t>(layers_.size());
+        if (!name.empty()) {
+            constexpr std::uint64_t spread = 0x9E3779B97F4A7C15U;
+            const std::uint64_t hash =
+                key_hash(KeyKind::class_name, name) ^ ((std::uint64_t{parent} * spread) >> 32U);
+            const std::size_t mask = buckets_.size() - 1;
+            std::size_t bucket = static_cast<std::size_t>(hash) & mask;
+            while (buckets_[bucket] != 0) {
+                const Layer& known = layers_[buckets_[bucket]];
+                if (known.parent == parent && known.name == name) {
+                    return buckets_[bucket];
+                }
+                bucket = (bucket + 1) & mask;
+            }
+            buckets_[bucket] = number;
+        }
+        layers_.push_back_within_capacity(
+            Layer{.name = name, .parent = parent, .size = 1, .place = 0});
+        return number;
+    }
+
+    // Finds the places, after the last add(). A layer comes after all layers
+    // in it, and these are in the order of their first add(). So the document,
+    // with the rules in no layer, comes last.
+    void finish() noexcept {
+        // Each layer has a larger number than the layer around it.
+        for (std::size_t number = layers_.size(); --number > 0;) {
+            layers_[layers_[number].parent].size += layers_[number].size;
+        }
+        // Until the layers in it have their places, the place of a layer is
+        // the first free place in it.
+        for (std::size_t number = 1; number < layers_.size(); ++number) {
+            Layer& layer = layers_[number];
+            std::uint32_t& free_place = layers_[layer.parent].place;
+            layer.place = free_place;
+            free_place += layer.size;
+        }
+    }
+
+    [[nodiscard]] std::uint32_t place(std::uint32_t number) const noexcept {
+        return layers_[number].place;
+    }
+
+  private:
+    struct Layer {
+        std::string_view name;
+        // The number of the layer around this one.
+        std::uint32_t parent;
+        // How many layers this one is, with the layers in it.
+        std::uint32_t size;
+        std::uint32_t place;
+    };
+
+    Array<Layer> layers_;
+    // A hash table of the layers with a name: the number of a layer, or 0.
+    Array<std::uint32_t> buckets_;
+};
+
 class Cascader {
   public:
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
@@ -296,10 +423,14 @@ class Cascader {
           styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          registered_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           matches_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          chains_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          first_chains_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          known_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           ancestor_bits_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           places_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_winners_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -308,6 +439,8 @@ class Cascader {
           reported_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          first_layer_places_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          layer_places_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sound_names_(allocator),
           color_mixes_(allocator), math_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           flags_(reported != nullptr ? reported : &reported_) {}
@@ -316,6 +449,9 @@ class Cascader {
         const std::span<const Node> nodes = dom_->nodes();
         if (const std::expected<void, Error> prepared = prepare(); !prepared) {
             return std::unexpected(prepared.error());
+        }
+        if (const std::expected<void, Error> registered = register_properties(); !registered) {
+            return std::unexpected(registered.error());
         }
         if (const std::expected<void, Error> reserved = styles_.reserve(nodes.size()); !reserved) {
             return std::unexpected(reserved.error());
@@ -344,6 +480,7 @@ class Cascader {
             .styles = std::move(styles_),
             .custom_properties = std::move(custom_properties_),
             .tokens = std::move(tokens_),
+            .registered = std::move(registered_),
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
             .color_mixes = std::move(color_mixes_),
@@ -371,6 +508,7 @@ class Cascader {
         styles_ = std::move(parts.styles);
         custom_properties_ = std::move(parts.custom_properties);
         tokens_ = std::move(parts.tokens);
+        registered_ = std::move(parts.registered);
         tested_ = std::move(parts.tested);
         sound_names_ = std::move(parts.sound_names);
         color_mixes_ = std::move(parts.color_mixes);
@@ -379,6 +517,7 @@ class Cascader {
                 .styles = std::move(styles_),
                 .custom_properties = std::move(custom_properties_),
                 .tokens = std::move(tokens_),
+                .registered = std::move(registered_),
                 .tested = std::move(tested_),
                 .sound_names = std::move(sound_names_),
                 .color_mixes = std::move(color_mixes_),
@@ -421,6 +560,7 @@ class Cascader {
                                        .tested = tested_.span(),
                                    },
                                    places_.span());
+        matcher_.remember(known_results_.span());
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             if (again[index] == 0) {
                 continue;
@@ -465,6 +605,7 @@ class Cascader {
                                        .tested = tested_.span(),
                                    },
                                    places_.span());
+        matcher_.remember(known_results_.span());
         return {};
     }
 
@@ -506,7 +647,8 @@ class Cascader {
             copy_value(property, styles_[parent], style);
         }
         style.first_custom = styles_[parent].first_custom;
-        style.custom_count = styles_[parent].custom_count;
+        style.inherited_custom_count = styles_[parent].inherited_custom_count;
+        style.custom_count = styles_[parent].inherited_custom_count;
         // Text has no declarations: it inherits each value.
         style.from_parent = std::numeric_limits<std::uint8_t>::max();
         style.display =
@@ -541,8 +683,14 @@ class Cascader {
             count += static_cast<std::uint32_t>(input.sheet->declarations().size());
         }
         first_declaration_numbers_.push_back_within_capacity(count);
+        if (const std::expected<void, Error> evaluated = evaluate_media(); !evaluated) {
+            return evaluated;
+        }
         if (const std::expected<void, Error> indexed = index_rules(); !indexed) {
             return indexed;
+        }
+        if (const std::expected<void, Error> made = make_known_results(); !made) {
+            return made;
         }
         const std::size_t inline_count = inline_styles_->declaration_count();
         // An array of the caller keeps its flags from an earlier call.
@@ -558,7 +706,7 @@ class Cascader {
         if (const std::expected<void, Error> counted = count_places(); !counted) {
             return counted;
         }
-        return evaluate_media();
+        return order_layers();
     }
 
     // Counts the siblings of each node when a sheet needs it.
@@ -577,25 +725,60 @@ class Cascader {
     }
 
     // Makes the rule index, so that each element tests only the selectors
-    // that can match it, not all selectors of all sheets.
+    // that can match it, not all selectors of all sheets. Only the rules
+    // whose media matches are in it.
     std::expected<void, Error> index_rules() noexcept {
-        std::size_t total = 0;
+        std::size_t selector_total = 0;
+        std::size_t rule_total = 0;
+        std::size_t most_selectors = 0;
         for (const StyleSheetInput& input : sheets_) {
-            total += input.sheet->selectors().size();
+            const std::size_t count = input.sheet->selectors().size();
+            selector_total += count;
+            most_selectors = std::max(most_selectors, count);
+            rule_total += input.sheet->rules().size();
         }
-        if (const std::expected<void, Error> reserved = keys_.reserve(total); !reserved) {
+        if (const std::expected<void, Error> reserved = keys_.reserve(selector_total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = chains_.reserve(rule_total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = first_chains_.reserve(sheets_.size());
+            !reserved) {
+            return reserved;
+        }
+        // For the first selector of each list, the last rule with this list.
+        Array<std::uint32_t> last_rules(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        if (const std::expected<void, Error> reserved = last_rules.reserve(most_selectors);
+            !reserved) {
             return reserved;
         }
         if (const std::expected<void, Error> reserved = first_keys_.reserve(sheets_.size() + 1);
             !reserved) {
             return reserved;
         }
-        for (const StyleSheetInput& input : sheets_) {
-            const StyleSheet& sheet = *input.sheet;
+        for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
+            const StyleSheet& sheet = *sheets_[source].sheet;
             const std::size_t first = keys_.size();
             first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(first));
+            const std::size_t first_chain = chains_.size();
+            first_chains_.push_back_within_capacity(static_cast<std::uint32_t>(first_chain));
+            last_rules.clear();
+            for (std::size_t count = sheet.selectors().size(); count > 0; --count) {
+                last_rules.push_back_within_capacity(no_rule);
+            }
             const std::span<const Rule> rules = sheet.rules();
             for (std::uint32_t rule = 0; rule < rules.size(); ++rule) {
+                chains_.push_back_within_capacity(RuleChain());
+                if (!media_applies(source, rules[rule].media_block)) {
+                    continue;
+                }
+                std::uint32_t& last = last_rules[rules[rule].first_selector];
+                const std::uint32_t before = std::exchange(last, rule);
+                if (before != no_rule) {
+                    chains_[first_chain + before].next = rule;
+                    continue;
+                }
                 for (std::uint32_t number = rules[rule].first_selector;
                      number < rules[rule].first_selector + rules[rule].selector_count; ++number) {
                     keys_.push_back_within_capacity(
@@ -609,6 +792,29 @@ class Cascader {
         }
         first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(keys_.size()));
         return note_ancestors();
+    }
+
+    // Gives the matcher a table for its results when a sheet has a selector
+    // list with a list in it. The table has space for 16 lists for each node:
+    // the parser reads at most this many rules one inside the other.
+    std::expected<void, Error> make_known_results() noexcept {
+        if (std::ranges::none_of(sheets_, [](const StyleSheetInput& input) noexcept {
+                return std::ranges::any_of(input.sheet->simple_selectors(),
+                                           &SimpleSelector::has_inner_lists);
+            })) {
+            return {};
+        }
+        constexpr std::size_t lists = 16;
+        constexpr std::size_t max_results = 16384;
+        const std::size_t count =
+            std::bit_ceil(std::min(lists * dom_->nodes().size(), max_results));
+        if (const std::expected<void, Error> reserved = known_results_.reserve(count); !reserved) {
+            return reserved;
+        }
+        for (std::size_t index = 0; index < count; ++index) {
+            known_results_.push_back_within_capacity(SelectorMatcher::KnownResult{});
+        }
+        return {};
     }
 
     // The key bits of the ancestors of each node. Parents come first.
@@ -678,12 +884,21 @@ class Cascader {
         }
         for (std::size_t number = low; number < end; ++number) {
             const RuleKey& key = keys[number];
-            const Rule& rule = sheet.rules()[key.rule];
             const Selector& selector = sheet.selectors()[key.selector];
-            if ((key.ancestors & ~ancestor_bits_[index]) != 0 || !media_applies(source, rule) ||
+            RuleChain& chain = chains_[first_chains_[source] + key.rule];
+            // After a match, only a higher specificity changes the result.
+            const bool matched = chain.round == round_;
+            if ((key.ancestors & ~ancestor_bits_[index]) != 0 ||
+                (matched && selector.specificity <= matches_[chain.match].specificity) ||
                 !matcher_.matches(sheet, selector, index)) {
                 continue;
             }
+            if (matched) {
+                matches_[chain.match].specificity = selector.specificity;
+                continue;
+            }
+            chain.round = round_;
+            chain.match = static_cast<std::uint32_t>(matches_.size());
             if (const std::expected<void, Error> added = matches_.push_back(
                     RuleMatch{.rule = key.rule, .specificity = selector.specificity});
                 !added) {
@@ -694,10 +909,12 @@ class Cascader {
     }
 
     // Collects the rules of the sheet `source` that match the element at
-    // `index` in matches_, with the specificity of the selector that
+    // `index` in matches_, with the highest specificity of the selectors that
     // matched.
     std::expected<void, Error> match_rules(std::uint32_t source, NodeIndex index) noexcept {
         matches_.clear();
+        ++round_;
+        matcher_.start_round(round_);
         const Node& element = node(index);
         if (const std::expected<void, Error> matched =
                 match_key(source, KeyKind::universal, {}, index);
@@ -763,47 +980,184 @@ class Cascader {
         return {};
     }
 
-    // True when the viewport matches the media of a rule and of its sheet.
-    [[nodiscard]] bool media_applies(std::uint32_t source, const Rule& rule) const noexcept {
-        return media_results_[first_media_results_[source] + rule.media_block] != 0;
+    // Finds the places of the layers in the cascade order. A layer counts
+    // only where the media of its sheet and of its @layer rule matches.
+    std::expected<void, Error> order_layers() noexcept {
+        std::size_t total = 0;
+        for (const StyleSheetInput& input : sheets_) {
+            total += input.sheet->layer_uses().size();
+        }
+        if (total == 0) {
+            return {};
+        }
+        LayerOrder order(allocator_);
+        if (const std::expected<void, Error> reserved = order.reserve(total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = layer_places_.reserve(total); !reserved) {
+            return reserved;
+        }
+        if (const std::expected<void, Error> reserved = first_layer_places_.reserve(sheets_.size());
+            !reserved) {
+            return reserved;
+        }
+        for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
+            const auto first = static_cast<std::uint32_t>(layer_places_.size());
+            first_layer_places_.push_back_within_capacity(first);
+            for (const LayerUse& use : sheets_[source].sheet->layer_uses()) {
+                // The numbers of the layers, until all of them are known.
+                const std::uint32_t parent =
+                    use.parent == 0 ? 0 : layer_places_[first + use.parent - 1];
+                const bool counts =
+                    media_applies(source, 0) && media_applies(source, use.media_block);
+                layer_places_.push_back_within_capacity(counts ? order.add(use.name, parent) : 0);
+            }
+        }
+        order.finish();
+        for (std::uint32_t& place : layer_places_.span()) {
+            place = order.place(place);
+        }
+        last_layer_place_ = order.place(0);
+        return {};
+    }
+
+    // The place of the layer use `layer` of a sheet (its index plus one) in
+    // the cascade order. The rules in no layer (0) come after all layers.
+    [[nodiscard]] std::uint32_t layer_place(std::uint32_t source,
+                                            std::uint32_t layer) const noexcept {
+        return layer == 0 ? last_layer_place_
+                          : layer_places_[first_layer_places_[source] + layer - 1];
+    }
+
+    // Finds the @property rule of each name: the last one in the last layer.
+    // Copies the start values, so that they live as long as the styles.
+    std::expected<void, Error> register_properties() noexcept {
+        struct Found {
+            const PropertyRule* rule;
+            std::uint32_t source;
+            std::uint32_t place;
+            // The number of the rule in all sheets.
+            std::uint32_t order;
+        };
+        Array<Found> found(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
+            for (const PropertyRule& rule : sheets_[source].sheet->property_rules()) {
+                if (!media_applies(source, 0) || !media_applies(source, rule.media_block)) {
+                    continue;
+                }
+                if (const std::expected<void, Error> added = found.push_back(Found{
+                        .rule = &rule,
+                        .source = source,
+                        .place = layer_place(source, rule.layer),
+                        .order = static_cast<std::uint32_t>(found.size()),
+                    });
+                    !added) {
+                    return added;
+                }
+            }
+        }
+        // For each name, the rule that wins comes first.
+        std::ranges::sort(found.span(), [](const Found& left, const Found& right) noexcept {
+            if (left.rule->name != right.rule->name) {
+                return left.rule->name < right.rule->name;
+            }
+            return left.place != right.place ? left.place > right.place : left.order > right.order;
+        });
+        if (const std::expected<void, Error> reserved = registered_.reserve(found.size());
+            !reserved) {
+            return reserved;
+        }
+        for (const Found& each : found.span()) {
+            const PropertyRule& rule = *each.rule;
+            if (!registered_.empty() &&
+                registered_[registered_.size() - 1].start.name == rule.name) {
+                continue;
+            }
+            registered_.push_back_within_capacity(RegisteredProperty{
+                .start =
+                    CustomProperty{
+                        .name = rule.name,
+                        .first_token = static_cast<std::uint32_t>(tokens_.size()),
+                        .token_count = rule.has_start_value ? rule.token_count : missing_value,
+                    },
+                .inherits = rule.inherits,
+                .any_syntax = rule.any_syntax,
+            });
+            if (const std::expected<void, Error> added =
+                    tokens_.append(sheets_[each.source].sheet->tokens().subspan(rule.first_token,
+                                                                                rule.token_count));
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
+    // True when the viewport matches the @media block `block` of a sheet (its
+    // index plus one), or for the block 0, the media of the sheet itself.
+    [[nodiscard]] bool media_applies(std::uint32_t source, std::uint32_t block) const noexcept {
+        return media_results_[first_media_results_[source] + block] != 0;
     }
 
     [[nodiscard]] const Node& node(NodeIndex index) const noexcept { return dom_->nodes()[index]; }
 
+    // The bits of CascadeKey::level above the place of the layer.
+    static constexpr unsigned important_bit = 31;
+    static constexpr unsigned inline_bit = 30;
+    // Author declarations come after user agent declarations, but an
+    // important user agent declaration comes after an important author one
+    // (CSS Cascade 4, section 6.1).
+    static constexpr unsigned origin_bit = 29;
+
+    // Adds the declarations of `rule` of the sheet `source` to candidates_.
+    std::expected<void, Error> add_candidates(std::uint32_t source, const Rule& rule,
+                                              std::uint32_t specificity) noexcept {
+        const StyleSheet& sheet = *sheets_[source].sheet;
+        const bool user_agent = sheets_[source].user_agent;
+        const std::uint32_t place = layer_place(source, rule.layer);
+        for (std::uint32_t number = rule.first_declaration;
+             number < rule.first_declaration + rule.declaration_count; ++number) {
+            const Declaration& declaration = sheet.declarations()[number];
+            const std::uint32_t order = first_declaration_numbers_[source] + number;
+            // Important declarations have the reverse layer order.
+            const std::uint32_t layer = declaration.important ? last_layer_place_ - place : place;
+            if (const std::expected<void, Error> added = candidates_.push_back(Candidate{
+                    .declaration = &declaration,
+                    .tokens = sheet.tokens(),
+                    .source = source,
+                    .declaration_number = order,
+                    .key =
+                        CascadeKey{
+                            .level =
+                                (std::uint32_t{declaration.important} << important_bit) |
+                                (std::uint32_t{declaration.important == user_agent} << origin_bit) |
+                                layer,
+                            .specificity = specificity,
+                            .order = order,
+                        },
+                });
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
     std::expected<void, Error> collect(NodeIndex index) noexcept {
         candidates_.clear();
-        constexpr unsigned important_bit = 63;
-        constexpr unsigned inline_bit = 62;
-        // Author declarations come after user agent declarations, but an
-        // important user agent declaration comes after an important author
-        // one (CSS Cascade 4, section 6.1).
-        constexpr unsigned origin_bit = 61;
-        constexpr unsigned specificity_shift = 32;
         for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
             const StyleSheet& sheet = *sheets_[source].sheet;
-            const bool user_agent = sheets_[source].user_agent;
-            if (media_results_[first_media_results_[source]] == 0) {
+            if (!media_applies(source, 0)) {
                 continue;
             }
             if (const std::expected<void, Error> matched = match_rules(source, index); !matched) {
                 return matched;
             }
             for (const RuleMatch& match : matches_.span()) {
-                const Rule& rule = sheet.rules()[match.rule];
-                for (std::uint32_t number = rule.first_declaration;
-                     number < rule.first_declaration + rule.declaration_count; ++number) {
-                    const Declaration& declaration = sheet.declarations()[number];
-                    const std::uint32_t order = first_declaration_numbers_[source] + number;
-                    if (const std::expected<void, Error> added = candidates_.push_back(Candidate{
-                            .declaration = &declaration,
-                            .tokens = sheet.tokens(),
-                            .source = source,
-                            .declaration_number = order,
-                            .key =
-                                (std::uint64_t{declaration.important} << important_bit) |
-                                (std::uint64_t{declaration.important == user_agent} << origin_bit) |
-                                (std::uint64_t{match.specificity} << specificity_shift) | order,
-                        });
+                for (std::uint32_t number = match.rule; number != no_rule;
+                     number = chains_[first_chains_[source] + number].next) {
+                    if (const std::expected<void, Error> added =
+                            add_candidates(source, sheet.rules()[number], match.specificity);
                         !added) {
                         return added;
                     }
@@ -821,9 +1175,13 @@ class Cascader {
                     .tokens = inline_styles_->tokens(),
                     .source = static_cast<std::uint32_t>(sheets_.size()),
                     .declaration_number = inline_first + number,
-                    .key = (std::uint64_t{declaration.important} << important_bit) |
-                           (std::uint64_t{!declaration.important} << origin_bit) |
-                           (std::uint64_t{1} << inline_bit) | number,
+                    .key =
+                        CascadeKey{
+                            .level = (std::uint32_t{declaration.important} << important_bit) |
+                                     (std::uint32_t{1} << inline_bit),
+                            .specificity = 0,
+                            .order = number,
+                        },
                 });
                 !added) {
                 return added;
@@ -885,6 +1243,10 @@ class Cascader {
                 }
                 return tokens_.span().subspan(entry.first_token, entry.token_count);
             }
+        }
+        const CustomProperty start = start_value(find_registered(registered_.span(), name), name);
+        if (start.token_count != missing_value) {
+            return tokens_.span().subspan(start.first_token, start.token_count);
         }
         return std::unexpected(SubstitutionFailure::no_value);
     }
@@ -989,7 +1351,10 @@ class Cascader {
         CustomProperty& entry = custom_properties_[winner.entry];
         winner.state = ResolveState::done;
         if (!substituted) {
-            entry.token_count = missing_value;
+            // A property with a syntax keeps its unset value.
+            if (winner.registered == nullptr || winner.registered->any_syntax) {
+                entry.token_count = missing_value;
+            }
             report_failure(candidate, substituted.error());
             if (cycle_start_ == &winner) {
                 // The cycle ends here. A property that uses this one is not
@@ -1058,8 +1423,13 @@ class Cascader {
                 }
             }
             if (existing == nullptr) {
-                if (const std::expected<void, Error> added = custom_winners_.push_back(
-                        CustomWinner{.candidate = number, .entry = 0, .state = ResolveState::done});
+                if (const std::expected<void, Error> added = custom_winners_.push_back(CustomWinner{
+                        .candidate = number,
+                        .entry = 0,
+                        .state = ResolveState::done,
+                        .registered =
+                            find_registered(registered_.span(), candidate.declaration->name),
+                    });
                     !added) {
                     return added;
                 }
@@ -1070,9 +1440,17 @@ class Cascader {
         return {};
     }
 
-    // Starts the custom property list of the element: a copy of the list of
-    // its parent, with a place for each new name. Marks each winner that
-    // needs var() substitution as pending.
+    // The value of a custom property on an element with no other value.
+    static CustomProperty start_value(const RegisteredProperty* registered,
+                                      std::string_view name) noexcept {
+        return registered == nullptr
+                   ? CustomProperty{.name = name, .first_token = 0, .token_count = missing_value}
+                   : registered->start;
+    }
+
+    // Starts the custom property list of the element: a copy of the inherited
+    // properties of its parent, with a place for each new name. The names that
+    // do not inherit come last. Each name gets its unset value.
     std::expected<void, Error> start_custom_list() noexcept {
         const auto first = static_cast<std::uint32_t>(custom_properties_.size());
         if (const std::expected<void, Error> reserved = custom_properties_.reserve(
@@ -1084,52 +1462,81 @@ class Cascader {
             custom_properties_.push_back_within_capacity(custom_properties_[entry]);
         }
         first_entry_ = first;
+        for (const bool inherits : {true, false}) {
+            for (CustomWinner& winner : custom_winners_.span()) {
+                if ((winner.registered == nullptr || winner.registered->inherits) != inherits) {
+                    continue;
+                }
+                const std::string_view name = candidates_[winner.candidate].declaration->name;
+                winner.entry = first;
+                while (winner.entry < first + entry_count_ &&
+                       custom_properties_[winner.entry].name != name) {
+                    ++winner.entry;
+                }
+                if (winner.entry == first + entry_count_) {
+                    custom_properties_.push_back_within_capacity(
+                        start_value(winner.registered, name));
+                    ++entry_count_;
+                }
+            }
+            if (inherits) {
+                inherited_count_ = entry_count_;
+            }
+        }
+        return {};
+    }
+
+    // Uses the CSS-wide keywords of the custom properties, and marks each
+    // other winner as pending: it needs var() substitution.
+    void use_custom_keywords(const Style* parent) noexcept {
         for (CustomWinner& winner : custom_winners_.span()) {
             const Candidate& candidate = candidates_[winner.candidate];
-            const std::string_view name = candidate.declaration->name;
-            std::uint32_t entry = first;
-            while (entry < first + entry_count_ && custom_properties_[entry].name != name) {
-                ++entry;
-            }
-            if (entry == first + entry_count_) {
-                custom_properties_.push_back_within_capacity(
-                    CustomProperty{.name = name, .first_token = 0, .token_count = missing_value});
-                ++entry_count_;
-            }
-            winner.entry = entry;
+            CustomProperty& entry = custom_properties_[winner.entry];
             switch (css_wide_keyword(value_of(candidate))) {
-            case CssWideKeyword::inherit:
             case CssWideKeyword::unset:
-                // Custom properties inherit: keep the value of the parent.
+                break;
+            case CssWideKeyword::inherit:
+                // An inherited property has the value of the parent.
+                if (parent != nullptr && winner.entry >= first_entry_ + inherited_count_) {
+                    for (const CustomProperty& other : custom_properties_.span().subspan(
+                             parent->first_custom, parent->custom_count)) {
+                        if (other.name == entry.name) {
+                            entry = other;
+                            break;
+                        }
+                    }
+                }
                 break;
             case CssWideKeyword::initial:
-                custom_properties_[entry].token_count = missing_value;
+                entry = start_value(winner.registered, entry.name);
                 break;
             case CssWideKeyword::none:
                 winner.state = ResolveState::pending;
                 break;
             }
         }
-        return {};
     }
 
-    // Computes the custom properties of an element: the properties of its
-    // parent, then its own declarations.
+    // Computes the custom properties of an element: the properties that it
+    // inherits, then its own declarations.
     std::expected<void, Error> compute_custom(Style& style, const Style* parent) noexcept {
         first_entry_ = parent == nullptr ? 0 : parent->first_custom;
-        entry_count_ = parent == nullptr ? 0 : parent->custom_count;
+        entry_count_ = parent == nullptr ? 0 : parent->inherited_custom_count;
+        inherited_count_ = entry_count_;
         if (const std::expected<void, Error> found = find_custom_winners(); !found) {
             return found;
         }
         if (custom_winners_.empty()) {
-            // The element has the same custom properties as its parent.
+            // The element shares the list of its parent.
             style.first_custom = first_entry_;
+            style.inherited_custom_count = entry_count_;
             style.custom_count = entry_count_;
             return {};
         }
         if (const std::expected<void, Error> started = start_custom_list(); !started) {
             return started;
         }
+        use_custom_keywords(parent);
         for (CustomWinner& winner : custom_winners_.span()) {
             if (winner.state == ResolveState::pending) {
                 if (const std::expected<void, Error> resolved = resolve(winner); !resolved) {
@@ -1137,17 +1544,27 @@ class Cascader {
                 }
             }
         }
-        // Remove the properties with no value.
+        // Remove the properties with no value. A property with a start value
+        // stays, because the start value is only for an element with no
+        // declaration.
         const std::uint32_t first = first_entry_;
         std::uint32_t kept = first;
         for (std::uint32_t entry = first; entry < first + entry_count_; ++entry) {
-            if (custom_properties_[entry].token_count != missing_value) {
-                custom_properties_[kept++] = custom_properties_[entry];
+            if (entry == first + inherited_count_) {
+                style.inherited_custom_count = kept - first;
+            }
+            const CustomProperty property = custom_properties_[entry];
+            if (property.token_count != missing_value ||
+                find_registered(registered_.span(), property.name) != nullptr) {
+                custom_properties_[kept++] = property;
             }
         }
         custom_properties_.truncate(kept);
         style.first_custom = first;
         style.custom_count = kept - first;
+        if (inherited_count_ == entry_count_) {
+            style.inherited_custom_count = style.custom_count;
+        }
         return {};
     }
 
@@ -1534,6 +1951,7 @@ class Cascader {
     Array<Style> styles_;
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
+    Array<RegisteredProperty> registered_;
     Array<Candidate> candidates_;
     // The rule index: the keys of the selectors of each sheet, sorted by
     // key_less(). The keys of sheet N are from first_keys_[N] to
@@ -1542,6 +1960,14 @@ class Cascader {
     Array<std::uint32_t> first_keys_;
     // The rules that match the current element in the current sheet.
     Array<RuleMatch> matches_;
+    // The number of the last call of match_rules().
+    std::uint32_t round_ = 0;
+    // The chains of the rules of each sheet. The ones of sheet N start at
+    // first_chains_[N].
+    Array<RuleChain> chains_;
+    Array<std::uint32_t> first_chains_;
+    // The table of the matcher, or empty when no selector needs it.
+    Array<SelectorMatcher::KnownResult> known_results_;
     // For each node, the key bits of all of its ancestors.
     Array<std::uint64_t> ancestor_bits_;
     // The places of each node when a sheet counts siblings, or empty.
@@ -1554,6 +1980,13 @@ class Cascader {
     Array<std::uint32_t> first_media_results_;
     // 1 when the viewport matches a sheet or an @media block, else 0.
     Array<std::uint8_t> media_results_;
+    // For each sheet, the index of its first layer use in layer_places_, and
+    // for each layer use, the place of its layer in the cascade order. Empty
+    // when no sheet has a layer.
+    Array<std::uint32_t> first_layer_places_;
+    Array<std::uint32_t> layer_places_;
+    // The place of the rules in no layer, after all layers.
+    std::uint32_t last_layer_place_ = 0;
     // For each node, the states that a selector tested on it.
     Array<std::uint8_t> tested_;
     SoundNames sound_names_;
@@ -1565,6 +1998,8 @@ class Cascader {
     // The custom properties of the current element.
     std::uint32_t first_entry_ = 0;
     std::uint32_t entry_count_ = 0;
+    // How many of them the children inherit.
+    std::uint32_t inherited_count_ = 0;
     // The depth of var() calls in fallbacks in the current variable.
     int depth_ = 0;
     // The number of variables that the cascade resolves now, one inside the
@@ -1751,13 +2186,38 @@ bool SelectorMatcher::matches_simple(const StyleSheet& sheet, const SimpleSelect
 bool SelectorMatcher::matches_list(const StyleSheet& sheet, const SimpleSelector& simple,
                                    Subject subject) const noexcept {
     const bool none = simple.list_test == ListTest::none;
-    for (const Selector& selector :
-         sheet.selectors().subspan(simple.first_selector, simple.selector_count)) {
-        if (matches(sheet, selector, subject)) {
-            return !none;
-        }
+    if (known_.empty() || !simple.has_inner_lists) {
+        return matches_any(sheet, simple, subject) != none;
     }
-    return none;
+    // A new result can replace an older one with the same place in the table.
+    // A known result has already set the tested states.
+    constexpr std::uint64_t spread = 0x9E3779B97F4A7C15U;
+    constexpr unsigned spread_shift = 32;
+    const std::uint64_t hash =
+        ((std::uint64_t{simple.first_selector} << spread_shift) ^ subject.node) * spread;
+    KnownResult& known =
+        known_[static_cast<std::size_t>(hash >> spread_shift) & (known_.size() - 1)];
+    if (known.round != round_ || known.list != simple.first_selector ||
+        known.node != subject.node || known.beside != subject.beside) {
+        const bool result = matches_any(sheet, simple, subject);
+        known = KnownResult{
+            .list = simple.first_selector,
+            .node = subject.node,
+            .round = round_,
+            .beside = subject.beside,
+            .result = result,
+        };
+    }
+    return known.result != none;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+bool SelectorMatcher::matches_any(const StyleSheet& sheet, const SimpleSelector& simple,
+                                  Subject subject) const noexcept {
+    return std::ranges::any_of(
+        sheet.selectors().subspan(simple.first_selector, simple.selector_count),
+        // NOLINTNEXTLINE(misc-no-recursion): the parser limits the depth of lists.
+        [&](const Selector& selector) noexcept { return matches(sheet, selector, subject); });
 }
 
 bool SelectorMatcher::matches_place(const SimpleSelector& simple, NodeIndex index) const noexcept {
@@ -1868,6 +2328,7 @@ bool SelectorMatcher::matches_pseudo_class(PseudoClass pseudo_class,
     case PseudoClass::checked:
         return has_state(subject, element_state_checked);
     case PseudoClass::root:
+    case PseudoClass::top_level_nesting:
         // A browser puts all elements in an html element. In a document that
         // has none, each element with no parent is a root, so that all
         // elements get the variables of :root.

@@ -712,39 +712,38 @@ TEST_CASE("cascade skips at-rules with a warning, and a charset rule with no war
     const Cascade cascade("<div id=\"a\"></div>",
                           {
                               "@charset \"utf-8\";\n@import \"other.css\";\n"
-                              "@supports (display: flex) { div { width: 1px } }\n"
+                              "@container (width > 1px) { div { width: 1px } }\n"
                               "div { @apply --x; height: 2px }",
                           });
 
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.value("a", "height") == "2px");
     CHECK(cascade.diagnostics() == "warning a.css 2:1 the at-rule '@import' is not supported\n"
-                                   "warning a.css 3:1 the at-rule '@supports' is not supported\n"
+                                   "warning a.css 3:1 the at-rule '@container' is not supported\n"
                                    "warning a.css 4:7 the at-rule '@apply' is not supported\n");
 }
 
-TEST_CASE("cascade skips a nested rule with one warning, and keeps the declarations around it") {
-    const Cascade cascade("<div id=\"a\"></div>",
+TEST_CASE("cascade applies nested rules, and keeps the declarations around them") {
+    const Cascade cascade(R"(<div id="a" class="on"><p id="b"><span id="c"></span></p></div>)",
                           {
                               "div {\n"
-                              "  &:hover { height: 20px; }\n"
+                              "  &.on { height: 20px; min-width: 1px }\n"
                               "  height: 10px;\n"
-                              "  #--b:hover > p { height: 30px; width: 1px }\n"
+                              "  #b > span { height: 30px }\n"
                               "  width: 100px;\n"
-                              "  a:hover { color: #0f0 }\n"
-                              "  background-color: #f00;\n"
+                              "  span:not(p) { background-color: #0f0 }\n"
+                              "  min-width: 2px;\n"
                               "  p { width: 2px }\n"
                               "}",
                           });
 
-    CHECK(cascade.value("a", "height") == "10px");
+    CHECK(cascade.value("a", "height") == "20px");
     CHECK(cascade.value("a", "width") == "100px");
-    CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
-    CHECK(cascade.diagnostics() ==
-          "warning a.css 2:3 the nested rule '&:hover' is not supported\n"
-          "warning a.css 4:3 the nested rule '#--b:hover > p' is not supported\n"
-          "warning a.css 6:3 the nested rule 'a:hover' is not supported\n"
-          "warning a.css 8:3 the nested rule 'p' is not supported\n");
+    CHECK(cascade.value("a", "min-width") == "1px");
+    CHECK(cascade.value("b", "width") == "2px");
+    CHECK(cascade.value("c", "height") == "30px");
+    CHECK(cascade.value("c", "background-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.diagnostics().empty());
 }
 
 TEST_CASE("cascade reads a block in the value of a custom property, and not as a nested rule") {
@@ -756,7 +755,8 @@ TEST_CASE("cascade reads a block in the value of a custom property, and not as a
     CHECK(cascade.value("a", "--b") == "b {x} width: 1px");
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.value("a", "height") == "2px");
-    CHECK(cascade.diagnostics() == "warning a.css 1:47 the nested rule '--c c' is not supported\n");
+    // Chrome also reads "--c c" as a selector: an element "--c" with a "c" in it.
+    CHECK(cascade.diagnostics() == "warning a.css 1:55 the property 'x' is not supported\n");
 }
 
 TEST_CASE("cascade reads a value that is only a block as a value, and not as a nested rule") {
@@ -829,6 +829,29 @@ TEST_CASE("cascade gives out_of_memory and keeps no memory when the host has no 
         ++failures;
     }
     CHECK(failures > 5);
+}
+
+TEST_CASE("cascade keeps no memory when it runs out of it in a layer, a nested rule or @property") {
+    std::size_t failures = 0;
+    for (std::size_t count = 0; count < 200; ++count) {
+        const Cascade cascade(
+            R"(<div id="a"><p id="b"></p></div>)",
+            {
+                "@property --x { syntax: '*'; inherits: false; initial-value: 1px }"
+                "@layer one, two.three; @layer one { div { width: 2px; & p { width: var(--x) } } }",
+                "@supports (width: 1px) and selector(a) { @layer { p { height: var(--x);"
+                " @media (min-width: 1px) { :is(div > &) { --x: 3px } } } } }",
+            },
+            count);
+        if (cascade.ok()) {
+            CHECK(cascade.value("b", "width") == "3px");
+            break;
+        }
+        CHECK(cascade.error() == Error::out_of_memory);
+        ++failures;
+    }
+    CHECK(failures > 15);
+    CHECK(failures < 200);
 }
 
 TEST_CASE("cascade puts the value of a custom property in each var() that names it") {
@@ -3043,4 +3066,765 @@ TEST_CASE("cascade matches ancestor compounds by element name in any ASCII case,
     CHECK(cascade.value("text", "height") == "20px");
     CHECK(cascade.value("text", "margin-top") == "3px");
     CHECK(cascade.value("text", "margin-left") == "0px");
+}
+
+TEST_CASE("cascade compares the layers of two rules before their specificity") {
+    const Cascade cascade(R"(<div id="a" class="x"></div>)",
+                          {
+                              "@layer first { #a.x { width: 1px; height: 1px } }\n"
+                              "@layer second { div { width: 2px } }\n"
+                              "div { height: 3px }\n"
+                              "@layer first { #a.x { width: 4px; height: 4px; min-width: 4px } }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "2px");
+    CHECK(cascade.value("a", "height") == "3px");
+    CHECK(cascade.value("a", "min-width") == "4px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade takes the order of the layers from an @layer statement") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "@LAYER second, First ;\n"
+                              "@layer First { div { width: 1px } }\n"
+                              "@layer first { div { height: 1px } }\n"
+                              "@layer second { div { width: 2px; height: 2px } }",
+                          });
+
+    // The names depend on case: "first" is a third layer.
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "1px");
+}
+
+TEST_CASE("cascade puts the rules of a layer after the rules of the layers in it") {
+    const Cascade cascade(
+        R"(<div id="a"></div>)",
+        {
+            "@layer one.sub { div { width: 1px; height: 1px; min-width: 1px } }\n"
+            "@layer two { div { min-height: 2px } }\n"
+            "@layer one { div { width: 3px } @layer last { div { height: 4px } }\n"
+            "  @layer sub { div { height: 5px; min-width: 5px } } }\n"
+            "@layer one { div { min-height: 6px } }",
+        });
+
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("a", "height") == "4px");
+    CHECK(cascade.value("a", "min-width") == "5px");
+    CHECK(cascade.value("a", "min-height") == "2px");
+}
+
+TEST_CASE("cascade reverses the order of the layers for important declarations") {
+    const Cascade cascade(R"(<div id="a" style="height: 9px; min-width: 9px !important"></div>)",
+                          {
+                              "@layer one, two;\n"
+                              "@layer one { div { width: 1px !important; height: 1px !important; "
+                              "min-width: 1px !important; min-height: 1px !important }\n"
+                              "  @layer sub { div { min-height: 2px !important } } }\n"
+                              "@layer two { #a { width: 3px !important } }\n"
+                              "#a { width: 4px !important; height: 4px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "1px");
+    CHECK(cascade.value("a", "min-width") == "9px");
+    CHECK(cascade.value("a", "min-height") == "2px");
+}
+
+TEST_CASE("cascade makes each @layer block with no name a new layer") {
+    const Cascade cascade(R"(<div id="a" class="x"></div>)",
+                          {
+                              "@layer { div.x { width: 1px } @layer sub { div.x { height: 1px } } }"
+                              "@layer { div { width: 2px } @layer sub { div { height: 2px } } }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "2px");
+    CHECK(cascade.value("a", "height") == "2px");
+}
+
+TEST_CASE("cascade uses the same layers in all style sheets of a document") {
+    const Cascade cascade(R"(<div id="a" class="x"></div>)",
+                          {
+                              "@layer reset, theme;",
+                              "@layer theme.dark { div { width: 1px } }",
+                              "@layer reset { div.x { width: 2px } } "
+                              "@layer theme { div { height: 3px } "
+                              "@layer light { div { width: 3px } } @layer dark { } }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("a", "height") == "3px");
+}
+
+TEST_CASE("cascade counts a layer only in an @media rule that matches") {
+    constexpr std::string_view sheet = "@media (min-width: 100px) { @layer second; }\n"
+                                       "@layer first { div { width: 1px } }\n"
+                                       "@layer second { div { width: 2px } }";
+
+    CHECK(value_at(sheet, 200.0F, 200.0F) == "1px");
+    CHECK(value_at(sheet, 50.0F, 200.0F) == "2px");
+}
+
+TEST_CASE("cascade applies @media in a layer, and compares custom properties by layer") {
+    constexpr std::string_view sheet =
+        "@layer one, two;\n"
+        "@layer two { @media (min-width: 100px) { div { --size: 1px } } }\n"
+        "@layer one { div:not(p) { --size: 2px } div { --size: 3px; width: var(--size) } }";
+
+    CHECK(value_at(sheet, 200.0F, 200.0F) == "1px");
+    CHECK(value_at(sheet, 50.0F, 200.0F) == "2px");
+}
+
+TEST_CASE("cascade gives a warning for an @layer rule that is not valid") {
+    const Cascade cascade(R"(<div id="a"></div>)", {
+                                                       "@layer a,, b;\n"
+                                                       "@layer b { div { width: 1px } }\n"
+                                                       "@layer a { div { width: 2px } }\n"
+                                                       "@layer c, d { div { height: 3px } }\n"
+                                                       "@layer c .d { div { height: 4px } }\n"
+                                                       "@layer c. { div { height: 5px } }\n"
+                                                       "@layer 1;\n"
+                                                       "@layer;\n"
+                                                       "div { min-width: 6px }\n"
+                                                       "@layer c",
+                                                   });
+
+    CHECK(cascade.value("a", "width") == "2px");
+    CHECK(cascade.value("a", "height") == "auto");
+    CHECK(cascade.value("a", "min-width") == "6px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:1 the @layer rule with 'a,, b' is not valid: use names, such as a, "
+          "a.b\n"
+          "warning a.css 4:1 the @layer rule with 'c, d' is not valid: use one name, such as a or "
+          "a.b\n"
+          "warning a.css 5:1 the @layer rule with 'c .d' is not valid: use one name, such as a or "
+          "a.b\n"
+          "warning a.css 6:1 the @layer rule with 'c.' is not valid: use one name, such as a or "
+          "a.b\n"
+          "warning a.css 7:1 the @layer rule with '1' is not valid: use names, such as a, a.b\n"
+          "warning a.css 8:1 the @layer rule has no name and no block: it has no effect\n");
+}
+
+TEST_CASE("cascade gives many layers in a short time, with the right order") {
+    // Each layer has a layer in it, and one name comes back in each block.
+    std::string sheet = "@layer same;";
+    for (int number = 0; number < 20000; ++number) {
+        const std::string name = "n" + std::to_string(number);
+        sheet += "@layer " + name + "{ @layer same { div { width: 1px } } }";
+    }
+    sheet += "@layer same { div { width: 2px; height: 2px } }"
+             "@layer n19999 { div { width: 3px } } @layer n19998 { div { width: 4px } }";
+    std::string deep = "@layer x";
+    for (int level = 0; level < 20000; ++level) {
+        deep += ".x";
+    }
+    deep += " { div { min-width: 1px } } @layer x.x { div { min-width: 2px } }";
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet, deep});
+
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.value("a", "min-width") == "2px");
+}
+
+// The answer of the library to an @supports condition, and its warnings.
+static std::string supports(std::string_view condition) {
+    const std::string sheet =
+        "@supports " + std::string(condition) + "{ div { width: 1px } } div { height: 2px }";
+    const Cascade cascade(R"(<div id="a"></div>)", {sheet});
+    CHECK(cascade.value("a", "height") == "2px");
+    return (cascade.value("a", "width") == "1px" ? "yes" : "no") +
+           std::string(cascade.diagnostics());
+}
+
+TEST_CASE("cascade applies @supports when the library supports the declaration") {
+    CHECK(supports("(display: flex) ") == "yes");
+    CHECK(supports("(WIDTH:1px)") == "yes");
+    CHECK(supports("( width : calc(1px + 10%) !important )") == "yes");
+    CHECK(supports("(width: inherit)") == "yes");
+    CHECK(supports("(width: var(--x))") == "yes");
+    CHECK(supports("(--x: { a: b })") == "yes");
+    CHECK(supports("(--x:)") == "yes");
+    CHECK(supports("(color: color-mix(in lab, red, red))") == "yes");
+    CHECK(supports("(-rk-sound-click: none)") == "yes");
+    // As in Chrome, a declaration needs no parentheses.
+
+    CHECK(supports("(width: red)") == "no");
+    CHECK(supports("(colour: red)") == "no");
+    CHECK(supports("(-webkit-hyphens: none)") == "no");
+    CHECK(supports("(width:)") == "no");
+}
+
+TEST_CASE("cascade makes @supports false for a value that the library uses only in part") {
+    // The library has a warning for these values: grid is a block, and
+    // dashed is solid.
+    CHECK(supports("(display: grid)") == "no");
+    CHECK(supports("(border-style: dashed)") == "no");
+    CHECK(supports("(transition: width 1s)") == "yes");
+}
+
+TEST_CASE("cascade reads not, and, or and parentheses in @supports") {
+    CHECK(supports("not (a: b)") == "yes");
+    CHECK(supports("NOT (width: 1px)") == "no");
+    CHECK(supports("(width: 1px) and (height: 1px)") == "yes");
+    CHECK(supports("(width: 1px) And (a: b)and (height: 1px)") == "no");
+    CHECK(supports("(a: b) or (c: d) or (width: 1px)") == "yes");
+    CHECK(supports("(a: b) or (c: d)") == "no");
+    CHECK(supports("(((width: 1px))) and (not ((a: b)))") == "yes");
+    CHECK(supports("((a: b) or (width: 1px)) and (not (a: b))") == "yes");
+    // The last rule of a style sheet of Tailwind CSS 4.
+    CHECK(supports("((-webkit-hyphens: none) and (not (margin-trim: block))) or "
+                   "((-moz-orient: inline) and (not (color:rgb(from red r g b))))") == "no");
+}
+
+TEST_CASE("cascade answers selector() in @supports for the selectors of the library") {
+    CHECK(supports("selector(a > b)") == "yes");
+    CHECK(supports("SELECTOR( :not(.a, #b):nth-child(2n+1) )") == "yes");
+    CHECK(supports("selector(&)") == "yes");
+    CHECK(supports("not selector(:target)") == "yes");
+
+    CHECK(supports("selector(a, b)") == "no");
+    CHECK(supports("selector(:foo)") == "no");
+    CHECK(supports("selector(:is(:foo, a))") == "no");
+    // The library reads a pseudo-element, but it does not draw it yet.
+    CHECK(supports("selector(a::before)") == "no");
+    // The tests for fonts are not mistakes.
+    CHECK(supports("font-tech(color-COLRv1)") == "no");
+    CHECK(supports("not font-format(woff2)") == "yes");
+}
+
+TEST_CASE("cascade gives a warning for an @supports condition with a mistake, and makes it false") {
+    const auto mistake = [](std::string_view part, int column) {
+        return "nowarning a.css 1:" + std::to_string(column) + " the part '" + std::string(part) +
+               "' of the @supports condition is not valid: it is false\n";
+    };
+    CHECK(supports("(width: 1px) and (height: 1px) or (width: 1px)") ==
+          mistake("or (width: 1px)", 42));
+    CHECK(supports("not (a: b) and (width: 1px)") == mistake("and (width: 1px)", 22));
+    CHECK(supports("not not (width: 1px)") == mistake("not (width: 1px)", 15));
+    CHECK(supports("(width: 1px) (height: 1px)") == mistake("(height: 1px)", 24));
+    CHECK(supports("(width: 1px) and") == mistake("and", 24));
+    CHECK(supports("(width: 1px)and(width: 1px)") == mistake("and(width: 1px)", 23));
+    CHECK(supports("not(a: b)") == mistake("not(a: b)", 11));
+    CHECK(supports("foo(x)") == mistake("foo(x)", 11));
+    CHECK(supports("(width)") == mistake("width", 12));
+    CHECK(supports("(width: 1px; x)") == mistake("width: 1px; x", 12));
+    CHECK(supports("selector()") == mistake("selector()", 11));
+    CHECK(supports("()") == mistake("()", 11));
+    CHECK(supports("x") == mistake("x", 11));
+    CHECK(supports("") ==
+          "nowarning a.css 1:1 the @supports rule has no condition: it has no effect\n");
+
+    // A mistake in a part makes only this part false.
+    CHECK(supports("not (a b)") == "yes" + mistake("a b", 16).substr(2));
+    CHECK(supports("(a b) or (width: 1px)") == "yes" + mistake("a b", 12).substr(2));
+}
+
+TEST_CASE("cascade reads the rules in a true @supports block, and drops a false block with no "
+          "warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "@supports (width: 1px) { @layer one { div { width: 1px } }\n"
+                              "  @media print { div { width: 2px } } @font-face { } }\n"
+                              "@supports (a: b) { @layer two; div { a: b } @font-face { } }\n"
+                              "@layer three { div { width: 3px } }\n"
+                              "@layer two { div { width: 4px } }\n"
+                              "@supports (width: 1px);\n"
+                              "div { height: 5px }\n"
+                              "@supports (width: 1px) { div { min-width: 6px }",
+                          });
+
+    // The false block does not put the layer two before the layer three.
+    CHECK(cascade.value("a", "width") == "4px");
+    CHECK(cascade.value("a", "height") == "5px");
+    CHECK(cascade.value("a", "min-width") == "6px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:39 the @font-face rule has no font-family: it has no effect\n"
+          "warning a.css 6:1 the @supports rule has no block: it has no effect\n");
+}
+
+TEST_CASE("cascade limits the depth of an @supports condition and of its blocks") {
+    const auto nested = [](std::size_t depth) {
+        return std::string(depth, '(') + "width: 1px" + std::string(depth, ')');
+    };
+    CHECK(supports(nested(32)) == "yes");
+    CHECK(supports(nested(33)).starts_with("nowarning a.css 1:44 the part 'width: 1px"));
+    CHECK(supports(nested(100000)).starts_with("nowarning a.css 1:44 the part '((((("));
+
+    std::string deep;
+    for (int level = 0; level < 17; ++level) {
+        deep += "@supports (width: 1px) { ";
+    }
+    const Cascade cascade(R"(<div id="a"></div>)", {deep + "div { width: 1px }"});
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:401 the @supports rule is nested too deep: it has no effect\n");
+}
+
+TEST_CASE("cascade puts the declarations after a nested rule after it in the cascade") {
+    const Cascade cascade(R"(<div id="a"></div><p id="b"></p>)",
+                          {
+                              "div { width: 1px; & { width: 2px; height: 2px } width: 3px }\n"
+                              "p { width: 1px; height: 1px; & { width: 2px } }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.value("b", "width") == "2px");
+    CHECK(cascade.value("b", "height") == "1px");
+}
+
+TEST_CASE("cascade reads & at each place of a nested selector") {
+    const Cascade cascade(
+        "<div class=\"a\"><p id=\"in\" class=\"a b\"></p><i id=\"i\"></i></div>"
+        "<p id=\"next\"></p><b id=\"later\"></b>"
+        "<div class=\"x\"><p id=\"u\" class=\"a c\"></p></div><span id=\"s\"></span>",
+        {
+            ".a {\n"
+            "  > p { width: 1px }\n"
+            "  + p { width: 2px }\n"
+            "  ~ b { width: 3px }\n"
+            "  > & { height: 4px }\n"
+            "  &.b { min-width: 5px }\n"
+            "  p& { min-height: 6px }\n"
+            "  .x & { width: 7px }\n"
+            "  &&.c { height: 8px }\n"
+            "  span:not(&) { width: 9px }\n"
+            "  :is(&, i) { margin-top: 10px }\n"
+            "  :is(i) { margin-top: 11px }\n"
+            "}",
+        });
+
+    CHECK(cascade.value("in", "width") == "1px");
+    CHECK(cascade.value("next", "width") == "2px");
+    CHECK(cascade.value("later", "width") == "3px");
+    CHECK(cascade.value("in", "height") == "4px");
+    CHECK(cascade.value("in", "min-width") == "5px");
+    CHECK(cascade.value("in", "min-height") == "6px");
+    CHECK(cascade.value("u", "width") == "7px");
+    CHECK(cascade.value("u", "height") == "8px");
+    CHECK(cascade.value("s", "width") == "9px");
+    // ":is(&, i)" has a "&", so it matches outside of .a; ":is(i)" does not.
+    CHECK(cascade.value("in", "margin-top") == "10px");
+    CHECK(cascade.value("i", "margin-top") == "11px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade matches the parts of & on their own, as :is() does") {
+    // ".x &" with ".a .b" also matches an .x inside the .a, as in Chrome.
+    const Cascade cascade(
+        "<div class=\"a\"><div class=\"x\"><p id=\"in\" class=\"b\"></p></div></div>"
+        "<div class=\"x\"><div class=\"a\"><p id=\"out\" class=\"b\"></p></div></div>"
+        "<div class=\"x\"><p id=\"no\" class=\"b\"></p></div>",
+        {".a .b { .x & { width: 1px } }"});
+
+    CHECK(cascade.value("in", "width") == "1px");
+    CHECK(cascade.value("out", "width") == "1px");
+    CHECK(cascade.value("no", "width") == "auto");
+}
+
+TEST_CASE("cascade gives & the specificity of the most specific selector around it") {
+    const Cascade cascade(
+        R"(<div id="a" class="a"><p id="b" class="c"></p></div>)",
+        {
+            ".a, #none { & { width: 1px } @media all { height: 1px; & { min-width: 1px } }\n"
+            "  i { } min-height: 1px }\n"
+            ".a.a { width: 2px; height: 2px; min-width: 2px; min-height: 2px }\n"
+            // A selector with a pseudo-element does not count.
+            ".a, #none::before { & .c { width: 1px } }\n"
+            ".a .c.c { width: 2px }\n"
+            ".a { :where(&) .c { height: 1px } }\n"
+            "p { height: 2px }",
+        });
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "min-width") == "1px");
+    // Declarations with no "&" keep the specificity of the selector that matched.
+    CHECK(cascade.value("a", "height") == "2px");
+    CHECK(cascade.value("a", "min-height") == "2px");
+    CHECK(cascade.value("b", "width") == "2px");
+    CHECK(cascade.value("b", "height") == "1px");
+}
+
+TEST_CASE("cascade makes & the root element where no style rule is around it") {
+    const Cascade cascade(R"(<html id="root"><body id="body"><p id="a"></p></body></html>)",
+                          {
+                              "html { width: 1px } & { width: 2px; height: 2px }\n"
+                              "@media all { & p { width: 3px } p:not(&) { height: 3px } }",
+                          });
+
+    // It has no specificity.
+    CHECK(cascade.value("root", "width") == "1px");
+    CHECK(cascade.value("root", "height") == "2px");
+    CHECK(cascade.value("body", "height") == "auto");
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("a", "height") == "3px");
+}
+
+TEST_CASE("cascade applies @media, @supports and @layer in a style rule") {
+    constexpr std::string_view sheet =
+        "div { width: 1px; --x: 1px;\n"
+        "  @media (min-width: 100px) { --x: 2px; @supports (width: 1px) {\n"
+        "    &:not(p) { --x: 3px; } } }\n"
+        "  @supports (a: b) { width: 9px }\n"
+        "  @layer low { width: 8px; --y: 1px; & { --z: 1px } } }\n"
+        "p, div { width: calc(var(--x) + 10 * var(--y) + 100 * var(--z)) }";
+
+    CHECK(value_at(sheet, 200.0F, 200.0F) == "113px");
+    CHECK(value_at(sheet, 50.0F, 200.0F) == "111px");
+}
+
+TEST_CASE("cascade drops a nested rule that is not valid, and reads the rules after it") {
+    const Cascade cascade(R"(<div id="a"><p id="b"></p></div>)",
+                          {
+                              "div {\n"
+                              "  p, :foo { width: 1px }\n"
+                              "  &p { width: 2px }\n"
+                              "  > { width: 3px }\n"
+                              "  @layer x, y;\n"
+                              "  @font-face { font-family: f }\n"
+                              "  @property --p { }\n"
+                              "  @unknown { p { width: 4px } }\n"
+                              "  &::before { width: 5px; b { a: b } }\n"
+                              "  ;; p { height: 6px }\n"
+                              "  height: 7px\n"
+                              "}\n"
+                              ":foo { p { width: 8px } }",
+                          });
+
+    CHECK(cascade.value("b", "width") == "auto");
+    CHECK(cascade.value("b", "height") == "6px");
+    CHECK(cascade.value("a", "height") == "7px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:6 the selector ':foo' is not supported: the rule has no effect\n"
+          "warning a.css 3:3 the selector '&p' is not supported: the rule has no effect\n"
+          "warning a.css 4:3 the selector '>' is not supported: the rule has no effect\n"
+          "warning a.css 5:3 an @layer rule with no block has no effect in a style rule\n"
+          "warning a.css 6:3 the at-rule '@font-face' is not supported in a style rule\n"
+          "warning a.css 7:3 the at-rule '@property' is not supported in a style rule\n"
+          "warning a.css 8:3 the at-rule '@unknown' is not supported\n"
+          "warning a.css 9:4 the pseudo-element '::before' is not supported yet\n"
+          "warning a.css 13:1 the selector ':foo' is not supported: the rule has no effect\n");
+}
+
+TEST_CASE("cascade limits the depth of nested rules, and the size of a selector with &") {
+    const auto nested = [](std::string_view rule, int depth) {
+        std::string sheet;
+        for (int level = 0; level < depth; ++level) {
+            sheet += rule;
+        }
+        return "div { " + sheet + "width: 1px";
+    };
+    const auto width_of = [](const std::string& sheet) {
+        const Cascade cascade(R"(<div id="a"></div>)", {sheet});
+        return std::string(cascade.value("a", "width")) + cascade.diagnostics();
+    };
+    CHECK(width_of(nested("& { ", 15)) == "1px");
+    CHECK(width_of(nested("& { ", 16)) ==
+          "autowarning a.css 1:67 the rule '&' is nested too deep: it has no effect\n");
+    CHECK(width_of(nested("@media all { & { ", 8)) ==
+          "autowarning a.css 1:139 the rule '&' is nested too deep: it has no effect\n");
+    // Each level is two times as large as the one before it: level 11 has 6142
+    // simple selectors, and level 12 is past the limit of 10000.
+    CHECK(width_of(nested("&& { ", 11)) == "1px");
+    CHECK(width_of(nested("&& { ", 12)) ==
+          "autowarning a.css 1:62 the selector '&&' is not supported: the rule has no effect\n");
+    // The levels of the lists in one selector.
+    CHECK(width_of(nested(":is(:is(:is(&))) { ", 7)) == "1px");
+    CHECK(width_of(nested(":is(:is(:is(&))) { ", 9)).starts_with("autowarning a.css 1:"));
+}
+
+TEST_CASE("cascade reads many nested rules in a short time") {
+    std::string sheet = "div { ";
+    for (int number = 0; number < 50000; ++number) {
+        sheet += "p { height: 1px } width: 1px; ";
+    }
+    const Cascade cascade(R"(<div id="a"><p id="b"></p></div>)", {sheet + "}"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "height") == "1px");
+}
+
+TEST_CASE("cascade gives a custom property the start value of its @property rule") {
+    const Cascade cascade(
+        R"(<div id="a"><p id="b"></p></div>)",
+        {
+            "@property --size { syntax: \"*\"; inherits: false; initial-value: 4px }\n"
+            "@property --on { syntax: '<length>'; inherits: TRUE; initial-value:  5px ; foo: 1 }\n"
+            "@property --none { syntax: \"*\"; inherits: false }\n"
+            "div, p { width: var(--size); height: var(--on); min-width: var(--none, 6px);\n"
+            "  --copy: var(--size) }\n"
+            "div { --size: 7px; --on: 8px; --none: 9px }",
+        });
+
+    CHECK(cascade.value("a", "width") == "7px");
+    CHECK(cascade.value("a", "height") == "8px");
+    CHECK(cascade.value("a", "min-width") == "9px");
+    CHECK(cascade.value("b", "width") == "4px");
+    CHECK(cascade.value("b", "height") == "8px");
+    CHECK(cascade.value("b", "min-width") == "6px");
+    CHECK(cascade.value("a", "--copy") == "7px");
+    CHECK(cascade.value("b", "--copy") == "4px");
+    CHECK(cascade.value("b", "--size") == "4px");
+    CHECK(cascade.value("b", "--on") == "8px");
+    CHECK(cascade.value("b", "--none").empty());
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 2:76 the @property descriptor 'foo' is not supported\n");
+}
+
+TEST_CASE("cascade reads inherit, initial and unset for a registered custom property") {
+    const Cascade cascade(
+        "<div id=\"a\"><p id=\"inherit\"></p><p id=\"initial\"></p><p id=\"unset\"></p></div>"
+        "<p id=\"top\"></p>",
+        {
+            "@property --own { syntax: \"*\"; inherits: false; initial-value: 1px }\n"
+            "@property --all { syntax: \"*\"; inherits: true; initial-value: 2px }\n"
+            "div { --own: 3px; --all: 4px }\n"
+            "#inherit, #top { --own: inherit; --all: inherit }\n"
+            "#initial { --own: initial; --all: initial }\n"
+            "#unset { --own: unset; --all: unset }\n"
+            "p { width: var(--own, 9px); height: var(--all, 9px) }",
+        });
+
+    CHECK(cascade.value("inherit", "width") == "3px");
+    CHECK(cascade.value("inherit", "height") == "4px");
+    CHECK(cascade.value("initial", "width") == "1px");
+    CHECK(cascade.value("initial", "height") == "2px");
+    CHECK(cascade.value("unset", "width") == "1px");
+    CHECK(cascade.value("unset", "height") == "4px");
+    CHECK(cascade.value("top", "width") == "1px");
+    CHECK(cascade.value("top", "height") == "2px");
+}
+
+TEST_CASE("cascade gives a registered custom property with a failed var() the value of Chrome") {
+    // With the syntax "*", the property has no value, and with another syntax
+    // it is unset.
+    const Cascade cascade(
+        R"(<div id="a"><p id="b"><span id="c"></span></p></div>)",
+        {
+            "@property --any { syntax: \" * \"; inherits: false; initial-value: 1px }\n"
+            "@property --any-all { syntax: \"*\"; inherits: true; initial-value: 2px }\n"
+            "@property --typed { syntax: \"<length>\"; inherits: false; initial-value: 3px }\n"
+            "@property --typed-all { syntax: \"<length>\"; inherits: true; initial-value: 4px }\n"
+            "div { --any: 5px; --any-all: 6px; --typed: 7px; --typed-all: 8px }\n"
+            "p { --any: var(--no); --any-all: var(--any-all); --typed: var(--typed);\n"
+            "  --typed-all: var(--no) }\n"
+            "* { width: var(--any, 9px); height: var(--any-all, 9px); min-width: var(--typed, 9px);"
+            "  min-height: var(--typed-all, 9px) }",
+        });
+
+    CHECK(cascade.value("b", "width") == "9px");
+    CHECK(cascade.value("b", "height") == "9px");
+    CHECK(cascade.value("b", "min-width") == "3px");
+    CHECK(cascade.value("b", "min-height") == "8px");
+    CHECK(cascade.value("b", "--any-all").empty());
+    CHECK(cascade.value("c", "width") == "1px");
+    CHECK(cascade.value("c", "height") == "9px");
+    CHECK(cascade.value("c", "min-width") == "3px");
+    CHECK(cascade.value("c", "min-height") == "8px");
+}
+
+TEST_CASE("cascade uses the last @property rule in the last layer, where its media matches") {
+    const auto rule = [](std::string_view value) {
+        return "@property --p { syntax: \"*\"; inherits: true; initial-value: " +
+               std::string(value) + " }";
+    };
+    const std::string use = " div { width: var(--p, 9px) }";
+    const auto width = [&use](const std::string& sheet) { return value_at(sheet + use, 200, 200); };
+    CHECK(width(rule("1px") + rule("2px")) == "2px");
+    CHECK(width("@layer a, b; @layer b {" + rule("1px") + "} @layer a {" + rule("2px") + "}") ==
+          "1px");
+    CHECK(width(rule("1px") + "@layer a {" + rule("2px") + "}") == "1px");
+    CHECK(width("@media (min-width: 100px) {" + rule("1px") + "}") == "1px");
+    CHECK(width("@media (min-width: 300px) {" + rule("1px") + "}") == "9px");
+    CHECK(width("@supports (width: 1px) {" + rule("1px") + "}") == "1px");
+
+    // The rules of all style sheets count, and each name has its own rule.
+    std::string many;
+    for (int number = 0; number < 40; ++number) {
+        many += "@property --n" + std::to_string(number) +
+                " { syntax: \"*\"; inherits: false; initial-value: " + std::to_string(number) +
+                "px }";
+    }
+    const std::string last = R"(@property --n3 { syntax: "*"; inherits: false; initial-value: 50px }
+        div { min-width: var(--n39) })";
+    const Cascade cascade(R"-(<div id="a" style="width: var(--n17); height: var(--n3)"></div>)-",
+                          {many, last});
+    CHECK(cascade.value("a", "width") == "17px");
+    CHECK(cascade.value("a", "height") == "50px");
+    CHECK(cascade.value("a", "min-width") == "39px");
+}
+
+TEST_CASE("cascade gives a warning for an @property rule that is not valid") {
+    const Cascade cascade(
+        R"(<div id="a"></div><section><p id="b"></p></section>)",
+        {
+            "@property --a { syntax: \"*\"; initial-value: 1px }\n"
+            "@property --b { inherits: false; initial-value: 1px }\n"
+            "@property --c { syntax: \"<length>\"; inherits: false }\n"
+            "@property --d { syntax: *; inherits: maybe; initial-value: 1px }\n"
+            "@property --e { syntax: \"*\"; inherits: false; initial-value: var(--x) }\n"
+            "@property --f { syntax: \"*\"; inherits: false; initial-value: inherit }\n"
+            "@property --g { syntax: \"*\"; inherits: false; initial-value: 1px !important }\n"
+            "@property h { syntax: \"*\"; inherits: false; initial-value: 1px }\n"
+            "@property --i --j { syntax: \"*\"; inherits: false; initial-value: 1px }\n"
+            "@property --k; @property -- { syntax: \"*\"; inherits: false }\n"
+            "@property --l { x y; syntax: \"*\"; inherits: false; initial-value: }\n"
+            "@property --m { syntax: \"<length>\"; inherits: false; initial-value: }\n"
+            "@property --a { syntax: \"*\"; inherits: false; initial-value: 2px }\n"
+            "@property --a { }\n"
+            "div { width: var(--a); --r: var(--b,b) var(--c,c) var(--d,d) var(--e,e)\n"
+            "  var(--f,f) var(--g,g) var(--h,h) var(--i,i) var(--k,k) [var(--l,l)]\n"
+            "  var(--m,m) }\n"
+            "section { --c: 3px; --e: 4px }",
+        });
+
+    CHECK(cascade.value("a", "width") == "2px");
+    // A rule that is not valid does not change how the property inherits.
+    CHECK(cascade.value("b", "--c") == "3px");
+    CHECK(cascade.value("b", "--e") == "4px");
+    CHECK(cascade.value("a", "--r") == "b c d e f g h i k [] m");
+    const std::string needs =
+        " the @property rule needs syntax, inherits and, when its syntax is not '*', "
+        "initial-value: it has no effect\n";
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:1" + needs + "warning a.css 2:1" + needs + "warning a.css 3:1" + needs +
+              "warning a.css 4:25 the value '*' of the @property descriptor 'syntax' is not "
+              "valid\n"
+              "warning a.css 4:38 the value 'maybe' of the @property descriptor 'inherits' is not "
+              "valid\n"
+              "warning a.css 4:1" +
+              needs +
+              "warning a.css 5:62 the value 'var(--x)' of the @property descriptor 'initial-value' "
+              "is not valid\n"
+              "warning a.css 6:62 the value 'inherit' of the @property descriptor 'initial-value' "
+              "is not valid\n"
+              "warning a.css 7:62 the value '1px !important' of the @property descriptor "
+              "'initial-value' is not valid\n"
+              "warning a.css 8:1 the @property rule needs one name that starts with '--': it has "
+              "no effect\n"
+              "warning a.css 9:1 the @property rule needs one name that starts with '--': it has "
+              "no effect\n"
+              "warning a.css 10:1 the @property rule has no block: it has no effect\n"
+              "warning a.css 10:16 the @property rule needs one name that starts with '--': it has "
+              "no effect\n"
+              "warning a.css 11:17 expected a descriptor such as 'inherits: false'\n"
+              "warning a.css 12:1" +
+              needs + "warning a.css 14:1" + needs);
+}
+
+TEST_CASE("cascade keeps the layers and the start values of @property when it computes again") {
+    Cascade cascade(R"(<div id="a"><p id="b"></p></div>)",
+                    {
+                        "@property --own { syntax: '*'; inherits: false; initial-value: 1px }\n"
+                        "@property --all { syntax: '*'; inherits: true; initial-value: 2px }\n"
+                        "@layer low, high;"
+                        "@layer high { div:hover { --own: 5px; --all: 6px } }"
+                        "@layer low { div#a { --own: 3px; --all: 4px } }"
+                        "div, p { width: var(--own); height: var(--all) }",
+                    });
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("b", "width") == "1px");
+    CHECK(cascade.value("b", "height") == "4px");
+
+    cascade.set_state("a", rakit::ui::element_state_hover);
+    (void)cascade.recompute({"a"});
+    CHECK(cascade.value("a", "width") == "5px");
+    CHECK(cascade.value("b", "width") == "1px");
+    CHECK(cascade.value("b", "height") == "6px");
+
+    cascade.set_state("a", 0);
+    (void)cascade.recompute({"a"});
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.value("b", "width") == "1px");
+    CHECK(cascade.value("b", "height") == "4px");
+}
+
+TEST_CASE("cascade keeps the rule after an at-rule with no block") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {"@font-face; div { width: 1px } @property --x; div { height: 2px }"});
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "2px");
+}
+
+TEST_CASE("cascade reads a start value of 0 as a length when the syntax has a length first") {
+    // A minifier writes 0px as 0, and calc() does not add a number to a length.
+    const Cascade cascade(
+        R"(<div id="a"></div>)",
+        {
+            "@property --l { syntax: '<length>'; inherits: false; initial-value: 0 }"
+            "@property --m { syntax: 'auto | <length-percentage>'; inherits: true;"
+            " initial-value: -0.0 }"
+            "@property --n { syntax: '<number> | <length>'; inherits: false; initial-value: 0 }"
+            "@property --s { syntax: '*'; inherits: false; initial-value: 0 }"
+            "div { width: calc(20px + var(--l)); height: calc(3px + var(--m)) }",
+        });
+    CHECK(cascade.value("a", "width") == "20px");
+    CHECK(cascade.value("a", "height") == "3px");
+    CHECK(cascade.value("a", "--l") == "0px");
+    CHECK(cascade.value("a", "--n") == "0");
+    CHECK(cascade.value("a", "--s") == "0");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives false for an @supports declaration with no parentheses or a relative "
+          "selector") {
+    CHECK(supports("width: 1px ") ==
+          "nowarning a.css 1:11 the part 'width: 1px' of the @supports condition is not valid: it "
+          "is false\n");
+    CHECK(supports("selector(> a)") == "no");
+    CHECK(supports("selector(& > a)") == "yes");
+}
+
+TEST_CASE("cascade matches rules in many levels of rules in a short time") {
+    // With no memory of the results, a match tries each way to choose one
+    // ancestor for each level: with 12 levels, this took more than 30 s.
+    std::string html;
+    for (int depth = 0; depth < 40; ++depth) {
+        html += depth == 20 ? "<div class=\"found\">" : "<div>";
+    }
+    html += "<p id=\"a\"></p>";
+    for (int depth = 0; depth < 40; ++depth) {
+        html += "</div>";
+    }
+    std::string sheet;
+    for (const std::string_view name : {".missing", ".found"}) {
+        sheet += std::string(name) + "{ p { height: 2px }";
+        for (int level = 0; level < 12; ++level) {
+            sheet += "div{";
+        }
+        sheet += "p { width: " + std::string(name == ".found" ? "1px" : "9px") + " }";
+        sheet += std::string(13, '}');
+    }
+    const Cascade cascade(html, {sheet});
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("a", "height") == "2px");
+}
+
+TEST_CASE("cascade shares a long selector list between the declarations around nested rules") {
+    // Each part of the declarations is a rule with the full list. With one
+    // entry for each rule and selector, this took 2 GB.
+    std::string sheet = "p";
+    for (int count = 0; count < 9000; ++count) {
+        sheet += ",p";
+    }
+    sheet += ", #a { width: 9px;";
+    for (int count = 0; count < 9000; ++count) {
+        sheet += "top:0;b{}";
+    }
+    sheet += " width: 1px } p { width: 2px }";
+    const Cascade cascade(R"(<p id="a"></p><p id="b"></p>)", {sheet});
+    // Each element has the specificity of its best selector.
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "2px");
+    CHECK(cascade.value("a", "top") == "0px");
+}
+
+TEST_CASE("cascade keeps the tested states of the selectors in a nested rule") {
+    Cascade cascade(R"(<div id="a"><div id="b"><p id="c"></p></div></div>)",
+                    {"div:hover { div { p { width: 1px } } } p { width: 2px }"});
+    CHECK(cascade.value("c", "width") == "2px");
+    CHECK(cascade.tested("a") == rakit::ui::element_state_hover);
+    cascade.set_state("a", rakit::ui::element_state_hover);
+    (void)cascade.recompute({"a"});
+    CHECK(cascade.value("c", "width") == "1px");
 }

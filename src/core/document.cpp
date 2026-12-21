@@ -365,6 +365,7 @@ bool same_layout(const Style& before, const Style& after) noexcept {
     // are in the other fields.
     looks.transitions = before.transitions;
     looks.first_custom = before.first_custom;
+    looks.inherited_custom_count = before.inherited_custom_count;
     looks.custom_count = before.custom_count;
     // The bytes after the last field are padding, which a copy need not
     // keep. Bytes between fields can still differ: then this gives false,

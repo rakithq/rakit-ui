@@ -11,6 +11,7 @@
 #include <array>
 #include <cctype>
 #include <cstddef>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -158,6 +159,37 @@ std::string computed_style(rkui_context* context, rkui_element element, std::str
     return {buffer.data(), length};
 }
 
+// The box, the shadow and the colors of each element of a page, one line for
+// each element.
+std::string page_look(const Framework& framework, std::string_view page) {
+    TestHost host;
+    const std::string path = add_page(host, framework, page);
+    const TestContext context(host);
+    CHECK(context.ok());
+    rkui_document document = 0;
+    CHECK(rkui_document_load(context.get(), path.data(), path.size(), &document) == RKUI_OK);
+    CHECK(rkui_update(context.get(), 0.0F) == RKUI_OK);
+    std::array<rkui_element, 256> elements{};
+    std::size_t count = 0;
+    CHECK(rkui_document_query_selector_all(context.get(), document, "body *", 6, elements.data(),
+                                           elements.size(), &count) == RKUI_OK);
+    CHECK(count > 0);
+    std::string text;
+    for (const rkui_element element : std::span(elements).first(std::min(count, elements.size()))) {
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(layout);
+        CHECK(rkui_element_get_layout(context.get(), element, &layout) == RKUI_OK);
+        const rkui_rect& box = layout.border_box;
+        text += std::to_string(box.x) + " " + std::to_string(box.y) + " " +
+                std::to_string(box.width) + " " + std::to_string(box.height) + " ";
+        for (const std::string_view property : {"box-shadow", "color", "background-color"}) {
+            text += computed_style(context.get(), element, property) + " ";
+        }
+        text += '\n';
+    }
+    return text;
+}
+
 // Loads and draws a page, checks its warnings, and gives its row of the
 // golden file.
 std::string check_page(const Framework& framework, std::string_view page) {
@@ -202,6 +234,12 @@ std::string check_page(const Framework& framework, std::string_view page) {
 }
 
 } // namespace
+
+TEST_CASE("the minified file of Tailwind gives the pages the same look as the normal one") {
+    for (const std::string_view page : pages) {
+        CHECK(page_look(frameworks[0], page) == page_look(frameworks[1], page));
+    }
+}
 
 TEST_CASE("the pages of CSS frameworks load, and each skipped rule gives a warning with a place") {
     std::string table = "page | selectors | pseudo-elements | at-rules | media features | "

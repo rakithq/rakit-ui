@@ -110,7 +110,10 @@ class DeclarationParser {
                       MathScratch& math) noexcept
         : source_(source), tokens_(tokens), diagnostics_(diagnostics), out_(&out), math_(&math) {}
 
-    std::expected<void, Error> parse(TokenRange range) noexcept {
+    // Reads the declarations at the start of `range`, and gives the index
+    // after them. In a style rule, they end at the first nested rule or
+    // at-rule.
+    std::expected<std::size_t, Error> parse(TokenRange range) noexcept {
         std::size_t index = range.begin;
         while (index < range.end) {
             const TokenRange rest = trim(tokens_, TokenRange{.begin = index, .end = range.end});
@@ -122,6 +125,9 @@ class DeclarationParser {
                 continue;
             }
             if (tokens_[rest.begin].type == TokenType::at_keyword) {
+                if (source_ == DeclarationSource::style_rule) {
+                    return rest.begin;
+                }
                 index = skip_at_rule(rest);
                 continue;
             }
@@ -130,19 +136,18 @@ class DeclarationParser {
             const std::size_t stop = find_semicolon_or_block(tokens_, rest);
             if (source_ == DeclarationSource::style_rule && stop != rest.end &&
                 tokens_[stop].type == TokenType::open_curly && is_nested_rule(rest, stop)) {
-                index = skip_nested_rule(rest, stop);
-                continue;
+                return rest.begin;
             }
             const std::size_t end = find_top_level(
                 tokens_, TokenRange{.begin = stop, .end = rest.end}, TokenType::semicolon);
             if (const std::expected<void, Error> parsed =
                     parse_declaration(TokenRange{.begin = rest.begin, .end = end});
                 !parsed) {
-                return parsed;
+                return std::unexpected(parsed.error());
             }
             index = end;
         }
-        return {};
+        return range.end;
     }
 
     // Skips an at-rule with a warning: it ends after its ';' or its block.
@@ -173,65 +178,8 @@ class DeclarationParser {
                    : block_end(tokens_.first(range.end), stop);
     }
 
-  private:
-    void warn(SourcePosition position, std::string_view message) const noexcept {
-        diagnostics_.report(Severity::warning, position, message);
-    }
-
-    // True when the item at the start of `range`, with its first '{' at
-    // `open`, is a nested rule and not a declaration. As in the CSS Syntax
-    // rules, a declaration has a block only in the value of a custom property,
-    // or as its full value.
-    [[nodiscard]] bool is_nested_rule(TokenRange range, std::size_t open) const noexcept {
-        const Token& name = tokens_[range.begin];
-        const TokenRange after_name =
-            trim(tokens_, TokenRange{.begin = range.begin + 1, .end = open});
-        if (name.type != TokenType::ident || after_name.empty() ||
-            tokens_[after_name.begin].type != TokenType::colon) {
-            return true;
-        }
-        if (name.value.starts_with("--")) {
-            return false;
-        }
-        const bool block_is_first = after_name.end == after_name.begin + 1;
-        const TokenRange after_block =
-            trim(tokens_,
-                 TokenRange{.begin = block_end(tokens_.first(range.end), open), .end = range.end});
-        const bool block_is_last =
-            after_block.empty() || tokens_[after_block.begin].type == TokenType::semicolon;
-        return !block_is_first || !block_is_last;
-    }
-
-    // Skips the nested rule at the start of `range`, with one warning. Its
-    // block starts at `open`. Gives the index after it.
-    std::size_t skip_nested_rule(TokenRange range, std::size_t open) noexcept {
-        const TokenRange prelude = trim(tokens_, TokenRange{.begin = range.begin, .end = open});
-        warn(tokens_[range.begin].position,
-             MessageBuilder()
-                 .append("the nested rule '")
-                 .append(source_text(tokens_.subspan(prelude.begin, prelude.end - prelude.begin)))
-                 .append("' is not supported")
-                 .view());
-        return block_end(tokens_.first(range.end), open);
-    }
-
-    // Checks a value with no var() and no CSS-wide keyword.
-    std::expected<void, ValueResult> check(Property property,
-                                           std::span<const Token> value) noexcept {
-        Style scratch;
-        ValueContext context;
-        if (has_math(value)) {
-            const std::expected<MathValue, ValueResult> computed =
-                resolve_math(value, context, *math_);
-            if (!computed) {
-                return std::unexpected(computed.error());
-            }
-            value = computed->tokens;
-            context.math_lengths = computed->lengths;
-        }
-        return apply_value(property, value, context, scratch);
-    }
-
+    // Reads one declaration, such as "width: 1px", with no ';'. `range` is
+    // not empty, and has no white space at its start.
     std::expected<void, Error> parse_declaration(TokenRange range) noexcept {
         const std::span<const Token> all = tokens_.subspan(range.begin, range.end - range.begin);
         const std::size_t colon = find_top_level(tokens_, range, TokenType::colon);
@@ -311,6 +259,52 @@ class DeclarationParser {
             .has_math = !is_custom && has_math(value),
             .position = position,
         });
+    }
+
+  private:
+    void warn(SourcePosition position, std::string_view message) const noexcept {
+        diagnostics_.report(Severity::warning, position, message);
+    }
+
+    // True when the item at the start of `range`, with its first '{' at
+    // `open`, is a nested rule and not a declaration. As in the CSS Syntax
+    // rules, a declaration has a block only in the value of a custom property,
+    // or as its full value.
+    [[nodiscard]] bool is_nested_rule(TokenRange range, std::size_t open) const noexcept {
+        const Token& name = tokens_[range.begin];
+        const TokenRange after_name =
+            trim(tokens_, TokenRange{.begin = range.begin + 1, .end = open});
+        if (name.type != TokenType::ident || after_name.empty() ||
+            tokens_[after_name.begin].type != TokenType::colon) {
+            return true;
+        }
+        if (name.value.starts_with("--")) {
+            return false;
+        }
+        const bool block_is_first = after_name.end == after_name.begin + 1;
+        const TokenRange after_block =
+            trim(tokens_,
+                 TokenRange{.begin = block_end(tokens_.first(range.end), open), .end = range.end});
+        const bool block_is_last =
+            after_block.empty() || tokens_[after_block.begin].type == TokenType::semicolon;
+        return !block_is_first || !block_is_last;
+    }
+
+    // Checks a value with no var() and no CSS-wide keyword.
+    std::expected<void, ValueResult> check(Property property,
+                                           std::span<const Token> value) noexcept {
+        Style scratch;
+        ValueContext context;
+        if (has_math(value)) {
+            const std::expected<MathValue, ValueResult> computed =
+                resolve_math(value, context, *math_);
+            if (!computed) {
+                return std::unexpected(computed.error());
+            }
+            value = computed->tokens;
+            context.math_lengths = computed->lengths;
+        }
+        return apply_value(property, value, context, scratch);
     }
 
     DeclarationSource source_;
@@ -616,7 +610,7 @@ class StyleSheetParser {
           math_(allocator, tag) {}
 
     std::expected<void, Error> parse() noexcept {
-        return parse_rules(TokenRange{.begin = 0, .end = tokens_.size()}, 0, 0);
+        return parse_rules(TokenRange{.begin = 0, .end = tokens_.size()}, BlockContext());
     }
 
     // Reads all tokens as one selector list, into one rule with no
@@ -627,7 +621,7 @@ class StyleSheetParser {
         if (all.empty()) {
             return false;
         }
-        const std::expected<bool, Error> parsed = parse_selector_list(all);
+        const std::expected<bool, Error> parsed = parse_selector_list(all, BlockContext());
         if (!parsed || !*parsed) {
             return parsed;
         }
@@ -638,21 +632,35 @@ class StyleSheetParser {
                 .first_declaration = 0,
                 .declaration_count = 0,
                 .media_block = 0,
+                .layer = 0,
             })
             .transform([] noexcept { return true; });
     }
 
   private:
-    // The deepest nesting of @media rules. A deeper rule is skipped, so that
-    // the parser stays inside a small stack.
-    static constexpr int max_media_depth = 16;
+    // The deepest nesting of blocks. A deeper rule is skipped, so that the
+    // parser stays inside a small stack.
+    static constexpr int max_block_depth = 16;
 
-    // Reads the rules of `range`: the full sheet, or the block of an @media
-    // rule. `media_block` is the media block of the rules (its index plus
-    // one), or 0.
-    // NOLINTNEXTLINE(misc-no-recursion): max_media_depth limits the depth.
-    std::expected<void, Error> parse_rules(TokenRange range, std::uint32_t media_block,
-                                           int depth) noexcept {
+    // What the rules of a block get from the rules around the block.
+    struct BlockContext {
+        // The media block of the rules (its index plus one), or 0.
+        std::uint32_t media_block = 0;
+        // The layer of the rules (the index of its use plus one), or 0.
+        std::uint32_t layer = 0;
+        // The number of blocks around the rules.
+        int depth = 0;
+        // True in a style rule: the block can have declarations, and '&' is
+        // the selector list of that rule.
+        bool in_style_rule = false;
+        std::uint32_t first_selector = 0;
+        std::uint32_t selector_count = 0;
+    };
+
+    // Reads the rules of `range`: the full sheet, or the block of an at-rule
+    // such as @media.
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<void, Error> parse_rules(TokenRange range, const BlockContext& context) noexcept {
         DeclarationParser declarations(DeclarationSource::style_rule, tokens_, diagnostics_,
                                        sheet_->declarations_, math_);
         std::size_t index = range.begin;
@@ -662,40 +670,10 @@ class StyleSheetParser {
                 ++index;
                 continue;
             }
-            if (type == TokenType::at_keyword && is_media_rule(tokens_[index])) {
-                const std::expected<std::size_t, Error> next = parse_media_rule(
-                    TokenRange{.begin = index, .end = range.end}, media_block, depth);
-                if (!next) {
-                    return std::unexpected(next.error());
-                }
-                index = *next;
-                continue;
-            }
-            if (type == TokenType::at_keyword &&
-                equals_ignoring_ascii_case(tokens_[index].value, "font-face")) {
-                // An @font-face rule in an @media block applies at all
-                // viewport sizes, so the library does not use it there.
-                if (media_block != 0) {
-                    diagnostics_.report(Severity::warning, tokens_[index].position,
-                                        "an @font-face rule in an @media rule is not "
-                                        "supported: put it at the top of the style sheet");
-                    index = declarations.skip_block(TokenRange{.begin = index, .end = range.end});
-                    continue;
-                }
-                const std::expected<std::size_t, Error> next =
-                    parse_font_face(TokenRange{.begin = index, .end = range.end});
-                if (!next) {
-                    return std::unexpected(next.error());
-                }
-                index = *next;
-                continue;
-            }
-            if (type == TokenType::at_keyword) {
-                index = declarations.skip_at_rule(TokenRange{.begin = index, .end = range.end});
-                continue;
-            }
-            const std::expected<std::size_t, Error> next = parse_style_rule(
-                TokenRange{.begin = index, .end = range.end}, media_block, declarations);
+            const TokenRange rest{.begin = index, .end = range.end};
+            const std::expected<std::size_t, Error> next =
+                type == TokenType::at_keyword ? parse_at_rule(rest, context, declarations)
+                                              : parse_style_rule(rest, context);
             if (!next) {
                 return std::unexpected(next.error());
             }
@@ -704,53 +682,143 @@ class StyleSheetParser {
         return {};
     }
 
+    // Reads the at-rule at the start of `range`, or skips it with a warning
+    // when the library does not support it. Gives the index after it.
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<std::size_t, Error> parse_at_rule(TokenRange range, const BlockContext& context,
+                                                    DeclarationParser& declarations) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        const bool is_font_face = equals_ignoring_ascii_case(keyword.value, "font-face");
+        const bool is_property = equals_ignoring_ascii_case(keyword.value, "property");
+        if (equals_ignoring_ascii_case(keyword.value, "media")) {
+            return parse_media_rule(range, context);
+        }
+        if (equals_ignoring_ascii_case(keyword.value, "layer")) {
+            return parse_layer_rule(range, context);
+        }
+        if (equals_ignoring_ascii_case(keyword.value, "supports")) {
+            return parse_supports_rule(range, context);
+        }
+        if (context.in_style_rule && (is_font_face || is_property)) {
+            warn(keyword.position, MessageBuilder()
+                                       .append("the at-rule '")
+                                       .append(keyword.text)
+                                       .append("' is not supported in a style rule")
+                                       .view());
+            return declarations.skip_block(range);
+        }
+        if (is_property) {
+            return parse_property_rule(range, context);
+        }
+        if (!is_font_face) {
+            return declarations.skip_at_rule(range);
+        }
+        // An @font-face rule in an @media block applies at all viewport
+        // sizes, so the library does not use it there.
+        if (context.media_block != 0) {
+            warn(keyword.position, "an @font-face rule in an @media rule is not "
+                                   "supported: put it at the top of the style sheet");
+            return declarations.skip_block(range);
+        }
+        return parse_font_face(range);
+    }
+
+    // The parts of an at-rule, such as "@media screen { ... }".
+    struct AtRule {
+        // The tokens between the keyword and the block, or the ';'.
+        TokenRange prelude;
+        // The content of the block, when has_block.
+        TokenRange block;
+        bool has_block;
+        // The index after the rule.
+        std::size_t end;
+    };
+
+    [[nodiscard]] AtRule read_at_rule(TokenRange range) const noexcept {
+        const std::size_t open = find_semicolon_or_block(
+            tokens_, TokenRange{.begin = range.begin + 1, .end = range.end});
+        AtRule rule{
+            .prelude = trim(tokens_, TokenRange{.begin = range.begin + 1, .end = open}),
+            .block = {.begin = open, .end = open},
+            .has_block = open != range.end && tokens_[open].type == TokenType::open_curly,
+            .end = std::min(open + 1, range.end),
+        };
+        if (rule.has_block) {
+            rule.end = std::min(block_end(tokens_, open), range.end);
+            rule.block = content_of(open, rule.end);
+        }
+        return rule;
+    }
+
+    // The tokens in the block, the parentheses or the function that starts at
+    // `open` and ends before `end`. The file can end before the '}' or ')'.
+    [[nodiscard]] TokenRange content_of(std::size_t open, std::size_t end) const noexcept {
+        const TokenType close = tokens_[open].type == TokenType::open_curly
+                                    ? TokenType::close_curly
+                                    : TokenType::close_paren;
+        const bool closed = end - 1 != open && tokens_[end - 1].type == close;
+        return TokenRange{.begin = open + 1, .end = closed ? end - 1 : end};
+    }
+
+    // Gives false, with a warning, when the block of the at-rule with the
+    // keyword `keyword` is too deep.
+    [[nodiscard]] bool check_depth(const Token& keyword,
+                                   const BlockContext& context) const noexcept {
+        if (context.depth < max_block_depth) {
+            return true;
+        }
+        warn(keyword.position, MessageBuilder()
+                                   .append("the ")
+                                   .append(keyword.text)
+                                   .append(" rule is nested too deep: it has no effect")
+                                   .view());
+        return false;
+    }
+
     // Reads the style rule at the start of `range`, and gives the index after
     // it. A rule with no block ends the range.
-    std::expected<std::size_t, Error> parse_style_rule(TokenRange range, std::uint32_t media_block,
-                                                       DeclarationParser& declarations) noexcept {
-        const std::size_t index = range.begin;
-        const TokenRange all{.begin = index, .end = range.end};
-        const std::size_t open = find_top_level(tokens_, all, TokenType::open_curly);
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<std::size_t, Error> parse_style_rule(TokenRange range,
+                                                       const BlockContext& context) noexcept {
+        const std::size_t open = find_top_level(tokens_, range, TokenType::open_curly);
+        const TokenRange prelude = trim(tokens_, TokenRange{.begin = range.begin, .end = open});
         if (open == range.end) {
-            const TokenRange prelude = trim(tokens_, all);
-            diagnostics_.report(Severity::warning, tokens_[prelude.begin].position,
-                                MessageBuilder()
-                                    .append("expected '{' after '")
-                                    .append(source_text(tokens_.subspan(
-                                        prelude.begin, prelude.end - prelude.begin)))
-                                    .append("'")
-                                    .view());
+            warn(tokens_[prelude.begin].position, MessageBuilder()
+                                                      .append("expected '{' after '")
+                                                      .append(source_text(tokens_of(prelude)))
+                                                      .append("'")
+                                                      .view());
             return range.end;
         }
         const std::size_t end = std::min(block_end(tokens_, open), range.end);
-        // A block that the file does not close ends at the end of the file.
-        const std::size_t block_last =
-            tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
+        if (context.depth >= max_block_depth) {
+            warn(tokens_[range.begin].position,
+                 MessageBuilder()
+                     .append("the rule '")
+                     .append(source_text(tokens_of(prelude)))
+                     .append("' is nested too deep: it has no effect")
+                     .view());
+            return end;
+        }
         const std::expected<bool, Error> selectors =
-            parse_selector_list(TokenRange{.begin = index, .end = open});
+            parse_selector_list(TokenRange{.begin = range.begin, .end = open}, context);
         if (!selectors) {
             return std::unexpected(selectors.error());
         }
         // A rule can have a valid list with no selector that can match: its
         // declarations have no use, so they also give no warnings.
-        if (*selectors && selector_count_ != 0) {
-            const auto first_declaration = static_cast<std::uint32_t>(sheet_->declarations_.size());
-            if (const std::expected<void, Error> parsed =
-                    declarations.parse(TokenRange{.begin = open + 1, .end = block_last});
-                !parsed) {
-                return std::unexpected(parsed.error());
-            }
-            if (const std::expected<void, Error> added = sheet_->rules_.push_back(Rule{
-                    .first_selector = first_selector_,
-                    .selector_count = selector_count_,
-                    .first_declaration = first_declaration,
-                    .declaration_count = static_cast<std::uint32_t>(sheet_->declarations_.size()) -
-                                         first_declaration,
-                    .media_block = media_block,
-                });
-                !added) {
-                return std::unexpected(added.error());
-            }
+        if (!*selectors || selector_count_ == 0) {
+            return end;
+        }
+        BlockContext inner = context;
+        inner.in_style_rule = true;
+        inner.first_selector = first_selector_;
+        inner.selector_count = selector_count_;
+        ++inner.depth;
+        if (const std::expected<void, Error> parsed =
+                parse_style_block(content_of(open, end), inner);
+            !parsed) {
+            return std::unexpected(parsed.error());
         }
         return end;
     }
@@ -763,15 +831,11 @@ class StyleSheetParser {
     // after it. A rule with no family does not go into the sheet.
     std::expected<std::size_t, Error> parse_font_face(TokenRange range) noexcept {
         const Token& keyword = tokens_[range.begin];
-        const std::size_t open = find_top_level(
-            tokens_, TokenRange{.begin = range.begin + 1, .end = range.end}, TokenType::open_curly);
-        if (open == range.end) {
+        const AtRule rule = read_at_rule(range);
+        if (!rule.has_block) {
             warn(keyword.position, "the @font-face rule has no block: it has no effect");
-            return range.end;
+            return rule.end;
         }
-        const std::size_t end = std::min(block_end(tokens_, open), range.end);
-        const std::size_t block_last =
-            tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
         FontFaceRule face{
             .family = FontFamily(),
             .min_weight = normal_font_weight,
@@ -781,10 +845,10 @@ class StyleSheetParser {
             .source_count = 0,
             .position = keyword.position,
         };
-        std::size_t index = open + 1;
-        while (index < block_last) {
+        std::size_t index = rule.block.begin;
+        while (index < rule.block.end) {
             const std::size_t stop = find_top_level(
-                tokens_, TokenRange{.begin = index, .end = block_last}, TokenType::semicolon);
+                tokens_, TokenRange{.begin = index, .end = rule.block.end}, TokenType::semicolon);
             if (const std::expected<void, Error> read =
                     read_descriptor(trim(tokens_, TokenRange{.begin = index, .end = stop}), face);
                 !read) {
@@ -797,12 +861,174 @@ class StyleSheetParser {
         if (face.family.word_count == 0) {
             warn(keyword.position, "the @font-face rule has no font-family: it has no effect");
             sheet_->font_sources_.truncate(face.first_source);
-            return end;
+            return rule.end;
         }
         if (const std::expected<void, Error> added = sheet_->font_faces_.push_back(face); !added) {
             return std::unexpected(added.error());
         }
-        return end;
+        return rule.end;
+    }
+
+    // Finds the value of the descriptor `range` of an at-rule, such as
+    // "inherits: false". Gives false, with a warning that has `example`, when
+    // `range` is not a descriptor. `range` is not empty.
+    [[nodiscard]] bool find_descriptor_value(TokenRange range, std::string_view example,
+                                             TokenRange& value) const noexcept {
+        const Token& name = tokens_[range.begin];
+        const std::size_t colon = find_top_level(tokens_, range, TokenType::colon);
+        if (name.type != TokenType::ident || colon == range.end ||
+            !trim(tokens_, TokenRange{.begin = range.begin + 1, .end = colon}).empty()) {
+            warn(name.position, MessageBuilder()
+                                    .append("expected a descriptor such as '")
+                                    .append(example)
+                                    .append("'")
+                                    .view());
+            return false;
+        }
+        value = trim(tokens_, TokenRange{.begin = colon + 1, .end = range.end});
+        return true;
+    }
+
+    // Reads an @property rule at the start of `range`, and gives the index
+    // after it. A rule that is not valid does not go into the sheet.
+    std::expected<std::size_t, Error> parse_property_rule(TokenRange range,
+                                                          const BlockContext& context) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        const AtRule rule = read_at_rule(range);
+        if (!rule.has_block) {
+            warn(keyword.position, "the @property rule has no block: it has no effect");
+            return rule.end;
+        }
+        const Token& name = tokens_[rule.prelude.begin];
+        if (rule.prelude.end != rule.prelude.begin + 1 || name.type != TokenType::ident ||
+            !name.value.starts_with("--") || name.value.size() == 2) {
+            warn(keyword.position, "the @property rule needs one name that starts with '--': it "
+                                   "has no effect");
+            return rule.end;
+        }
+        PropertyDescriptors read;
+        for (std::size_t index = rule.block.begin; index < rule.block.end;) {
+            const std::size_t stop = find_top_level(
+                tokens_, TokenRange{.begin = index, .end = rule.block.end}, TokenType::semicolon);
+            read_property_descriptor(trim(tokens_, TokenRange{.begin = index, .end = stop}), read);
+            index = stop + 1;
+        }
+        if (read.start_value_not_valid) {
+            return rule.end;
+        }
+        // Only the syntax "*" accepts an empty value, or none.
+        if (!read.has_syntax || !read.has_inherits ||
+            (!read.any_syntax && read.start_value.empty())) {
+            warn(keyword.position, "the @property rule needs syntax, inherits and, when its syntax "
+                                   "is not '*', initial-value: it has no effect");
+            return rule.end;
+        }
+        if (read.zero_is_length && read.start_value.end == read.start_value.begin + 1) {
+            // A minifier writes 0px as 0. Only this rule uses the token.
+            Token& value = sheet_->tokens_[read.start_value.begin];
+            if (value.type == TokenType::number && value.number == 0.0) {
+                value.type = TokenType::dimension;
+                value.text = "0px";
+                value.value = "px";
+            }
+        }
+        return sheet_->property_rules_
+            .push_back(PropertyRule{
+                .name = name.value,
+                .inherits = read.inherits,
+                .any_syntax = read.any_syntax,
+                .has_start_value = read.has_start_value,
+                .first_token = static_cast<std::uint32_t>(read.start_value.begin),
+                .token_count =
+                    static_cast<std::uint32_t>(read.start_value.end - read.start_value.begin),
+                .media_block = context.media_block,
+                .layer = context.layer,
+            })
+            .transform([&rule] noexcept { return rule.end; });
+    }
+
+    // The descriptors of an @property rule.
+    struct PropertyDescriptors {
+        bool has_syntax = false;
+        bool any_syntax = false;
+        // A 0 with no unit is a length in this syntax, and not a number.
+        bool zero_is_length = false;
+        bool has_inherits = false;
+        bool inherits = false;
+        bool has_start_value = false;
+        // The start value makes the full rule not valid, as in Chrome.
+        bool start_value_not_valid = false;
+        TokenRange start_value{.begin = 0, .end = 0};
+    };
+
+    // True for the syntax "*", also with white space around it.
+    static bool is_any_syntax(std::string_view syntax) noexcept {
+        const std::size_t star = syntax.find('*');
+        return star != std::string_view::npos &&
+               std::ranges::all_of(syntax.substr(0, star), is_white_space) &&
+               std::ranges::all_of(syntax.substr(star + 1), is_white_space);
+    }
+
+    // Reads one descriptor of an @property rule into `read`. The library does
+    // not check the start value against the syntax.
+    void read_property_descriptor(TokenRange range, PropertyDescriptors& read) const noexcept {
+        TokenRange value_range{.begin = 0, .end = 0};
+        if (range.empty() || !find_descriptor_value(range, "inherits: false", value_range)) {
+            return;
+        }
+        const Token& name = tokens_[range.begin];
+        const std::span<const Token> value = tokens_of(value_range);
+        bool valid = value.size() == 1;
+        if (equals_ignoring_ascii_case(name.value, "syntax")) {
+            valid = valid && value[0].type == TokenType::string && !value[0].value.empty();
+            if (valid) {
+                read.has_syntax = true;
+                const std::string_view syntax = value[0].value;
+                read.any_syntax = is_any_syntax(syntax);
+                read.zero_is_length = syntax.find("<length") <
+                                      std::min(syntax.find("<number"), syntax.find("<integer"));
+            }
+        } else if (equals_ignoring_ascii_case(name.value, "inherits")) {
+            valid = valid && (is_ident(value[0], "true") || is_ident(value[0], "false"));
+            if (valid) {
+                read.has_inherits = true;
+                read.inherits = is_ident(value[0], "true");
+            }
+        } else if (equals_ignoring_ascii_case(name.value, "initial-value")) {
+            valid = std::ranges::none_of(
+                value, [](const Token& token) noexcept { return is_delim(token, '!'); });
+            if (valid) {
+                valid = !has_var(value) && css_wide_keyword(value) == CssWideKeyword::none;
+                read.start_value_not_valid = !valid;
+                read.has_start_value = true;
+                read.start_value = value_range;
+            }
+        } else {
+            warn(name.position, MessageBuilder()
+                                    .append("the @property descriptor '")
+                                    .append(name.text)
+                                    .append("' is not supported")
+                                    .view());
+            return;
+        }
+        if (!valid) {
+            const SourcePosition position = value.empty() ? name.position : value.front().position;
+            warn_descriptor(name, value, position, "@property");
+        }
+    }
+
+    // The warning for a value that a descriptor does not accept.
+    void warn_descriptor(const Token& name, std::span<const Token> value, SourcePosition position,
+                         std::string_view rule) const noexcept {
+        MessageBuilder message;
+        message.append("the value '");
+        write_tokens(value, message);
+        message.append("' of the ")
+            .append(rule)
+            .append(" descriptor '")
+            .append(name.text)
+            .append("' is not valid");
+        warn(position, message.view());
     }
 
     // Reads one descriptor of an @font-face rule, such as "src: url(a.ttf)".
@@ -812,15 +1038,11 @@ class StyleSheetParser {
         }
         const Token& name = tokens_[range.begin];
         const std::size_t colon = find_top_level(tokens_, range, TokenType::colon);
-        if (name.type != TokenType::ident || colon == range.end ||
-            !trim(tokens_, TokenRange{.begin = range.begin + 1, .end = colon}).empty()) {
-            warn(name.position, "expected a descriptor such as 'src: url(font.ttf)'");
+        TokenRange value_range{.begin = 0, .end = 0};
+        if (!find_descriptor_value(range, "src: url(font.ttf)", value_range)) {
             return {};
         }
-        const TokenRange value_range =
-            trim(tokens_, TokenRange{.begin = colon + 1, .end = range.end});
-        const std::span<const Token> value =
-            tokens_.subspan(value_range.begin, value_range.end - value_range.begin);
+        const std::span<const Token> value = tokens_of(value_range);
         const SourcePosition position =
             value.empty() ? tokens_[colon].position : value.front().position;
         bool valid = !value.empty();
@@ -852,13 +1074,7 @@ class StyleSheetParser {
             return {};
         }
         if (!valid) {
-            MessageBuilder message;
-            message.append("the value '");
-            write_tokens(value, message);
-            message.append("' of the @font-face descriptor '")
-                .append(name.text)
-                .append("' is not valid");
-            warn(position, message.view());
+            warn_descriptor(name, value, position, "@font-face");
         }
         return {};
     }
@@ -1001,56 +1217,358 @@ class StyleSheetParser {
                equals_ignoring_ascii_case(name.value, "opentype");
     }
 
-    static bool is_media_rule(const Token& keyword) noexcept {
-        return equals_ignoring_ascii_case(keyword.value, "media");
-    }
-
     // Reads an @media rule at the start of `range`: its query list and the
     // rules of its block. Gives the index after the rule.
-    // NOLINTNEXTLINE(misc-no-recursion): max_media_depth limits the depth.
-    std::expected<std::size_t, Error> parse_media_rule(TokenRange range, std::uint32_t parent,
-                                                       int depth) noexcept {
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<std::size_t, Error> parse_media_rule(TokenRange range,
+                                                       const BlockContext& context) noexcept {
         const Token& keyword = tokens_[range.begin];
-        const std::size_t open = find_semicolon_or_block(
-            tokens_, TokenRange{.begin = range.begin + 1, .end = range.end});
-        if (open >= range.end || tokens_[open].type != TokenType::open_curly) {
-            diagnostics_.report(Severity::warning, keyword.position,
-                                "the @media rule has no block: it has no effect");
-            return std::min(open + 1, range.end);
+        const AtRule rule = read_at_rule(range);
+        if (!rule.has_block) {
+            warn(keyword.position, "the @media rule has no block: it has no effect");
+            return rule.end;
         }
-        const std::size_t end = std::min(block_end(tokens_, open), range.end);
-        if (depth >= max_media_depth) {
-            diagnostics_.report(Severity::warning, keyword.position,
-                                "the @media rule is nested too deep: it has no effect");
-            return end;
+        if (!check_depth(keyword, context)) {
+            return rule.end;
         }
-        const std::expected<std::uint32_t, Error> root =
-            parse_media_query_list(tokens_.subspan(range.begin + 1, open - range.begin - 1),
-                                   keyword.position, sheet_->media_nodes_, diagnostics_);
+        const std::expected<std::uint32_t, Error> root = parse_media_query_list(
+            tokens_of(rule.prelude), keyword.position, sheet_->media_nodes_, diagnostics_);
         if (!root) {
             return std::unexpected(root.error());
         }
-        if (const std::expected<void, Error> added =
-                sheet_->media_blocks_.push_back(MediaBlock{.root = *root, .parent = parent});
+        if (const std::expected<void, Error> added = sheet_->media_blocks_.push_back(
+                MediaBlock{.root = *root, .parent = context.media_block});
             !added) {
             return std::unexpected(added.error());
         }
-        const auto block = static_cast<std::uint32_t>(sheet_->media_blocks_.size());
-        const std::size_t block_last =
-            tokens_[end - 1].type == TokenType::close_curly && end - 1 != open ? end - 1 : end;
-        if (const std::expected<void, Error> parsed =
-                parse_rules(TokenRange{.begin = open + 1, .end = block_last}, block, depth + 1);
+        BlockContext inner = context;
+        inner.media_block = static_cast<std::uint32_t>(sheet_->media_blocks_.size());
+        return parse_block(rule, inner);
+    }
+
+    // Reads an @supports rule at the start of `range`: its block, when its
+    // condition is true. Gives the index after the rule.
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<std::size_t, Error> parse_supports_rule(TokenRange range,
+                                                          const BlockContext& context) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        const AtRule rule = read_at_rule(range);
+        if (!rule.has_block || rule.prelude.empty()) {
+            warn(keyword.position, rule.has_block
+                                       ? "the @supports rule has no condition: it has no effect"
+                                       : "the @supports rule has no block: it has no effect");
+            return rule.end;
+        }
+        const std::expected<bool, Error> supported = read_condition(rule.prelude, 0);
+        if (!supported) {
+            return std::unexpected(supported.error());
+        }
+        if (!*supported || !check_depth(keyword, context)) {
+            return rule.end;
+        }
+        return parse_block(rule, context);
+    }
+
+    // The deepest nesting of parentheses in an @supports condition.
+    static constexpr int max_condition_depth = 32;
+
+    // Gives the answer of an @supports condition: "not" with a part in
+    // parentheses, or such parts with "and" or with "or" between them. In
+    // parentheses, `depth` is more than 0, and it can also be a declaration.
+    // Each part of the condition with a mistake is false and gives a warning.
+    // `range` has no white space at its ends, and is not empty.
+    // NOLINTNEXTLINE(misc-no-recursion): max_condition_depth limits the depth.
+    std::expected<bool, Error> read_condition(TokenRange range, int depth) noexcept {
+        if (depth > max_condition_depth) {
+            return condition_mistake(range);
+        }
+        const std::size_t next =
+            trim(tokens_, TokenRange{.begin = range.begin + 1, .end = range.end}).begin;
+        if (depth > 0 && tokens_[range.begin].type == TokenType::ident && next < range.end &&
+            tokens_[next].type == TokenType::colon) {
+            return supports_declaration(range);
+        }
+        return read_condition_parts(range, depth);
+    }
+
+    // Gives the answer of the parts in parentheses of an @supports condition.
+    // The rest is as for read_condition().
+    // NOLINTNEXTLINE(misc-no-recursion): max_condition_depth limits the depth.
+    std::expected<bool, Error> read_condition_parts(TokenRange range, int depth) noexcept {
+        const auto skip_white_space = [this, range](std::size_t index) noexcept {
+            return trim(tokens_, TokenRange{.begin = index, .end = range.end}).begin;
+        };
+        std::size_t index = range.begin;
+        const bool negated = is_ident(tokens_[index], "not");
+        if (negated) {
+            index = skip_white_space(index + 1);
+        }
+        // The word between the parts: all of them must be the same.
+        std::string_view word;
+        bool result = true;
+        while (true) {
+            const TokenType type = index == range.end ? TokenType::whitespace : tokens_[index].type;
+            if (type != TokenType::open_paren && type != TokenType::function) {
+                return condition_mistake(TokenRange{
+                    .begin = index == range.end ? range.begin : index,
+                    .end = range.end,
+                });
+            }
+            const std::expected<bool, Error> part = read_condition_part(range, index, depth);
+            if (!part) {
+                return part;
+            }
+            result = word == "or" ? result || *part : result && *part;
+            index = skip_white_space(index);
+            if (index == range.end) {
+                return result != negated;
+            }
+            std::string_view next_word;
+            if (is_ident(tokens_[index], "and")) {
+                next_word = "and";
+            } else if (is_ident(tokens_[index], "or")) {
+                next_word = "or";
+            }
+            const std::size_t after_word = skip_white_space(index + 1);
+            if (next_word.empty() || negated || (!word.empty() && word != next_word) ||
+                after_word == range.end) {
+                return condition_mistake(TokenRange{.begin = index, .end = range.end});
+            }
+            word = next_word;
+            index = after_word;
+        }
+    }
+
+    // Gives false, with a warning for the part `range` of an @supports
+    // condition.
+    [[nodiscard]] bool condition_mistake(TokenRange range) const noexcept {
+        warn(tokens_[range.begin].position,
+             MessageBuilder()
+                 .append("the part '")
+                 .append(source_text(tokens_of(range)))
+                 .append("' of the @supports condition is not valid: it is false")
+                 .view());
+        return false;
+    }
+
+    // Reads the part of an @supports condition at `index`, which is a
+    // condition in parentheses or a function such as selector(), and moves
+    // `index` after it.
+    // NOLINTNEXTLINE(misc-no-recursion): max_condition_depth limits the depth.
+    std::expected<bool, Error> read_condition_part(TokenRange range, std::size_t& index,
+                                                   int depth) noexcept {
+        const std::size_t open = index;
+        const Token& first = tokens_[open];
+        index = std::min(block_end(tokens_.first(range.end), open), range.end);
+        const TokenRange part{.begin = open, .end = index};
+        const TokenRange content = trim(tokens_, content_of(open, index));
+        const bool is_function = first.type == TokenType::function;
+        // A browser has these tests for the formats of web fonts.
+        if (is_function && (equals_ignoring_ascii_case(first.value, "font-tech") ||
+                            equals_ignoring_ascii_case(first.value, "font-format"))) {
+            return false;
+        }
+        if (content.empty() ||
+            (is_function && !equals_ignoring_ascii_case(first.value, "selector"))) {
+            return condition_mistake(part);
+        }
+        return is_function ? supports_selector(content) : read_condition(content, depth + 1);
+    }
+
+    // True when the library supports the declaration `range`: it uses the
+    // declaration with no warning.
+    std::expected<bool, Error> supports_declaration(TokenRange range) noexcept {
+        if (find_top_level(tokens_, range, TokenType::semicolon) != range.end) {
+            return condition_mistake(range);
+        }
+        bool warned = false;
+        const DiagnosticSink sink(
+            [](void* user_data, const Diagnostic& /*diagnostic*/) noexcept {
+                *static_cast<bool*>(user_data) = true;
+            },
+            &warned);
+        // The declaration goes into the list of the sheet only for this test.
+        const std::size_t count = sheet_->declarations_.size();
+        const std::expected<void, Error> parsed =
+            DeclarationParser(DeclarationSource::style_rule, tokens_, sink, sheet_->declarations_,
+                              math_)
+                .parse_declaration(range);
+        sheet_->declarations_.truncate(count);
+        return parsed.transform([&warned] noexcept { return !warned; });
+    }
+
+    // True when the library supports the selector `range`, with all of its
+    // parts.
+    std::expected<bool, Error> supports_selector(TokenRange range) noexcept {
+        const ListEnd start = list_end();
+        pseudo_element_ = TokenRange{.begin = 0, .end = 0};
+        skipped_ = TokenRange{.begin = 0, .end = 0};
+        // '&' is valid, but a relative selector such as "> a" is not.
+        set_nesting(BlockContext());
+        const std::expected<bool, Error> parsed = read_list(range, false, 0);
+        cut(start);
+        return parsed.transform([this](bool valid) noexcept {
+            return valid && list_size_ == 1 && pseudo_element_.empty() && skipped_.empty();
+        });
+    }
+
+    // Reads the block of `rule`. `context` is the context around the rule,
+    // with the part of the rule itself. Gives the index after the rule.
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<std::size_t, Error> parse_block(const AtRule& rule,
+                                                  BlockContext context) noexcept {
+        ++context.depth;
+        if (const std::expected<void, Error> parsed = context.in_style_rule
+                                                          ? parse_style_block(rule.block, context)
+                                                          : parse_rules(rule.block, context);
             !parsed) {
             return std::unexpected(parsed.error());
         }
-        return end;
+        return rule.end;
     }
 
-    // Reads the selector list of a rule. Gives false, with a warning, when a
+    // Reads the block of a style rule, or of an at-rule in one: declarations
+    // and nested rules. The declarations between two nested rules make a rule
+    // of their own, with the selectors of `context`, so that the order of the
+    // rules is the order in the text.
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<void, Error> parse_style_block(TokenRange range,
+                                                 const BlockContext& context) noexcept {
+        DeclarationParser declarations(DeclarationSource::style_rule, tokens_, diagnostics_,
+                                       sheet_->declarations_, math_);
+        std::size_t index = range.begin;
+        while (true) {
+            const auto first = static_cast<std::uint32_t>(sheet_->declarations_.size());
+            std::expected<std::size_t, Error> next =
+                declarations.parse(TokenRange{.begin = index, .end = range.end});
+            if (!next) {
+                return std::unexpected(next.error());
+            }
+            const auto count = static_cast<std::uint32_t>(sheet_->declarations_.size()) - first;
+            if (count != 0) {
+                if (const std::expected<void, Error> added = sheet_->rules_.push_back(Rule{
+                        .first_selector = context.first_selector,
+                        .selector_count = context.selector_count,
+                        .first_declaration = first,
+                        .declaration_count = count,
+                        .media_block = context.media_block,
+                        .layer = context.layer,
+                    });
+                    !added) {
+                    return added;
+                }
+            }
+            if (*next == range.end) {
+                return {};
+            }
+            const TokenRange rest{.begin = *next, .end = range.end};
+            next = tokens_[rest.begin].type == TokenType::at_keyword
+                       ? parse_at_rule(rest, context, declarations)
+                       : parse_style_rule(rest, context);
+            if (!next) {
+                return std::unexpected(next.error());
+            }
+            index = *next;
+        }
+    }
+
+    // Reads an @layer rule at the start of `range`: a statement with names, or
+    // a block with one name or none. Gives the index after the rule.
+    // NOLINTNEXTLINE(misc-no-recursion): max_block_depth limits the depth.
+    std::expected<std::size_t, Error> parse_layer_rule(TokenRange range,
+                                                       const BlockContext& context) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        const AtRule rule = read_at_rule(range);
+        if (!rule.has_block && rule.prelude.empty()) {
+            warn(keyword.position, "the @layer rule has no name and no block: it has no effect");
+            return rule.end;
+        }
+        if (!rule.has_block && context.in_style_rule) {
+            warn(keyword.position, "an @layer rule with no block has no effect in a style rule");
+            return rule.end;
+        }
+        if (rule.has_block && !check_depth(keyword, context)) {
+            return rule.end;
+        }
+        if (!has_layer_names(rule)) {
+            warn(keyword.position,
+                 MessageBuilder()
+                     .append("the @layer rule with '")
+                     .append(source_text(tokens_of(rule.prelude)))
+                     .append(rule.has_block ? "' is not valid: use one name, such as a or a.b"
+                                            : "' is not valid: use names, such as a, a.b")
+                     .view());
+            return rule.end;
+        }
+        // A block with no name has one item, which is empty.
+        BlockContext inner = context;
+        for (std::size_t index = rule.prelude.begin; index <= rule.prelude.end;) {
+            const std::expected<std::uint32_t, Error> layer =
+                add_layer(next_item(rule.prelude, index), context);
+            if (!layer) {
+                return std::unexpected(layer.error());
+            }
+            inner.layer = *layer;
+        }
+        return rule.has_block ? parse_block(rule, inner)
+                              : std::expected<std::size_t, Error>(rule.end);
+    }
+
+    // True when the names of an @layer rule are valid: a block has one name or
+    // none, and a statement has a list.
+    [[nodiscard]] bool has_layer_names(const AtRule& rule) const noexcept {
+        if (rule.has_block) {
+            return rule.prelude.empty() || is_layer_name(rule.prelude);
+        }
+        std::size_t index = rule.prelude.begin;
+        while (index <= rule.prelude.end) {
+            if (!is_layer_name(next_item(rule.prelude, index))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // True for a layer name such as "a" or "a.b", with no white space in it.
+    [[nodiscard]] bool is_layer_name(TokenRange range) const noexcept {
+        const std::size_t count = range.end - range.begin;
+        for (std::size_t offset = 0; offset < count; ++offset) {
+            const Token& token = tokens_[range.begin + offset];
+            if (offset % 2 == 0 ? token.type != TokenType::ident : !is_delim(token, '.')) {
+                return false;
+            }
+        }
+        return count % 2 == 1;
+    }
+
+    // Adds a use for each part of the layer name `name`, or one use with no
+    // name when it is empty. Gives the last use (its index plus one).
+    std::expected<std::uint32_t, Error> add_layer(TokenRange name,
+                                                  const BlockContext& context) noexcept {
+        std::uint32_t layer = context.layer;
+        // The next part is after the '.'.
+        const std::size_t end = name.empty() ? name.begin + 1 : name.end;
+        for (std::size_t index = name.begin; index < end; index += 2) {
+            if (const std::expected<void, Error> added = sheet_->layer_uses_.push_back(LayerUse{
+                    .name = name.empty() ? std::string_view() : tokens_[index].value,
+                    .parent = layer,
+                    .media_block = context.media_block,
+                });
+                !added) {
+                return std::unexpected(added.error());
+            }
+            layer = static_cast<std::uint32_t>(sheet_->layer_uses_.size());
+        }
+        return layer;
+    }
+
+    // Reads the selector list of a rule in `context`. Gives false, with a warning, when a
     // selector is not valid or not supported: then a browser drops the full
     // rule. When no element can match a selector of the list, the list does
     // not go into the sheet, and selector_count_ is 0.
-    std::expected<bool, Error> parse_selector_list(TokenRange range) noexcept {
+    std::expected<bool, Error> parse_selector_list(TokenRange range,
+                                                   const BlockContext& context) noexcept {
+        set_nesting(context);
         first_selector_ = static_cast<std::uint32_t>(sheet_->selectors_.size());
         selector_count_ = 0;
         pseudo_element_ = TokenRange{.begin = 0, .end = 0};
@@ -1093,6 +1611,20 @@ class StyleSheetParser {
         selector_count_ = list_size_;
         note_tests(start.simple_selectors);
         return true;
+    }
+
+    // Sets the meaning of '&' in the next selectors.
+    void set_nesting(const BlockContext& context) noexcept {
+        is_nested_ = context.in_style_rule;
+        nesting_ =
+            SimpleSelector{.kind = SimpleSelectorKind::selector_list, .name = {}, .value = {}};
+        nesting_.list_test = ListTest::nesting;
+        nesting_.first_selector = context.first_selector;
+        nesting_.selector_count = context.selector_count;
+        if (!is_nested_) {
+            nesting_.kind = SimpleSelectorKind::pseudo_class;
+            nesting_.pseudo_class = PseudoClass::top_level_nesting;
+        }
     }
 
     // Tells the sheet what the simple selectors from `first` on test.
@@ -1154,9 +1686,12 @@ class StyleSheetParser {
     }
 
     // The deepest nesting of lists in pseudo-classes such as :not(). A deeper
-    // list is not supported, so that the parser and the matcher stay inside a
-    // small stack.
+    // list is not supported, so that the parser stays inside a small stack.
     static constexpr int max_list_depth = 16;
+    // The largest Selector::list_depth and Selector::size. They keep the
+    // matcher inside a small stack, and its work small.
+    static constexpr std::uint32_t max_matched_depth = 32;
+    static constexpr std::uint32_t max_selector_size = 10000;
 
     // A selector in an :is() or :where() that is not valid or not supported.
     static constexpr Selector skipped_selector{
@@ -1164,6 +1699,8 @@ class StyleSheetParser {
         .compound_count = 0,
         .specificity = 0,
         .matches_nothing = true,
+        .list_depth = 0,
+        .size = 0,
     };
 
     void note_skipped(TokenRange item) noexcept {
@@ -1225,21 +1762,34 @@ class StyleSheetParser {
     }
 
     // Reads the lists in the pseudo-classes of the selector `number`, and
-    // sets its specificity. Gives false when such a list makes the selector
+    // sets its specificity and its size. Gives false when such a list makes the selector
     // not valid or not supported.
     // NOLINTNEXTLINE(misc-no-recursion): max_list_depth limits the depth.
     std::expected<bool, Error> read_inner_lists(std::uint32_t number, int depth) noexcept {
         // The arrays can move in each step, so this keeps no references.
         const Selector selector = sheet_->selectors_[number];
         std::uint32_t specificity = 0;
+        std::uint32_t list_depth = 0;
+        std::uint32_t size = 0;
         for (std::uint32_t offset = 0; offset < selector.compound_count; ++offset) {
             const Compound compound = sheet_->compounds_[selector.first_compound + offset];
             for (std::uint32_t index = compound.first_simple;
                  index < compound.first_simple + compound.simple_count; ++index) {
+                ++size;
                 if (sheet_->simple_selectors_[index].kind == SimpleSelectorKind::selector_list) {
                     const std::expected<bool, Error> read = read_inner_list(index, depth + 1);
                     if (!read || !*read) {
                         return read;
+                    }
+                    SimpleSelector& list = sheet_->simple_selectors_[index];
+                    for (const Selector& inner : sheet_->selectors_.span().subspan(
+                             list.first_selector, list.selector_count)) {
+                        size += inner.size;
+                        list.has_inner_lists = list.has_inner_lists || inner.list_depth > 0;
+                        list_depth = std::max(list_depth, inner.list_depth + 1U);
+                        if (size > max_selector_size || list_depth > max_matched_depth) {
+                            return false;
+                        }
                     }
                 }
                 specificity =
@@ -1247,6 +1797,9 @@ class StyleSheetParser {
             }
         }
         sheet_->selectors_[number].specificity = specificity;
+        sheet_->selectors_[number].list_depth = static_cast<std::uint8_t>(list_depth);
+        sheet_->selectors_[number].size =
+            static_cast<std::uint16_t>(std::min(size, max_selector_size));
         return true;
     }
 
@@ -1254,6 +1807,9 @@ class StyleSheetParser {
     // NOLINTNEXTLINE(misc-no-recursion): max_list_depth limits the depth.
     std::expected<bool, Error> read_inner_list(std::uint32_t number, int depth) noexcept {
         const SimpleSelector simple = sheet_->simple_selectors_[number];
+        if (simple.list_test == ListTest::nesting) {
+            return true;
+        }
         const TokenRange all{
             .begin = simple.first_selector,
             .end = std::size_t{simple.first_selector} + simple.selector_count,
@@ -1290,8 +1846,9 @@ class StyleSheetParser {
             return type_specificity;
         case SimpleSelectorKind::id:
             return id_specificity;
-        case SimpleSelectorKind::class_name:
         case SimpleSelectorKind::pseudo_class:
+            return simple.pseudo_class == PseudoClass::top_level_nesting ? 0 : class_specificity;
+        case SimpleSelectorKind::class_name:
         case SimpleSelectorKind::attribute:
         case SimpleSelectorKind::position:
             return class_specificity;
@@ -1305,7 +1862,11 @@ class StyleSheetParser {
         std::uint32_t most = 0;
         for (const Selector& selector :
              sheet_->selectors_.span().subspan(simple.first_selector, simple.selector_count)) {
-            most = std::max(most, selector.specificity);
+            // As in Chrome, '&' does not count a selector with a
+            // pseudo-element.
+            if (simple.list_test != ListTest::nesting || !selector.matches_nothing) {
+                most = std::max(most, selector.specificity);
+            }
         }
         return simple.list_test == ListTest::host ? add_specificity(class_specificity, most) : most;
     }
@@ -1521,6 +2082,10 @@ class StyleSheetParser {
             simple.kind = SimpleSelectorKind::universal;
             return first;
         }
+        if (is_delim(token, '&')) {
+            simple = nesting_;
+            return true;
+        }
         if (token.type == TokenType::hash) {
             simple.kind = SimpleSelectorKind::id;
             return token.hash_is_id;
@@ -1592,6 +2157,37 @@ class StyleSheetParser {
         return index != before && index != range.end;
     }
 
+    // Starts the selector `range` of a nested rule: a selector with no '&', or
+    // with a combinator at its start, gets a '&' before it. Moves `index` to
+    // its first compound, and sets the `combinator` before it. Gives false
+    // when no compound comes after the combinator.
+    std::expected<bool, Error> start_nested(TokenRange range, std::size_t& index,
+                                            Combinator& combinator) noexcept {
+        const Token& first = tokens_[range.begin];
+        const bool is_relative =
+            is_delim(first, '>') || is_delim(first, '+') || is_delim(first, '~');
+        const bool has_nesting = std::ranges::any_of(
+            tokens_of(range), [](const Token& token) noexcept { return is_delim(token, '&'); });
+        if (has_nesting && !is_relative) {
+            return true;
+        }
+        const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
+        if (const std::expected<void, Error> added = sheet_->simple_selectors_.push_back(nesting_);
+            !added) {
+            return std::unexpected(added.error());
+        }
+        if (const std::expected<void, Error> added = sheet_->compounds_.push_back(Compound{
+                .first_simple = first_simple,
+                .simple_count = 1,
+                .combinator = Combinator::none,
+            });
+            !added) {
+            return std::unexpected(added.error());
+        }
+        combinator = Combinator::descendant;
+        return !is_relative || parse_combinator(range, index, combinator);
+    }
+
     // True for :host and :host().
     static bool is_host(const SimpleSelector& simple) noexcept {
         return simple.kind == SimpleSelectorKind::selector_list
@@ -1613,6 +2209,12 @@ class StyleSheetParser {
         bool has_pseudo_element = false;
         std::size_t index = range.begin;
         Combinator combinator = Combinator::none;
+        if (is_nested_ && !inner) {
+            const std::expected<bool, Error> started = start_nested(range, index, combinator);
+            if (!started || !*started) {
+                return started;
+            }
+        }
         while (true) {
             const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
             const std::expected<std::uint32_t, Error> simple_count = parse_compound(range, index);
@@ -1651,6 +2253,8 @@ class StyleSheetParser {
                 .compound_count = static_cast<std::uint32_t>(compounds.size()),
                 .specificity = 0,
                 .matches_nothing = has_pseudo_element || has_host,
+                .list_depth = 0,
+                .size = 0,
             })
             .transform([] noexcept { return true; });
     }
@@ -1671,6 +2275,10 @@ class StyleSheetParser {
     // made it give false.
     std::uint32_t list_size_ = 0;
     TokenRange failed_{.begin = 0, .end = 0};
+    // True for the selectors of a nested rule, and what '&' is in the
+    // selectors that the parser reads now.
+    bool is_nested_ = false;
+    SimpleSelector nesting_{.kind = SimpleSelectorKind::universal, .name = {}, .value = {}};
 };
 
 CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {
@@ -1765,9 +2373,9 @@ StyleSheet::StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noex
     : text_(allocator, tag), decoded_(allocator, tag), tokens_(allocator, tag),
       simple_selectors_(allocator, tag), compounds_(allocator, tag), selectors_(allocator, tag),
       declarations_(allocator, tag), rules_(allocator, tag), media_nodes_(allocator, tag),
-      media_blocks_(allocator, tag), font_faces_(allocator, tag), font_sources_(allocator, tag),
-      link_media_text_(allocator, tag), link_media_decoded_(allocator, tag),
-      link_media_tokens_(allocator, tag) {}
+      media_blocks_(allocator, tag), layer_uses_(allocator, tag), property_rules_(allocator, tag),
+      font_faces_(allocator, tag), font_sources_(allocator, tag), link_media_text_(allocator, tag),
+      link_media_decoded_(allocator, tag), link_media_tokens_(allocator, tag) {}
 
 bool StyleSheet::block_matches(std::uint32_t block, const Viewport& viewport) const noexcept {
     while (block != 0) {
@@ -1950,7 +2558,7 @@ InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
         }
         // The views of the tokens point into the DOM text, so the token list
         // can grow and move.
-        if (const std::expected<void, Error> parsed =
+        if (const std::expected<std::size_t, Error> parsed =
                 DeclarationParser(DeclarationSource::style_attribute, tokens.span(), diagnostics,
                                   declarations, math)
                     .parse(TokenRange{.begin = first_token, .end = tokens.size()});
