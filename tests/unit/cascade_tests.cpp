@@ -498,7 +498,7 @@ TEST_CASE("cascade reads the pseudo-elements that a browser reads, and drops a r
         const std::string sheet = std::string(valid) + ", p { width: 1px }";
         const Cascade cascade("<p id=\"a\"></p>", {sheet});
         CHECK(cascade.value("a", "width") == "1px");
-        CHECK(cascade.diagnostics().find("the pseudo-element '") != std::string::npos);
+        CHECK(cascade.diagnostics().contains("the pseudo-element '"));
     }
     for (const std::string_view invalid : {
              "::-moz-placeholder",

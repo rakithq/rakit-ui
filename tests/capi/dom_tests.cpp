@@ -52,8 +52,18 @@ TEST_CASE("query selector gives invalid argument for a selector that the CSS fil
     const InputFixture screen(host, R"x(<p class="item" id="b"></p>)x", "");
     REQUIRE(screen.ok());
 
-    for (const std::string_view selector : {"", "  ", "p + p", "p::-moz-any", "p::before b",
-                                            "p::before, p + p", ":host(p)", ".item {", "p,", "#"}) {
+    for (const std::string_view selector : {
+             "",
+             "  ",
+             "p + p",
+             "p::-moz-any",
+             "p::before b",
+             "p::before, p + p",
+             ":host(p)",
+             ".item {",
+             "p,",
+             "#",
+         }) {
         rkui_element found = 7;
         CHECK(rkui_document_query_selector(screen.get(), screen.document(), selector.data(),
                                            selector.size(), &found) == RKUI_ERROR_INVALID_ARGUMENT);
