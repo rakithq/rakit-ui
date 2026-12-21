@@ -345,6 +345,32 @@ TEST_CASE("computed style rejects a property that the library does not support a
                                           buffer.size(), nullptr) == RKUI_ERROR_INVALID_ARGUMENT);
 }
 
+TEST_CASE("computed style rejects a shorthand, also with a logical name") {
+    TestHost host;
+    host.files.add("menu.html", R"(<div id="a" style="border: 1px solid; margin: 1px"></div>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    const rkui_element element = find(context.get(), document, "a");
+    std::array<char, 32> buffer{};
+
+    for (const std::string_view name : {
+             "margin",
+             "border-left",
+             "margin-inline",
+             "border-inline",
+             "border-inline-start",
+             "border-block-end",
+         }) {
+        std::size_t length = 7;
+        CHECK(rkui_element_get_computed_style(context.get(), element, name.data(), name.size(),
+                                              buffer.data(), buffer.size(),
+                                              &length) == RKUI_ERROR_INVALID_ARGUMENT);
+        CHECK(length == 0);
+    }
+}
+
 TEST_CASE("computed style rejects a handle of an unloaded document or of no element") {
     TestHost host;
     host.files.add("menu.html", R"(<div id="a">text</div><p id="b"></p>)");

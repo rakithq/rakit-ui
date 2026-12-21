@@ -406,8 +406,10 @@ constexpr std::size_t side_left = 3;
 constexpr std::size_t side_count = 4;
 
 // The properties that the library supports, other than custom properties:
-// first the longhands, then the shorthands. font-size is first, because em
-// in the other properties uses it.
+// first the longhands, then the shorthands, then the logical names of one
+// other property. font-size is first, because em in the other properties
+// uses it. A style has only physical sides: longhands_of() and
+// physical_property() give the physical side of a logical one.
 enum class Property : std::uint8_t {
     font_size,
     color,
@@ -517,10 +519,68 @@ enum class Property : std::uint8_t {
     border_radius,
     transition,
     inset,
+    // Shorthands of two logical sides. The ones up to border_block_color
+    // take one value for each side.
+    margin_inline,
+    margin_block,
+    padding_inline,
+    padding_block,
+    inset_inline,
+    inset_block,
+    border_inline_width,
+    border_block_width,
+    border_inline_style,
+    border_block_style,
+    border_inline_color,
+    border_block_color,
+    border_inline,
+    border_block,
+    // The logical names of one other property.
+    inline_size,
+    min_inline_size,
+    max_inline_size,
+    block_size,
+    min_block_size,
+    max_block_size,
+    margin_block_start,
+    margin_block_end,
+    margin_inline_start,
+    margin_inline_end,
+    padding_block_start,
+    padding_block_end,
+    padding_inline_start,
+    padding_inline_end,
+    inset_block_start,
+    inset_block_end,
+    inset_inline_start,
+    inset_inline_end,
+    border_block_start,
+    border_block_end,
+    border_inline_start,
+    border_inline_end,
+    border_block_start_width,
+    border_block_end_width,
+    border_inline_start_width,
+    border_inline_end_width,
+    border_block_start_style,
+    border_block_end_style,
+    border_inline_start_style,
+    border_inline_end_style,
+    border_block_start_color,
+    border_block_end_color,
+    border_inline_start_color,
+    border_inline_end_color,
+    border_start_start_radius,
+    border_start_end_radius,
+    border_end_start_radius,
+    border_end_end_radius,
 };
 
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::inset) + 1;
+// The first logical name of one other property.
+constexpr Property first_logical_name = Property::inline_size;
+constexpr std::size_t property_count =
+    static_cast<std::size_t>(Property::border_end_end_radius) + 1;
 constexpr std::size_t nav_direction_count = 4;
 // The events of the sound hooks: one -rk-sound-* property for each one.
 constexpr std::size_t sound_event_count = 6;
@@ -534,13 +594,26 @@ constexpr std::size_t sound_event_of(Property property) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(Property::rk_sound_hover);
 }
 
+// `property` must be a physical property or a shorthand of two sides: see
+// physical_property().
 constexpr bool is_shorthand(Property property) noexcept {
     return static_cast<std::size_t>(property) >= longhand_count;
 }
 
-// The longhands that a property sets: its own longhands for a shorthand, and
-// the property itself for a longhand.
-std::span<const Property> longhands_of(const Property& property) noexcept;
+// The physical property of a logical name such as margin-inline-start, and
+// `property` itself for each other property. Lines go from left to right and
+// from top to bottom.
+//
+// Only this function and longhands_of() know where the start is. A
+// declaration keeps its logical name, and the cascade asks for the physical
+// one for each element. So text from right to left needs only the direction
+// of the element as one more parameter here.
+Property physical_property(Property property) noexcept;
+
+// The physical longhands that a property sets: its own longhands for a
+// shorthand, and the property itself for a longhand. For two logical sides,
+// first the start, then the end.
+std::span<const Property> longhands_of(Property property) noexcept;
 
 // True for a property that inherits: an element with no declaration for it
 // gets the value of its parent.

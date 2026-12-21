@@ -70,7 +70,9 @@ sample (right).*
   ([ADR 0022](docs/adr/0022-css-math-functions.md)).
 - Layout: the box model, block flow and flexbox. `position: relative`
   and `absolute` with insets and `z-index`, which also sets the order of
-  hit tests.
+  hit tests. The logical names of sides and sizes, such as
+  `margin-inline`, `padding-block-start` and `inline-size`, for text from
+  left to right.
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.

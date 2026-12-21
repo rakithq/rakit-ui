@@ -1232,7 +1232,7 @@ class Cascader {
         // takes its part. The next longhand of the same shorthand takes its
         // part from the same copy, when nothing that the value reads
         // changed: a value with var() or a transition value changes it.
-        if (own_field_only(declaration.property, property)) {
+        if (own_field_only(physical_property(declaration.property), property)) {
             // A simple longhand reads and writes only its own value: the
             // copy needs only that value.
             copy_value(property, style, applied_style_);
