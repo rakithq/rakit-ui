@@ -214,12 +214,8 @@ One vertex shader, `solid.vert`, serves all materials. The other inputs are:
 The descriptor sets are the ones of SDL GPU. Change them when your engine
 uses other sets.
 
-Two HLSL files need care at this version:
-
-- `textured.frag.hlsl` does not compile as it is. Remove the sampler argument
-  from its call of `GetDimensions`.
-- `rounded_box.frag.hlsl` compiles with `fxc`, and with `dxc` only with
-  `-HV 2018`.
+The HLSL files compile with `fxc` (shader model 5.1) and with `dxc` (shader
+model 6.0) and its default HLSL version.
 
 ## The renderer
 
