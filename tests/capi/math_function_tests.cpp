@@ -799,12 +799,20 @@ TEST_CASE("the text of a math function with a percentage of a number can be read
     check_values(cases);
 }
 
-// The boxes that a document paints in and after a transition, while another
-// element changes its math function `changes` times.
-static std::string paint_with_changes(int changes) {
+// Gives the element "other" a math function that the document does not have.
+static void add_formula(const InputFixture& screen, int number) {
+    const std::string style = "width: min(100%, " + std::to_string(200 + number) + "px)";
+    CHECK(rkui_element_set_attribute(screen.get(), screen.element("other"), "style", 5,
+                                     style.data(), style.size()) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+}
+
+TEST_CASE("math functions stay as they are when the library frees others") {
     TestHost host;
     const InputFixture screen(
-        host, R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+        host, R"(<div id="hover"></div><div id="a"></div><div id="b"></div><div id="other"></div>)",
+        "#hover { width: 20px; height: 10px }\n"
+        "#hover:hover { width: 21px }\n"
         "#a, #b { width: 100px; height: 40px; background-repeat: no-repeat }\n"
         "#a { border-radius: min(50%, 8px) / max(25%, 7px); "
         "background-image: linear-gradient(90deg, #f00 min(50%, 31px), #00f max(9%, 81px)); "
@@ -813,38 +821,48 @@ static std::string paint_with_changes(int changes) {
         "transform: translate(min(50%, 33px), max(1%, 4px)) rotate(30deg); "
         "transform-origin: max(10%, 21px) min(100%, 3px) }\n"
         "#b { background-image: radial-gradient(max(10%, 25px) min(50%, 15px) at min(10%, 9px) "
-        "max(5%, 12px), #f00, #00f); transform: translate(min(50%, 11px), max(1%, 13px)); "
-        "border-top-left-radius: min(50%, 14px); margin-left: min(50%, 16px); "
-        "transition: transform 1s linear, border-radius 1s linear, margin-left 1s linear }\n"
-        "#b.on { transform: translate(max(1%, 41px), min(50%, 19px)); "
-        "border-top-left-radius: max(1%, 4px); margin-left: max(1%, 46px) }");
-    if (!screen.ok()) {
-        return "no document";
-    }
-    turn(screen, "b", true);
-    CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
-    const rkui_element element = screen.element("c");
-    for (int number = 0; number < changes; ++number) {
-        const std::string style = "width: min(100%, " + std::to_string(200 + number) + "px)";
-        CHECK(rkui_element_set_attribute(screen.get(), element, "style", 5, style.data(),
-                                         style.size()) == RKUI_OK);
-        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
-    }
-    std::string text;
-    for (int step = 0; step < 4; ++step) {
-        CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
+        "max(5%, 12px), #f00, #00f); margin-left: min(50%, 16px) }");
+    REQUIRE(screen.ok());
+    const auto paint = [&screen] {
         rkui_draw_list draw_list{};
         draw_list.struct_size = sizeof(rkui_draw_list);
         CHECK(rkui_render(screen.get(), &draw_list) == RKUI_OK);
-        text += draw_list_text(draw_list);
+        // Only the first frame says that the list changed.
+        const std::string text = draw_list_text(draw_list);
+        return text.substr(text.find("vertices"));
+    };
+    const std::string expected = paint();
+    std::size_t differences = 0;
+    for (int number = 0; number < 600; ++number) {
+        add_formula(screen, number);
+        // A change of :hover computes one style again, and keeps the others.
+        static_cast<void>(screen.move(5.0F, number % 2 == 0 ? 5.0F : 300.0F));
+        CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+        differences += paint() == expected ? 0 : 1;
     }
-    return text;
+    CHECK(differences == 0);
 }
 
-TEST_CASE("math functions stay as they are when the library frees others") {
-    const std::string expected = paint_with_changes(1);
-    CHECK(expected.size() > 100);
-    CHECK(paint_with_changes(1500) == expected);
+TEST_CASE("a transition of math functions turns back in less time after the library frees others") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div><div id="b"></div><div id="other"></div>)",
+                              "#a, #b { height: 9px; transition: all 1s linear }\n"
+                              "#a { width: min(100%, 300px) }\n"
+                              "#a.on { width: min(100%, 100px) }\n"
+                              "#b { width: 100px; transform: translate(min(50%, 30px), 0px) }\n"
+                              "#b.on { transform: translate(min(50%, 10px), 0px) }");
+    REQUIRE(screen.ok());
+    turn(screen, "a", true);
+    turn(screen, "b", true);
+    CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
+    for (int number = 0; number < 600; ++number) {
+        add_formula(screen, number);
+    }
+    turn(screen, "a", false);
+    turn(screen, "b", false);
+    CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
+    CHECK(screen.computed("a", "width") == "300px");
+    CHECK(screen.computed("b", "transform") == "translate(min(50%, 30px), 0px)");
 }
 
 TEST_CASE("math functions that change again and again do not need more and more memory") {
