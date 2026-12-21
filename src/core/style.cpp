@@ -145,6 +145,123 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
     PropertyInfo{.name = "inset", .property = Property::inset},
+    PropertyInfo{.name = "margin-inline", .property = Property::margin_inline},
+    PropertyInfo{.name = "margin-block", .property = Property::margin_block},
+    PropertyInfo{.name = "padding-inline", .property = Property::padding_inline},
+    PropertyInfo{.name = "padding-block", .property = Property::padding_block},
+    PropertyInfo{.name = "inset-inline", .property = Property::inset_inline},
+    PropertyInfo{.name = "inset-block", .property = Property::inset_block},
+    PropertyInfo{.name = "border-inline-width", .property = Property::border_inline_width},
+    PropertyInfo{.name = "border-block-width", .property = Property::border_block_width},
+    PropertyInfo{.name = "border-inline-style", .property = Property::border_inline_style},
+    PropertyInfo{.name = "border-block-style", .property = Property::border_block_style},
+    PropertyInfo{.name = "border-inline-color", .property = Property::border_inline_color},
+    PropertyInfo{.name = "border-block-color", .property = Property::border_block_color},
+    PropertyInfo{.name = "border-inline", .property = Property::border_inline},
+    PropertyInfo{.name = "border-block", .property = Property::border_block},
+    PropertyInfo{.name = "inline-size", .property = Property::inline_size},
+    PropertyInfo{.name = "min-inline-size", .property = Property::min_inline_size},
+    PropertyInfo{.name = "max-inline-size", .property = Property::max_inline_size},
+    PropertyInfo{.name = "block-size", .property = Property::block_size},
+    PropertyInfo{.name = "min-block-size", .property = Property::min_block_size},
+    PropertyInfo{.name = "max-block-size", .property = Property::max_block_size},
+    PropertyInfo{.name = "margin-block-start", .property = Property::margin_block_start},
+    PropertyInfo{.name = "margin-block-end", .property = Property::margin_block_end},
+    PropertyInfo{.name = "margin-inline-start", .property = Property::margin_inline_start},
+    PropertyInfo{.name = "margin-inline-end", .property = Property::margin_inline_end},
+    PropertyInfo{.name = "padding-block-start", .property = Property::padding_block_start},
+    PropertyInfo{.name = "padding-block-end", .property = Property::padding_block_end},
+    PropertyInfo{.name = "padding-inline-start", .property = Property::padding_inline_start},
+    PropertyInfo{.name = "padding-inline-end", .property = Property::padding_inline_end},
+    PropertyInfo{.name = "inset-block-start", .property = Property::inset_block_start},
+    PropertyInfo{.name = "inset-block-end", .property = Property::inset_block_end},
+    PropertyInfo{.name = "inset-inline-start", .property = Property::inset_inline_start},
+    PropertyInfo{.name = "inset-inline-end", .property = Property::inset_inline_end},
+    PropertyInfo{.name = "border-block-start", .property = Property::border_block_start},
+    PropertyInfo{.name = "border-block-end", .property = Property::border_block_end},
+    PropertyInfo{.name = "border-inline-start", .property = Property::border_inline_start},
+    PropertyInfo{.name = "border-inline-end", .property = Property::border_inline_end},
+    PropertyInfo{
+        .name = "border-block-start-width",
+        .property = Property::border_block_start_width,
+    },
+    PropertyInfo{.name = "border-block-end-width", .property = Property::border_block_end_width},
+    PropertyInfo{
+        .name = "border-inline-start-width",
+        .property = Property::border_inline_start_width,
+    },
+    PropertyInfo{.name = "border-inline-end-width", .property = Property::border_inline_end_width},
+    PropertyInfo{
+        .name = "border-block-start-style",
+        .property = Property::border_block_start_style,
+    },
+    PropertyInfo{.name = "border-block-end-style", .property = Property::border_block_end_style},
+    PropertyInfo{
+        .name = "border-inline-start-style",
+        .property = Property::border_inline_start_style,
+    },
+    PropertyInfo{.name = "border-inline-end-style", .property = Property::border_inline_end_style},
+    PropertyInfo{
+        .name = "border-block-start-color",
+        .property = Property::border_block_start_color,
+    },
+    PropertyInfo{.name = "border-block-end-color", .property = Property::border_block_end_color},
+    PropertyInfo{
+        .name = "border-inline-start-color",
+        .property = Property::border_inline_start_color,
+    },
+    PropertyInfo{.name = "border-inline-end-color", .property = Property::border_inline_end_color},
+    PropertyInfo{
+        .name = "border-start-start-radius",
+        .property = Property::border_start_start_radius,
+    },
+    PropertyInfo{.name = "border-start-end-radius", .property = Property::border_start_end_radius},
+    PropertyInfo{.name = "border-end-start-radius", .property = Property::border_end_start_radius},
+    PropertyInfo{.name = "border-end-end-radius", .property = Property::border_end_end_radius},
+};
+
+// The physical property of each logical name from first_logical_name, for
+// text from left to right.
+constexpr std::array<Property, property_count - static_cast<std::size_t>(first_logical_name)>
+    physical_properties = {
+        Property::width,
+        Property::min_width,
+        Property::max_width,
+        Property::height,
+        Property::min_height,
+        Property::max_height,
+        Property::margin_top,
+        Property::margin_bottom,
+        Property::margin_left,
+        Property::margin_right,
+        Property::padding_top,
+        Property::padding_bottom,
+        Property::padding_left,
+        Property::padding_right,
+        Property::top,
+        Property::bottom,
+        Property::left,
+        Property::right,
+        Property::border_top,
+        Property::border_bottom,
+        Property::border_left,
+        Property::border_right,
+        Property::border_top_width,
+        Property::border_bottom_width,
+        Property::border_left_width,
+        Property::border_right_width,
+        Property::border_top_style,
+        Property::border_bottom_style,
+        Property::border_left_style,
+        Property::border_right_style,
+        Property::border_top_color,
+        Property::border_bottom_color,
+        Property::border_left_color,
+        Property::border_right_color,
+        Property::border_top_left_radius,
+        Property::border_top_right_radius,
+        Property::border_bottom_left_radius,
+        Property::border_bottom_right_radius,
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -248,6 +365,57 @@ constexpr std::array<Property, corner_count> radius_longhands = {
     Property::border_bottom_right_radius,
     Property::border_bottom_left_radius,
 };
+// The start and the end of two logical sides.
+constexpr std::array<Property, 2> margin_inline_longhands = {
+    Property::margin_left,
+    Property::margin_right,
+};
+constexpr std::array<Property, 2> margin_block_longhands = {
+    Property::margin_top,
+    Property::margin_bottom,
+};
+constexpr std::array<Property, 2> padding_inline_longhands = {
+    Property::padding_left,
+    Property::padding_right,
+};
+constexpr std::array<Property, 2> padding_block_longhands = {
+    Property::padding_top,
+    Property::padding_bottom,
+};
+constexpr std::array<Property, 2> inset_inline_longhands = {Property::left, Property::right};
+constexpr std::array<Property, 2> inset_block_longhands = {Property::top, Property::bottom};
+constexpr std::array<Property, 2> border_inline_width_longhands = {
+    Property::border_left_width,
+    Property::border_right_width,
+};
+constexpr std::array<Property, 2> border_block_width_longhands = {
+    Property::border_top_width,
+    Property::border_bottom_width,
+};
+constexpr std::array<Property, 2> border_inline_style_longhands = {
+    Property::border_left_style,
+    Property::border_right_style,
+};
+constexpr std::array<Property, 2> border_block_style_longhands = {
+    Property::border_top_style,
+    Property::border_bottom_style,
+};
+constexpr std::array<Property, 2> border_inline_color_longhands = {
+    Property::border_left_color,
+    Property::border_right_color,
+};
+constexpr std::array<Property, 2> border_block_color_longhands = {
+    Property::border_top_color,
+    Property::border_bottom_color,
+};
+constexpr std::array<Property, 6> border_inline_longhands = {
+    Property::border_left_width,  Property::border_left_style,  Property::border_left_color,
+    Property::border_right_width, Property::border_right_style, Property::border_right_color,
+};
+constexpr std::array<Property, 6> border_block_longhands = {
+    Property::border_top_width,    Property::border_top_style,    Property::border_top_color,
+    Property::border_bottom_width, Property::border_bottom_style, Property::border_bottom_color,
+};
 
 std::size_t offset_from(Property property, Property first) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(first);
@@ -285,6 +453,14 @@ class Components {
     // The token of a part with one token, or null.
     [[nodiscard]] const Token* single(std::size_t index) const noexcept {
         return parts_.at(index).size() == 1 ? parts_.at(index).data() : nullptr;
+    }
+
+    // Only the part at `index`.
+    [[nodiscard]] Components only(std::size_t index) const noexcept {
+        Components result;
+        result.parts_.front() = parts_.at(index);
+        result.count_ = 1;
+        return result;
     }
 
   private:
@@ -2691,15 +2867,18 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     case Property::border_top:
     case Property::border_right:
     case Property::border_bottom:
-    case Property::border_left: {
+    case Property::border_left:
+    case Property::border_inline:
+    case Property::border_block: {
         const std::expected<BorderParts, ValueResult> border = parse_border(parts, context);
         if (!border) {
             return std::unexpected(border.error());
         }
-        for (std::size_t side = 0; side < side_count; ++side) {
-            if (property == Property::border ||
-                offset_from(property, Property::border_top) == side) {
-                set_border_side(style, side, *border);
+        // The border widths come first of the border longhands: one for each
+        // side to set.
+        for (const Property longhand : longhands_of(property)) {
+            if (longhand <= Property::border_left_width) {
+                set_border_side(style, offset_from(longhand, Property::border_top_width), *border);
             }
         }
         return {};
@@ -2914,8 +3093,15 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
 
 } // namespace
 
-std::span<const Property> longhands_of(const Property& property) noexcept {
-    switch (property) {
+Property physical_property(Property property) noexcept {
+    return property < first_logical_name
+               ? property
+               : physical_properties.at(offset_from(property, first_logical_name));
+}
+
+std::span<const Property> longhands_of(Property property) noexcept {
+    const Property physical = physical_property(property);
+    switch (physical) {
     case Property::margin:
         return margin_longhands;
     case Property::inset:
@@ -2928,7 +3114,7 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
     case Property::border_right:
     case Property::border_bottom:
     case Property::border_left:
-        return border_side_longhands.at(offset_from(property, Property::border_top));
+        return border_side_longhands.at(offset_from(physical, Property::border_top));
     case Property::border_width:
         return border_width_longhands;
     case Property::border_style:
@@ -2949,8 +3135,36 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return radius_longhands;
     case Property::transition:
         return transition_longhands;
+    case Property::margin_inline:
+        return margin_inline_longhands;
+    case Property::margin_block:
+        return margin_block_longhands;
+    case Property::padding_inline:
+        return padding_inline_longhands;
+    case Property::padding_block:
+        return padding_block_longhands;
+    case Property::inset_inline:
+        return inset_inline_longhands;
+    case Property::inset_block:
+        return inset_block_longhands;
+    case Property::border_inline_width:
+        return border_inline_width_longhands;
+    case Property::border_block_width:
+        return border_block_width_longhands;
+    case Property::border_inline_style:
+        return border_inline_style_longhands;
+    case Property::border_block_style:
+        return border_block_style_longhands;
+    case Property::border_inline_color:
+        return border_inline_color_longhands;
+    case Property::border_block_color:
+        return border_block_color_longhands;
+    case Property::border_inline:
+        return border_inline_longhands;
+    case Property::border_block:
+        return border_block_longhands;
     default:
-        return std::span(all_longhands).subspan(static_cast<std::size_t>(property), 1);
+        return std::span(all_longhands).subspan(static_cast<std::size_t>(physical), 1);
     }
 }
 
@@ -3012,9 +3226,15 @@ std::string_view expected_value(Property property) noexcept {
     case Property::height:
     case Property::min_width:
     case Property::min_height:
+    case Property::inline_size:
+    case Property::block_size:
+    case Property::min_inline_size:
+    case Property::min_block_size:
         return "auto, or a length or percentage of 0 or more";
     case Property::max_width:
     case Property::max_height:
+    case Property::max_inline_size:
+    case Property::max_block_size:
         return "none, or a length or percentage of 0 or more";
     case Property::margin_top:
     case Property::margin_right:
@@ -3024,6 +3244,14 @@ std::string_view expected_value(Property property) noexcept {
     case Property::right:
     case Property::bottom:
     case Property::left:
+    case Property::margin_block_start:
+    case Property::margin_inline_end:
+    case Property::margin_block_end:
+    case Property::margin_inline_start:
+    case Property::inset_block_start:
+    case Property::inset_inline_end:
+    case Property::inset_block_end:
+    case Property::inset_inline_start:
         return "a length, a percentage or auto";
     case Property::position:
         return "static, relative or absolute";
@@ -3033,21 +3261,37 @@ std::string_view expected_value(Property property) noexcept {
     case Property::padding_right:
     case Property::padding_bottom:
     case Property::padding_left:
+    case Property::padding_block_start:
+    case Property::padding_inline_end:
+    case Property::padding_block_end:
+    case Property::padding_inline_start:
         return "a length or percentage of 0 or more";
     case Property::border_top_width:
     case Property::border_right_width:
     case Property::border_bottom_width:
     case Property::border_left_width:
+    case Property::border_block_start_width:
+    case Property::border_inline_end_width:
+    case Property::border_block_end_width:
+    case Property::border_inline_start_width:
         return "thin, medium, thick, or a length of 0 or more";
     case Property::border_top_style:
     case Property::border_right_style:
     case Property::border_bottom_style:
     case Property::border_left_style:
+    case Property::border_block_start_style:
+    case Property::border_inline_end_style:
+    case Property::border_block_end_style:
+    case Property::border_inline_start_style:
         return "a border style such as none or solid";
     case Property::border_top_color:
     case Property::border_right_color:
     case Property::border_bottom_color:
     case Property::border_left_color:
+    case Property::border_block_start_color:
+    case Property::border_inline_end_color:
+    case Property::border_block_end_color:
+    case Property::border_inline_start_color:
         return color_values;
     case Property::flex_direction:
         return "row, row-reverse, column or column-reverse";
@@ -3081,6 +3325,10 @@ std::string_view expected_value(Property property) noexcept {
     case Property::border_top_right_radius:
     case Property::border_bottom_right_radius:
     case Property::border_bottom_left_radius:
+    case Property::border_start_start_radius:
+    case Property::border_start_end_radius:
+    case Property::border_end_end_radius:
+    case Property::border_end_start_radius:
         return "1 or 2 lengths or percentages of 0 or more";
     case Property::border_radius:
         return "1 to 4 lengths or percentages of 0 or more, and '/' and 1 to 4 more";
@@ -3114,11 +3362,25 @@ std::string_view expected_value(Property property) noexcept {
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
         return "1 to 4 lengths or percentages of 0 or more";
+    case Property::margin_inline:
+    case Property::margin_block:
+    case Property::inset_inline:
+    case Property::inset_block:
+        return "1 or 2 lengths, percentages or auto";
+    case Property::padding_inline:
+    case Property::padding_block:
+        return "1 or 2 lengths or percentages of 0 or more";
     case Property::border:
     case Property::border_top:
     case Property::border_right:
     case Property::border_bottom:
     case Property::border_left:
+    case Property::border_block_start:
+    case Property::border_inline_end:
+    case Property::border_block_end:
+    case Property::border_inline_start:
+    case Property::border_inline:
+    case Property::border_block:
         return "a width, a style and a color, each one at most once";
     case Property::border_width:
         return "1 to 4 border widths";
@@ -3126,6 +3388,15 @@ std::string_view expected_value(Property property) noexcept {
         return "1 to 4 border styles";
     case Property::border_color:
         return "1 to 4 colors";
+    case Property::border_inline_width:
+    case Property::border_block_width:
+        return "1 or 2 border widths";
+    case Property::border_inline_style:
+    case Property::border_block_style:
+        return "1 or 2 border styles";
+    case Property::border_inline_color:
+    case Property::border_block_color:
+        return "1 or 2 colors";
     case Property::flex:
         return "none, auto, or a grow factor, a shrink factor and a basis";
     case Property::flex_flow:
@@ -3149,6 +3420,26 @@ std::string_view expected_value(Property property) noexcept {
 }
 
 namespace {
+
+// Sets the start and the end of two logical sides from 1 or 2 values. Each
+// value has the form of a value of the longhand of its side.
+std::expected<void, ValueResult> apply_two_sides(Property property, const Components& parts,
+                                                 const ValueContext& context,
+                                                 Style& style) noexcept {
+    const std::span<const Property> sides = longhands_of(property);
+    if (parts.size() > sides.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    for (std::size_t side = 0; side < sides.size(); ++side) {
+        const std::size_t part = side < parts.size() ? side : 0;
+        if (const std::expected<void, ValueResult> applied =
+                apply_longhand(sides[side], parts.only(part), context, style);
+            !applied) {
+            return applied;
+        }
+    }
+    return {};
+}
 
 std::expected<void, ValueResult> apply_any_value(Property property, std::span<const Token> value,
                                                  const ValueContext& context,
@@ -3218,8 +3509,11 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     }
     // A shorthand sets all of its longhands or none of them.
     Style result = style;
+    const bool two_sides =
+        property >= Property::margin_inline && property <= Property::border_block_color;
     if (const std::expected<void, ValueResult> applied =
-            apply_shorthand(property, parts, context, result);
+            two_sides ? apply_two_sides(property, parts, context, result)
+                      : apply_shorthand(property, parts, context, result);
         !applied) {
         return applied;
     }
@@ -3232,7 +3526,7 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept {
     const std::expected<void, ValueResult> applied =
-        apply_any_value(property, value, context, style);
+        apply_any_value(physical_property(property), value, context, style);
     if (!applied) {
         return applied;
     }

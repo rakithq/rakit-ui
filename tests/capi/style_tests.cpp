@@ -335,6 +335,10 @@ TEST_CASE("computed style rejects a property that the library does not support a
     CHECK(rkui_element_get_computed_style(context.get(), element, "float", 5, buffer.data(),
                                           buffer.size(), &length) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(length == 0);
+    // A shorthand has no value of its own.
+    CHECK(rkui_element_get_computed_style(context.get(), element, "margin-inline", 13,
+                                          buffer.data(), buffer.size(),
+                                          &length) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_element_get_computed_style(nullptr, element, "width", 5, buffer.data(),
                                           buffer.size(), &length) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_element_get_computed_style(context.get(), element, nullptr, 5, buffer.data(),

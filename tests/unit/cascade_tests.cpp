@@ -2108,6 +2108,270 @@ TEST_CASE("cascade uses a shorthand and a longhand in the order of the cascade")
     CHECK(cascade.value("a", "padding-left") == "1px");
 }
 
+TEST_CASE("cascade gives each logical side of margin, padding and inset to its physical side") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div>)",
+        {
+            "#a { margin-inline-start: 1px; margin-inline-end: auto; margin-block-start: -3px;"
+            " margin-block-end: 4%; padding-inline-start: 5px; padding-inline-end: 6px;"
+            " padding-block-start: 7px; padding-block-end: 8px; inset-inline-start: 9px;"
+            " inset-inline-end: 10px; inset-block-start: 11px; inset-block-end: 12px }"
+            "#b { margin-inline: 1px 2px; margin-block: 3px; padding-inline: 5px;"
+            " padding-block: 7px 8px; inset-inline: auto 10px; inset-block: 5% }",
+        });
+
+    CHECK(cascade.value("a", "margin-left") == "1px");
+    CHECK(cascade.value("a", "margin-right") == "auto");
+    CHECK(cascade.value("a", "margin-top") == "-3px");
+    CHECK(cascade.value("a", "margin-bottom") == "4%");
+    CHECK(cascade.value("a", "padding-left") == "5px");
+    CHECK(cascade.value("a", "padding-right") == "6px");
+    CHECK(cascade.value("a", "padding-top") == "7px");
+    CHECK(cascade.value("a", "padding-bottom") == "8px");
+    CHECK(cascade.value("a", "left") == "9px");
+    CHECK(cascade.value("a", "right") == "10px");
+    CHECK(cascade.value("a", "top") == "11px");
+    CHECK(cascade.value("a", "bottom") == "12px");
+    CHECK(cascade.value("b", "margin-left") == "1px");
+    CHECK(cascade.value("b", "margin-right") == "2px");
+    CHECK(cascade.value("b", "margin-top") == "3px");
+    CHECK(cascade.value("b", "margin-bottom") == "3px");
+    CHECK(cascade.value("b", "padding-left") == "5px");
+    CHECK(cascade.value("b", "padding-right") == "5px");
+    CHECK(cascade.value("b", "padding-top") == "7px");
+    CHECK(cascade.value("b", "padding-bottom") == "8px");
+    CHECK(cascade.value("b", "left") == "auto");
+    CHECK(cascade.value("b", "right") == "10px");
+    CHECK(cascade.value("b", "top") == "5%");
+    CHECK(cascade.value("b", "bottom") == "5%");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives the borders of the logical sides to the physical sides") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div>)",
+        {
+            "#a { border-inline-start: 1px solid red; border-inline-end: 2px solid lime;"
+            " border-block-start: 3px solid blue; border-block-end: solid }"
+            "#b { border-inline: 1px solid red; border-block: 2px solid blue }",
+        });
+
+    CHECK(cascade.value("a", "border-left-width") == "1px");
+    CHECK(cascade.value("a", "border-left-style") == "solid");
+    CHECK(cascade.value("a", "border-left-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("a", "border-right-width") == "2px");
+    CHECK(cascade.value("a", "border-right-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("a", "border-top-width") == "3px");
+    CHECK(cascade.value("a", "border-top-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.value("a", "border-bottom-width") == "3px");
+    CHECK(cascade.value("a", "border-bottom-style") == "solid");
+    CHECK(cascade.value("a", "border-bottom-color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("b", "border-left-width") == "1px");
+    CHECK(cascade.value("b", "border-right-width") == "1px");
+    CHECK(cascade.value("b", "border-right-style") == "solid");
+    CHECK(cascade.value("b", "border-right-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("b", "border-top-width") == "2px");
+    CHECK(cascade.value("b", "border-bottom-width") == "2px");
+    CHECK(cascade.value("b", "border-bottom-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade expands the width, style and color of two logical borders") {
+    const Cascade cascade(
+        R"(<div id="c"></div>)",
+        {
+            "#c { border-inline-width: 1px thick; border-inline-style: solid;"
+            " border-inline-color: red rgb(0 0 255 / 50%); border-block-width: 2px;"
+            " border-block-style: none solid; border-block-color: lime blue }",
+        });
+
+    CHECK(cascade.value("c", "border-left-width") == "1px");
+    CHECK(cascade.value("c", "border-right-width") == "5px");
+    CHECK(cascade.value("c", "border-left-style") == "solid");
+    CHECK(cascade.value("c", "border-right-style") == "solid");
+    CHECK(cascade.value("c", "border-left-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("c", "border-right-color") == "rgba(0, 0, 255, 0.5)");
+    // A border with no line has no width.
+    CHECK(cascade.value("c", "border-top-width") == "0px");
+    CHECK(cascade.value("c", "border-bottom-width") == "2px");
+    CHECK(cascade.value("c", "border-top-style") == "none");
+    CHECK(cascade.value("c", "border-bottom-style") == "solid");
+    CHECK(cascade.value("c", "border-top-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("c", "border-bottom-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives each logical border width, style and color to its physical side") {
+    const Cascade cascade(R"(<div id="d"></div><div id="e"></div><div id="f"></div>)",
+                          {
+                              "#d { border: 9px solid black; border-inline-start-width: 1px;"
+                              " border-inline-end-width: 2px; border-block-start-width: 3px;"
+                              " border-block-end-width: 4px; border-inline-start-color: red;"
+                              " border-inline-end-color: lime; border-block-start-color: blue;"
+                              " border-block-end-color: white }"
+                              "#e { border-style: solid; border-inline-start-style: none;"
+                              " border-block-start-style: hidden }"
+                              "#f { border-style: solid; border-inline-end-style: none;"
+                              " border-block-end-style: hidden }",
+                          });
+
+    CHECK(cascade.value("d", "border-left-width") == "1px");
+    CHECK(cascade.value("d", "border-right-width") == "2px");
+    CHECK(cascade.value("d", "border-top-width") == "3px");
+    CHECK(cascade.value("d", "border-bottom-width") == "4px");
+    CHECK(cascade.value("d", "border-left-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("d", "border-right-color") == "rgb(0, 255, 0)");
+    CHECK(cascade.value("d", "border-top-color") == "rgb(0, 0, 255)");
+    CHECK(cascade.value("d", "border-bottom-color") == "rgb(255, 255, 255)");
+    CHECK(cascade.value("e", "border-left-style") == "none");
+    CHECK(cascade.value("e", "border-right-style") == "solid");
+    CHECK(cascade.value("e", "border-top-style") == "hidden");
+    CHECK(cascade.value("e", "border-bottom-style") == "solid");
+    CHECK(cascade.value("f", "border-left-style") == "solid");
+    CHECK(cascade.value("f", "border-right-style") == "none");
+    CHECK(cascade.value("f", "border-top-style") == "solid");
+    CHECK(cascade.value("f", "border-bottom-style") == "hidden");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade gives the logical corners and sizes to the physical ones") {
+    const Cascade cascade(
+        R"(<div id="a"></div>)",
+        {
+            "#a { border-start-start-radius: 1px 5px; border-start-end-radius: 2px;"
+            " border-end-start-radius: 3px; border-end-end-radius: 4px; inline-size: 50%;"
+            " block-size: 20px; min-inline-size: 1px; min-block-size: 2px;"
+            " max-inline-size: 300px; max-block-size: 4em }",
+        });
+
+    CHECK(cascade.value("a", "border-top-left-radius") == "1px 5px");
+    CHECK(cascade.value("a", "border-top-right-radius") == "2px");
+    CHECK(cascade.value("a", "border-bottom-left-radius") == "3px");
+    CHECK(cascade.value("a", "border-bottom-right-radius") == "4px");
+    CHECK(cascade.value("a", "width") == "50%");
+    CHECK(cascade.value("a", "height") == "20px");
+    CHECK(cascade.value("a", "min-width") == "1px");
+    CHECK(cascade.value("a", "min-height") == "2px");
+    CHECK(cascade.value("a", "max-width") == "300px");
+    CHECK(cascade.value("a", "max-height") == "64px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade uses logical and physical sides in the order of the cascade") {
+    const Cascade cascade(
+        R"(<div id="a" class="c"></div><div id="b" style="margin-inline-end: 8px"></div>)",
+        {
+            "#a { margin-left: 1px; margin-inline-start: 2px; margin-inline-end: 3px;"
+            " margin-right: 4px; margin: 5px 6px; margin-inline-start: 7px;"
+            " padding-inline: 1px; padding-left: 2px; width: 10px; inline-size: 20px;"
+            " height: 30px !important; block-size: 40px; border: 1px solid red;"
+            " border-inline-start: 0 }"
+            " .c { padding-inline: 9px; top: 1px } div { inset-block-start: 2px }"
+            "#b { margin-right: 6px; margin-inline-start: 5px !important; margin-left: 9px }",
+        });
+
+    CHECK(cascade.value("a", "margin-left") == "7px");
+    CHECK(cascade.value("a", "margin-right") == "6px");
+    CHECK(cascade.value("a", "margin-top") == "5px");
+    CHECK(cascade.value("a", "padding-left") == "2px");
+    CHECK(cascade.value("a", "padding-right") == "1px");
+    CHECK(cascade.value("a", "width") == "20px");
+    CHECK(cascade.value("a", "height") == "30px");
+    CHECK(cascade.value("a", "top") == "1px");
+    CHECK(cascade.value("a", "border-left-style") == "none");
+    CHECK(cascade.value("a", "border-right-style") == "solid");
+    CHECK(cascade.value("b", "margin-left") == "5px");
+    CHECK(cascade.value("b", "margin-right") == "8px");
+}
+
+TEST_CASE("cascade reads var(), math functions and CSS-wide keywords in logical sides") {
+    const Cascade cascade(
+        R"(<div id="p"><div id="a"></div></div>)",
+        {
+            "#p { --gap: 2px 4px; --one: 3px; margin-left: 11px; padding: 12px }"
+            "#a { margin-inline: inherit; margin-block: calc(1px + 2px) max(4px, 5px);"
+            " padding: 1px; padding-block: inherit; padding-inline: var(--gap);"
+            " padding-inline-end: var(--one); inset-inline: 1px; inset-inline-start: initial;"
+            " border-inline: 1px solid; border-inline-width: var(--missing) }",
+        });
+
+    CHECK(cascade.value("a", "margin-left") == "11px");
+    CHECK(cascade.value("a", "margin-right") == "0px");
+    CHECK(cascade.value("a", "margin-top") == "3px");
+    CHECK(cascade.value("a", "margin-bottom") == "5px");
+    CHECK(cascade.value("a", "padding-top") == "12px");
+    CHECK(cascade.value("a", "padding-bottom") == "12px");
+    CHECK(cascade.value("a", "padding-left") == "2px");
+    CHECK(cascade.value("a", "padding-right") == "3px");
+    CHECK(cascade.value("a", "left") == "auto");
+    CHECK(cascade.value("a", "right") == "1px");
+    // A variable with no value unsets the property.
+    CHECK(cascade.value("a", "border-left-width") == "3px");
+    CHECK(cascade.diagnostics() == "warning a.css 1:335 the variable '--missing' in the value of "
+                                   "'border-inline-width' has no value\n");
+}
+
+TEST_CASE("cascade gives the computed value of a logical longhand by its name") {
+    const Cascade cascade(
+        R"(<div id="a"></div>)",
+        {
+            "#a { margin-left: 1px; padding-bottom: 2px; right: 3px; border-top: 4px solid red;"
+            " border-bottom-left-radius: 5px; width: 6px; max-height: 7px }",
+        });
+
+    CHECK(cascade.value("a", "margin-inline-start") == "1px");
+    CHECK(cascade.value("a", "padding-block-end") == "2px");
+    CHECK(cascade.value("a", "inset-inline-end") == "3px");
+    CHECK(cascade.value("a", "border-block-start-width") == "4px");
+    CHECK(cascade.value("a", "border-block-start-style") == "solid");
+    CHECK(cascade.value("a", "border-block-start-color") == "rgb(255, 0, 0)");
+    CHECK(cascade.value("a", "border-end-start-radius") == "5px");
+    CHECK(cascade.value("a", "inline-size") == "6px");
+    CHECK(cascade.value("a", "max-block-size") == "7px");
+    // A browser gives a min size of auto as 0px.
+    CHECK(cascade.value("a", "min-inline-size") == "0px");
+}
+
+TEST_CASE("cascade rejects logical values that are not valid, with a warning") {
+    const Cascade cascade(
+        R"(<div id="a"></div>)",
+        {
+            "#a { margin-inline: 1px 2px 3px; padding-inline: -1px;"
+            " padding-inline-start: auto; inset-block: 1px / 2px;"
+            " border: 7px solid black; border-inline: 1px 2px; border-block-color: red 1px;"
+            " border-inline-style: 1px; border-block-width: 1px solid;"
+            " border-start-start-radius: 1px / 2px; inline-size: none }",
+        });
+
+    CHECK(cascade.value("a", "margin-left") == "0px");
+    CHECK(cascade.value("a", "padding-left") == "0px");
+    CHECK(cascade.value("a", "top") == "auto");
+    CHECK(cascade.value("a", "border-left-width") == "7px");
+    CHECK(cascade.value("a", "border-top-color") == "rgb(0, 0, 0)");
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:21 the value '1px 2px 3px' of 'margin-inline' is not supported: use 1 "
+          "or 2 lengths, percentages or auto\n"
+          "warning a.css 1:50 the value '-1px' of 'padding-inline' is not supported: use 1 or 2 "
+          "lengths or percentages of 0 or more\n"
+          "warning a.css 1:78 the value 'auto' of 'padding-inline-start' is not supported: use a "
+          "length or percentage of 0 or more\n"
+          "warning a.css 1:97 the value '1px / 2px' of 'inset-block' is not supported: use 1 or 2 "
+          "lengths, percentages or auto\n"
+          "warning a.css 1:148 the value '1px 2px' of 'border-inline' is not supported: use a "
+          "width, a style and a color, each one at most once\n"
+          "warning a.css 1:177 the value 'red 1px' of 'border-block-color' is not supported: use 1 "
+          "or 2 colors\n"
+          "warning a.css 1:207 the value '1px' of 'border-inline-style' is not supported: use 1 or "
+          "2 border styles\n"
+          "warning a.css 1:232 the value '1px solid' of 'border-block-width' is not supported: use "
+          "1 or 2 border widths\n"
+          "warning a.css 1:270 the value '1px / 2px' of 'border-start-start-radius' is not "
+          "supported: use 1 or 2 lengths or percentages of 0 or more\n"
+          "warning a.css 1:294 the value 'none' of 'inline-size' is not supported: use auto, or a "
+          "length or percentage of 0 or more\n");
+}
+
 TEST_CASE("cascade puts var() values into a shorthand before it reads the parts") {
     const Cascade cascade(
         R"(<div id="a"></div><div id="b"></div>)",

@@ -766,8 +766,9 @@ RKUI_API rkui_result rkui_document_query_selector_all(rkui_context* context, rku
  * When the element has a box after the last rkui_update, width, height and
  * the margin and padding properties give the used size in px, as in a
  * browser. Else they give the computed value, for example "auto" or "50%".
- * A shorthand such as "margin" has no value of its own: it gives
- * RKUI_ERROR_INVALID_ARGUMENT.
+ * A logical name such as "margin-inline-start" gives the value of its side,
+ * here "margin-left". A shorthand such as "margin" or "margin-inline" has no
+ * value of its own: it gives RKUI_ERROR_INVALID_ARGUMENT.
  *
  * The text has no terminating zero. When `out_length` is larger than
  * `buffer_size`, the library writes nothing to `buffer`: call again with a

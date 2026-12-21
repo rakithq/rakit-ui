@@ -160,15 +160,16 @@ class ComputedStyles {
             return {};
         }
         // A shorthand has no computed value of its own.
-        const std::expected<Property, ValueResult> property = find_property(name);
-        if (!property || is_shorthand(*property)) {
+        const std::expected<Property, ValueResult> found = find_property(name);
+        if (!found || is_shorthand(*found)) {
             return std::unexpected(Error::invalid_argument);
         }
+        const Property property = physical_property(*found);
         // The number of a sound name is a place in the table of these
         // computed styles. The shown styles can come from another cascade,
         // and a transition never changes a sound.
-        if (is_sound_property(*property)) {
-            const std::string_view sound = sound_name(index, sound_event_of(*property));
+        if (is_sound_property(property)) {
+            const std::string_view sound = sound_name(index, sound_event_of(property));
             if (sound.empty()) {
                 writer.append("none");
                 return {};
@@ -187,15 +188,15 @@ class ComputedStyles {
             writer.append("\"");
             return {};
         }
-        if (box != nullptr && box->displayed && write_used_value(*property, *box, style, writer)) {
+        if (box != nullptr && box->displayed && write_used_value(property, *box, style, writer)) {
             return {};
         }
-        if ((*property == Property::min_width || *property == Property::min_height) &&
-            length_value(*property, style)->is_auto() && !flex_item) {
+        if ((property == Property::min_width || property == Property::min_height) &&
+            length_value(property, style)->is_auto() && !flex_item) {
             detail::write_length(writer, 0.0F);
             return {};
         }
-        write_value(*property, style, writer);
+        write_value(property, style, writer);
         return {};
     }
 

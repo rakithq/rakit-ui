@@ -282,6 +282,20 @@ TEST_CASE("transitions of math functions give the values of Chrome") {
     CHECK(differences.empty());
 }
 
+TEST_CASE("logical margins, paddings, borders, insets and sizes give the boxes of Chrome") {
+    CHECK(matches_browser("logical_sides"));
+}
+
+TEST_CASE("transitions with logical names give the values of Chrome") {
+    const std::string differences =
+        rakit::test::compare_transitions_with_browser("logical_transitions");
+    if (!differences.empty()) {
+        std::fprintf(stderr, "logical_transitions.html is not the same as in Chrome:\n%s",
+                     differences.c_str());
+    }
+    CHECK(differences.empty());
+}
+
 TEST_CASE("math functions in sizes, margins, gaps and offsets give the boxes of Chrome") {
     CHECK(matches_browser("math_functions"));
 }
