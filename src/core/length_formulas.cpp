@@ -248,6 +248,7 @@ void LengthFormulas::finish_sweep() noexcept {
     if (!order_.reserve(formulas_.size())) {
         // With no memory, all formulas stay until the next sweep.
         next_sweep_ = used_ * 2;
+        next_sweep_steps_ = steps_.size() * 2;
         return;
     }
     for (std::size_t index = 0; index < formulas_.size(); ++index) {
@@ -273,6 +274,7 @@ void LengthFormulas::finish_sweep() noexcept {
     steps_.truncate(end);
     used_ = order_.size();
     next_sweep_ = std::max(min_sweep, used_ * 2);
+    next_sweep_steps_ = std::max(min_sweep_steps, end * 2);
 }
 
 } // namespace rakit::ui

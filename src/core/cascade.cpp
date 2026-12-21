@@ -1192,10 +1192,9 @@ class Cascader {
     }
 
     // Sets the parts of applied_style_ and applied_result_ that the longhand
-    // `property` needs from `value` of its declaration. `caches` is false
-    // when the next longhand cannot use them.
+    // `property` needs from `value` of its declaration.
     void apply_declaration(Property property, const Declaration& declaration,
-                           std::span<const Token> value, bool uses_math, bool caches,
+                           std::span<const Token> value, bool uses_math,
                            const ValueContext& context, const Style& style) noexcept {
         // A shorthand sets all of its longhands in a copy; this longhand
         // takes its part. The next longhand of the same shorthand takes its
@@ -1212,7 +1211,7 @@ class Cascader {
                    !same_value_context(applied_context_, context)) {
             applied_style_ = style;
             applied_result_ = apply(declaration.property, value, uses_math, context);
-            applied_declaration_ = caches ? &declaration : nullptr;
+            applied_declaration_ = declaration.has_var ? nullptr : &declaration;
             applied_context_ = context;
         }
     }
@@ -1262,8 +1261,7 @@ class Cascader {
         const bool keeps_transition_tokens = (declaration.has_var || uses_math) &&
                                              property >= Property::transition_property &&
                                              property <= Property::transition_delay;
-        apply_declaration(property, declaration, value, uses_math,
-                          !declaration.has_var && !keeps_transition_tokens, context, style);
+        apply_declaration(property, declaration, value, uses_math, context, style);
         Style& applied_style = applied_style_;
         const std::expected<void, ValueResult>& applied = applied_result_;
         if (!applied) {
@@ -1293,6 +1291,8 @@ class Cascader {
             style.color_mix = applied_style.color_mix;
         }
         if (keeps_transition_tokens) {
+            // Each new value ends the use of applied_style_ for this one, so
+            // math_ still has the tokens of applied_style_.
             return keep_transition_tokens(property, uses_math ? math_.tokens.span() : value, style);
         }
         return {};

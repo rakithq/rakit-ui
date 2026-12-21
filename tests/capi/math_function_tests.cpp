@@ -397,7 +397,7 @@ TEST_CASE("a math function that a browser does not accept gives a warning") {
     // random(), sibling-index() and calc-size() are the functions that
     // Chrome has and the library does not.
     using InvalidCase = std::pair<std::string_view, std::string_view>;
-    constexpr std::array<InvalidCase, 50> cases = {
+    constexpr std::array<InvalidCase, 53> cases = {
         {
             {"width", "calc(1px + 2)"},
             {"width", "calc(2 * 3)"},
@@ -449,6 +449,9 @@ TEST_CASE("a math function that a browser does not accept gives a warning") {
             {"width", "calc-size(auto, size)"},
             {"width", "calc(1px * sibling-index())"},
             {"width", "asin(1)"},
+            {"width", "calc((1px)+ 2px)"},
+            {"width", "calc((1px) +(2px))"},
+            {"width", "calc(min(1px, 2px)- 2px)"},
         },
     };
     for (const auto& [property_name, value_text] : cases) {
@@ -528,6 +531,42 @@ TEST_CASE("a math function with var() follows the variable of each element") {
     CHECK(screen.computed("b", "width") == "160px");
     // The value is not valid at computed-value time, so the width is auto.
     CHECK(screen.computed("c", "width") == "200px");
+}
+
+TEST_CASE("a variable can hold a math function, and a part of one") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+                              "#a { --size: calc(10px + 20px); width: var(--size) }\n"
+                              "#b { --size: min(50%, 90px); width: var(--size) }\n"
+                              "#c { --sum: 1px + 2px; width: calc((var(--sum)) * 3) }");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.computed("a", "width") == "30px");
+    CHECK(screen.computed("b", "width") == "90px");
+    CHECK(screen.computed("c", "width") == "9px");
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("each element of a rule keeps the transition times that its math functions give") {
+    TestHost host;
+    const InputFixture screen(host,
+                              R"(<div id="a" class="box"></div><div id="b" class="box"></div>)",
+                              ".box { width: 0px; height: 9px; margin-left: calc(1px + 2px); "
+                              "transition: width calc(1s / 2) linear, "
+                              "height calc(3s - 1s) linear }\n"
+                              ".box.on { width: 100px; height: 109px }");
+    REQUIRE(screen.ok());
+    for (const char* name : {"a", "b"}) {
+        CHECK(rkui_element_add_class(screen.get(), screen.element(name), "on", 2) == RKUI_OK);
+    }
+    CHECK(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    CHECK(rkui_update(screen.get(), 0.25F) == RKUI_OK);
+
+    for (const char* name : {"a", "b"}) {
+        CHECK(screen.computed(name, "transition-duration") == "0.5s, 2s");
+        CHECK(screen.computed(name, "width") == "50px");
+        CHECK(screen.computed(name, "height") == "21.5px");
+    }
 }
 
 TEST_CASE("math functions with a percentage paint as the px or percentages that they give") {
@@ -669,7 +708,7 @@ TEST_CASE("math functions that change again and again do not need more and more 
     }
     CHECK(rkui_update(screen.get(), 2.0F) == RKUI_OK);
 
-    CHECK(host.allocator.live_bytes(RKUI_MEMORY_TAG_DOCUMENT) <= early_bytes * 2);
+    CHECK(host.allocator.live_bytes(RKUI_MEMORY_TAG_DOCUMENT) <= early_bytes + (early_bytes / 4));
     CHECK(screen.computed("a", "width") == "800px");
     CHECK(screen.computed("b", "width") == "70px");
 }

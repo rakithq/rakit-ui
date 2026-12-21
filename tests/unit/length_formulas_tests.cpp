@@ -94,6 +94,14 @@ TEST_CASE("a formula gives 0 for NaN and the limit for a larger size") {
     CHECK(formulas.resolve(*divided, 0.0, 0.0, limit) == 0.0);
 }
 
+TEST_CASE("a formula with no percentage does not change with an infinite basis") {
+    CountingAllocator counting;
+    LengthFormulas formulas{HostAllocator(counting.interface())};
+    const std::uint16_t number = add(formulas, 0.0, -30.0);
+
+    CHECK(formulas.resolve(number, 0.0, std::numeric_limits<double>::infinity(), limit) == -30.0);
+}
+
 TEST_CASE("a mix of two formulas goes from one to the other, and can start another mix") {
     CountingAllocator counting;
     LengthFormulas formulas{HostAllocator(counting.interface())};
@@ -159,14 +167,42 @@ TEST_CASE("a sweep frees the formulas that no length uses, and keeps the numbers
     CHECK(formulas.resolve(added, 0.0, 100.0, limit) == 1.0);
     CHECK(formulas.resolve(numbers[3], 0.0, 1000.0, limit) == 3.0);
 
-    // A second sweep moves steps that are not in the order of the numbers.
+    // The steps of the second sweep are not in the order of the numbers.
     formulas.start_sweep();
     formulas.keep(added);
+    formulas.keep(numbers[3]);
     formulas.keep(numbers[count - 1]);
     formulas.finish_sweep();
     CHECK(formulas.resolve(added, 0.0, 100.0, limit) == 1.0);
     CHECK(formulas.resolve(numbers[count - 1], 0.0, 1000.0, limit) ==
           static_cast<double>(count - 1));
+    CHECK(formulas.resolve(numbers[3], 0.0, 1000.0, limit) == 3.0);
+
+    // The next sweep comes after as many new formulas as the first one.
+    std::size_t more = 0;
+    while (!formulas.wants_sweep() && more < count * 2) {
+        add(formulas, 2.0, static_cast<double>(more++));
+    }
+    CHECK(more <= count);
+}
+
+TEST_CASE("a few long formulas also need a sweep") {
+    CountingAllocator counting;
+    LengthFormulas formulas{HostAllocator(counting.interface())};
+    std::vector<FormulaStep> steps = {length(1.0)};
+    steps.resize(LengthFormulas::max_steps, FormulaStep{.kind = FormulaStep::Kind::negate});
+    std::size_t count = 0;
+    while (!formulas.wants_sweep() && count < 20) {
+        steps[0].value = static_cast<double>(++count);
+        CHECK(formulas.add(steps).has_value());
+    }
+    CHECK(count < 20);
+
+    formulas.start_sweep();
+    formulas.finish_sweep();
+
+    CHECK(!formulas.wants_sweep());
+    CHECK(formulas.step_count() == 0);
 }
 
 TEST_CASE("a formula with too many steps or too many numbers on the stack is not valid") {

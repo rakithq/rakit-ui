@@ -130,7 +130,9 @@ class LengthFormulas {
     // True when the table grew so much after the last sweep that a sweep is
     // useful. The time of the sweeps is then a small part of the time of the
     // changes.
-    [[nodiscard]] bool wants_sweep() const noexcept { return used_ >= next_sweep_; }
+    [[nodiscard]] bool wants_sweep() const noexcept {
+        return used_ >= next_sweep_ || steps_.size() >= next_sweep_steps_;
+    }
 
     // A sweep: start_sweep(), then keep() with the number of each length
     // that lives, then finish_sweep(), which removes the other formulas. The
@@ -154,7 +156,9 @@ class LengthFormulas {
         bool kept;
     };
 
+    // The table keeps at least this many formulas and steps before a sweep.
     static constexpr std::size_t min_sweep = 256;
+    static constexpr std::size_t min_sweep_steps = 4096;
 
     // Appends the steps of a length to the scratch list.
     std::expected<void, Error> append(const Operand& operand) noexcept;
@@ -167,6 +171,7 @@ class LengthFormulas {
     Array<std::uint16_t> order_;
     std::size_t used_ = 0;
     std::size_t next_sweep_ = min_sweep;
+    std::size_t next_sweep_steps_ = min_sweep_steps;
 };
 
 // The LengthFormulas of a document. It has a fixed address, which the styles
