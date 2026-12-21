@@ -647,6 +647,9 @@ struct ValueContext {
     // Keeps the formulas of the lengths of the computed styles. Null for a
     // check of a value.
     LengthFormulas* formulas = nullptr;
+    // True when the basis of the percentages can be negative, so that 10% is
+    // not always less than 20%.
+    bool basis_can_be_negative = false;
     // The lengths of the math_length tokens of the value.
     std::span<const Length> math_lengths;
 };
@@ -1158,6 +1161,9 @@ template <class Writer> class FormulaWriter {
             break;
         case FormulaUnit::length:
             writer_->append("px");
+            break;
+        case FormulaUnit::percent:
+            writer_->append("%");
             break;
         case FormulaUnit::angle:
             writer_->append("deg");

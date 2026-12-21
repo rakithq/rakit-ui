@@ -1,6 +1,7 @@
 #include "core/length_formulas.hpp"
 
 #include "core/error.hpp"
+#include "core/math.hpp"
 #include "core/math_operations.hpp"
 
 #include <algorithm>
@@ -119,7 +120,7 @@ LengthFormulas::find_or_add(std::span<const FormulaStep> steps) noexcept {
             return static_cast<std::uint16_t>(index + 1);
         }
     }
-    if (place >= std::numeric_limits<std::uint16_t>::max()) {
+    if (place >= max_formulas) {
         return std::unexpected(FormulaFailure::full);
     }
     if (place == formulas_.size() &&
@@ -204,7 +205,7 @@ std::expected<void, Error> LengthFormulas::append_sum(const Operand& operand) no
         }
         }
     }
-    while (sum_steps() > max_steps && join_oldest_terms()) {
+    while (sum_steps() > max_steps && join_nearest_terms()) {
     }
 
     if (const std::expected<void, Error> added = scratch_.push_back(FormulaStep{
@@ -268,35 +269,70 @@ bool LengthFormulas::have_same_functions(const Term& first, const Term& second) 
                               });
 }
 
-// Joins the oldest two terms with the same functions: the result is the same
-// when the functions choose the same argument in both, and else almost the
-// same, because old terms have small weights. Gives false when there are no
-// two such terms.
-bool LengthFormulas::join_oldest_terms() noexcept {
-    for (std::size_t old = terms_.size(); old-- > 1;) {
-        for (std::size_t index = old; index-- > 0;) {
-            Term& older = terms_[old];
-            const Term newer = terms_[index];
+// How much the sum can change when two terms with the same functions become
+// one: nothing when the functions choose the same argument in both, and else at
+// most about this number of px.
+double LengthFormulas::join_cost(const Term& first, const Term& second) const noexcept {
+    // The size of the basis is not known here: 1% counts as 10px.
+    constexpr double pixels_per_percent = 10.0;
+    double distance = 0.0;
+    for (std::size_t step = 0; step < first.count; ++step) {
+        const FormulaStep& left = values_[first.first + step];
+        const FormulaStep& right = values_[second.first + step];
+        distance += size_of(left.value - right.value) +
+                    (size_of(left.percent - right.percent) * pixels_per_percent);
+    }
+    return distance * first.weight * second.weight / size_of(first.weight + second.weight);
+}
+
+// Joins two terms with the same functions, the two that change the sum the
+// least: they have small weights, or numbers that are almost the same. Gives
+// false when there are no two such terms.
+bool LengthFormulas::join_nearest_terms() noexcept {
+    // Compares each term with only a few older ones, which keeps the work
+    // small: the values of a movement are near the ones just before.
+    constexpr int max_compared = 8;
+    double least = std::numeric_limits<double>::infinity();
+    std::size_t kept = 0;
+    std::size_t joined = 0;
+    for (std::size_t index = 0; index < terms_.size(); ++index) {
+        const Term& newer = terms_[index];
+        int compared = 0;
+        for (std::size_t next = index + 1; next < terms_.size() && compared < max_compared;
+             ++next) {
+            const Term& older = terms_[next];
             if ((older.weight < 0.0) != (newer.weight < 0.0) ||
-                !have_same_functions(older, newer)) {
+                !have_same_functions(newer, older)) {
                 continue;
             }
-            const double weight = older.weight + newer.weight;
-            const double share = weight == 0.0 ? 0.0 : newer.weight / weight;
-            for (std::size_t step = 0; step < older.count; ++step) {
-                FormulaStep& kept = values_[older.first + step];
-                const FormulaStep& joined = values_[newer.first + step];
-                kept.value = mix(kept.value, joined.value, share);
-                kept.percent = mix(kept.percent, joined.percent, share);
+            ++compared;
+            const double cost = join_cost(newer, older);
+            // At the same cost, the older terms.
+            if (cost <= least) {
+                least = cost;
+                kept = index;
+                joined = next;
             }
-            older.weight = weight;
-            const std::span<Term> rest = terms_.span().subspan(index);
-            std::ranges::copy(rest.subspan(1), rest.begin());
-            terms_.truncate(terms_.size() - 1);
-            return true;
         }
     }
-    return false;
+    if (joined == 0) {
+        return false;
+    }
+    Term& term = terms_[kept];
+    const Term other = terms_[joined];
+    const double weight = term.weight + other.weight;
+    const double share = other.weight / weight;
+    for (std::size_t step = 0; step < term.count; ++step) {
+        FormulaStep& value = values_[term.first + step];
+        const FormulaStep& other_value = values_[other.first + step];
+        value.value = mix(value.value, other_value.value, share);
+        value.percent = mix(value.percent, other_value.percent, share);
+    }
+    term.weight = weight;
+    const std::span<Term> rest = terms_.span().subspan(joined);
+    std::ranges::copy(rest.subspan(1), rest.begin());
+    terms_.truncate(terms_.size() - 1);
+    return true;
 }
 
 std::expected<std::uint16_t, FormulaFailure> LengthFormulas::add_mix(const Operand& from,
@@ -401,7 +437,7 @@ void LengthFormulas::finish_sweep() noexcept {
     order_.clear();
     if (!order_.reserve(formulas_.size())) {
         // With no memory, all formulas stay until the next sweep.
-        next_sweep_ = used_ * 2;
+        next_sweep_ = std::min(used_ * 2, max_formulas);
         next_sweep_steps_ = steps_.size() * 2;
         return;
     }
@@ -427,7 +463,7 @@ void LengthFormulas::finish_sweep() noexcept {
     }
     steps_.truncate(end);
     used_ = order_.size();
-    next_sweep_ = std::max(min_sweep, used_ * 2);
+    next_sweep_ = std::clamp(used_ * 2, min_sweep, max_formulas);
     next_sweep_steps_ = std::max(min_sweep_steps, end * 2);
 }
 

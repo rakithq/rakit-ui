@@ -88,7 +88,7 @@ std::string draw_list_of(std::string_view style, std::string_view goal) {
 } // namespace
 
 TEST_CASE("calc() gives the computed values of a browser") {
-    constexpr std::array<MathCase, 109> cases = {
+    constexpr std::array<MathCase, 115> cases = {
         {
             {"width", "calc(10px + 2em)", "50px"},
             {"width", "calc(100% - 32px)", "calc(100% - 32px)"},
@@ -99,6 +99,12 @@ TEST_CASE("calc() gives the computed values of a browser") {
             {"width", "calc(NaN * 1px)", "0px"},
             {"width", "calc(1px / 1px * 1px)", "1px"},
             {"width", "calc(50% + 1px * NaN)", "0%"},
+            {"width", "calc(1px * hypot(infinity, NaN))", "0px"},
+            {"width", "calc(1px * pow(NaN, 0))", "0px"},
+            {"width", "calc(1px * pow(1, NaN))", "0px"},
+            {"width", "calc(1px * max(1, NaN))", "0px"},
+            {"width", "calc(1px * clamp(1, 2, NaN))", "0px"},
+            {"width", "calc(1px * clamp(NaN, 2, 3))", "0px"},
             {"width", "calc(100% + 0px * infinity)", "0%"},
             {"width", "calc(0px / 0 + 10%)", "0%"},
             {"width", "calc(0% * infinity + 10px)", "0%"},
@@ -314,7 +320,7 @@ TEST_CASE("min(), max() and clamp() give the computed values of a browser") {
 }
 
 TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
-    constexpr std::array<MathCase, 58> cases = {
+    constexpr std::array<MathCase, 66> cases = {
         {
             {"width", "round(23px, 10px)", "20px"},
             {"width", "round(25px, 10px)", "30px"},
@@ -375,6 +381,15 @@ TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
             {"margin-left", "calc(100px * mod(-7.5, 2))", "50px"},
             {"margin-left", "calc(100px * mod(7.5, -2))", "-50px"},
             {"margin-left", "calc(1px * mod(1e15, 7))", "6px"},
+            // The sign of a result of 0.
+            {"left", "calc(1px * sign(1 / mod(-2, .5)))", "1px"},
+            {"left", "calc(1px * sign(1 / mod(4, -2)))", "-1px"},
+            {"left", "calc(1px * sign(1 / rem(-4, 2)))", "-1px"},
+            {"left", "calc(1px * sign(1 / rem(4, -2)))", "1px"},
+            {"left", "calc(1px * sign(1 / round(up, -.4, 1)))", "-1px"},
+            {"left", "calc(1px * sign(1 / round(-.4, 1)))", "-1px"},
+            {"left", "calc(1px * sign(1 / round(to-zero, -.4, 1)))", "-1px"},
+            {"left", "calc(1px * sign(1 / round(down, .4, 1)))", "1px"},
         },
     };
     check_values(cases);
@@ -768,6 +783,41 @@ TEST_CASE("a document with too many different math functions gives a warning") {
     CHECK(host.diagnostics.text().contains(
         "the document has too many different math functions with a percentage: the value "
         "'min(100%, 65599px)' of 'width' has no effect"));
+}
+
+TEST_CASE("a percentage of background-position waits for the size, which can be negative") {
+    constexpr std::array<MathCase, 9> cases = {
+        {
+            {"background-position", "min(0%, 100%) 0px", "min(0%, 100%) 0px"},
+            {"background-position", "clamp(0%, 100%, 100%) 0px", "clamp(0%, 100%, 100%) 0px"},
+            {"background-position", "calc(20% + 10%) max(10%, 5%)", "30% max(10%, 5%)"},
+            {"background-position", "calc(2 * min(10%, 20%)) 0%", "calc(2 * min(10%, 20%)) 0%"},
+            {"background-position", "abs(-10%) 0%", "abs(-10%) 0%"},
+            {"background-position", "round(33%, 10%) 0%", "round(33%, 10%) 0%"},
+            {"background-position", "calc(10px * sign(10%)) 0%", "calc(10px * sign(10%)) 0%"},
+            // Other properties have a basis that is never negative.
+            {"width", "min(0%, 100%)", "0%"},
+            {"width", "min(0%, 10px)", "min(0%, 10px)"},
+        },
+    };
+    check_values(cases);
+
+    // The image is 200 px wide in a box of 100 px: 100% is -100px.
+    constexpr std::string_view image = "background-image: linear-gradient(#f00, #00f); "
+                                       "background-size: 200px 20px; ";
+    using PaintCase = std::pair<std::string_view, std::string_view>;
+    constexpr std::array<PaintCase, 4> positions = {
+        {
+            {"background-position: min(0%, 100%) 0px", "background-position: -100px 0px"},
+            {"background-position: max(0%, 100%) 0px", "background-position: 0px 0px"},
+            {"background-position: clamp(0%, 100%, 100%) 0px", "background-position: 0px 0px"},
+            {"background-position: abs(50%) 0px", "background-position: 50px 0px"},
+        },
+    };
+    for (const auto& [math, plain] : positions) {
+        CHECK(draw_list_of(std::string(image) + std::string(math), {}) ==
+              draw_list_of(std::string(image) + std::string(plain), {}));
+    }
 }
 
 TEST_CASE("the text of a math function with a percentage of a number can be read again") {

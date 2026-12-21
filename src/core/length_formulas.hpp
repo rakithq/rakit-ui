@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <utility>
 
@@ -20,6 +21,8 @@ enum class FormulaUnit : std::uint8_t {
     number,
     // px and a percentage of the basis.
     length,
+    // Only a percentage, so that 0% is not 0px.
+    percent,
     angle,
     time,
 };
@@ -165,6 +168,8 @@ class LengthFormulas {
     };
 
     // The table keeps at least this many formulas and steps before a sweep.
+    // The numbers of a length go from 1 to 65535.
+    static constexpr std::size_t max_formulas = std::numeric_limits<std::uint16_t>::max();
     static constexpr std::size_t min_sweep = 256;
     static constexpr std::size_t min_sweep_steps = 4096;
 
@@ -197,7 +202,8 @@ class LengthFormulas {
     std::expected<void, Error> add_term(std::span<const FormulaStep> value, double weight) noexcept;
     [[nodiscard]] std::size_t sum_steps() const noexcept;
     [[nodiscard]] bool have_same_functions(const Term& first, const Term& second) const noexcept;
-    bool join_oldest_terms() noexcept;
+    [[nodiscard]] double join_cost(const Term& first, const Term& second) const noexcept;
+    bool join_nearest_terms() noexcept;
 
     Array<FormulaStep> steps_;
     Array<Formula> formulas_;

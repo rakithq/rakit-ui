@@ -40,7 +40,11 @@ comparison.
    other length with a percentage becomes a length formula: a short list of
    steps in a table of the document, each different formula one time. The
    length has the number of the formula, so it stays small and quick to compare.
-   The layout and the paint compute the formula when they know the size.
+   The layout and the paint compute the formula when they know the size. A
+   function of only percentages, such as `min(10%, 20%)`, needs no size and
+   becomes a percentage. Only `background-position` keeps it, as Chrome does,
+   because an image that is larger than its box makes the basis negative, and
+   10% is then more than 20%.
 
 4. The table belongs to the document and not to the result of one cascade, so
    that the styles before and after a change, and the transitions between them,
@@ -58,9 +62,11 @@ comparison.
    gets a new width in each frame. Chrome then puts the old mix in the new one,
    and the formula grows with each start. The library writes the old mix as a
    sum of its formulas, each one time with its weight. When the sum becomes too
-   long, the oldest formulas that have the same functions become one, with the
-   average of their numbers. Their weights are small then, so the movement has
-   no visible step.
+   long, two formulas with the same functions become one, with the average of
+   their numbers. The library takes the two that change the sum the least,
+   which have small weights or almost the same numbers. In a comparison of
+   9 movements of 600 to 1000 frames, in a box of 400px, the largest error was
+   1.3px, and it has no visible step.
 
 6. The numbers are `double` values. The core has its own sine, logarithm and
    the others, because it does not use `<cmath>`
@@ -98,6 +104,10 @@ comparison.
     `clamp(0px, (100% - 300px) * infinity, 8px)`, uses the sign of the sum when
     the size is known. Chrome gives the same result for each size.
   - `letter-spacing` takes no percentage, also not in `calc()`.
+  - A quotient such as `1em / 7` can have another last digit than in Chrome.
+    Then `round()`, `mod()` and `rem()` with such a step can give the next
+    multiple: `round(down, 1em, 1em / 7)` is 20px in Chrome with a font size of
+    20px, and 17.14px here.
 - Each style has a pointer to the formulas, which is 8 more bytes for each
   element, also in a document with no math function. The other way, the table
   as an argument of each function that reads a length, changes many functions

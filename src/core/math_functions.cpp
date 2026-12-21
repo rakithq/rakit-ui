@@ -312,7 +312,7 @@ struct Part {
         return !open && (is_finite || has_no_fixed() || has_no_percent());
     }
     // True for only a percentage, which has the same sign and order as its
-    // number for each basis.
+    // number for each basis that is not negative.
     [[nodiscard]] bool is_only_percent() const noexcept {
         return !open && type.is_percent() && !type.percent_is_length;
     }
@@ -370,7 +370,10 @@ class MathParser {
         if (type.is_time()) {
             return FormulaUnit::time;
         }
-        return type.is_length() || type.is_percent() ? FormulaUnit::length : FormulaUnit::number;
+        if (type.is_percent()) {
+            return FormulaUnit::percent;
+        }
+        return type.is_length() ? FormulaUnit::length : FormulaUnit::number;
     }
 
     static FormulaStep constant_step(const Part& part) noexcept {
@@ -770,7 +773,8 @@ class MathParser {
             }
             arguments.all_fixed = arguments.all_fixed && part->is_fixed() &&
                                   part->type.percent == 0 && !part->type.percent_is_length;
-            arguments.all_only_percent = arguments.all_only_percent && part->is_only_percent();
+            arguments.all_only_percent = arguments.all_only_percent && part->is_only_percent() &&
+                                         !context_->basis_can_be_negative;
             ++arguments.count;
         }
         if (at_end()) {

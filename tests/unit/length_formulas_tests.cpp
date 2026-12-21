@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
+#include <utility>
 #include <vector>
 
 using rakit::test::CountingAllocator;
@@ -170,6 +171,56 @@ TEST_CASE("a transition can start again and again to other formulas, with no jum
     }
 }
 
+TEST_CASE("a transition that starts again to formulas with different functions stays exact") {
+    constexpr double basis = 400.0;
+    constexpr std::array functions = {MathFunction::min, MathFunction::max, MathFunction::hypot};
+    // How much of a transition runs before the next one starts: 16 ms of 0.5 s
+    // and of 3 s.
+    using Case = std::pair<double, double>;
+    constexpr std::array<Case, 2> cases = {
+        {
+            {0.032, 0.1},
+            {0.0053, 1.0},
+        },
+    };
+    for (const auto& [progress, tolerance] : cases) {
+        CountingAllocator counting;
+        LengthFormulas formulas{HostAllocator(counting.interface())};
+        LengthFormulas::Operand from{.formula = 0, .progress = 0.0, .pixels = 0.0, .percent = 0.0};
+        double exact = 0.0;
+        double error = 0.0;
+        // A simple generator, so that each run has the same goals.
+        std::uint32_t state = 1;
+        const auto next = [&state](std::uint32_t count) {
+            state = (state * 1103515245U) + 12345U;
+            return (state >> 16U) % count;
+        };
+        for (int index = 0; index < 1500; ++index) {
+            const MathFunction function = functions.at(next(functions.size()));
+            const auto percent = static_cast<double>(next(101));
+            const auto pixels = static_cast<double>(next(401));
+            std::array<FormulaStep, 3> steps = smaller_of(percent, pixels);
+            steps[2].function = function;
+            const auto goal = formulas.add(steps);
+            REQUIRE(goal.has_value());
+            const auto mixed = formulas.add_mix(
+                from, {.formula = *goal, .progress = 0.0, .pixels = 0.0, .percent = 0.0});
+            REQUIRE(mixed.has_value());
+            const double start = formulas.resolve(*mixed, 0.0, basis, limit);
+            error = std::max({error, start - exact, exact - start});
+            from = {.formula = *mixed, .progress = progress, .pixels = 0.0, .percent = 0.0};
+            const std::array<double, 2> sizes = {percent * 0.01 * basis, pixels};
+            exact += (rakit::ui::apply_math(function, sizes) - exact) * progress;
+            if (formulas.wants_sweep()) {
+                formulas.start_sweep();
+                formulas.keep(*mixed);
+                formulas.finish_sweep();
+            }
+        }
+        CHECK(error < tolerance);
+    }
+}
+
 TEST_CASE("a transition that goes between two formulas keeps only these two") {
     CountingAllocator counting;
     LengthFormulas formulas{HostAllocator(counting.interface())};
@@ -267,6 +318,34 @@ TEST_CASE("a sweep frees the formulas that no length uses, and keeps the numbers
         add(formulas, 2.0, static_cast<double>(more++));
     }
     CHECK(more <= count);
+}
+
+TEST_CASE("a table with many living formulas gets a sweep before it is full") {
+    CountingAllocator counting;
+    LengthFormulas formulas{HostAllocator(counting.interface())};
+    constexpr std::uint16_t living = 33000;
+    for (std::uint16_t number = 1; number <= living; ++number) {
+        CHECK(add(formulas, 1.0, static_cast<double>(number)) == number);
+    }
+    const auto sweep = [&formulas] {
+        formulas.start_sweep();
+        for (std::uint16_t number = 1; number <= living; ++number) {
+            formulas.keep(number);
+        }
+        formulas.finish_sweep();
+    };
+    sweep();
+    CHECK(!formulas.wants_sweep());
+    constexpr int room = std::numeric_limits<std::uint16_t>::max() - living;
+    int added = 0;
+    while (!formulas.wants_sweep() && added < room + 1) {
+        add(formulas, 2.0, static_cast<double>(added));
+        ++added;
+    }
+    CHECK(formulas.wants_sweep());
+    CHECK(added <= room);
+    sweep();
+    CHECK(add(formulas, 3.0, 1.0) != 0);
 }
 
 TEST_CASE("a few long formulas also need a sweep") {

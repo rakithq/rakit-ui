@@ -17,9 +17,6 @@ constexpr double not_a_number = std::numeric_limits<double>::quiet_NaN();
 double least(std::span<const double> arguments) noexcept {
     double result = arguments.front();
     for (const double argument : arguments) {
-        if (is_nan(argument)) {
-            return argument;
-        }
         result = argument < result ? argument : result;
     }
     return result;
@@ -28,9 +25,6 @@ double least(std::span<const double> arguments) noexcept {
 double greatest(std::span<const double> arguments) noexcept {
     double result = arguments.front();
     for (const double argument : arguments) {
-        if (is_nan(argument)) {
-            return argument;
-        }
         result = argument > result ? argument : result;
     }
     return result;
@@ -67,7 +61,7 @@ double exact_remainder(double value, double step) noexcept {
 // A value between two multiples of the step goes to one of them. A value in
 // the middle goes up.
 double round_to_step(MathFunction function, double value, double step) noexcept {
-    if (is_nan(value) || is_nan(step) || step == 0.0) {
+    if (step == 0.0) {
         return not_a_number;
     }
     if (!is_finite(step)) {
@@ -83,7 +77,8 @@ double round_to_step(MathFunction function, double value, double step) noexcept 
     }
     // As in Chrome, also when a rounding error makes the rest very small:
     // round(up, 14.4, 0.3) is 14.7.
-    const double near_zero = value < 0.0 ? value + rest : value - rest;
+    const double near_size = size_of(value) - rest;
+    const double near_zero = value < 0.0 ? -near_size : near_size;
     const double lower = value < 0.0 ? near_zero - size : near_zero;
     const double upper = value < 0.0 ? near_zero : near_zero + size;
     switch (function) {
@@ -100,7 +95,7 @@ double round_to_step(MathFunction function, double value, double step) noexcept 
 
 // mod() has the sign of the step, and rem() the sign of the value.
 double remainder_of(MathFunction function, double value, double step) noexcept {
-    if (!is_finite(value) || is_nan(step) || step == 0.0) {
+    if (!is_finite(value) || step == 0.0) {
         return not_a_number;
     }
     const bool same_sign = (value < 0.0) == (step < 0.0);
@@ -108,8 +103,13 @@ double remainder_of(MathFunction function, double value, double step) noexcept {
         return function == MathFunction::rem || same_sign || value == 0.0 ? value : not_a_number;
     }
     const double size = exact_remainder(size_of(value), size_of(step));
+    if (size == 0.0) {
+        // 0 has a sign too, which 1px / mod(4, -2) shows.
+        const bool is_negative = (function == MathFunction::rem ? value : step) < 0.0;
+        return is_negative ? -0.0 : 0.0;
+    }
     const double rest = value < 0.0 ? -size : size;
-    return function == MathFunction::rem || same_sign || size == 0.0 ? rest : rest + step;
+    return function == MathFunction::rem || same_sign ? rest : rest + step;
 }
 
 double sine(double degrees) noexcept {
@@ -132,7 +132,7 @@ double tangent(double degrees) noexcept {
 }
 
 double root_of(double value) noexcept {
-    if (is_nan(value) || value < 0.0) {
+    if (value < 0.0) {
         return not_a_number;
     }
     if (value == 0.0 || !is_finite(value)) {
@@ -155,7 +155,7 @@ double root_of(double value) noexcept {
 }
 
 double logarithm(double value) noexcept {
-    if (is_nan(value) || value < 0.0) {
+    if (value < 0.0) {
         return not_a_number;
     }
     if (value == 0.0) {
@@ -175,9 +175,6 @@ double logarithm(double value) noexcept {
 double power_of_e(double value) noexcept {
     constexpr double max_value = 709.782712893384;
     constexpr double min_value = -708.0;
-    if (is_nan(value)) {
-        return value;
-    }
     if (value > max_value) {
         return infinity;
     }
@@ -194,13 +191,10 @@ double integer_power(double base, std::uint64_t exponent) noexcept {
     return result;
 }
 
-// The rules of pow() in IEEE 754 for 0, infinite values and NaN.
+// The rules of pow() in IEEE 754 for 0 and infinite values.
 double power(double base, double exponent) noexcept {
     if (exponent == 0.0 || base == 1.0) {
         return 1.0;
-    }
-    if (is_nan(base) || is_nan(exponent)) {
-        return not_a_number;
     }
     const double size = size_of(base);
     if (!is_finite(exponent)) {
@@ -230,16 +224,11 @@ double power(double base, double exponent) noexcept {
 // The length of a vector with these parts.
 double hypotenuse(std::span<const double> arguments) noexcept {
     double largest = 0.0;
-    bool has_nan = false;
     for (const double argument : arguments) {
-        has_nan = has_nan || is_nan(argument);
         largest = std::max(largest, size_of(argument));
     }
     if (!is_finite(largest)) {
         return infinity;
-    }
-    if (has_nan) {
-        return not_a_number;
     }
     if (largest == 0.0) {
         return 0.0;
@@ -254,6 +243,7 @@ double hypotenuse(std::span<const double> arguments) noexcept {
 
 // The angle of the vector (x, y) in degrees.
 double angle(double y_value, double x_value) noexcept {
+    // asin() and acos() of a number that is not from -1 to 1.
     if (is_nan(y_value) || is_nan(x_value)) {
         return not_a_number;
     }
@@ -282,7 +272,7 @@ double progress_of(double value, double start, double end) noexcept {
 }
 
 double sign_of(double value) noexcept {
-    if (value == 0.0 || is_nan(value)) {
+    if (value == 0.0) {
         return value;
     }
     return value > 0.0 ? 1.0 : -1.0;
@@ -357,6 +347,11 @@ bool is_finite(double value) noexcept {
 
 double apply_math(MathFunction function, std::span<const double> arguments) noexcept {
     const double first = arguments.front();
+    // CSS Values 4, section 10.9: also for hypot(infinity, NaN) and
+    // pow(NaN, 0), which are numbers in other languages.
+    if (std::ranges::any_of(arguments, is_nan)) {
+        return not_a_number;
+    }
     switch (function) {
     case MathFunction::min:
         return least(arguments);
@@ -365,7 +360,7 @@ double apply_math(MathFunction function, std::span<const double> arguments) noex
     case MathFunction::clamp: {
         // The minimum wins over the maximum.
         const double upper = least(arguments.subspan(1));
-        return is_nan(first) || is_nan(upper) ? not_a_number : std::max(first, upper);
+        return std::max(first, upper);
     }
     case MathFunction::round_nearest:
     case MathFunction::round_up:

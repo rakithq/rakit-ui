@@ -1182,11 +1182,14 @@ class Cascader {
         if (!uses_math) {
             return apply_value(property, value, context, applied_style_);
         }
-        const std::expected<MathValue, ValueResult> computed = resolve_math(value, context, math_);
+        ValueContext math_context = context;
+        // The basis of a background position is the box less the image.
+        math_context.basis_can_be_negative = property == Property::background_position;
+        const std::expected<MathValue, ValueResult> computed =
+            resolve_math(value, math_context, math_);
         if (!computed) {
             return std::unexpected(computed.error());
         }
-        ValueContext math_context = context;
         math_context.math_lengths = computed->lengths;
         return apply_value(property, computed->tokens, math_context, applied_style_);
     }
