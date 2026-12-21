@@ -17,12 +17,7 @@
 
 namespace rakit::ui {
 
-// A color property value: a color, or currentcolor, which is the value of
-// the color property of the element.
-struct ColorValue {
-    Color color;
-    bool is_current;
-};
+class ColorMixResolver;
 
 enum class LengthType : std::uint8_t {
     pixels,
@@ -201,9 +196,9 @@ struct FontFamily {
 constexpr std::size_t max_font_families = 4;
 
 struct TextShadow {
-    float x;
-    float y;
-    float blur;
+    float x = 0.0F;
+    float y = 0.0F;
+    float blur = 0.0F;
     ColorValue color;
 };
 
@@ -211,12 +206,12 @@ struct TextShadow {
 constexpr std::size_t max_text_shadows = 4;
 
 struct BoxShadow {
-    float x;
-    float y;
-    float blur;
-    float spread;
+    float x = 0.0F;
+    float y = 0.0F;
+    float blur = 0.0F;
+    float spread = 0.0F;
     ColorValue color;
-    bool inset;
+    bool inset = false;
 };
 
 // The most shadows of a box-shadow list that the library keeps.
@@ -254,7 +249,7 @@ struct GradientStop {
     ColorValue color;
     // px or a percentage of the gradient line, when has_position is true.
     Length position;
-    bool has_position;
+    bool has_position = false;
     // A color hint: a position with no color, between two color stops.
     bool hint = false;
 };
@@ -633,6 +628,9 @@ struct ValueContext {
     Color color = black;
     // The computed font-weight of the parent, for bolder and lighter.
     float parent_font_weight = normal_font_weight;
+    // Keeps the color-mix() values with currentcolor of the computed styles.
+    // Null for a check of a value.
+    ColorMixes* color_mixes = nullptr;
 };
 
 // The value of a transition longhand: the tokens of its declaration, which
@@ -712,10 +710,10 @@ struct Style {
     };
     std::array<BorderStyle, side_count> border_style{};
     std::array<ColorValue, side_count> border_color{
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
     };
     FlexDirection flex_direction = FlexDirection::row;
     FlexWrap flex_wrap = FlexWrap::nowrap;
@@ -788,6 +786,12 @@ struct Style {
     // 0 for none. A number, and not the name, keeps the style small. The
     // fields after custom_count do not change the layout (same_layout()).
     std::array<std::uint16_t, sound_event_count> sounds{};
+    // The color-mix() with currentcolor of color, background-color and
+    // accent-color, as ColorValue::mix. The mix of color uses the color of
+    // the parent, and a child inherits only its result.
+    std::uint16_t color_mix = 0;
+    std::uint16_t background_mix = 0;
+    std::uint16_t accent_mix = 0;
 
     // The computed border width of a side: 0 when the side has no style.
     [[nodiscard]] float border_width(std::size_t side) const noexcept {
@@ -821,6 +825,8 @@ enum class ValueResult : std::uint8_t {
     // A background-image with more than one image. The style keeps the first
     // one, with a warning.
     image_layers,
+    // The host has no memory for a part of the value.
+    out_of_memory,
 };
 
 // True for a result that still applies the value, with a warning.
@@ -885,6 +891,11 @@ parse_sound_name(std::span<const Token> value) noexcept;
 // each of its longhands.
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept;
+
+// Gives each color-mix() with currentcolor in `style`, other than the one of
+// the color property, its color for the color of the style. `mixes` has the
+// mixes of the style.
+void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept;
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;

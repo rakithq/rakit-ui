@@ -1,5 +1,6 @@
 #pragma once
 
+#include <bit>
 #include <cstdint>
 #include <expected>
 #include <limits>
@@ -9,6 +10,12 @@ namespace rakit::ui {
 // Math functions of the core, which has no <cmath>. They use only + - * /,
 // so they give the same results with each compiler and standard library, and
 // the draw list of a test is the same on each platform.
+
+// NOLINTBEGIN(modernize-use-std-numbers): <numbers> is not one of the headers
+// that the core can use (docs/coding-conventions.md, section 3).
+constexpr double sqrt_two = 1.4142135623730951;
+constexpr double ln_two = 0.6931471805599453;
+// NOLINTEND(modernize-use-std-numbers)
 
 // The square root of a number that is 0 or more: Newton steps from a first
 // value that is 1 or the number. 0 for a negative number or NaN.
@@ -29,6 +36,76 @@ constexpr double square_root(double value) noexcept {
         root = next;
     }
     return root;
+}
+
+// The natural logarithm of a number above 0. The number must be a normal
+// double.
+constexpr double natural_logarithm(double value) noexcept {
+    constexpr unsigned mantissa_bits = 52;
+    constexpr std::uint64_t exponent_mask = 0x7FF;
+    constexpr std::uint64_t exponent_bias = 1023;
+    constexpr double half = 0.5;
+    // value = part * 2^exponent, with a part from sqrt(1/2) to sqrt(2).
+    const auto bits = std::bit_cast<std::uint64_t>(value);
+    auto exponent = static_cast<double>((bits >> mantissa_bits) & exponent_mask) -
+                    static_cast<double>(exponent_bias);
+    auto part = std::bit_cast<double>((bits & ~(exponent_mask << mantissa_bits)) |
+                                      (exponent_bias << mantissa_bits));
+    if (part > sqrt_two) {
+        part *= half;
+        exponent += 1.0;
+    }
+    // ln(part) = 2 atanh((part - 1) / (part + 1)): |ratio| is below 0.172,
+    // so the terms after ratio^23 are below 1e-18.
+    const double ratio = (part - 1.0) / (part + 1.0);
+    const double square = ratio * ratio;
+    double term = ratio;
+    double sum = ratio;
+    constexpr int terms = 11;
+    for (int index = 1; index <= terms; ++index) {
+        term *= square;
+        sum += term / static_cast<double>((2 * index) + 1);
+    }
+    return (exponent * ln_two) + sum + sum;
+}
+
+// e to the power `value`. The smallest and the largest normal double limit
+// the result.
+constexpr double exponential(double value) noexcept {
+    constexpr double half = 0.5;
+    constexpr double max_value = 709.0;
+    constexpr double min_value = -708.0;
+    double limited = value < max_value ? value : max_value;
+    limited = limited > min_value ? limited : min_value;
+    // e^value = 2^exponent * e^rest, with a rest from -ln(2)/2 to ln(2)/2.
+    const double steps = limited / ln_two;
+    const auto exponent = static_cast<std::int64_t>(steps < 0.0 ? steps - half : steps + half);
+    const double rest = limited - (static_cast<double>(exponent) * ln_two);
+    // Taylor series: the terms after rest^14 are below 1e-18.
+    double term = 1.0;
+    double sum = 1.0;
+    constexpr int terms = 14;
+    for (int index = 1; index <= terms; ++index) {
+        term *= rest / static_cast<double>(index);
+        sum += term;
+    }
+    constexpr unsigned mantissa_bits = 52;
+    constexpr std::int64_t exponent_bias = 1023;
+    return sum * std::bit_cast<double>(static_cast<std::uint64_t>(exponent + exponent_bias)
+                                       << mantissa_bits);
+}
+
+// `base` to the power `exponent`, for an exponent above 0. A negative base
+// gives the negative of the power of its size, as the curves of the CSS
+// color spaces need. NaN gives 0.
+constexpr double signed_power(double base, double exponent) noexcept {
+    const double size = base < 0.0 ? -base : base;
+    // Also true for NaN.
+    if (!(size >= std::numeric_limits<double>::min())) {
+        return 0.0;
+    }
+    const double power = exponential(natural_logarithm(size) * exponent);
+    return base < 0.0 ? -power : power;
 }
 
 struct SineCosine {

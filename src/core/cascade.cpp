@@ -3,6 +3,7 @@
 #include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/color.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_parser.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/diagnostics.hpp"
@@ -282,10 +283,12 @@ class Cascader {
     Cascader(const Dom& dom, const InlineStyles& inline_styles,
              std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
              const Viewport& viewport, const HostAllocator& allocator, const ElementStates& states,
-             Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides) noexcept
-        : dom_(&dom), overrides_(overrides), inline_styles_(&inline_styles), sheets_(sheets),
-          states_(states), matcher_(dom, states), inline_diagnostics_(inline_diagnostics),
-          viewport_(viewport), allocator_(allocator), styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+             Array<std::uint8_t>* reported, std::span<const StyleOverride> overrides,
+             const ColorMixes* known_mixes) noexcept
+        : dom_(&dom), overrides_(overrides), known_mixes_(known_mixes),
+          inline_styles_(&inline_styles), sheets_(sheets), states_(states), matcher_(dom, states),
+          inline_diagnostics_(inline_diagnostics), viewport_(viewport), allocator_(allocator),
+          styles_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           custom_properties_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tokens_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -300,7 +303,7 @@ class Cascader {
           first_media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           media_results_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sound_names_(allocator),
-          flags_(reported != nullptr ? reported : &reported_) {}
+          color_mixes_(allocator), flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
         const std::span<const Node> nodes = dom_->nodes();
@@ -312,6 +315,14 @@ class Cascader {
         }
         if (const std::expected<void, Error> tested = test_states(nodes.size()); !tested) {
             return std::unexpected(tested.error());
+        }
+        if (known_mixes_ != nullptr) {
+            // The mixes keep their numbers: a mix with the start number of
+            // another one could get a different number here.
+            if (const std::expected<void, Error> added = color_mixes_.add_all(*known_mixes_);
+                !added) {
+                return std::unexpected(added.error());
+            }
         }
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
             styles_.push_back_within_capacity(initial_style());
@@ -328,6 +339,7 @@ class Cascader {
             .tokens = std::move(tokens_),
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
+            .color_mixes = std::move(color_mixes_),
             .full_custom_count = custom_count,
             .full_token_count = token_count,
         });
@@ -354,6 +366,7 @@ class Cascader {
         tokens_ = std::move(parts.tokens);
         tested_ = std::move(parts.tested);
         sound_names_ = std::move(parts.sound_names);
+        color_mixes_ = std::move(parts.color_mixes);
         const auto put_back = [&] noexcept {
             computed = ComputedStyles(ComputedStyles::Parts{
                 .styles = std::move(styles_),
@@ -361,6 +374,7 @@ class Cascader {
                 .tokens = std::move(tokens_),
                 .tested = std::move(tested_),
                 .sound_names = std::move(sound_names_),
+                .color_mixes = std::move(color_mixes_),
                 .full_custom_count = full_custom_count,
                 .full_token_count = full_token_count,
             });
@@ -1142,17 +1156,12 @@ class Cascader {
     }
 
     static bool same_value_context(const ValueContext& first, const ValueContext& second) noexcept {
-        const auto same_color = [](Color one, Color two) noexcept {
-            return one.red == two.red && one.green == two.green && one.blue == two.blue &&
-                   one.alpha == two.alpha;
-        };
         return first.font_size == second.font_size &&
                first.root_font_size == second.root_font_size &&
                first.viewport.width == second.viewport.width &&
                first.viewport.height == second.viewport.height &&
                first.viewport.pixel_ratio == second.viewport.pixel_ratio &&
-               same_color(first.parent_color, second.parent_color) &&
-               same_color(first.color, second.color) &&
+               first.parent_color == second.parent_color && first.color == second.color &&
                first.parent_font_weight == second.parent_font_weight;
     }
 
@@ -1223,6 +1232,9 @@ class Cascader {
         Style& applied_style = applied_style_;
         const std::expected<void, ValueResult>& applied = applied_result_;
         if (!applied) {
+            if (applied.error() == ValueResult::out_of_memory) {
+                return std::unexpected(Error::out_of_memory);
+            }
             // The parser checked each value with no var() and gave its
             // warning.
             if (declaration.has_var) {
@@ -1240,6 +1252,11 @@ class Cascader {
         applied_style.background_image.source = winner.source;
         applied_style.nine_slice.source = winner.source;
         copy_value(property, applied_style, style);
+        if (property == Property::color) {
+            // A child does not inherit this number, so copy_value() does not
+            // copy it.
+            style.color_mix = applied_style.color_mix;
+        }
         if (declaration.has_var && property >= Property::transition_property &&
             property <= Property::transition_delay) {
             return keep_transition_tokens(property, value, style);
@@ -1349,6 +1366,7 @@ class Cascader {
             .parent_color = parent == nullptr ? black : parent->color,
             .color = style.color,
             .parent_font_weight = parent == nullptr ? normal_font_weight : parent->font_weight,
+            .color_mixes = &color_mixes_,
         };
         // font-size is the first longhand, so the other properties can use
         // it for em.
@@ -1379,6 +1397,8 @@ class Cascader {
             }
         }
         mark_from_parent(winners, parent != nullptr, style);
+        // An inherited color-mix() still has the color for the parent.
+        resolve_mixes(mix_resolver_, style);
         return {};
     }
 
@@ -1391,7 +1411,8 @@ class Cascader {
         for (std::size_t number = next_override_;
              number < overrides_.size() && overrides_[number].node == index; ++number) {
             if (overrides_[number].property == property) {
-                write_animated(property, overrides_[number].value, style, viewport_.pixel_ratio);
+                write_animated(property, overrides_[number].value, mix_resolver_, style,
+                               viewport_.pixel_ratio);
             }
         }
     }
@@ -1432,6 +1453,7 @@ class Cascader {
     // that the cascade did not use yet.
     std::span<const StyleOverride> overrides_;
     std::size_t next_override_ = 0;
+    const ColorMixes* known_mixes_;
     const InlineStyles* inline_styles_;
     std::span<const StyleSheetInput> sheets_;
     ElementStates states_;
@@ -1463,6 +1485,8 @@ class Cascader {
     // For each node, the states that a selector tested on it.
     Array<std::uint8_t> tested_;
     SoundNames sound_names_;
+    ColorMixes color_mixes_;
+    ColorMixResolver mix_resolver_{color_mixes_};
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.
@@ -1656,9 +1680,9 @@ compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
                const ElementStates& states, Array<std::uint8_t>* reported,
-               std::span<const StyleOverride> overrides) noexcept {
+               std::span<const StyleOverride> overrides, const ColorMixes* known_mixes) noexcept {
     return Cascader(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator, states,
-                    reported, overrides)
+                    reported, overrides, known_mixes)
         .run();
 }
 
@@ -1668,7 +1692,7 @@ recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& i
                  const HostAllocator& allocator, const ElementStates& states,
                  std::span<const std::uint8_t> roots, Array<NodeIndex>& changed) noexcept {
     return Cascader(dom, inline_styles, sheets, DiagnosticSink::none(), viewport, allocator, states,
-                    nullptr, {})
+                    nullptr, {}, nullptr)
         .recompute(computed, roots, changed);
 }
 

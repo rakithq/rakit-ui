@@ -154,6 +154,7 @@ rakit_add_test(rakit_ui_unit_tests
     SOURCES
         unit/unit_tests.cpp
         unit/cascade_tests.cpp
+        unit/color_mixes_tests.cpp
         unit/expression_tests.cpp
         unit/context_tests.cpp
         unit/font_tests.cpp

@@ -48,6 +48,10 @@ sample (right).*
   elements, with names and fallback content.
 - CSS files with the cascade, specificity, `!important`, custom
   properties and `var()`, and `@media`.
+- Colors: names, hex, `rgb()`, `hsl()` and `hwb()`, and the newer
+  `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` and `color-mix()`,
+  also with `currentcolor`
+  ([ADR 0021](docs/adr/0021-css-color-spaces.md)).
 - Layout: the box model, block flow and flexbox. `position: relative`
   and `absolute` with insets and `z-index`, which also sets the order of
   hit tests.

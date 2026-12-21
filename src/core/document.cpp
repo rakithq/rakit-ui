@@ -5,6 +5,7 @@
 #include "core/binding.hpp"
 #include "core/box_transform.hpp"
 #include "core/cascade.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
@@ -434,9 +435,18 @@ std::expected<Document::Presentation, Error>
 Document::present(const Dom& dom, const InlineStyles& inline_styles,
                   std::span<const std::uint8_t> states, const Viewport& viewport,
                   std::span<const StyleOverride> overrides) const noexcept {
-    std::expected<ComputedStyles, Error> computed = compute_styles(
-        dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport, allocator_,
-        ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr, overrides);
+    // The new styles keep the numbers of the color-mix() values, which the
+    // transitions compare and use. After many changes most of the mixes can
+    // be old: then the table starts again. The only effect is that two
+    // different mixes can get the same number (1 time in 65535), and then a
+    // change between them has no transition.
+    constexpr std::size_t max_kept_mixes = 1024;
+    const ColorMixes& mixes = computed_.color_mixes();
+    const bool keep_mixes = !overrides.empty() || mixes.size() <= max_kept_mixes;
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport,
+                       allocator_, ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr,
+                       overrides, keep_mixes ? &mixes : nullptr);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -562,7 +572,8 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
         if (const std::expected<void, Error> copied = shown_.append(computed_.styles()); !copied) {
             return copied;
         }
-        transitions_.apply(shown_.span(), tree_.dom.nodes(), viewport.pixel_ratio);
+        ColorMixResolver mixes(computed_.color_mixes());
+        transitions_.apply(shown_.span(), tree_.dom.nodes(), mixes, viewport.pixel_ratio);
     }
     needs_shown_ = false;
     return {};

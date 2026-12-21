@@ -2,6 +2,7 @@
 
 #include "core/animation.hpp"
 #include "core/array.hpp"
+#include "core/color_mixes.hpp"
 #include "core/dom.hpp"
 #include "core/easing.hpp"
 #include "core/error.hpp"
@@ -71,8 +72,9 @@ class Transitions {
     // styles of their nodes, and gives the changed values of color,
     // text-shadow and accent-color to the children that inherit them.
     // `nodes` are the nodes of the styles, parents before children.
-    // Border widths snap to the device pixels of `pixel_ratio`.
-    void apply(std::span<Style> styles, std::span<const Node> nodes,
+    // `mixes` has the color-mix() values of the styles, which follow the
+    // color. Border widths snap to the device pixels of `pixel_ratio`.
+    void apply(std::span<Style> styles, std::span<const Node> nodes, ColorMixResolver& mixes,
                float pixel_ratio) const noexcept;
 
     // The values of the running transitions in node order, for the cascade.
@@ -152,8 +154,8 @@ class Transitions {
     // one element. Gives true when a transition starts or stops.
     std::expected<bool, Error> change_element(const ElementChange& element) noexcept;
     // Writes the values of the transitions of one element into its style.
-    static void apply_node(std::span<const Running> transitions, Style& style,
-                           float pixel_ratio) noexcept;
+    static void apply_node(std::span<const Running> transitions, ColorMixResolver& mixes,
+                           Style& style, float pixel_ratio) noexcept;
     // Starts, keeps or stops the transition of one property of an element.
     // Gives true when a transition starts or stops.
     std::expected<bool, Error> change_property(const ElementChange& element,

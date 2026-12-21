@@ -2,6 +2,7 @@
 
 #include "core/animation.hpp"
 #include "core/array.hpp"
+#include "core/color_mixes.hpp"
 #include "core/dom.hpp"
 #include "core/easing.hpp"
 #include "core/error.hpp"
@@ -317,8 +318,9 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
 namespace {
 
 // Gives a child the values of color, text-shadow and accent-color of its
-// parent that it inherits.
-void inherit_paint(const Style& parent, Style& style) noexcept {
+// parent that it inherits. A color-mix() with currentcolor in color uses
+// the color of the parent.
+void inherit_paint(const Style& parent, ColorMixResolver& mixes, Style& style) noexcept {
     constexpr std::array<Property, 3> inherited = {
         Property::color,
         Property::text_shadow,
@@ -329,11 +331,15 @@ void inherit_paint(const Style& parent, Style& style) noexcept {
             copy_value(property, parent, style);
         }
     }
+    if (style.color_mix != 0) {
+        style.color = mixes.resolve(style.color_mix, parent.color);
+    }
 }
 
-// Gives background-color and accent-color of currentcolor the color of the
-// element now.
-void follow_color(Style& style) noexcept {
+// Gives background-color and accent-color of currentcolor, and each
+// color-mix() with currentcolor, the color of the element now.
+void follow_color(ColorMixResolver& mixes, Style& style) noexcept {
+    resolve_mixes(mixes, style);
     if ((style.current_colors & current_background) != 0) {
         style.background_color = style.color;
     }
@@ -345,7 +351,7 @@ void follow_color(Style& style) noexcept {
 } // namespace
 
 void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
-                        float pixel_ratio) const noexcept {
+                        ColorMixResolver& mixes, float pixel_ratio) const noexcept {
     bool inherits_changes = false;
     for (const Running& running : running_.span()) {
         inherits_changes = inherits_changes || inherited_bit(running.property) != 0;
@@ -356,28 +362,28 @@ void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
         // then its own transitions win over them.
         const NodeIndex parent = nodes[node].parent;
         if (inherits_changes && parent != no_node) {
-            inherit_paint(styles[parent], styles[node]);
+            inherit_paint(styles[parent], mixes, styles[node]);
         }
         const std::size_t first = next;
         while (next < running_.size() && running_[next].node == node) {
             ++next;
         }
-        apply_node(running_.span().subspan(first, next - first), styles[node], pixel_ratio);
+        apply_node(running_.span().subspan(first, next - first), mixes, styles[node], pixel_ratio);
     }
 }
 
-void Transitions::apply_node(std::span<const Running> transitions, Style& style,
-                             float pixel_ratio) noexcept {
+void Transitions::apply_node(std::span<const Running> transitions, ColorMixResolver& mixes,
+                             Style& style, float pixel_ratio) noexcept {
     // The color comes first: a mix with currentcolor in the other values
     // uses it.
     for (const bool color_pass : {true, false}) {
         for (const Running& running : transitions) {
             if ((running.property == Property::color) == color_pass) {
-                write_animated(running.property, value_now(running), style, pixel_ratio);
+                write_animated(running.property, value_now(running), mixes, style, pixel_ratio);
             }
         }
         if (color_pass) {
-            follow_color(style);
+            follow_color(mixes, style);
         }
     }
 }

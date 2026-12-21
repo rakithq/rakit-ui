@@ -1,6 +1,7 @@
 #include "core/style.hpp"
 
 #include "core/color.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
 #include "core/math.hpp"
@@ -570,252 +571,44 @@ std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
     return limited(token.number);
 }
 
-struct NamedColor {
-    std::string_view name;
-    std::uint32_t rgb;
-};
-
-// The named colors of CSS Color 4, section 6.1.
-constexpr std::array<NamedColor, 148> named_colors = {
-    {
-        {.name = "aliceblue", .rgb = 0xF0F8FF},
-        {.name = "antiquewhite", .rgb = 0xFAEBD7},
-        {.name = "aqua", .rgb = 0x00FFFF},
-        {.name = "aquamarine", .rgb = 0x7FFFD4},
-        {.name = "azure", .rgb = 0xF0FFFF},
-        {.name = "beige", .rgb = 0xF5F5DC},
-        {.name = "bisque", .rgb = 0xFFE4C4},
-        {.name = "black", .rgb = 0x000000},
-        {.name = "blanchedalmond", .rgb = 0xFFEBCD},
-        {.name = "blue", .rgb = 0x0000FF},
-        {.name = "blueviolet", .rgb = 0x8A2BE2},
-        {.name = "brown", .rgb = 0xA52A2A},
-        {.name = "burlywood", .rgb = 0xDEB887},
-        {.name = "cadetblue", .rgb = 0x5F9EA0},
-        {.name = "chartreuse", .rgb = 0x7FFF00},
-        {.name = "chocolate", .rgb = 0xD2691E},
-        {.name = "coral", .rgb = 0xFF7F50},
-        {.name = "cornflowerblue", .rgb = 0x6495ED},
-        {.name = "cornsilk", .rgb = 0xFFF8DC},
-        {.name = "crimson", .rgb = 0xDC143C},
-        {.name = "cyan", .rgb = 0x00FFFF},
-        {.name = "darkblue", .rgb = 0x00008B},
-        {.name = "darkcyan", .rgb = 0x008B8B},
-        {.name = "darkgoldenrod", .rgb = 0xB8860B},
-        {.name = "darkgray", .rgb = 0xA9A9A9},
-        {.name = "darkgreen", .rgb = 0x006400},
-        {.name = "darkgrey", .rgb = 0xA9A9A9},
-        {.name = "darkkhaki", .rgb = 0xBDB76B},
-        {.name = "darkmagenta", .rgb = 0x8B008B},
-        {.name = "darkolivegreen", .rgb = 0x556B2F},
-        {.name = "darkorange", .rgb = 0xFF8C00},
-        {.name = "darkorchid", .rgb = 0x9932CC},
-        {.name = "darkred", .rgb = 0x8B0000},
-        {.name = "darksalmon", .rgb = 0xE9967A},
-        {.name = "darkseagreen", .rgb = 0x8FBC8F},
-        {.name = "darkslateblue", .rgb = 0x483D8B},
-        {.name = "darkslategray", .rgb = 0x2F4F4F},
-        {.name = "darkslategrey", .rgb = 0x2F4F4F},
-        {.name = "darkturquoise", .rgb = 0x00CED1},
-        {.name = "darkviolet", .rgb = 0x9400D3},
-        {.name = "deeppink", .rgb = 0xFF1493},
-        {.name = "deepskyblue", .rgb = 0x00BFFF},
-        {.name = "dimgray", .rgb = 0x696969},
-        {.name = "dimgrey", .rgb = 0x696969},
-        {.name = "dodgerblue", .rgb = 0x1E90FF},
-        {.name = "firebrick", .rgb = 0xB22222},
-        {.name = "floralwhite", .rgb = 0xFFFAF0},
-        {.name = "forestgreen", .rgb = 0x228B22},
-        {.name = "fuchsia", .rgb = 0xFF00FF},
-        {.name = "gainsboro", .rgb = 0xDCDCDC},
-        {.name = "ghostwhite", .rgb = 0xF8F8FF},
-        {.name = "gold", .rgb = 0xFFD700},
-        {.name = "goldenrod", .rgb = 0xDAA520},
-        {.name = "gray", .rgb = 0x808080},
-        {.name = "green", .rgb = 0x008000},
-        {.name = "greenyellow", .rgb = 0xADFF2F},
-        {.name = "grey", .rgb = 0x808080},
-        {.name = "honeydew", .rgb = 0xF0FFF0},
-        {.name = "hotpink", .rgb = 0xFF69B4},
-        {.name = "indianred", .rgb = 0xCD5C5C},
-        {.name = "indigo", .rgb = 0x4B0082},
-        {.name = "ivory", .rgb = 0xFFFFF0},
-        {.name = "khaki", .rgb = 0xF0E68C},
-        {.name = "lavender", .rgb = 0xE6E6FA},
-        {.name = "lavenderblush", .rgb = 0xFFF0F5},
-        {.name = "lawngreen", .rgb = 0x7CFC00},
-        {.name = "lemonchiffon", .rgb = 0xFFFACD},
-        {.name = "lightblue", .rgb = 0xADD8E6},
-        {.name = "lightcoral", .rgb = 0xF08080},
-        {.name = "lightcyan", .rgb = 0xE0FFFF},
-        {.name = "lightgoldenrodyellow", .rgb = 0xFAFAD2},
-        {.name = "lightgray", .rgb = 0xD3D3D3},
-        {.name = "lightgreen", .rgb = 0x90EE90},
-        {.name = "lightgrey", .rgb = 0xD3D3D3},
-        {.name = "lightpink", .rgb = 0xFFB6C1},
-        {.name = "lightsalmon", .rgb = 0xFFA07A},
-        {.name = "lightseagreen", .rgb = 0x20B2AA},
-        {.name = "lightskyblue", .rgb = 0x87CEFA},
-        {.name = "lightslategray", .rgb = 0x778899},
-        {.name = "lightslategrey", .rgb = 0x778899},
-        {.name = "lightsteelblue", .rgb = 0xB0C4DE},
-        {.name = "lightyellow", .rgb = 0xFFFFE0},
-        {.name = "lime", .rgb = 0x00FF00},
-        {.name = "limegreen", .rgb = 0x32CD32},
-        {.name = "linen", .rgb = 0xFAF0E6},
-        {.name = "magenta", .rgb = 0xFF00FF},
-        {.name = "maroon", .rgb = 0x800000},
-        {.name = "mediumaquamarine", .rgb = 0x66CDAA},
-        {.name = "mediumblue", .rgb = 0x0000CD},
-        {.name = "mediumorchid", .rgb = 0xBA55D3},
-        {.name = "mediumpurple", .rgb = 0x9370DB},
-        {.name = "mediumseagreen", .rgb = 0x3CB371},
-        {.name = "mediumslateblue", .rgb = 0x7B68EE},
-        {.name = "mediumspringgreen", .rgb = 0x00FA9A},
-        {.name = "mediumturquoise", .rgb = 0x48D1CC},
-        {.name = "mediumvioletred", .rgb = 0xC71585},
-        {.name = "midnightblue", .rgb = 0x191970},
-        {.name = "mintcream", .rgb = 0xF5FFFA},
-        {.name = "mistyrose", .rgb = 0xFFE4E1},
-        {.name = "moccasin", .rgb = 0xFFE4B5},
-        {.name = "navajowhite", .rgb = 0xFFDEAD},
-        {.name = "navy", .rgb = 0x000080},
-        {.name = "oldlace", .rgb = 0xFDF5E6},
-        {.name = "olive", .rgb = 0x808000},
-        {.name = "olivedrab", .rgb = 0x6B8E23},
-        {.name = "orange", .rgb = 0xFFA500},
-        {.name = "orangered", .rgb = 0xFF4500},
-        {.name = "orchid", .rgb = 0xDA70D6},
-        {.name = "palegoldenrod", .rgb = 0xEEE8AA},
-        {.name = "palegreen", .rgb = 0x98FB98},
-        {.name = "paleturquoise", .rgb = 0xAFEEEE},
-        {.name = "palevioletred", .rgb = 0xDB7093},
-        {.name = "papayawhip", .rgb = 0xFFEFD5},
-        {.name = "peachpuff", .rgb = 0xFFDAB9},
-        {.name = "peru", .rgb = 0xCD853F},
-        {.name = "pink", .rgb = 0xFFC0CB},
-        {.name = "plum", .rgb = 0xDDA0DD},
-        {.name = "powderblue", .rgb = 0xB0E0E6},
-        {.name = "purple", .rgb = 0x800080},
-        {.name = "rebeccapurple", .rgb = 0x663399},
-        {.name = "red", .rgb = 0xFF0000},
-        {.name = "rosybrown", .rgb = 0xBC8F8F},
-        {.name = "royalblue", .rgb = 0x4169E1},
-        {.name = "saddlebrown", .rgb = 0x8B4513},
-        {.name = "salmon", .rgb = 0xFA8072},
-        {.name = "sandybrown", .rgb = 0xF4A460},
-        {.name = "seagreen", .rgb = 0x2E8B57},
-        {.name = "seashell", .rgb = 0xFFF5EE},
-        {.name = "sienna", .rgb = 0xA0522D},
-        {.name = "silver", .rgb = 0xC0C0C0},
-        {.name = "skyblue", .rgb = 0x87CEEB},
-        {.name = "slateblue", .rgb = 0x6A5ACD},
-        {.name = "slategray", .rgb = 0x708090},
-        {.name = "slategrey", .rgb = 0x708090},
-        {.name = "snow", .rgb = 0xFFFAFA},
-        {.name = "springgreen", .rgb = 0x00FF7F},
-        {.name = "steelblue", .rgb = 0x4682B4},
-        {.name = "tan", .rgb = 0xD2B48C},
-        {.name = "teal", .rgb = 0x008080},
-        {.name = "thistle", .rgb = 0xD8BFD8},
-        {.name = "tomato", .rgb = 0xFF6347},
-        {.name = "turquoise", .rgb = 0x40E0D0},
-        {.name = "violet", .rgb = 0xEE82EE},
-        {.name = "wheat", .rgb = 0xF5DEB3},
-        {.name = "white", .rgb = 0xFFFFFF},
-        {.name = "whitesmoke", .rgb = 0xF5F5F5},
-        {.name = "yellow", .rgb = 0xFFFF00},
-        {.name = "yellowgreen", .rgb = 0x9ACD32},
-    },
-};
-
-// A color as a name, transparent, currentcolor, in hex (#rgb, #rgba, #rrggbb
-// or #rrggbbaa), or a color function such as rgb(). `component` is one
-// component value: one token, or a function and its arguments.
-std::expected<ColorValue, ValueResult> parse_color(std::span<const Token> component) noexcept {
-    if (component.empty()) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    if (component[0].type == TokenType::function) {
-        const std::expected<Color, ColorFunctionError> color = parse_color_function(component);
-        if (!color) {
-            return std::unexpected(ValueResult::invalid);
-        }
-        return ColorValue{.color = *color, .is_current = false};
-    }
-    const Token& token = component[0];
-    constexpr std::uint8_t opaque = 0xFF;
-    if (token.type == TokenType::ident) {
-        if (equals_ignoring_ascii_case(token.value, "transparent")) {
-            return ColorValue{
-                .color = {.red = 0, .green = 0, .blue = 0, .alpha = 0},
-                .is_current = false,
-            };
-        }
-        if (equals_ignoring_ascii_case(token.value, "currentcolor")) {
-            return ColorValue{.color = {}, .is_current = true};
-        }
-        constexpr unsigned red_shift = 16;
-        constexpr unsigned green_shift = 8;
-        constexpr std::uint32_t byte_mask = 0xFF;
-        for (const NamedColor& named : named_colors) {
-            if (equals_ignoring_ascii_case(token.value, named.name)) {
-                return ColorValue{
-                    .color =
-                        {
-                            .red = static_cast<std::uint8_t>((named.rgb >> red_shift) & byte_mask),
-                            .green =
-                                static_cast<std::uint8_t>((named.rgb >> green_shift) & byte_mask),
-                            .blue = static_cast<std::uint8_t>(named.rgb & byte_mask),
-                            .alpha = opaque,
-                        },
-                    .is_current = false,
-                };
-            }
-        }
-        return std::unexpected(ValueResult::invalid);
-    }
-    const std::string_view text = token.value;
-    if (token.type != TokenType::hash || !std::ranges::all_of(text, is_hex_digit)) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    // In the short forms, each digit stands for two equal digits: #f80 is
-    // #ff8800. Without an alpha digit, the color is opaque.
-    constexpr std::size_t short_rgb = 3;
-    constexpr std::size_t short_rgba = 4;
-    constexpr std::size_t long_rgb = 6;
-    constexpr std::size_t long_rgba = 8;
-    const bool short_form = text.size() == short_rgb || text.size() == short_rgba;
-    if (!short_form && text.size() != long_rgb && text.size() != long_rgba) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    constexpr std::uint32_t short_form_factor = 0x11;
-    constexpr std::uint32_t digit_base = 16;
-    const std::size_t digits = short_form ? 1 : 2;
-    const auto channel = [&](std::size_t number) noexcept {
-        const std::string_view part = text.substr(std::min(number * digits, text.size()), digits);
-        if (part.empty()) {
-            return opaque;
-        }
-        return static_cast<std::uint8_t>(short_form ? hex_digit_value(part[0]) * short_form_factor
-                                                    : (hex_digit_value(part[0]) * digit_base) +
-                                                          hex_digit_value(part[1]));
-    };
-    return ColorValue{
-        .color = {.red = channel(0), .green = channel(1), .blue = channel(2), .alpha = channel(3)},
-        .is_current = false,
-    };
+// Why a component is not a color, as the result of its value.
+ValueResult result_of(ColorError error) noexcept {
+    return error == ColorError::out_of_memory ? ValueResult::out_of_memory : ValueResult::invalid;
 }
 
-// A color in which currentcolor is `current`: the color of the element, or
-// of its parent for the color property itself.
-std::expected<Color, ValueResult> parse_resolved_color(std::span<const Token> component,
-                                                       Color current) noexcept {
-    const std::expected<ColorValue, ValueResult> color = parse_color(component);
+// True when the host had no memory for a color. A parser that tries other
+// forms after a color must stop then: the value can be correct.
+bool has_no_memory(const std::expected<ColorValue, ValueResult>& color) noexcept {
+    return !color && color.error() == ValueResult::out_of_memory;
+}
+
+// A color value. `component` is one component value: one token, or a
+// function and its arguments. currentcolor in a color-mix() is the color of
+// the element.
+std::expected<ColorValue, ValueResult> parse_color_component(std::span<const Token> component,
+                                                             const ValueContext& context) noexcept {
+    const std::expected<ColorValue, ColorError> color =
+        parse_color(component, CurrentColor{.color = context.color, .mixes = context.color_mixes});
     if (!color) {
-        return std::unexpected(color.error());
+        return std::unexpected(result_of(color.error()));
     }
-    return color->is_current ? current : color->color;
+    return *color;
+}
+
+// Reads a color in which currentcolor is `current`: the color of the
+// element, or of its parent for the color property itself. `mix` gets the
+// number of a color-mix() with currentcolor, else 0.
+std::expected<void, ValueResult> read_resolved_color(std::span<const Token> component,
+                                                     Color current, const ValueContext& context,
+                                                     Color& target, std::uint16_t& mix) noexcept {
+    const std::expected<ColorValue, ColorError> color =
+        parse_color(component, CurrentColor{.color = current, .mixes = context.color_mixes});
+    if (!color) {
+        return std::unexpected(result_of(color.error()));
+    }
+    target = color->is_current ? current : color->color;
+    mix = color->mix;
+    return {};
 }
 
 // The target of a -rk-nav-* property: auto (an empty id) or an id selector.
@@ -1278,7 +1071,7 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
     std::array<float, max_lengths> lengths{};
     std::size_t length_count = 0;
     bool has_color = false;
-    ColorValue color{.color = {}, .is_current = true};
+    ColorValue color{.color = Color(), .is_current = true, .mix = 0};
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
         const std::span<const Token> component = cursor.next_component();
         const Token& token = component[0];
@@ -1287,8 +1080,12 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
             !has_color &&
             (length_count == 0 ||
              (length_count >= 2 && (cursor.done() || cursor.peek().type == TokenType::comma)));
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(component);
-            parsed && color_place) {
+        const std::expected<ColorValue, ValueResult> parsed =
+            parse_color_component(component, context);
+        if (has_no_memory(parsed)) {
+            return std::unexpected(parsed.error());
+        }
+        if (parsed && color_place) {
             color = *parsed;
             has_color = true;
             continue;
@@ -1368,7 +1165,7 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
         .y = 0.0F,
         .blur = 0.0F,
         .spread = 0.0F,
-        .color = ColorValue{.color = {}, .is_current = true},
+        .color = ColorValue{.color = Color(), .is_current = true, .mix = 0},
         .inset = false,
     };
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
@@ -1379,8 +1176,12 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
             lengths_done = length_count > 0;
             continue;
         }
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(component);
-            parsed && !has_color) {
+        const std::expected<ColorValue, ValueResult> parsed =
+            parse_color_component(component, context);
+        if (has_no_memory(parsed)) {
+            return std::unexpected(parsed.error());
+        }
+        if (parsed && !has_color) {
             shadow.color = *parsed;
             has_color = true;
             lengths_done = length_count > 0;
@@ -1826,11 +1627,14 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
     if (parts.size() == 0 || parts.size() > 3) {
         return std::unexpected(ValueResult::invalid);
     }
-    const std::expected<ColorValue, ValueResult> color = parse_color(parts[0]);
+    const std::expected<ColorValue, ValueResult> color = parse_color_component(parts[0], context);
     if (color) {
         list.last_was_hint = false;
         ++list.color_count;
         return add_color_stop(parts, *color, context, image, list.too_many);
+    }
+    if (has_no_memory(color)) {
+        return std::unexpected(color.error());
     }
     const Token* first = parts.single(0);
     if (first == nullptr || parts.size() != 1 || list.last_was_hint ||
@@ -1843,7 +1647,7 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
         parse_length(*first, context, LengthRules{.allow_negative = true, .allow_percent = true});
     if (image.stop_count < max_gradient_stops) {
         image.stops.at(image.stop_count++) = GradientStop{
-            .color = ColorValue{.color = {}, .is_current = false},
+            .color = ColorValue{.color = Color(), .is_current = false, .mix = 0},
             .position = *position,
             .has_position = true,
             .hint = true,
@@ -1894,7 +1698,11 @@ std::expected<void, ValueResult> parse_gradient(std::span<const Token> arguments
         return std::unexpected(ValueResult::invalid);
     }
     // The first argument is a color stop when it starts with a color.
-    if (parse_color(first[0])) {
+    const std::expected<ColorValue, ValueResult> color = parse_color_component(first[0], context);
+    if (has_no_memory(color)) {
+        return std::unexpected(color.error());
+    }
+    if (color) {
         return read_color_stops(arguments, 0, context, image);
     }
     const std::expected<void, ValueResult> start =
@@ -2282,7 +2090,7 @@ std::expected<void, ValueResult> apply_sides(const Components& parts, Parse pars
 struct BorderParts {
     float width = 3.0F;
     BorderStyle style = BorderStyle::none;
-    ColorValue color{.color = {}, .is_current = true};
+    ColorValue color{.color = Color(), .is_current = true, .mix = 0};
 };
 
 std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
@@ -2319,8 +2127,12 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
             has_style = true;
             continue;
         }
-        const std::expected<ColorValue, ValueResult> color = parse_color(parts[index]);
-        if (!color || has_color) {
+        const std::expected<ColorValue, ValueResult> color =
+            parse_color_component(parts[index], context);
+        if (!color) {
+            return std::unexpected(color.error());
+        }
+        if (has_color) {
             return std::unexpected(ValueResult::invalid);
         }
         result.color = *color;
@@ -2859,6 +2671,9 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     const auto line = [](const Token& token) noexcept {
         return parse_keyword(token, border_style_words);
     };
+    const auto color = [&](std::span<const Token> component) noexcept {
+        return parse_color_component(component, context);
+    };
     switch (property) {
     case Property::margin:
         return apply_sides(parts, margin, style.margin);
@@ -2871,7 +2686,7 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     case Property::border_style:
         return apply_sides(parts, line, style.border_style);
     case Property::border_color:
-        return apply_sides(parts, parse_color, style.border_color);
+        return apply_sides(parts, color, style.border_color);
     case Property::border:
     case Property::border_top:
     case Property::border_right:
@@ -2965,23 +2780,26 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         parts.size() == 1 ? parts[0] : std::span<const Token>();
     switch (property) {
     case Property::color:
-        return use_value(parse_resolved_color(component, context.parent_color), style.color);
+        return read_resolved_color(component, context.parent_color, context, style.color,
+                                   style.color_mix);
     case Property::border_top_color:
     case Property::border_right_color:
     case Property::border_bottom_color:
     case Property::border_left_color:
         return use_value(
-            parse_color(component),
+            parse_color_component(component, context),
             std::span(style.border_color)[offset_from(property, Property::border_top_color)]);
     case Property::background_color:
-        return use_value(parse_resolved_color(component, context.color), style.background_color);
+        return read_resolved_color(component, context.color, context, style.background_color,
+                                   style.background_mix);
     case Property::accent_color: {
         if (component.size() == 1 && is_ident(component[0], "auto")) {
             style.accent_color_auto = true;
+            style.accent_mix = 0;
             return {};
         }
-        const std::expected<void, ValueResult> used =
-            use_value(parse_resolved_color(component, context.color), style.accent_color);
+        const std::expected<void, ValueResult> used = read_resolved_color(
+            component, context.color, context, style.accent_color, style.accent_mix);
         if (used) {
             style.accent_color_auto = false;
         }
@@ -3148,10 +2966,10 @@ std::expected<Property, ValueResult> find_property(std::string_view name) noexce
 // The values of a property that takes a color.
 constexpr std::string_view color_values =
     "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-    "transparent or currentcolor";
+    "lab(), lch(), oklab(), oklch(), color(), color-mix(), transparent or currentcolor";
 constexpr std::string_view auto_or_color_values =
     "auto, a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-    "transparent or currentcolor";
+    "lab(), lch(), oklab(), oklch(), color(), color-mix(), transparent or currentcolor";
 
 std::string_view expected_value(Property property) noexcept {
     switch (property) {
@@ -3436,6 +3254,32 @@ Length* length_value(Property property, Style& style) noexcept {
     return length_slot(property, style);
 }
 
+void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept {
+    if (mixes.empty()) {
+        return;
+    }
+    const auto resolve = [&](std::uint16_t mix, Color& color) noexcept {
+        if (mix != 0) {
+            color = mixes.resolve(mix, style.color);
+        }
+    };
+    resolve(style.background_mix, style.background_color);
+    resolve(style.accent_mix, style.accent_color);
+    for (ColorValue& border : style.border_color) {
+        resolve(border.mix, border.color);
+    }
+    for (TextShadow& shadow : std::span(style.text_shadows).first(style.text_shadow_count)) {
+        resolve(shadow.color.mix, shadow.color.color);
+    }
+    for (BoxShadow& shadow : std::span(style.box_shadows).first(style.box_shadow_count)) {
+        resolve(shadow.color.mix, shadow.color.color);
+    }
+    Image& image = style.background_image;
+    for (GradientStop& stop : std::span(image.stops).first(image.stop_count)) {
+        resolve(stop.color.mix, stop.color.color);
+    }
+}
+
 void copy_value(Property property, const Style& from, Style& target) noexcept {
     if (Length* length = length_slot(property, target); length != nullptr) {
         *length = *length_slot(property, from);
@@ -3552,9 +3396,11 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         return;
     case Property::background_color:
         target.background_color = from.background_color;
+        target.background_mix = from.background_mix;
         return;
     case Property::accent_color:
         target.accent_color = from.accent_color;
+        target.accent_mix = from.accent_mix;
         target.accent_color_auto = from.accent_color_auto;
         return;
     case Property::rk_nav_up:
