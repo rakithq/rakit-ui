@@ -39,6 +39,29 @@ std::uint32_t hash_of(std::span<const FormulaStep> steps) noexcept {
     return static_cast<std::uint32_t>(key);
 }
 
+// A hash of what have_same_functions() compares.
+std::uint32_t shape_of(std::span<const FormulaStep> steps) noexcept {
+    constexpr std::uint32_t start = 0x811C9DC5U;
+    constexpr std::uint32_t prime = 0x01000193U;
+    std::uint32_t key = start;
+    for (const FormulaStep& step : steps) {
+        key = (key ^ static_cast<std::uint32_t>(step.kind)) * prime;
+        key = (key ^ static_cast<std::uint32_t>(step.function)) * prime;
+        key = (key ^ static_cast<std::uint32_t>(step.unit)) * prime;
+        key = (key ^ step.count) * prime;
+    }
+    return key;
+}
+
+// How far two numbers are from each other: 0 for the same infinite number.
+double distance_of(double left, double right) noexcept {
+    if (left == right) {
+        return 0.0;
+    }
+    const double distance = size_of(left - right);
+    return is_nan(distance) ? std::numeric_limits<double>::infinity() : distance;
+}
+
 double mix(double from, double goal, double progress) noexcept {
     return (from * (1.0 - progress)) + (goal * progress);
 }
@@ -242,7 +265,12 @@ std::expected<void, Error> LengthFormulas::add_term(std::span<const FormulaStep>
             return {};
         }
     }
-    const Term term{.first = values_.size(), .count = value.size(), .weight = weight};
+    const Term term{
+        .first = values_.size(),
+        .count = value.size(),
+        .weight = weight,
+        .shape = shape_of(value),
+    };
     if (const std::expected<void, Error> added = values_.append(value); !added) {
         return added;
     }
@@ -260,6 +288,9 @@ std::size_t LengthFormulas::sum_steps() const noexcept {
 
 // True when two values are different only in their numbers.
 bool LengthFormulas::have_same_functions(const Term& first, const Term& second) const noexcept {
+    if (first.shape != second.shape) {
+        return false;
+    }
     return std::ranges::equal(values_.span().subspan(first.first, first.count),
                               values_.span().subspan(second.first, second.count),
                               [](const FormulaStep& left, const FormulaStep& right) noexcept {
@@ -269,9 +300,9 @@ bool LengthFormulas::have_same_functions(const Term& first, const Term& second) 
                               });
 }
 
-// How much the sum can change when two terms with the same functions become
-// one: nothing when the functions choose the same argument in both, and else at
-// most about this number of px.
+// About how much the sum changes when two terms with the same functions become
+// one, in px: more when their numbers are far from each other, and when both
+// have a large weight.
 double LengthFormulas::join_cost(const Term& first, const Term& second) const noexcept {
     // The size of the basis is not known here: 1% counts as 10px.
     constexpr double pixels_per_percent = 10.0;
@@ -279,8 +310,8 @@ double LengthFormulas::join_cost(const Term& first, const Term& second) const no
     for (std::size_t step = 0; step < first.count; ++step) {
         const FormulaStep& left = values_[first.first + step];
         const FormulaStep& right = values_[second.first + step];
-        distance += size_of(left.value - right.value) +
-                    (size_of(left.percent - right.percent) * pixels_per_percent);
+        distance += distance_of(left.value, right.value) +
+                    (distance_of(left.percent, right.percent) * pixels_per_percent);
     }
     return distance * first.weight * second.weight / size_of(first.weight + second.weight);
 }

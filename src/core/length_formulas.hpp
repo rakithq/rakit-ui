@@ -183,6 +183,8 @@ class LengthFormulas {
         std::size_t first;
         std::size_t count;
         double weight;
+        // The same for all values with the same functions.
+        std::uint32_t shape;
     };
 
     // The sum of add_mix() with no steps: px and a percentage.

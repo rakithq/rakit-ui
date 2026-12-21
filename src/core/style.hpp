@@ -1174,6 +1174,22 @@ template <class Writer> class FormulaWriter {
         }
     }
 
+    // The text after the number of a percentage.
+    static std::string_view ratio_text(FormulaUnit unit) noexcept {
+        switch (unit) {
+        case FormulaUnit::number:
+            return "% / 1px";
+        case FormulaUnit::angle:
+            return "% * 1deg / 1px";
+        case FormulaUnit::time:
+            return "% * 1s / 1px";
+        case FormulaUnit::length:
+        case FormulaUnit::percent:
+            break;
+        }
+        return "%";
+    }
+
     // Writes a constant with its parts times `weight`: the percentage comes
     // first.
     void write_constant(const FormulaStep& step, double weight, Place place) noexcept {
@@ -1182,14 +1198,14 @@ template <class Writer> class FormulaWriter {
             write_with_unit(value, step.unit);
             return;
         }
-        // Such a number comes from a division, as in 100% / 1000px. The text
-        // divides too, because a percentage alone is a length.
-        const bool is_ratio = step.unit == FormulaUnit::number;
+        // A percentage in a number, an angle or a time, as in 100% / 1000px.
+        // The text divides too, because a percentage alone is a length.
+        const bool is_ratio = step.unit != FormulaUnit::length && step.unit != FormulaUnit::percent;
         const bool is_sum = value != 0.0;
         const bool has_parentheses = (is_sum || is_ratio) && place == Place::in_product;
         writer_->append(has_parentheses ? "(" : "");
         write_value(step.percent * weight);
-        writer_->append(is_ratio ? "% / 1px" : "%");
+        writer_->append(ratio_text(step.unit));
         if (is_sum) {
             writer_->append(value < 0.0 ? " - " : " + ");
             write_with_unit(value < 0.0 ? -value : value, step.unit);

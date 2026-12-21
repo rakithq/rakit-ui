@@ -320,7 +320,7 @@ TEST_CASE("min(), max() and clamp() give the computed values of a browser") {
 }
 
 TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
-    constexpr std::array<MathCase, 66> cases = {
+    constexpr std::array<MathCase, 67> cases = {
         {
             {"width", "round(23px, 10px)", "20px"},
             {"width", "round(25px, 10px)", "30px"},
@@ -386,6 +386,7 @@ TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
             {"left", "calc(1px * sign(1 / mod(4, -2)))", "-1px"},
             {"left", "calc(1px * sign(1 / rem(-4, 2)))", "-1px"},
             {"left", "calc(1px * sign(1 / rem(4, -2)))", "1px"},
+            {"left", "calc(1px * sign(1 / rem(-1 * 0, 5)))", "-1px"},
             {"left", "calc(1px * sign(1 / round(up, -.4, 1)))", "-1px"},
             {"left", "calc(1px * sign(1 / round(-.4, 1)))", "-1px"},
             {"left", "calc(1px * sign(1 / round(to-zero, -.4, 1)))", "-1px"},
@@ -821,8 +822,9 @@ TEST_CASE("a percentage of background-position waits for the size, which can be 
 }
 
 TEST_CASE("the text of a math function with a percentage of a number can be read again") {
-    // A browser keeps 100% / 1000px as the author wrote it.
-    constexpr std::array<MathCase, 4> cases = {
+    // A browser keeps 100% / 1000px as the author wrote it, and accepts no
+    // product of an angle and a percentage.
+    constexpr std::array<MathCase, 6> cases = {
         {
             {
                 "width",
@@ -843,6 +845,16 @@ TEST_CASE("the text of a math function with a percentage of a number can be read
                 "width",
                 "calc(100px * max(2 * sin(0.5% / 1px), 1% / 1px + 1))",
                 "calc(100px * max(2 * sin(0.5% / 1px), 1% / 1px + 1))",
+            },
+            {
+                "width",
+                "calc(100px * sin(1deg * 10% / 1px + 5deg))",
+                "calc(100px * sin(10% * 1deg / 1px + 5deg))",
+            },
+            {
+                "width",
+                "calc(100px * sin(10% * 1deg / 1px + 5deg))",
+                "calc(100px * sin(10% * 1deg / 1px + 5deg))",
             },
         },
     };

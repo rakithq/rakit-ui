@@ -221,6 +221,38 @@ TEST_CASE("a transition that starts again to formulas with different functions s
     }
 }
 
+TEST_CASE("a transition can start again and again to formulas with an infinite number") {
+    constexpr double basis = 1000.0;
+    CountingAllocator counting;
+    LengthFormulas formulas{HostAllocator(counting.interface())};
+    LengthFormulas::Operand from{.formula = 0, .progress = 0.0, .pixels = 0.0, .percent = 0.0};
+    double exact = 0.0;
+    double error = 0.0;
+    for (int index = 0; index < 1500; ++index) {
+        const double percent = 10.0 + (0.05 * static_cast<double>(index % 1000));
+        const double pixels = index % 2 == 0 ? std::numeric_limits<double>::infinity() : 300.0;
+        const LengthFormulas::Operand goal{
+            .formula = add(formulas, percent, pixels),
+            .progress = 0.0,
+            .pixels = 0.0,
+            .percent = 0.0,
+        };
+        const auto mixed = formulas.add_mix(from, goal);
+        REQUIRE(mixed.has_value());
+        const double start = formulas.resolve(*mixed, 0.0, basis, limit);
+        error = std::max({error, start - exact, exact - start});
+        from = {.formula = *mixed, .progress = 0.0053, .pixels = 0.0, .percent = 0.0};
+        exact += (std::min(percent * 0.01 * basis, pixels) - exact) * from.progress;
+        if (formulas.wants_sweep()) {
+            formulas.start_sweep();
+            formulas.keep(*mixed);
+            formulas.finish_sweep();
+        }
+    }
+    CHECK(error < 1.0);
+    CHECK(formulas.steps(from.formula).size() < LengthFormulas::max_steps * 2);
+}
+
 TEST_CASE("a transition that goes between two formulas keeps only these two") {
     CountingAllocator counting;
     LengthFormulas formulas{HostAllocator(counting.interface())};

@@ -105,8 +105,7 @@ double remainder_of(MathFunction function, double value, double step) noexcept {
     const double size = exact_remainder(size_of(value), size_of(step));
     if (size == 0.0) {
         // 0 has a sign too, which 1px / mod(4, -2) shows.
-        const bool is_negative = (function == MathFunction::rem ? value : step) < 0.0;
-        return is_negative ? -0.0 : 0.0;
+        return (function == MathFunction::rem ? value : step) * 0.0;
     }
     const double rest = value < 0.0 ? -size : size;
     return function == MathFunction::rem || same_sign ? rest : rest + step;
