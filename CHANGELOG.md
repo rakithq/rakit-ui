@@ -3,6 +3,25 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0013-semantic-versioning.md.
 
+## 0.2.0 (2026-12-21)
+
+Controls can name their sounds in CSS, and the game plays each name with
+its own audio library. A game that does not set `rkui_context_desc.sounds`
+plays no sounds and needs no change to its code. Before 1.0, a program works
+only with the minor version that it was compiled with, so compile the game
+again with the new header.
+
+### Features
+
+- **ui:** give hover, focus, press, click, back and input sounds to the game ([#54](https://github.com/rakithq/rakit-ui/pull/54))
+- make the text rasterizer a build option with a user config file ([#50](https://github.com/rakithq/rakit-ui/pull/50))
+
+### Fixes
+
+- **desktop:** reload all documents when a new document reads a changed style sheet ([#53](https://github.com/rakithq/rakit-ui/pull/53))
+- **ui:** read the rgb(), rgba(), hsl(), hsla() and hwb() color functions ([#51](https://github.com/rakithq/rakit-ui/pull/51))
+- **ui:** give the loaded document handle in listener events after a hot reload of the HTML file ([#54](https://github.com/rakithq/rakit-ui/pull/54))
+
 ## 0.1.1 (2026-12-20)
 
 A fix release for Windows. The SDL3 GPU backend of 0.1.0 did not compile
