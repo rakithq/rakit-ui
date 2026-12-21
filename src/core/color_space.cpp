@@ -6,7 +6,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <functional>
 #include <limits>
 
 namespace rakit::ui {
@@ -543,8 +542,8 @@ std::array<ComponentSet, 3> component_types(ColorSpace space) noexcept {
 }
 
 // The types of the components that are missing in a color, and of those that
-// are then also missing in another space.
-ComponentSet missing_types(const SpaceColor& color) noexcept {
+// are then also missing in the space `target`.
+ComponentSet missing_types(const SpaceColor& color, ColorSpace target) noexcept {
     constexpr ComponentSet all = 0xFFFF;
     constexpr unsigned rectangular = a_component | b_component;
     constexpr unsigned polar = colorfulness_component | hue_component;
@@ -563,8 +562,13 @@ ComponentSet missing_types(const SpaceColor& color) noexcept {
         missing |= rectangular | polar;
     }
     // Whiteness and blackness together say the same as lightness and chroma
-    // together.
-    if ((missing & shade) == shade || (missing & white_and_black) == white_and_black) {
+    // together. Alone, the lightness of lab and oklab is not such a set, and
+    // it keeps its value.
+    const std::array<ComponentSet, 3> targets = component_types(target);
+    const bool target_has_shade =
+        ((unsigned{targets[0]} | targets[1] | targets[2]) & shade) == shade;
+    if ((missing & shade) == shade ||
+        ((missing & white_and_black) == white_and_black && target_has_shade)) {
         missing |= shade | white_and_black;
     }
     return static_cast<ComponentSet>(missing);
@@ -595,7 +599,7 @@ SpaceColor prepare_for_mix(const SpaceColor& color, ColorSpace space) noexcept {
         return color;
     }
     SpaceColor result = convert_color(color, space);
-    const ComponentSet missing = missing_types(color);
+    const ComponentSet missing = missing_types(color, space);
     const std::array<ComponentSet, 3> types = component_types(space);
     for (std::size_t index = 0; index < types.size(); ++index) {
         result.missing.at(index) = (types.at(index) & missing) != 0;
@@ -754,7 +758,8 @@ SpaceColor mix_colors(const SpaceColor& first, const SpaceColor& second,
                       const ColorMix& mix) noexcept {
     SpaceColor color = mix_colors(first, second, mix.progress, mix.method);
     color.alpha *= mix.alpha;
-    const bool complete = std::ranges::none_of(color.missing, std::identity());
+    const bool complete =
+        std::ranges::none_of(color.missing, [](bool missing) noexcept { return missing; });
     if (complete && (color.space == ColorSpace::hsl || color.space == ColorSpace::hwb)) {
         return convert_color(color, ColorSpace::srgb);
     }

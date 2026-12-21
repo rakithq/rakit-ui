@@ -299,15 +299,17 @@ class SelectorMatcher {
 // first call makes the flags. Null: the call has its own flags.
 // `overrides`, in node order, are the values of running transitions: each
 // one replaces the value of its property after the declarations, so that
-// em and inherited values use it. Gives Error::out_of_memory when the host
-// has no memory.
-std::expected<ComputedStyles, Error>
-compute_styles(const Dom& dom, const InlineStyles& inline_styles,
-               std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
-               const Viewport& viewport, const HostAllocator& allocator,
-               const ElementStates& states = ElementStates(),
-               Array<std::uint8_t>* reported = nullptr,
-               std::span<const StyleOverride> overrides = {}) noexcept;
+// em and inherited values use it. `known_mixes` are the color-mix() values
+// of the styles before, or null. The new styles have them too, with the same
+// numbers, so that the caller can compare the two styles, and `overrides`
+// can have these numbers. Gives Error::out_of_memory when the host has no
+// memory.
+std::expected<ComputedStyles, Error> compute_styles(
+    const Dom& dom, const InlineStyles& inline_styles, std::span<const StyleSheetInput> sheets,
+    const DiagnosticSink& inline_diagnostics, const Viewport& viewport,
+    const HostAllocator& allocator, const ElementStates& states = ElementStates(),
+    Array<std::uint8_t>* reported = nullptr, std::span<const StyleOverride> overrides = {},
+    const ColorMixes* known_mixes = nullptr) noexcept;
 
 // Computes the styles of the nodes in the subtree of each node with a byte
 // that is not 0 in `roots` again, in `computed`, with the same sheets and

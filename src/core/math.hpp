@@ -4,13 +4,18 @@
 #include <cstdint>
 #include <expected>
 #include <limits>
-#include <numbers>
 
 namespace rakit::ui {
 
 // Math functions of the core, which has no <cmath>. They use only + - * /,
 // so they give the same results with each compiler and standard library, and
 // the draw list of a test is the same on each platform.
+
+// NOLINTBEGIN(modernize-use-std-numbers): <numbers> is not one of the headers
+// that the core can use (docs/coding-conventions.md, section 3).
+constexpr double sqrt_two = 1.4142135623730951;
+constexpr double ln_two = 0.6931471805599453;
+// NOLINTEND(modernize-use-std-numbers)
 
 // The square root of a number that is 0 or more: Newton steps from a first
 // value that is 1 or the number. 0 for a negative number or NaN.
@@ -39,7 +44,6 @@ constexpr double natural_logarithm(double value) noexcept {
     constexpr unsigned mantissa_bits = 52;
     constexpr std::uint64_t exponent_mask = 0x7FF;
     constexpr std::uint64_t exponent_bias = 1023;
-    constexpr double ln_two = std::numbers::ln2;
     constexpr double half = 0.5;
     // value = part * 2^exponent, with a part from sqrt(1/2) to sqrt(2).
     const auto bits = std::bit_cast<std::uint64_t>(value);
@@ -47,7 +51,7 @@ constexpr double natural_logarithm(double value) noexcept {
                     static_cast<double>(exponent_bias);
     auto part = std::bit_cast<double>((bits & ~(exponent_mask << mantissa_bits)) |
                                       (exponent_bias << mantissa_bits));
-    if (part > std::numbers::sqrt2) {
+    if (part > sqrt_two) {
         part *= half;
         exponent += 1.0;
     }
@@ -68,7 +72,6 @@ constexpr double natural_logarithm(double value) noexcept {
 // e to the power `value`. The smallest and the largest normal double limit
 // the result.
 constexpr double exponential(double value) noexcept {
-    constexpr double ln_two = std::numbers::ln2;
     constexpr double half = 0.5;
     constexpr double max_value = 709.0;
     constexpr double min_value = -708.0;

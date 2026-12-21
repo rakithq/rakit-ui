@@ -2,12 +2,14 @@
 
 #include "core/color.hpp"
 #include "core/color_space.hpp"
+#include "core/error.hpp"
 
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <expected>
 #include <limits>
 #include <span>
 
@@ -72,25 +74,23 @@ std::size_t ColorMixes::place_of(std::uint16_t number) const noexcept {
                                     mixes.begin());
 }
 
-void ColorMixes::add_step(const ColorMixStep& step) noexcept {
-    if (!steps_.push_back(step)) {
-        out_of_memory_ = true;
+std::expected<void, Error> ColorMixes::add_all(const ColorMixes& other) noexcept {
+    if (const std::expected<void, Error> steps =
+            steps_.append(other.steps_.span().first(other.finished_steps_));
+        !steps) {
+        return steps;
     }
+    finished_steps_ = steps_.size();
+    return mixes_.append(other.mixes_.span());
 }
 
-std::uint16_t ColorMixes::finish() noexcept {
+std::expected<void, Error> ColorMixes::add_step(const ColorMixStep& step) noexcept {
+    return steps_.push_back(step);
+}
+
+std::expected<std::uint16_t, ColorMixFailure> ColorMixes::finish() noexcept {
     const std::span<const ColorMixStep> steps = steps_.span().subspan(finished_steps_);
-    if (steps.empty() || out_of_memory_) {
-        cancel();
-        return 0;
-    }
     constexpr std::uint16_t last_number = std::numeric_limits<std::uint16_t>::max();
-    if (mixes_.size() == last_number) {
-        // Each number is in use. Such a value keeps the color of the element
-        // that has its declaration.
-        cancel();
-        return 0;
-    }
     std::uint16_t number = number_of(steps);
     std::size_t place = place_of(number);
     while (place < mixes_.size() && mixes_[place].number == number) {
@@ -101,14 +101,17 @@ std::uint16_t ColorMixes::finish() noexcept {
         number = number == last_number ? std::uint16_t{1} : static_cast<std::uint16_t>(number + 1);
         place = place_of(number);
     }
+    if (mixes_.size() >= max_mixes) {
+        cancel();
+        return std::unexpected(ColorMixFailure::full);
+    }
     if (!mixes_.push_back(Mix{
             .number = number,
             .first = static_cast<std::uint32_t>(finished_steps_),
             .count = static_cast<std::uint32_t>(steps.size()),
         })) {
-        out_of_memory_ = true;
         cancel();
-        return 0;
+        return std::unexpected(ColorMixFailure::out_of_memory);
     }
     const std::span<Mix> mixes = mixes_.span().subspan(place);
     std::ranges::rotate(mixes, mixes.end() - 1);
@@ -143,6 +146,20 @@ Color ColorMixes::resolve(std::uint16_t number, Color current) const noexcept {
     Color color = to_color(stack[0]);
     color.legacy = false;
     return color;
+}
+
+Color ColorMixResolver::resolve(std::uint16_t number, Color current) noexcept {
+    const std::size_t place =
+        (std::size_t{number} + current.red + current.green + current.blue) % entry_count;
+    Entry& entry = entries_.at(place);
+    if (entry.number != number || entry.current != current) {
+        entry = Entry{
+            .number = number,
+            .current = current,
+            .color = mixes_->resolve(number, current),
+        };
+    }
+    return entry.color;
 }
 
 } // namespace rakit::ui

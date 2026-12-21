@@ -3,6 +3,7 @@
 #include "core/color_mixes.hpp"
 #include "core/color_space.hpp"
 #include "core/css_tokenizer.hpp"
+#include "core/error.hpp"
 #include "core/source_cursor.hpp"
 
 #include <algorithm>
@@ -791,27 +792,30 @@ std::expected<MixPart, ColorError> read_mix_part(ComponentReader& reader,
 
 // Adds the step of a color-mix() after the steps of its two colors. A color
 // with no currentcolor has no steps: it is in the step.
-void add_mix_step(const MixColor& first, const MixColor& second, const ColorMix& mix,
-                  ColorMixes& mixes) noexcept {
+std::expected<void, Error> add_mix_step(const MixColor& first, const MixColor& second,
+                                        const ColorMix& mix, ColorMixes& mixes) noexcept {
     if (first.has_current && second.has_current) {
-        mixes.add_step(ColorMixStep{
+        return mixes.add_step(ColorMixStep{
             .kind = ColorMixStep::Kind::mix_stack,
             .color = SpaceColor(),
             .mix = mix,
         });
-    } else if (first.has_current) {
-        mixes.add_step(ColorMixStep{
+    }
+    if (first.has_current) {
+        return mixes.add_step(ColorMixStep{
             .kind = ColorMixStep::Kind::mix_color_second,
             .color = second.color,
             .mix = mix,
         });
-    } else if (second.has_current) {
-        mixes.add_step(ColorMixStep{
+    }
+    if (second.has_current) {
+        return mixes.add_step(ColorMixStep{
             .kind = ColorMixStep::Kind::mix_color_first,
             .color = first.color,
             .mix = mix,
         });
     }
+    return {};
 }
 
 // Reads color-mix() (CSS Color 5, section 2). `inside` is the tokens between
@@ -824,11 +828,17 @@ parse_color_mix(std::span<const Token> inside, const CurrentColor& current, int 
         return std::unexpected(ColorError::invalid);
     }
     std::expected<MixPart, ColorError> first = read_mix_part(reader, current, depth + 1);
-    if (!first || !reader.take_if(TokenType::comma)) {
+    if (!first) {
+        return std::unexpected(first.error());
+    }
+    if (!reader.take_if(TokenType::comma)) {
         return std::unexpected(ColorError::invalid);
     }
     std::expected<MixPart, ColorError> second = read_mix_part(reader, current, depth + 1);
-    if (!second || !reader.at_end()) {
+    if (!second) {
+        return std::unexpected(second.error());
+    }
+    if (!reader.at_end()) {
         return std::unexpected(ColorError::invalid);
     }
     // A color with no percentage has the rest up to 100%.
@@ -848,8 +858,9 @@ parse_color_mix(std::span<const Token> inside, const CurrentColor& current, int 
         .progress = sum > 0.0 ? second->share / sum : half,
         .alpha = std::min(sum, 1.0),
     };
-    if (current.mixes != nullptr) {
-        add_mix_step(first->color, second->color, mix, *current.mixes);
+    if (current.mixes != nullptr &&
+        !add_mix_step(first->color, second->color, mix, *current.mixes)) {
+        return std::unexpected(ColorError::out_of_memory);
     }
     return MixColor{
         .color = mix_colors(first->color.color, second->color.color, mix),
@@ -872,8 +883,8 @@ std::expected<MixColor, ColorError> parse_space_color(std::span<const Token> com
     switch (token.type) {
     case TokenType::ident:
         if (equals_ignoring_ascii_case(token.value, "currentcolor")) {
-            if (current.mixes != nullptr) {
-                current.mixes->add_step(ColorMixStep());
+            if (current.mixes != nullptr && !current.mixes->add_step(ColorMixStep())) {
+                return std::unexpected(ColorError::out_of_memory);
             }
             return MixColor{.color = to_space_color(current.color), .has_current = true};
         }
@@ -936,9 +947,19 @@ std::expected<ColorValue, ColorError> parse_color(std::span<const Token> compone
     }
     ColorValue value{.color = to_color(color->color), .is_current = false, .mix = 0};
     const Token& token = component.front();
-    value.color.legacy = token.type != TokenType::function || is_legacy_function(token.value);
+    // As in Chrome, a legacy function with none is not a legacy color.
+    const bool has_none =
+        std::ranges::any_of(color->color.missing, [](bool missing) noexcept { return missing; });
+    value.color.legacy =
+        token.type != TokenType::function || (is_legacy_function(token.value) && !has_none);
     if (color->has_current && current.mixes != nullptr) {
-        value.mix = current.mixes->finish();
+        const std::expected<std::uint16_t, ColorMixFailure> number = current.mixes->finish();
+        if (!number && number.error() == ColorMixFailure::out_of_memory) {
+            return std::unexpected(ColorError::out_of_memory);
+        }
+        // A mix that does not fit in the table keeps the color of the element
+        // that has its declaration.
+        value.mix = number.value_or(std::uint16_t{0});
     }
     return value;
 }

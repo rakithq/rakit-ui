@@ -239,7 +239,7 @@ struct CurrentPart {
 };
 
 // A color with a part that follows the color `element` of the element.
-Color with_current(Color color, CurrentPart part, Color element, const ColorMixes& mixes) noexcept {
+Color with_current(Color color, CurrentPart part, Color element, ColorMixResolver& mixes) noexcept {
     if (part.share <= 0.0F) {
         return color;
     }
@@ -262,7 +262,7 @@ bool is_whole_current(CurrentPart part) noexcept {
 // A color property value with a part that follows the color: currentcolor
 // itself stays a keyword, so that it follows the color.
 ColorValue color_value(Color color, CurrentPart part, Color element,
-                       const ColorMixes& mixes) noexcept {
+                       ColorMixResolver& mixes) noexcept {
     if (is_whole_current(part)) {
         return ColorValue{.color = color, .is_current = true, .mix = 0};
     }
@@ -667,7 +667,7 @@ AnimatedValue read_animated(Property property, const Style& style) noexcept {
     return value;
 }
 
-void write_animated(Property property, const AnimatedValue& value, const ColorMixes& mixes,
+void write_animated(Property property, const AnimatedValue& value, ColorMixResolver& mixes,
                     Style& style, float pixel_ratio) noexcept {
     switch (kind_of(property)) {
     case ValueKind::none:

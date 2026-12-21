@@ -74,7 +74,7 @@ AnimatedValue read_animated(Property property, const Style& style) noexcept;
 // Sets `property` of `style` to `value`. `mixes` has the color-mix() values
 // of the style. A border width snaps to the device pixels of `pixel_ratio`,
 // as a browser computes it.
-void write_animated(Property property, const AnimatedValue& value, const ColorMixes& mixes,
+void write_animated(Property property, const AnimatedValue& value, ColorMixResolver& mixes,
                     Style& style, float pixel_ratio = 1.0F) noexcept;
 
 // True when two values of `property` are the same computed value.

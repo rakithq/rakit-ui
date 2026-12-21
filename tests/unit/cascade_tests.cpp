@@ -1222,8 +1222,9 @@ TEST_CASE("cascade fills a set of missing components of color-mix() from the oth
     // The color without lightness is a and b together, chroma and hue
     // together, or saturation and hue together. The color without hue is
     // whiteness and blackness together, or lightness and chroma or saturation
-    // together. A color with no component at all adds nothing.
-    constexpr std::array<ColorCase, 15> cases = {
+    // together. A color with no component at all adds nothing. A space with no
+    // chroma or saturation gets no lightness from the other color.
+    constexpr std::array<ColorCase, 17> cases = {
         {
             {"color-mix(in oklch, lab(50 none none), oklch(0.6 0.1 200))", "rgb(0, 141, 147)"},
             {"color-mix(in oklab, oklch(0.5 none none), oklab(0.6 0.1 0.2))", "rgb(196, 65, 0)"},
@@ -1233,6 +1234,8 @@ TEST_CASE("cascade fills a set of missing components of color-mix() from the oth
             {"color-mix(in oklab, oklch(0.5 0.1 none), oklab(0.6 0.1 0.2))", "rgb(178, 81, 28)"},
             {"color-mix(in lch, #369, hwb(100 none none))", "rgb(0, 112, 113)"},
             {"color-mix(in oklch, #369, hwb(100 none none))", "rgb(0, 116, 116)"},
+            {"color-mix(in oklab, blue, hwb(100 none none))", "rgb(0, 170, 192)"},
+            {"color-mix(in lab, blue, hwb(100 none none))", "rgb(129, 144, 168)"},
             {"color-mix(in hwb, #369, lch(none none 100))", "rgb(51, 102, 153)"},
             {"color-mix(in hwb, #369, hsl(100 none none))", "rgb(51, 102, 153)"},
             {"color-mix(in oklab, rgb(none none none), oklab(0.6 0.1 0.2))", "rgb(214, 82, 0)"},
@@ -1346,7 +1349,7 @@ TEST_CASE("cascade reads 32 color-mix() functions one inside the other, and no m
     const auto nested = [](int depth) {
         std::string text = "currentcolor";
         for (int level = 0; level < depth; ++level) {
-            text = "color-mix(in srgb, currentcolor, " + text + ")";
+            text.insert(0, "color-mix(in srgb, currentcolor, ").append(")");
         }
         return text;
     };
@@ -1365,24 +1368,39 @@ TEST_CASE("cascade reads 32 color-mix() functions one inside the other, and no m
 TEST_CASE("cascade gives an error when it has no memory for a color-mix() with currentcolor") {
     // Each count of allocations before the failure gives an error or the
     // full styles, never a style without its mix.
-    bool succeeded = false;
-    for (std::size_t allowed = 0; allowed < 64 && !succeeded; ++allowed) {
-        const Cascade cascade(R"(<div id="a"><p id="b"></p></div>)",
-                              {
-                                  "#a { color: #369; text-shadow: 1px 1px "
-                                  "color-mix(in srgb, currentcolor, black) }\n"
-                                  "#b { color: #c08040 }",
-                              },
-                              allowed);
+    const std::string mix = "color-mix(in srgb, currentcolor, black)";
+    const std::array<std::pair<std::string_view, std::string>, 8> values = {
+        {
+            {"text-shadow", "1px 1px " + mix},
+            {"box-shadow", mix + " 1px 1px"},
+            {"color", mix},
+            {"background-color", mix},
+            {"border-color", mix},
+            {"border", "1px solid " + mix},
+            {"background-image", "linear-gradient(" + mix + ", red)"},
+            {"background-image", "linear-gradient(red, " + mix + ")"},
+        },
+    };
+    for (const auto& [property, value] : values) {
+        const std::string sheet =
+            "#a { color: #369 }\n#b { " + std::string(property) + ": " + value + " }";
+        const std::string_view longhand =
+            property.starts_with("border") ? std::string_view("border-top-color") : property;
+        const Cascade full(R"(<div id="a"><p id="b"></p></div>)", {sheet});
+        bool succeeded = false;
+        for (std::size_t allowed = 0; allowed < 64 && !succeeded; ++allowed) {
+            const Cascade cascade(R"(<div id="a"><p id="b"></p></div>)", {sheet}, allowed);
 
-        if (cascade.error()) {
-            CHECK(cascade.error() == Error::out_of_memory);
-            continue;
+            if (cascade.error()) {
+                CHECK(cascade.error() == Error::out_of_memory);
+                continue;
+            }
+            succeeded = true;
+            CHECK(cascade.value("b", longhand) == full.value("b", longhand));
+            CHECK(cascade.diagnostics().empty());
         }
-        succeeded = true;
-        CHECK(cascade.value("b", "text-shadow") == "rgb(96, 64, 32) 1px 1px 0px");
+        CHECK(succeeded);
     }
-    CHECK(succeeded);
 }
 
 TEST_CASE("cascade gives a warning for a color-mix() that is not valid") {

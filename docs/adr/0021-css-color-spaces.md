@@ -32,8 +32,8 @@ and in the library.
 
 3. Transitions: two legacy colors (a name, a hex color, `rgb()`, `hsl()` or
    `hwb()`) mix in sRGB, as before ([ADR 0007](0007-transitions.md), point 5).
-   When one of the two is in another form, they mix in oklab with premultiplied
-   alpha (CSS Color 4, section 12.1). So `red` to `blue` goes through
+   When one of the two is in another form, or has a `none` component, they mix
+   in oklab with premultiplied alpha (CSS Color 4, section 12.1). So `red` to `blue` goes through
    `rgb(128, 0, 128)`, and `oklch(0.628 0.2577 29.23)` to `blue` goes through
    `rgb(140, 83, 162)`. For this, each color has one flag: legacy or not.
 
@@ -56,8 +56,9 @@ and in the library.
    `style` attribute can free them.
 
 6. Limits that keep the work of one value small: at most 32 `color-mix()`
-   functions one inside the other, and at most 65535 different mixes with
-   `currentcolor` in one document. A deeper value gives the warning for a value
+   functions one inside the other, and at most 32767 different mixes with
+   `currentcolor` in one document: half of the 16-bit numbers, so that the
+   search for a free number is short. A deeper value gives the warning for a value
    that is not valid. A mix past the second limit keeps the color of the element
    that has its declaration.
 
@@ -68,7 +69,8 @@ and in the library.
   from the limited color. Chrome keeps the full color, so the values between
   can differ.
 - A transition from a mix with `currentcolor` starts from the color that it has
-  at the start, and does not follow `color` after that. The goal follows it.
+  at the start, and does not follow `color` after that. The goal follows it. The
+  same is true for a start value of `currentcolor` when the goal is such a mix.
 - A gradient still mixes its colors in sRGB, also between colors in the new
   forms. Chrome mixes such a gradient in oklab.
 - The tests compare the library with Chrome 158. These differences stay:

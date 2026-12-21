@@ -52,6 +52,9 @@ enum class ColorError : std::uint8_t {
     // The component is not one of the color forms, or the arguments of its
     // function are not correct.
     invalid,
+    // The host has no memory for the steps of a color-mix() with
+    // currentcolor.
+    out_of_memory,
 };
 
 // The sRGB color with full precision, and back to 8 bits per channel. A

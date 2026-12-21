@@ -320,7 +320,7 @@ namespace {
 // Gives a child the values of color, text-shadow and accent-color of its
 // parent that it inherits. A color-mix() with currentcolor in color uses
 // the color of the parent.
-void inherit_paint(const Style& parent, const ColorMixes& mixes, Style& style) noexcept {
+void inherit_paint(const Style& parent, ColorMixResolver& mixes, Style& style) noexcept {
     constexpr std::array<Property, 3> inherited = {
         Property::color,
         Property::text_shadow,
@@ -338,7 +338,7 @@ void inherit_paint(const Style& parent, const ColorMixes& mixes, Style& style) n
 
 // Gives background-color and accent-color of currentcolor, and each
 // color-mix() with currentcolor, the color of the element now.
-void follow_color(const ColorMixes& mixes, Style& style) noexcept {
+void follow_color(ColorMixResolver& mixes, Style& style) noexcept {
     resolve_mixes(mixes, style);
     if ((style.current_colors & current_background) != 0) {
         style.background_color = style.color;
@@ -351,7 +351,7 @@ void follow_color(const ColorMixes& mixes, Style& style) noexcept {
 } // namespace
 
 void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
-                        const ColorMixes& mixes, float pixel_ratio) const noexcept {
+                        ColorMixResolver& mixes, float pixel_ratio) const noexcept {
     bool inherits_changes = false;
     for (const Running& running : running_.span()) {
         inherits_changes = inherits_changes || inherited_bit(running.property) != 0;
@@ -372,7 +372,7 @@ void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
     }
 }
 
-void Transitions::apply_node(std::span<const Running> transitions, const ColorMixes& mixes,
+void Transitions::apply_node(std::span<const Running> transitions, ColorMixResolver& mixes,
                              Style& style, float pixel_ratio) noexcept {
     // The color comes first: a mix with currentcolor in the other values
     // uses it.

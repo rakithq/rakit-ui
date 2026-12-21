@@ -571,6 +571,17 @@ std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
     return limited(token.number);
 }
 
+// Why a component is not a color, as the result of its value.
+ValueResult result_of(ColorError error) noexcept {
+    return error == ColorError::out_of_memory ? ValueResult::out_of_memory : ValueResult::invalid;
+}
+
+// True when the host had no memory for a color. A parser that tries other
+// forms after a color must stop then: the value can be correct.
+bool has_no_memory(const std::expected<ColorValue, ValueResult>& color) noexcept {
+    return !color && color.error() == ValueResult::out_of_memory;
+}
+
 // A color value. `component` is one component value: one token, or a
 // function and its arguments. currentcolor in a color-mix() is the color of
 // the element.
@@ -579,7 +590,7 @@ std::expected<ColorValue, ValueResult> parse_color_component(std::span<const Tok
     const std::expected<ColorValue, ColorError> color =
         parse_color(component, CurrentColor{.color = context.color, .mixes = context.color_mixes});
     if (!color) {
-        return std::unexpected(ValueResult::invalid);
+        return std::unexpected(result_of(color.error()));
     }
     return *color;
 }
@@ -593,7 +604,7 @@ std::expected<void, ValueResult> read_resolved_color(std::span<const Token> comp
     const std::expected<ColorValue, ColorError> color =
         parse_color(component, CurrentColor{.color = current, .mixes = context.color_mixes});
     if (!color) {
-        return std::unexpected(ValueResult::invalid);
+        return std::unexpected(result_of(color.error()));
     }
     target = color->is_current ? current : color->color;
     mix = color->mix;
@@ -1069,9 +1080,12 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
             !has_color &&
             (length_count == 0 ||
              (length_count >= 2 && (cursor.done() || cursor.peek().type == TokenType::comma)));
-        if (const std::expected<ColorValue, ValueResult> parsed =
-                parse_color_component(component, context);
-            parsed && color_place) {
+        const std::expected<ColorValue, ValueResult> parsed =
+            parse_color_component(component, context);
+        if (has_no_memory(parsed)) {
+            return std::unexpected(parsed.error());
+        }
+        if (parsed && color_place) {
             color = *parsed;
             has_color = true;
             continue;
@@ -1162,9 +1176,12 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
             lengths_done = length_count > 0;
             continue;
         }
-        if (const std::expected<ColorValue, ValueResult> parsed =
-                parse_color_component(component, context);
-            parsed && !has_color) {
+        const std::expected<ColorValue, ValueResult> parsed =
+            parse_color_component(component, context);
+        if (has_no_memory(parsed)) {
+            return std::unexpected(parsed.error());
+        }
+        if (parsed && !has_color) {
             shadow.color = *parsed;
             has_color = true;
             lengths_done = length_count > 0;
@@ -1616,6 +1633,9 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
         ++list.color_count;
         return add_color_stop(parts, *color, context, image, list.too_many);
     }
+    if (has_no_memory(color)) {
+        return std::unexpected(color.error());
+    }
     const Token* first = parts.single(0);
     if (first == nullptr || parts.size() != 1 || list.last_was_hint ||
         !parse_length(*first, context,
@@ -1678,7 +1698,11 @@ std::expected<void, ValueResult> parse_gradient(std::span<const Token> arguments
         return std::unexpected(ValueResult::invalid);
     }
     // The first argument is a color stop when it starts with a color.
-    if (parse_color_component(first[0], context)) {
+    const std::expected<ColorValue, ValueResult> color = parse_color_component(first[0], context);
+    if (has_no_memory(color)) {
+        return std::unexpected(color.error());
+    }
+    if (color) {
         return read_color_stops(arguments, 0, context, image);
     }
     const std::expected<void, ValueResult> start =
@@ -2105,7 +2129,10 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
         }
         const std::expected<ColorValue, ValueResult> color =
             parse_color_component(parts[index], context);
-        if (!color || has_color) {
+        if (!color) {
+            return std::unexpected(color.error());
+        }
+        if (has_color) {
             return std::unexpected(ValueResult::invalid);
         }
         result.color = *color;
@@ -3227,7 +3254,7 @@ Length* length_value(Property property, Style& style) noexcept {
     return length_slot(property, style);
 }
 
-void resolve_mixes(const ColorMixes& mixes, Style& style) noexcept {
+void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept {
     if (mixes.empty()) {
         return;
     }

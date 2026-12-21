@@ -665,7 +665,7 @@ TEST_CASE("background-color and accent-color of currentcolor follow a color tran
 // syntax of CSS makes the transition mix in oklab (CSS Color 4, section 12).
 TEST_CASE("a color transition mixes in oklab when one of its colors is not a legacy color") {
     // The first color, the last color and the color in the middle.
-    constexpr std::array<std::tuple<std::string_view, std::string_view, std::string_view>, 11>
+    constexpr std::array<std::tuple<std::string_view, std::string_view, std::string_view>, 15>
         cases = {
             {
                 {"red", "blue", "rgb(128, 0, 128)"},
@@ -679,6 +679,11 @@ TEST_CASE("a color transition mixes in oklab when one of its colors is not a leg
                 {"color(srgb 1 0 0)", "blue", "rgb(140, 83, 162)"},
                 {"red", "color-mix(in srgb, blue, blue)", "rgb(140, 83, 162)"},
                 {"oklch(0.628 0.2577 29.23)", "transparent", "rgba(255, 0, 0, 0.5)"},
+                // A color with none is not a legacy color, in each function.
+                {"red", "rgb(none 128 0)", "rgb(166, 105, 0)"},
+                {"red", "hsl(120 none 40%)", "rgb(183, 85, 73)"},
+                {"red", "hwb(120 none 20%)", "rgb(192, 144, 0)"},
+                {"red", "hwb(120 0% 20%)", "rgb(128, 102, 0)"},
             },
     };
     for (const auto& [from, goal, expected] : cases) {
@@ -884,6 +889,37 @@ TEST_CASE("a color-mix() with currentcolor follows the color during a font-size 
     CHECK(screen.computed("e", "background-color") == "rgb(171, 55, 43)");
     CHECK(screen.computed("e", "border-top-color") == "rgb(51, 51, 179)");
     CHECK(screen.computed("child", "text-shadow") == "rgb(51, 51, 179) 1px 1px 0px");
+}
+
+TEST_CASE("two color-mix() values with the same start number stay apart during a transition") {
+    // The numbers of these two mixes start from the same hash (color_mixes.cpp),
+    // so the second one gets another number. The font-size transition runs a
+    // cascade in each frame. A class change computes all styles again, and a
+    // hover only the styles that it changes.
+    for (const bool by_hover : {false, true}) {
+        TestHost host;
+        const InputFixture screen(host, R"(<p id="e">x</p>)",
+                                  "#e { height: 50px; font-size: 10px; color: #000; "
+                                  "background-color: color-mix(in srgb, currentcolor, #129); "
+                                  "transition: all 1s linear }\n"
+                                  "#e.on, #e:hover { font-size: 20px; "
+                                  "background-color: color-mix(in srgb, currentcolor, #22b) }");
+        REQUIRE(screen.ok());
+        if (by_hover) {
+            CHECK(screen.move(20.0F, 20.0F) == 1);
+        } else {
+            set_class(screen, "e", "on", true);
+        }
+        step(screen, 0.0F);
+
+        step(screen, 0.5F);
+
+        // From rgb(9, 17, 77) to rgb(17, 17, 94) in oklab.
+        CHECK(screen.computed("e", "font-size") == "15px");
+        CHECK(screen.computed("e", "background-color") == "rgb(13, 17, 85)");
+        step(screen, 0.5F);
+        CHECK(screen.computed("e", "background-color") == "rgb(17, 17, 94)");
+    }
 }
 
 TEST_CASE("a transition back to a color-mix() with currentcolor is as long as the way there") {

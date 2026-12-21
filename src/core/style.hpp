@@ -17,6 +17,8 @@
 
 namespace rakit::ui {
 
+class ColorMixResolver;
+
 enum class LengthType : std::uint8_t {
     pixels,
     percent,
@@ -823,6 +825,8 @@ enum class ValueResult : std::uint8_t {
     // A background-image with more than one image. The style keeps the first
     // one, with a warning.
     image_layers,
+    // The host has no memory for a part of the value.
+    out_of_memory,
 };
 
 // True for a result that still applies the value, with a warning.
@@ -891,7 +895,7 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
 // Gives each color-mix() with currentcolor in `style`, other than the one of
 // the color property, its color for the color of the style. `mixes` has the
 // mixes of the style.
-void resolve_mixes(const ColorMixes& mixes, Style& style) noexcept;
+void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept;
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;
