@@ -149,9 +149,11 @@ Needs CMake 3.28 or later, Ninja, and a C++23 compiler with `std::expected`
 (MSVC 2022 17.3, GCC 13, Clang 19, Apple Clang 15, or later).
 
 The first configure downloads the pinned releases of HarfBuzz and FreeType
-(`cmake/RakitTextDependencies.cmake`). For a build with no network, set
-`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
-`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
+(`cmake/RakitTextDependencies.cmake`) and the pinned Wuffs file, which
+decodes PNG images (`cmake/RakitImageDependencies.cmake`). For a build with
+no network, set `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ`,
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` and
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_WUFFS` to folders with the same
 releases. A program that ships Rakit UI also gives the notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
