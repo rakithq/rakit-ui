@@ -4,7 +4,6 @@
 #include "input_fixture.hpp"
 #include "query.hpp"
 #include "rakit_test.hpp"
-#include "rakit_ui.h"
 #include "test_host.hpp"
 
 #include <array>
