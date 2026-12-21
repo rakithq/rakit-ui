@@ -178,6 +178,8 @@ class TestHost {
     FakeTextures textures;
     // The lookup function for data-l10n text. All zero: none.
     rkui_localization localization{};
+    // The function that plays the sounds of -rk-sound-*. All zero: none.
+    rkui_sound_callback sounds{};
 
     // A valid context description that uses the objects of this host.
     rkui_context_desc context_desc() noexcept;

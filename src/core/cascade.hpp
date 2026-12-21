@@ -9,8 +9,10 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/sound_names.hpp"
 #include "core/style.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
@@ -56,6 +58,7 @@ class ComputedStyles {
         Array<CustomProperty> custom_properties;
         Array<Token> tokens;
         Array<std::uint8_t> tested;
+        SoundNames sound_names;
         // The sizes of the custom properties and of the tokens after the
         // last full cascade: recompute_styles() adds entries, and does not
         // remove the old ones.
@@ -66,7 +69,8 @@ class ComputedStyles {
     explicit ComputedStyles(Parts parts) noexcept
         : styles_(std::move(parts.styles)), custom_properties_(std::move(parts.custom_properties)),
           tokens_(std::move(parts.tokens)), tested_(std::move(parts.tested)),
-          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count) {}
+          sound_names_(std::move(parts.sound_names)), full_custom_count_(parts.full_custom_count),
+          full_token_count_(parts.full_token_count) {}
 
     // Gives all arrays away. The object then has no styles.
     [[nodiscard]] Parts release_parts() noexcept {
@@ -75,6 +79,7 @@ class ComputedStyles {
             .custom_properties = std::move(custom_properties_),
             .tokens = std::move(tokens_),
             .tested = std::move(tested_),
+            .sound_names = std::move(sound_names_),
             .full_custom_count = full_custom_count_,
             .full_token_count = full_token_count_,
         };
@@ -103,6 +108,13 @@ class ComputedStyles {
             }
         }
         return nullptr;
+    }
+
+    // The sound name of the event `event` (an rkui_sound_event value) of the
+    // node at `index`, or an empty name when it has no sound.
+    [[nodiscard]] std::string_view sound_name(NodeIndex index, std::size_t event) const noexcept {
+        const std::uint16_t number = std::span(styles_[index].sounds)[event];
+        return number == 0 ? std::string_view() : sound_names_.name(number);
     }
 
     [[nodiscard]] std::span<const Token> tokens(const CustomProperty& property) const noexcept {
@@ -134,6 +146,29 @@ class ComputedStyles {
         const std::expected<Property, ValueResult> property = find_property(name);
         if (!property || is_shorthand(*property)) {
             return std::unexpected(Error::invalid_argument);
+        }
+        // The number of a sound name is a place in the table of these
+        // computed styles. The shown styles can come from another cascade,
+        // and a transition never changes a sound.
+        if (is_sound_property(*property)) {
+            const std::string_view sound = sound_name(index, sound_event_of(*property));
+            if (sound.empty()) {
+                writer.append("none");
+                return {};
+            }
+            // A name has no backslash, and it can have a quote from a
+            // string in single quotes: the quote gets a backslash.
+            writer.append("\"");
+            for (std::size_t start = 0; start < sound.size();) {
+                const std::size_t quote = std::min(sound.find('"', start), sound.size());
+                writer.append(sound.substr(start, quote - start));
+                if (quote < sound.size()) {
+                    writer.append("\\\"");
+                }
+                start = quote + 1;
+            }
+            writer.append("\"");
+            return {};
         }
         if (box != nullptr && box->displayed && write_used_value(*property, *box, style, writer)) {
             return {};
@@ -201,6 +236,7 @@ class ComputedStyles {
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
     Array<std::uint8_t> tested_;
+    SoundNames sound_names_;
     std::size_t full_custom_count_ = 0;
     std::size_t full_token_count_ = 0;
 };

@@ -1,0 +1,14 @@
+The sounds in this folder come from "Interface Sounds" (1.0) by Kenney
+(www.kenney.nl), CC0 1.0 Universal:
+https://creativecommons.org/publicdomain/zero/1.0/
+
+The files were changed to mono 16-bit WAV at 44100 Hz, because SDL3 reads
+only WAV files. The original file of each sound:
+
+  ui_hover.wav    tick_002.ogg
+  ui_move.wav     select_001.ogg
+  ui_press.wav    click_002.ogg
+  ui_confirm.wav  confirmation_001.ogg
+  ui_back.wav     back_002.ogg
+  ui_tick.wav     tick_004.ogg
+  ui_toggle.wav   toggle_001.ogg

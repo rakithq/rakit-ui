@@ -1798,7 +1798,7 @@ bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
             const rkui_event event{
                 .struct_size = sizeof(rkui_event),
                 .type = type,
-                .document = make_handle(slot, context_tag(this), generation),
+                .document = make_handle(slot, context_tag(this), documents_[slot].generation),
                 .target = target,
                 .current_element = source_element_handle(slot, current),
                 .property_name = property.empty() ? nullptr : property.data(),
@@ -2602,7 +2602,8 @@ std::expected<void, Error> Context::update_frame() noexcept {
     scrolled_ = false;
     reloaded_ = false;
     if ((*bound || scrolled) && pointer_inside_) {
-        (void)pointer_move(pointer_x_, pointer_y_);
+        // The pointer did not move, so the new hover plays no sound.
+        (void)move_pointer(pointer_x_, pointer_y_, false);
         if (const std::expected<void, Error> done = style_and_layout(); !done) {
             return fail(done.error());
         }
@@ -2658,6 +2659,10 @@ std::expected<void, Error> Context::paint_frame() noexcept {
 }
 
 bool Context::pointer_move(float x_position, float y_position) noexcept {
+    return move_pointer(x_position, y_position, true);
+}
+
+bool Context::move_pointer(float x_position, float y_position, bool hover_sound) noexcept {
     pointer_x_ = x_position;
     pointer_y_ = y_position;
     pointer_inside_ = true;
@@ -2684,12 +2689,57 @@ bool Context::pointer_move(float x_position, float y_position) noexcept {
             full_paint_ = true;
         }
     }
+    const PointerTarget before = hover_target_;
     hover_target_ = target_order < draw_order_.size()
                         ? PointerTarget{.slot = draw_order_[target_order], .node = target}
                         : PointerTarget{};
     pointer_used_ = used;
+    if (hover_sound) {
+        play_hover_sound(before);
+    }
     slide();
     return pointer_or_press_used();
+}
+
+void Context::play_press_sound(const PointerTarget& target) noexcept {
+    if (target.slot == no_slot || target.node == no_node) {
+        return;
+    }
+    // A press in a disabled form control cannot click, so it plays nothing.
+    const Document& document = *documents_[target.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    for (NodeIndex node = target.node; node != no_node; node = nodes[node].parent) {
+        if (document.dom().is_disabled(nodes[node])) {
+            return;
+        }
+    }
+    (void)play_sound(RKUI_SOUND_PRESS, target.slot, target.node);
+}
+
+void Context::play_hover_sound(const PointerTarget& before) noexcept {
+    const PointerTarget& now = hover_target_;
+    if (now.slot == no_slot || now.node == no_node) {
+        return;
+    }
+    // The elements that had :hover before keep it: the walk stops at the
+    // nearest element that holds the old and the new target. A parent comes
+    // before its children, so the node with the larger index cannot hold the
+    // other one.
+    NodeIndex kept = no_node;
+    if (before.slot == now.slot && before.node != no_node) {
+        const std::span<const Node> nodes = documents_[now.slot].document->dom().nodes();
+        NodeIndex first = before.node;
+        NodeIndex second = now.node;
+        while (first != second && first != no_node && second != no_node) {
+            if (first > second) {
+                first = nodes[first].parent;
+            } else {
+                second = nodes[second].parent;
+            }
+        }
+        kept = first == second ? first : no_node;
+    }
+    (void)play_sound(RKUI_SOUND_HOVER, now.slot, now.node, kept);
 }
 
 bool Context::pointer_button(std::uint32_t button, bool pressed) noexcept {
@@ -2711,6 +2761,9 @@ bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
         // its release does not click, as in a browser.
         cancel_accept();
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            // The sound comes first, before the events of the focus and of
+            // a range under the pointer.
+            play_press_sound(hover_target_);
             click_target_ = hover_target_;
             focus_on_press(hover_target_);
             start_slide(hover_target_);
@@ -2761,26 +2814,41 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             second = nodes[second].parent;
         }
     }
-    const PointerTarget clicked = activate(PointerTarget{.slot = press.slot, .node = first});
+    // A label click that also clicks its control plays one click sound:
+    // the sound of the label itself, else the sound of the control.
+    bool click_sound = false;
+    bool label_sound = false;
+    if (label_click_control(document, first) != no_node) {
+        label_sound = play_sound(RKUI_SOUND_CLICK, press.slot, first, nodes[first].parent);
+        click_sound = true;
+    }
+    const PointerTarget clicked =
+        activate(PointerTarget{.slot = press.slot, .node = first}, click_sound);
     if (clicked.node == no_node) {
         return;
     }
     // A click on a label that is not on its control focuses the control and
     // clicks it, as in a browser.
-    const Document& now = *documents_[clicked.slot].document;
-    const NodeIndex control = labeled_control(now, clicked.node);
+    const NodeIndex control = label_click_control(*documents_[clicked.slot].document, clicked.node);
     if (control == no_node) {
         return;
     }
-    for (NodeIndex node = clicked.node; node != no_node; node = now.dom().nodes()[node].parent) {
-        if (node == control) {
-            return;
-        }
-    }
+    click_sound = label_sound;
     if (can_focus(clicked.slot, control)) {
         move_focus(PointerTarget{.slot = clicked.slot, .node = control});
     }
-    (void)activate(PointerTarget{.slot = clicked.slot, .node = control});
+    (void)activate(PointerTarget{.slot = clicked.slot, .node = control}, click_sound);
+}
+
+NodeIndex Context::label_click_control(const Document& document, NodeIndex node) noexcept {
+    const NodeIndex control = labeled_control(document, node);
+    for (NodeIndex up = node; up != no_node && control != no_node;
+         up = document.dom().nodes()[up].parent) {
+        if (up == control) {
+            return no_node;
+        }
+    }
+    return control;
 }
 
 NodeIndex Context::labeled_control(const Document& document, NodeIndex node) noexcept {
@@ -2814,7 +2882,7 @@ NodeIndex Context::labeled_control(const Document& document, NodeIndex node) noe
     return no_node;
 }
 
-Context::PointerTarget Context::activate(const PointerTarget& target) noexcept {
+Context::PointerTarget Context::activate(const PointerTarget& target, bool& click_sound) noexcept {
     const Document& document = *documents_[target.slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     // A click in a disabled form control does nothing, as in a browser.
@@ -2823,6 +2891,9 @@ Context::PointerTarget Context::activate(const PointerTarget& target) noexcept {
             return PointerTarget{.slot = target.slot, .node = no_node};
         }
     }
+    if (!click_sound) {
+        click_sound = play_sound(RKUI_SOUND_CLICK, target.slot, target.node);
+    }
     // A click toggles a checkbox before the listeners run, so that they see
     // the new state, and then gives input and change, as in a browser.
     const bool toggled =
@@ -2830,6 +2901,7 @@ Context::PointerTarget Context::activate(const PointerTarget& target) noexcept {
         toggle_checkbox(target.slot, target.node);
     const PointerTarget clicked = track_event(RKUI_EVENT_CLICK, HandlerEvent::click, target);
     if (toggled && clicked.node != no_node) {
+        (void)play_sound(RKUI_SOUND_INPUT, clicked.slot, clicked.node);
         const PointerTarget changed = track_event(RKUI_EVENT_INPUT, HandlerEvent::input, clicked);
         // The listeners can unload the document or change its nodes: the
         // caller gets the element after them.
@@ -2838,6 +2910,39 @@ Context::PointerTarget Context::activate(const PointerTarget& target) noexcept {
                    : changed;
     }
     return clicked;
+}
+
+bool Context::play_sound(rkui_sound_event event, std::uint32_t slot, NodeIndex node,
+                         NodeIndex stop) noexcept {
+    if (host_.sounds.play == nullptr || slot == no_slot) {
+        return false;
+    }
+    const Document& document = *documents_[slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
+    const ComputedStyles& computed = document.computed();
+    for (NodeIndex up = node; up != no_node && up != stop; up = nodes[up].parent) {
+        // A node that the last update did not style has no sound yet.
+        if (up >= computed.styles().size()) {
+            continue;
+        }
+        const std::string_view name = computed.sound_name(up, event);
+        if (name.empty()) {
+            continue;
+        }
+        const rkui_sound sound{
+            .struct_size = sizeof(rkui_sound),
+            .event = event,
+            .name = name.data(),
+            .name_length = name.size(),
+            .document = make_handle(slot, context_tag(this), documents_[slot].generation),
+            .element = element_handle(slot, up),
+        };
+        // The callback can only read, so the document stays as it is.
+        const BusyScope busy(busy_);
+        host_.sounds.play(host_.sounds.user_data, &sound);
+        return true;
+    }
+    return false;
 }
 
 void Context::send_event(rkui_event_type type, HandlerEvent event, std::uint32_t slot,
@@ -3068,6 +3173,7 @@ void Context::change_input(std::uint32_t slot, NodeIndex node, std::uint32_t car
     }
     dirty_ = true;
     full_paint_ = true;
+    (void)play_sound(RKUI_SOUND_INPUT, slot, node);
     send_event(RKUI_EVENT_INPUT, HandlerEvent::input, slot, node);
 }
 
@@ -3126,6 +3232,7 @@ Context::PointerTarget Context::change_range(std::uint32_t slot, NodeIndex node,
     document.set_range_value(node, shown, bound);
     dirty_ = true;
     full_paint_ = true;
+    (void)play_sound(RKUI_SOUND_INPUT, slot, node);
     return track_event(RKUI_EVENT_INPUT, HandlerEvent::input,
                        PointerTarget{.slot = slot, .node = node});
 }
@@ -3619,6 +3726,7 @@ bool Context::navigate(std::uint32_t direction) noexcept {
     const bool moved = move_focus_in(direction);
     if (moved) {
         show_focus_at_update();
+        (void)play_sound(RKUI_SOUND_FOCUS, focus_target_.slot, focus_target_.node);
     }
     dispatch_pending();
     return moved;
@@ -3878,6 +3986,7 @@ bool Context::accept(bool pressed) noexcept {
                 ? PointerTarget{}
                 : focus_target_;
         set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
+        play_press_sound(accept_target_);
         return accept_used_;
     }
     if (!accept_held_) {
@@ -3903,6 +4012,7 @@ void Context::cancel_accept() noexcept {
 bool Context::back() noexcept {
     note_key_input();
     if (has_focus()) {
+        (void)play_sound(RKUI_SOUND_BACK, focus_target_.slot, focus_target_.node);
         return back_from(focus_target_.slot, focus_target_.node);
     }
     // With no focus, the back key goes to the body of the top document, or
@@ -3914,12 +4024,22 @@ bool Context::back() noexcept {
     const std::span<const Node> nodes = documents_[slot].document->dom().nodes();
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
         if (nodes[index].kind == NodeKind::element && nodes[index].name_or_text == "body") {
+            (void)play_sound(RKUI_SOUND_BACK, slot, index);
             return back_from(slot, index);
         }
     }
+    // With no body, back goes to each top-level element in turn, until one
+    // has a listener or a function for it. The sound is the one of the first
+    // of these elements that has a sound.
+    bool sound = false;
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
-        if (nodes[index].parent == no_node && nodes[index].kind == NodeKind::element &&
-            back_from(slot, index)) {
+        if (nodes[index].parent != no_node || nodes[index].kind != NodeKind::element) {
+            continue;
+        }
+        if (!sound) {
+            sound = play_sound(RKUI_SOUND_BACK, slot, index);
+        }
+        if (back_from(slot, index)) {
             return true;
         }
     }

@@ -15,6 +15,11 @@
  * a screen change, the first control of the new screen gets the focus.
  * The Fullscreen setting changes the window.
  *
+ * The controls play sounds: menu.css gives a sound name to the hover,
+ * focus, press, click, back and input events, and menu_sounds.c plays the
+ * file of that name with SDL3 audio. In --screenshot mode the sounds only
+ * go to the log, as "sound: EVENT NAME".
+ *
  * The mouse moves over the buttons, clicks them and drags the ranges; the
  * wheel scrolls the panel. The keyboard and a gamepad move the focus: the
  * arrow keys, the d-pad and the left stick move it in a direction, Tab and
@@ -54,6 +59,7 @@
  * id or de. Put "--size W H" first to draw the screenshots at W x H.
  */
 #include "menu_game.h"
+#include "menu_sounds.h"
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
 #include "rakit_ui_sdl3_gpu.h"
@@ -159,11 +165,13 @@ static void reload_files(menu_game* game) {
     SDL_Log("reloaded %u saved file(s)", (unsigned)changed);
 }
 
-/* Makes a context that uses the textures of `renderer` and the file
- * interface of a new watch, attaches the game, and loads menu.html from the
- * folder of the program. With `need_menu` 0, a menu.html with an error gives
- * an empty window that loads menu.html again when it is saved. */
-static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, menu_game* game, int need_menu) {
+/* Makes a context that uses the textures of `renderer`, the file interface
+ * of a new watch and the sound callback of `sounds`, attaches the game, and
+ * loads menu.html from the folder of the program. With `need_menu` 0, a
+ * menu.html with an error gives an empty window that loads menu.html again
+ * when it is saved. */
+static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, menu_sounds* sounds,
+                               menu_game* game, int need_menu) {
     rkui_context_desc desc;
     rkui_context* context = NULL;
     SDL_memset(&desc, 0, sizeof(desc));
@@ -174,6 +182,7 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, menu_game* game
     desc.diagnostics.report = report;
     desc.index_size = 2;
     desc.localization.lookup = menu_game_look_up_text;
+    desc.sounds = menu_sounds_callback(sounds);
     if (rkui_desktop_watch_create(&file_watch) != RKUI_OK ||
         rkui_desktop_watch_get_file_interface(file_watch, &desc.files) != RKUI_OK ||
         rkui_sdl3_gpu_renderer_get_texture_interface(renderer, &desc.textures) != RKUI_OK ||
@@ -447,10 +456,12 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, char** steps
     offscreen target;
     rkui_context* context = NULL;
     menu_game game;
+    menu_sounds sounds;
     int ok = 0;
     int failed;
 
     SDL_zero(game);
+    SDL_zero(sounds);
     game.log = log_line;
     menu_game_reset(&game, start_language);
     SDL_zero(target);
@@ -473,7 +484,8 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, char** steps
         SDL_Log("cannot make the GPU objects: %s", SDL_GetError());
         goto done;
     }
-    context = create_ui(target.renderer, &game, 1);
+    menu_sounds_open(&sounds, 0);
+    context = create_ui(target.renderer, &sounds, &game, 1);
     if (context == NULL || !update(&game, (Uint32)shot_width, (Uint32)shot_height, 0.0f)) {
         goto done;
     }
@@ -486,6 +498,7 @@ static int save_screenshot(SDL_GPUDevice* device, const char* file, char** steps
 done:
     /* The context destroys its atlas textures through the renderer. */
     destroy_ui(context);
+    menu_sounds_close(&sounds);
     rkui_sdl3_gpu_renderer_destroy(target.renderer);
     SDL_ReleaseGPUTransferBuffer(device, target.transfer);
     SDL_ReleaseGPUTexture(device, target.texture);
@@ -716,6 +729,7 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     Uint64 start_ticks;
     Uint64 last_ticks;
     stick_state stick;
+    menu_sounds sounds;
     bool fullscreen = false;
     int running = 1;
     int drawn = 0;
@@ -735,8 +749,10 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     menu_game_reset(&game, start_language);
     /* The text input of the settings gets the typed text. */
     SDL_StartTextInput(window);
-    context = create_ui(renderer, &game, 0);
+    menu_sounds_open(&sounds, 1);
+    context = create_ui(renderer, &sounds, &game, 0);
     if (context == NULL) {
+        menu_sounds_close(&sounds);
         rkui_sdl3_gpu_renderer_destroy(renderer);
         SDL_ReleaseWindowFromGPUDevice(device, window);
         SDL_DestroyWindow(window);
@@ -797,6 +813,7 @@ static int run_window(SDL_GPUDevice* device, int frames) {
         SDL_Log("drew %d frames with the %s GPU driver", drawn, SDL_GetGPUDeviceDriver(device));
     }
     destroy_ui(context);
+    menu_sounds_close(&sounds);
     rkui_sdl3_gpu_renderer_destroy(renderer);
     SDL_ReleaseWindowFromGPUDevice(device, window);
     SDL_DestroyWindow(window);
