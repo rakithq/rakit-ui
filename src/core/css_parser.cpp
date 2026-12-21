@@ -70,6 +70,20 @@ std::size_t find_top_level(std::span<const Token> tokens, TokenRange range,
     return range.end;
 }
 
+// The index of the first ';' or '{' in `range` that is not in a block, or
+// range.end.
+std::size_t find_semicolon_or_block(std::span<const Token> tokens, TokenRange range) noexcept {
+    std::size_t index = range.begin;
+    while (index < range.end) {
+        const TokenType type = tokens[index].type;
+        if (type == TokenType::semicolon || type == TokenType::open_curly) {
+            return index;
+        }
+        index = opens_block(type) ? block_end(tokens.first(range.end), index) : index + 1;
+    }
+    return range.end;
+}
+
 bool is_delim(const Token& token, char character) noexcept {
     return token.type == TokenType::delim && token.value.size() == 1 && token.value[0] == character;
 }
@@ -80,13 +94,21 @@ bool has_var(std::span<const Token> value) noexcept {
     });
 }
 
+// Where a declaration list is. Only the block of a style rule can have nested
+// rules: in a style attribute, a block is a part of a declaration.
+enum class DeclarationSource : std::uint8_t {
+    style_rule,
+    style_attribute,
+};
+
 // Reads the declarations of a declaration list (a style attribute or the
 // block of a rule) into `out`. `range` is a range of `tokens`.
 class DeclarationParser {
   public:
-    DeclarationParser(std::span<const Token> tokens, const DiagnosticSink& diagnostics,
-                      Array<Declaration>& out, MathScratch& math) noexcept
-        : tokens_(tokens), diagnostics_(diagnostics), out_(&out), math_(&math) {}
+    DeclarationParser(DeclarationSource source, std::span<const Token> tokens,
+                      const DiagnosticSink& diagnostics, Array<Declaration>& out,
+                      MathScratch& math) noexcept
+        : source_(source), tokens_(tokens), diagnostics_(diagnostics), out_(&out), math_(&math) {}
 
     std::expected<void, Error> parse(TokenRange range) noexcept {
         std::size_t index = range.begin;
@@ -103,7 +125,16 @@ class DeclarationParser {
                 index = skip_at_rule(rest);
                 continue;
             }
-            const std::size_t end = find_top_level(tokens_, rest, TokenType::semicolon);
+            // The scan stops at the first block, so that a long list of nested
+            // rules with no ';' takes linear time.
+            const std::size_t stop = find_semicolon_or_block(tokens_, rest);
+            if (source_ == DeclarationSource::style_rule && stop != rest.end &&
+                tokens_[stop].type == TokenType::open_curly && is_nested_rule(rest, stop)) {
+                index = skip_nested_rule(rest, stop);
+                continue;
+            }
+            const std::size_t end = find_top_level(
+                tokens_, TokenRange{.begin = stop, .end = rest.end}, TokenType::semicolon);
             if (const std::expected<void, Error> parsed =
                     parse_declaration(TokenRange{.begin = rest.begin, .end = end});
                 !parsed) {
@@ -132,23 +163,56 @@ class DeclarationParser {
 
     // Skips an at-rule with no warning. Gives the index after it.
     [[nodiscard]] std::size_t skip_block(TokenRange range) const noexcept {
-        std::size_t index = range.begin + 1;
-        while (index < range.end) {
-            const TokenType type = tokens_[index].type;
-            if (type == TokenType::semicolon) {
-                return index + 1;
-            }
-            if (type == TokenType::open_curly) {
-                return block_end(tokens_.first(range.end), index);
-            }
-            index = opens_block(type) ? block_end(tokens_.first(range.end), index) : index + 1;
+        const std::size_t stop = find_semicolon_or_block(
+            tokens_, TokenRange{.begin = range.begin + 1, .end = range.end});
+        if (stop == range.end) {
+            return range.end;
         }
-        return range.end;
+        return tokens_[stop].type == TokenType::semicolon
+                   ? stop + 1
+                   : block_end(tokens_.first(range.end), stop);
     }
 
   private:
     void warn(SourcePosition position, std::string_view message) const noexcept {
         diagnostics_.report(Severity::warning, position, message);
+    }
+
+    // True when the item at the start of `range`, with its first '{' at
+    // `open`, is a nested rule and not a declaration. As in the CSS Syntax
+    // rules, a declaration has a block only in the value of a custom property,
+    // or as its full value.
+    [[nodiscard]] bool is_nested_rule(TokenRange range, std::size_t open) const noexcept {
+        const Token& name = tokens_[range.begin];
+        const TokenRange after_name =
+            trim(tokens_, TokenRange{.begin = range.begin + 1, .end = open});
+        if (name.type != TokenType::ident || after_name.empty() ||
+            tokens_[after_name.begin].type != TokenType::colon) {
+            return true;
+        }
+        if (name.value.starts_with("--")) {
+            return false;
+        }
+        const bool block_is_first = after_name.end == after_name.begin + 1;
+        const TokenRange after_block =
+            trim(tokens_,
+                 TokenRange{.begin = block_end(tokens_.first(range.end), open), .end = range.end});
+        const bool block_is_last =
+            after_block.empty() || tokens_[after_block.begin].type == TokenType::semicolon;
+        return !block_is_first || !block_is_last;
+    }
+
+    // Skips the nested rule at the start of `range`, with one warning. Its
+    // block starts at `open`. Gives the index after it.
+    std::size_t skip_nested_rule(TokenRange range, std::size_t open) noexcept {
+        const TokenRange prelude = trim(tokens_, TokenRange{.begin = range.begin, .end = open});
+        warn(tokens_[range.begin].position,
+             MessageBuilder()
+                 .append("the nested rule '")
+                 .append(source_text(tokens_.subspan(prelude.begin, prelude.end - prelude.begin)))
+                 .append("' is not supported")
+                 .view());
+        return block_end(tokens_.first(range.end), open);
     }
 
     // Checks a value with no var() and no CSS-wide keyword.
@@ -249,6 +313,7 @@ class DeclarationParser {
         });
     }
 
+    DeclarationSource source_;
     std::span<const Token> tokens_;
     DiagnosticSink diagnostics_;
     Array<Declaration>* out_;
@@ -588,7 +653,8 @@ class StyleSheetParser {
     // NOLINTNEXTLINE(misc-no-recursion): max_media_depth limits the depth.
     std::expected<void, Error> parse_rules(TokenRange range, std::uint32_t media_block,
                                            int depth) noexcept {
-        DeclarationParser declarations(tokens_, diagnostics_, sheet_->declarations_, math_);
+        DeclarationParser declarations(DeclarationSource::style_rule, tokens_, diagnostics_,
+                                       sheet_->declarations_, math_);
         std::size_t index = range.begin;
         while (index < range.end) {
             const TokenType type = tokens_[index].type;
@@ -945,12 +1011,8 @@ class StyleSheetParser {
     std::expected<std::size_t, Error> parse_media_rule(TokenRange range, std::uint32_t parent,
                                                        int depth) noexcept {
         const Token& keyword = tokens_[range.begin];
-        std::size_t open = range.begin + 1;
-        while (open < range.end && tokens_[open].type != TokenType::open_curly &&
-               tokens_[open].type != TokenType::semicolon) {
-            open = opens_block(tokens_[open].type) ? block_end(tokens_.first(range.end), open)
-                                                   : open + 1;
-        }
+        const std::size_t open = find_semicolon_or_block(
+            tokens_, TokenRange{.begin = range.begin + 1, .end = range.end});
         if (open >= range.end || tokens_[open].type != TokenType::open_curly) {
             diagnostics_.report(Severity::warning, keyword.position,
                                 "the @media rule has no block: it has no effect");
@@ -1889,7 +1951,8 @@ InlineStyles::create(const Dom& dom, const HostAllocator& allocator,
         // The views of the tokens point into the DOM text, so the token list
         // can grow and move.
         if (const std::expected<void, Error> parsed =
-                DeclarationParser(tokens.span(), diagnostics, declarations, math)
+                DeclarationParser(DeclarationSource::style_attribute, tokens.span(), diagnostics,
+                                  declarations, math)
                     .parse(TokenRange{.begin = first_token, .end = tokens.size()});
             !parsed) {
             return std::unexpected(parsed.error());
