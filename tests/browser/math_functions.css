@@ -43,3 +43,12 @@ body { margin: 0px }
 #fitted-row { display: flex; position: absolute; left: 0px; top: 60px; column-gap: calc(10% + 6px) }
 #fitted-row-a { width: 40px; height: 5px }
 #fitted-row-b { width: 30px; height: 5px }
+#least { position: absolute; left: 100px; top: 100px }
+#least-child { min-width: max(40px, 10%); height: 5px }
+#least-row { display: flex; position: absolute; left: 100px; top: 120px; width: 60px }
+#least-row-child { min-width: calc(50% + 30px); height: 5px }
+#open-sum { min-height: calc(50% + 11px) }
+#open-larger { min-height: max(50%, 12px) }
+#open-less { min-height: calc(13px - 50%); max-height: min(50%, 5px) }
+#open-column { display: flex; flex-direction: column }
+#open-column-a { min-height: clamp(14px, 50%, 60px) }

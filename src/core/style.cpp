@@ -3725,8 +3725,15 @@ double resolve_length(Length length, double size, const LengthFormulas* formulas
 }
 
 ValueResult value_result(FormulaFailure failure) noexcept {
-    return failure == FormulaFailure::out_of_memory ? ValueResult::out_of_memory
-                                                    : ValueResult::invalid;
+    switch (failure) {
+    case FormulaFailure::out_of_memory:
+        return ValueResult::out_of_memory;
+    case FormulaFailure::full:
+        return ValueResult::too_many_formulas;
+    case FormulaFailure::too_complex:
+        break;
+    }
+    return ValueResult::invalid;
 }
 
 void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept {

@@ -298,6 +298,19 @@ struct Part {
 
     // True when the value does not depend on the basis.
     [[nodiscard]] bool is_fixed() const noexcept { return !open && percent == 0.0; }
+    // Which half of the sum the part does not have: 0% alone has no fixed
+    // half, and 0px alone has no percentage.
+    [[nodiscard]] bool has_no_fixed() const noexcept {
+        return fixed == 0.0 && (percent != 0.0 || is_only_percent());
+    }
+    [[nodiscard]] bool has_no_percent() const noexcept { return percent == 0.0 && !has_no_fixed(); }
+    // True when the product with `factor` is such a sum too. An infinite
+    // factor needs the size of the full sum first: calc((100% - 300px) *
+    // infinity) has the sign of the sum.
+    [[nodiscard]] bool can_scale(double factor) const noexcept {
+        const bool is_finite = factor * 0.0 == 0.0;
+        return !open && (is_finite || has_no_fixed() || has_no_percent());
+    }
     // True for only a percentage, which has the same sign and order as its
     // number for each basis.
     [[nodiscard]] bool is_only_percent() const noexcept {
@@ -322,6 +335,9 @@ class MathParser {
     // The deepest nesting of functions and parentheses, so that the parser
     // stays inside a small stack.
     static constexpr int max_depth = 32;
+    // More steps than a formula can have, because the constants of a function
+    // become one. The limit keeps the time for a very long value small.
+    static constexpr std::size_t max_parse_steps = 2 * LengthFormulas::max_steps;
 
     [[nodiscard]] bool at_end() const noexcept {
         return index_ >= tokens_.size() || tokens_[index_].type == TokenType::close_paren;
@@ -367,6 +383,9 @@ class MathParser {
     }
 
     [[nodiscard]] std::expected<void, ValueResult> push(const FormulaStep& step) noexcept {
+        if (steps_->size() == max_parse_steps) {
+            return std::unexpected(ValueResult::invalid);
+        }
         if (!steps_->push_back(step)) {
             return std::unexpected(ValueResult::out_of_memory);
         }
@@ -523,9 +542,9 @@ class MathParser {
         }
         const Part& factor = left_fixed ? left : right;
         const Part& other = left_fixed ? right : left;
-        if (!other.open) {
-            result.fixed = other.fixed * factor.fixed;
-            result.percent = other.percent == 0.0 ? 0.0 : other.percent * factor.fixed;
+        if (other.can_scale(factor.fixed)) {
+            result.fixed = other.has_no_fixed() ? 0.0 : other.fixed * factor.fixed;
+            result.percent = other.has_no_percent() ? 0.0 : other.percent * factor.fixed;
             return folded(result);
         }
         if (!factor.type.is_number()) {
@@ -546,9 +565,9 @@ class MathParser {
             .first_step = left.first_step,
         };
         if (right.is_fixed()) {
-            if (!left.open) {
-                result.fixed = left.fixed / right.fixed;
-                result.percent = left.percent == 0.0 ? 0.0 : left.percent / right.fixed;
+            if (left.can_scale(1.0 / right.fixed)) {
+                result.fixed = left.has_no_fixed() ? 0.0 : left.fixed / right.fixed;
+                result.percent = left.has_no_percent() ? 0.0 : left.percent / right.fixed;
                 return folded(result);
             }
             if (right.type.is_number()) {
@@ -865,14 +884,9 @@ class MathParser {
     int depth_ = 0;
 };
 
-// A result that a value can use: 0 for NaN (CSS Values 4, section 10.9.1).
-double without_nan(double value) noexcept {
-    return is_nan(value) ? 0.0 : value;
-}
-
 float length_part(double value) noexcept {
     constexpr auto limit = static_cast<double>(max_length);
-    return static_cast<float>(std::clamp(without_nan(value), -limit, limit));
+    return static_cast<float>(std::clamp(value, -limit, limit));
 }
 
 // The length of a formula that `steps` give.
@@ -905,13 +919,18 @@ std::expected<Token, ValueResult> result_token(const Token& start, const Part& p
         .computed = true,
         .text = start.text,
         .value = {},
-        .number = without_nan(part.fixed),
+        .number = 0.0,
         .position = start.position,
     };
     const MathType type = part.type.used();
-    if (type.is_percent() && !part.open) {
+    // One half that is NaN makes the sum NaN.
+    const bool is_zero = is_nan(part.fixed) || is_nan(part.percent);
+    const double percent = is_zero ? 0.0 : part.percent;
+    token.number = is_zero ? 0.0 : part.fixed;
+    const bool is_zero_length = is_zero && type.is_length() && type.percent_is_length;
+    if ((type.is_percent() && !part.open) || is_zero_length) {
         token.type = TokenType::percentage;
-        token.number = without_nan(part.percent);
+        token.number = percent;
         return token;
     }
     if (type.is_length() || type.is_percent()) {
@@ -921,9 +940,9 @@ std::expected<Token, ValueResult> result_token(const Token& start, const Part& p
             return token;
         }
         std::expected<Length, ValueResult> length = Length{
-            .value = length_part(part.fixed),
+            .value = length_part(token.number),
             .type = LengthType::mixed,
-            .percent = length_part(part.percent),
+            .percent = length_part(percent),
         };
         if (part.open) {
             length = formula_length(steps, context);

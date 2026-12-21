@@ -1269,8 +1269,8 @@ class Cascader {
                 return std::unexpected(Error::out_of_memory);
             }
             // The parser checked each value with no var() and gave its
-            // warning.
-            if (declaration.has_var) {
+            // warning, but it does not know the table of the formulas.
+            if (declaration.has_var || applied.error() == ValueResult::too_many_formulas) {
                 MessageBuilder message;
                 append_value_warning(message, value, declaration.name, declaration.property,
                                      applied.error());

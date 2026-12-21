@@ -88,7 +88,7 @@ std::string draw_list_of(std::string_view style, std::string_view goal) {
 } // namespace
 
 TEST_CASE("calc() gives the computed values of a browser") {
-    constexpr std::array<MathCase, 99> cases = {
+    constexpr std::array<MathCase, 109> cases = {
         {
             {"width", "calc(10px + 2em)", "50px"},
             {"width", "calc(100% - 32px)", "calc(100% - 32px)"},
@@ -98,6 +98,20 @@ TEST_CASE("calc() gives the computed values of a browser") {
             {"width", "calc(-infinity * 1px)", "0px"},
             {"width", "calc(NaN * 1px)", "0px"},
             {"width", "calc(1px / 1px * 1px)", "1px"},
+            {"width", "calc(50% + 1px * NaN)", "0%"},
+            {"width", "calc(100% + 0px * infinity)", "0%"},
+            {"width", "calc(0px / 0 + 10%)", "0%"},
+            {"width", "calc(0% * infinity + 10px)", "0%"},
+            {"margin-left", "calc(-infinity * 0% - 10%)", "0%"},
+            {"width", "calc(10% * infinity)", "16777216%"},
+            {"width", "calc(10% / 0)", "16777216%"},
+            {
+                "transition-timing-function",
+                "cubic-bezier(0.5, calc(infinity), 0.5, calc(-2e7))",
+                "cubic-bezier(0.5, 1000000, 0.5, -1000000)",
+            },
+            {"background-color", "color-mix(in srgb, red calc(50% * 3), blue)", "rgb(255, 0, 0)"},
+            {"background-color", "color-mix(in srgb, red calc(-10%), blue)", "rgb(0, 0, 255)"},
             {"width", "calc(10px + -5px)", "5px"},
             {"width", "calc(10px*2)", "20px"},
             {"width", "calc((1px + 2px) * 3)", "9px"},
@@ -346,7 +360,7 @@ TEST_CASE("round(), mod() and rem() give the computed values of a browser") {
 }
 
 TEST_CASE("the other math functions give the computed values of a browser") {
-    constexpr std::array<MathCase, 36> cases = {
+    constexpr std::array<MathCase, 37> cases = {
         {
             {"width", "abs(-20px)", "20px"},
             {"width", "abs(10% - 100px)", "abs(10% - 100px)"},
@@ -388,6 +402,7 @@ TEST_CASE("the other math functions give the computed values of a browser") {
             {"width", "calc(1px * pow(0, 0))", "1px"},
             {"width", "calc(1px * pow(-8, 0.5))", "0px"},
             {"width", "calc(1px * log(e))", "1px"},
+            {"width", "calc(1px * log(4, 1))", "0px"},
         },
     };
     check_values(cases);
@@ -572,8 +587,12 @@ TEST_CASE("each element of a rule keeps the transition times that its math funct
 TEST_CASE("math functions with a percentage paint as the px or percentages that they give") {
     using PaintCase = std::pair<std::string_view, std::string_view>;
     // The box is 100 x 40 px.
-    constexpr std::array<PaintCase, 9> cases = {
+    constexpr std::array<PaintCase, 12> cases = {
         {
+            // The sign of the sum decides, for a switch with no media query.
+            {"margin-left: clamp(0px, (100% - 300px) * infinity, 8px)", "margin-left: 8px"},
+            {"margin-left: clamp(0px, (100% - 900px) / 0, 8px)", "margin-left: 0px"},
+            {"margin-left: min(9px, (1px * infinity) * (100% - 300px) / 1px)", "margin-left: 9px"},
             {
                 "transform: translate(min(50%, 30px), calc(10% - 5px))",
                 "transform: translate(30px, -1px)",
@@ -686,6 +705,48 @@ TEST_CASE("a transition of a math function that turns back starts from its value
     CHECK(screen.computed("a", "width") == "175px");
     CHECK(rkui_update(screen.get(), 0.375F) == RKUI_OK);
     CHECK(screen.computed("a", "width") == "100px");
+}
+
+TEST_CASE("a transition to a new math function in each frame moves with no jump") {
+    TestHost host;
+    const InputFixture screen(host, R"(<div id="a"></div>)",
+                              "#a { width: min(100%, 100px); height: 9px; "
+                              "transition: width 0.5s linear }");
+    REQUIRE(screen.ok());
+    const rkui_element element = screen.element("a");
+    double before = 100.0;
+    std::size_t jumps = 0;
+    for (int number = 1; number < 600; ++number) {
+        const std::string style = "width: min(100%, " + std::to_string(100 + number) + "px)";
+        CHECK(rkui_element_set_attribute(screen.get(), element, "style", 5, style.data(),
+                                         style.size()) == RKUI_OK);
+        CHECK(rkui_update(screen.get(), 0.016F) == RKUI_OK);
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(rkui_element_layout);
+        CHECK(rkui_element_get_layout(screen.get(), element, &layout) == RKUI_OK);
+        const auto width = static_cast<double>(layout.border_box.width);
+        jumps += width < before || width > before + 1.5 ? 1 : 0;
+        before = width;
+    }
+    CHECK(jumps == 0);
+    CHECK(before > 600.0);
+}
+
+TEST_CASE("a document with too many different math functions gives a warning") {
+    constexpr int count = 65600;
+    std::string html;
+    for (int number = 0; number < count; ++number) {
+        html += "<i style=\"width: min(100%, ";
+        html += std::to_string(number);
+        html += "px)\"></i>";
+    }
+    TestHost host;
+    const InputFixture screen(host, html, "");
+    REQUIRE(screen.ok());
+
+    CHECK(host.diagnostics.text().contains(
+        "the document has too many different math functions with a percentage: the value "
+        "'min(100%, 65599px)' of 'width' has no effect"));
 }
 
 TEST_CASE("math functions that change again and again do not need more and more memory") {

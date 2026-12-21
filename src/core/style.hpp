@@ -846,6 +846,8 @@ enum class ValueResult : std::uint8_t {
     // A background-image with more than one image. The style keeps the first
     // one, with a warning.
     image_layers,
+    // The document has no number left for the length formula of the value.
+    too_many_formulas,
     // The host has no memory for a part of the value.
     out_of_memory,
 };
@@ -1270,8 +1272,7 @@ template <class Writer> class FormulaWriter {
             write_function(end);
             return;
         }
-        const bool is_sum =
-            step.kind == Kind::add || step.kind == Kind::mix || step.kind == Kind::fixed_mix;
+        const bool is_sum = step.kind == Kind::add || step.kind == Kind::mix;
         const bool groups = place == Place::in_product || (place == Place::in_sum && !is_sum);
         writer_->append(groups ? "(" : "");
         switch (step.kind) {
@@ -1280,9 +1281,6 @@ template <class Writer> class FormulaWriter {
             break;
         case Kind::mix:
             write_mix(end, progress_);
-            break;
-        case Kind::fixed_mix:
-            write_mix(end, step.value);
             break;
         case Kind::scale:
             write_value(step.value);

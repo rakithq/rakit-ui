@@ -1003,7 +1003,8 @@ class LayoutEngine {
 
     // The limits of a content size from min and max sizes, which give a
     // border box size for box-sizing: border-box. A min size of auto is 0
-    // here.
+    // here. In a min size, a percentage of an indefinite basis counts as 0;
+    // a max size with such a percentage has no limit.
     [[nodiscard]] static SizeLimits limits_of(const Length& min_size, const Length& max_size,
                                               float basis, float edges,
                                               const Style& style) noexcept {
@@ -1012,7 +1013,7 @@ class LayoutEngine {
         if (is_definite(max_size, basis)) {
             limits.max = std::max(resolve(max_size, basis, style) - to_content, 0.0F);
         }
-        if (is_definite(min_size, basis)) {
+        if (min_size.type == LengthType::pixels || min_size.has_percent()) {
             limits.min = std::max(resolve(min_size, basis, style) - to_content, 0.0F);
         }
         return limits;

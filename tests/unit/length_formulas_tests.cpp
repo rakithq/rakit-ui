@@ -6,6 +6,7 @@
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -124,6 +125,88 @@ TEST_CASE("a mix of two formulas goes from one to the other, and can start anoth
     CHECK(formulas.resolve(*again, 0.0, 400.0, limit) == 200.0);
     CHECK(formulas.resolve(*again, 0.5, 400.0, limit) == 145.0);
     CHECK(formulas.resolve(*again, 1.0, 400.0, limit) == 90.0);
+}
+
+// Starts a transition to a new goal `count` times, each at the progress
+// `progress` of the one before, and compares its start with the exact value.
+// Gives the steps of the last formula.
+static std::size_t restart(LengthFormulas& formulas, std::size_t count, double progress,
+                           double (*goal_of)(std::size_t)) {
+    constexpr double basis = 1000.0;
+    LengthFormulas::Operand from{.formula = 0, .progress = 0.0, .pixels = 0.0, .percent = 0.0};
+    double exact = 0.0;
+    std::size_t wrong = 0;
+    for (std::size_t index = 0; index < count; ++index) {
+        const double goal = goal_of(index);
+        const auto mixed = formulas.add_mix(from, {
+                                                      .formula = add(formulas, 100.0, goal),
+                                                      .progress = 0.0,
+                                                      .pixels = 0.0,
+                                                      .percent = 0.0,
+                                                  });
+        if (!mixed) {
+            CHECK(mixed.has_value());
+            return 0;
+        }
+        const double start = formulas.resolve(*mixed, 0.0, basis, limit);
+        wrong += start < exact - 0.001 || start > exact + 0.001 ? 1 : 0;
+        from = {.formula = *mixed, .progress = progress, .pixels = 0.0, .percent = 0.0};
+        exact += (std::min(goal, basis) - exact) * progress;
+    }
+    CHECK(wrong == 0);
+    return formulas.steps(from.formula).size();
+}
+
+TEST_CASE("a transition can start again and again to other formulas, with no jump") {
+    for (const double progress : {0.03, 0.2, -0.001, 1.05}) {
+        CountingAllocator counting;
+        LengthFormulas formulas{HostAllocator(counting.interface())};
+
+        const std::size_t steps = restart(formulas, 1000, progress, [](std::size_t index) {
+            return 10.0 + static_cast<double>(index % 300);
+        });
+
+        CHECK(steps < LengthFormulas::max_steps * 2);
+    }
+}
+
+TEST_CASE("a transition that goes between two formulas keeps only these two") {
+    CountingAllocator counting;
+    LengthFormulas formulas{HostAllocator(counting.interface())};
+
+    const std::size_t steps = restart(
+        formulas, 1000, 0.01, [](std::size_t index) { return index % 2 == 0 ? 100.0 : 1500.0; });
+
+    CHECK(steps < 20);
+}
+
+TEST_CASE("the start of a transition can have its largest formula in a sum") {
+    CountingAllocator counting;
+    LengthFormulas formulas{HostAllocator(counting.interface())};
+    std::vector<FormulaStep> steps(LengthFormulas::max_stack - 1, length(50.0));
+    steps.push_back(length(0.0, 10.0));
+    steps.push_back(FormulaStep{
+        .kind = FormulaStep::Kind::function,
+        .function = MathFunction::max,
+        .count = static_cast<std::uint32_t>(LengthFormulas::max_stack),
+    });
+    const auto largest = formulas.add(steps);
+    REQUIRE(largest.has_value());
+    const auto end = formulas.add_from_end(
+        {.formula = *largest, .progress = 0.0, .pixels = 0.0, .percent = 0.0});
+    REQUIRE(end.has_value());
+
+    const auto once =
+        formulas.add_mix({.formula = *end, .progress = 0.0, .pixels = 0.0, .percent = 0.0},
+                         {.formula = *largest, .progress = 0.0, .pixels = 0.0, .percent = 0.0});
+    REQUIRE(once.has_value());
+    const auto twice =
+        formulas.add_mix({.formula = *once, .progress = 0.5, .pixels = 0.0, .percent = 0.0},
+                         {.formula = *end, .progress = 0.0, .pixels = 0.0, .percent = 0.0});
+    REQUIRE(twice.has_value());
+
+    CHECK(formulas.resolve(*twice, 0.0, 400.0, limit) == 200.0);
+    CHECK(formulas.resolve(*twice, 0.5, 1000.0, limit) == 700.0);
 }
 
 TEST_CASE("an offset from the end becomes the rest of the basis") {

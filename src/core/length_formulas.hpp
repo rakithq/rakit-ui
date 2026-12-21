@@ -44,8 +44,6 @@ struct FormulaStep {
         // Mixes the last two numbers: the start and the end of a transition
         // at the progress of the length.
         mix,
-        // The same at the progress `value`.
-        fixed_mix,
     };
 
     Kind kind = Kind::constant;
@@ -81,8 +79,8 @@ enum class FormulaFailure : std::uint8_t {
 // change, and the transitions between them, can use the same table.
 class LengthFormulas {
   public:
-    // The limits of one formula: they keep the stack of resolve() small, and
-    // the formula of a transition that starts again and again.
+    // The limits of the formula of a value: they keep the stack of resolve()
+    // small, and the time to compute a formula.
     static constexpr std::size_t max_steps = 1024;
     static constexpr std::size_t max_stack = 64;
 
@@ -90,6 +88,7 @@ class LengthFormulas {
         : steps_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           formulas_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          terms_(allocator, RKUI_MEMORY_TAG_DOCUMENT), values_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           order_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
 
     // True when `steps` is in the limits of one formula.
@@ -110,7 +109,12 @@ class LengthFormulas {
     };
 
     // Gives the number of the formula that mixes two ends at the progress of
-    // its length.
+    // its length. An end that is such a mix itself, because a transition
+    // started before the last one ended, becomes a sum of values with a
+    // weight. The sum has each different value one time, so a transition can
+    // start again and again: when the sum has more than max_steps steps, its
+    // oldest values with the same functions become one value with their
+    // average numbers.
     std::expected<std::uint16_t, FormulaFailure> add_mix(const Operand& from,
                                                          const Operand& goal) noexcept;
 
@@ -160,13 +164,44 @@ class LengthFormulas {
     static constexpr std::size_t min_sweep = 256;
     static constexpr std::size_t min_sweep_steps = 4096;
 
+    // The limits of the formulas of add_mix() and add_from_end(), which are
+    // larger than the values that they have.
+    static constexpr std::size_t max_mix_steps = 4 * max_steps;
+    static constexpr std::size_t max_mix_stack = max_stack + 4;
+
+    // A value of the sum of add_mix(): its steps in values_, and its weight.
+    struct Term {
+        std::size_t first;
+        std::size_t count;
+        double weight;
+    };
+
+    // The sum of add_mix() with no steps: px and a percentage.
+    struct Constant {
+        double pixels = 0.0;
+        double percent = 0.0;
+    };
+
+    static bool fits(std::span<const FormulaStep> steps, std::size_t step_limit,
+                     std::size_t stack_limit) noexcept;
+    std::expected<std::uint16_t, FormulaFailure>
+    find_or_add(std::span<const FormulaStep> steps) noexcept;
+
     // Appends the steps of a length to the scratch list.
     std::expected<void, Error> append(const Operand& operand) noexcept;
+    std::expected<void, Error> append_sum(const Operand& operand) noexcept;
+    std::expected<void, Error> add_term(std::span<const FormulaStep> value, double weight) noexcept;
+    [[nodiscard]] std::size_t sum_steps() const noexcept;
+    [[nodiscard]] bool have_same_functions(const Term& first, const Term& second) const noexcept;
+    bool join_oldest_terms() noexcept;
 
     Array<FormulaStep> steps_;
     Array<Formula> formulas_;
     // The steps of the formula that add_mix() or add_from_end() makes.
     Array<FormulaStep> scratch_;
+    // The values of append_sum(), the newest one first, and their steps.
+    Array<Term> terms_;
+    Array<FormulaStep> values_;
     // During a sweep: the places of the formulas that stay.
     Array<std::uint16_t> order_;
     std::size_t used_ = 0;

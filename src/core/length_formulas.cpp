@@ -42,6 +42,16 @@ double mix(double from, double goal, double progress) noexcept {
     return (from * (1.0 - progress)) + (goal * progress);
 }
 
+// The first step of the part whose last step is before `end`.
+std::size_t start_of_part(std::span<const FormulaStep> steps, std::size_t end) noexcept {
+    std::size_t missing = 1;
+    while (missing > 0) {
+        --end;
+        missing = missing - 1 + steps[end].operand_count();
+    }
+    return end;
+}
+
 } // namespace
 
 // By the bits of the numbers, so that a NaN is the same as itself.
@@ -62,7 +72,6 @@ std::size_t FormulaStep::operand_count() const noexcept {
     case Kind::multiply:
     case Kind::divide:
     case Kind::mix:
-    case Kind::fixed_mix:
         return 2;
     case Kind::add:
     case Kind::function:
@@ -72,13 +81,18 @@ std::size_t FormulaStep::operand_count() const noexcept {
 }
 
 bool LengthFormulas::fits(std::span<const FormulaStep> steps) noexcept {
-    if (steps.size() > max_steps) {
+    return fits(steps, max_steps, max_stack);
+}
+
+bool LengthFormulas::fits(std::span<const FormulaStep> steps, std::size_t step_limit,
+                          std::size_t stack_limit) noexcept {
+    if (steps.size() > step_limit) {
         return false;
     }
     std::size_t height = 0;
     for (const FormulaStep& step : steps) {
         height = height - step.operand_count() + 1;
-        if (height > max_stack) {
+        if (height > stack_limit) {
             return false;
         }
     }
@@ -90,6 +104,11 @@ LengthFormulas::add(std::span<const FormulaStep> steps) noexcept {
     if (!fits(steps)) {
         return std::unexpected(FormulaFailure::too_complex);
     }
+    return find_or_add(steps);
+}
+
+std::expected<std::uint16_t, FormulaFailure>
+LengthFormulas::find_or_add(std::span<const FormulaStep> steps) noexcept {
     const std::uint32_t hash = hash_of(steps);
     std::size_t place = formulas_.size();
     for (std::size_t index = 0; index < formulas_.size(); ++index) {
@@ -131,18 +150,154 @@ std::expected<void, Error> LengthFormulas::append(const Operand& operand) noexce
             .percent = operand.percent,
         });
     }
-    // The progress of the length goes into the steps, because the new
-    // formula has a progress of its own.
-    for (FormulaStep step : steps(operand.formula)) {
-        if (step.kind == Kind::mix) {
-            step.kind = Kind::fixed_mix;
-            step.value = operand.progress;
+    const std::span<const FormulaStep> all = steps(operand.formula);
+    return all.back().kind == Kind::mix ? append_sum(operand) : scratch_.append(all);
+}
+
+// Appends the mix `operand` as px and a percentage plus each value times its
+// weight.
+std::expected<void, Error> LengthFormulas::append_sum(const Operand& operand) noexcept {
+    terms_.clear();
+    values_.clear();
+    Constant constant;
+    const std::span<const FormulaStep> all = steps(operand.formula);
+    // From the last step to the first one, each step gives a weight to its
+    // operands. The last operand is the next one to read.
+    std::array<double, max_mix_stack> storage{};
+    const std::span<double> weights(storage);
+    std::size_t size = 0;
+    weights[size++] = 1.0;
+    std::size_t end = all.size();
+    while (size > 0) {
+        const double weight = weights[--size];
+        const FormulaStep& step = all[--end];
+        switch (step.kind) {
+        case Kind::constant:
+            constant.pixels += weight * step.value;
+            constant.percent += weight * step.percent;
+            break;
+        case Kind::scale:
+            weights[size++] = weight * step.value;
+            break;
+        case Kind::negate:
+            weights[size++] = -weight;
+            break;
+        case Kind::add:
+            for (std::uint32_t part = 0; part < step.count; ++part) {
+                weights[size++] = weight;
+            }
+            break;
+        case Kind::mix:
+            weights[size++] = weight * (1.0 - operand.progress);
+            weights[size++] = weight * operand.progress;
+            break;
+        case Kind::multiply:
+        case Kind::divide:
+        case Kind::function: {
+            const std::size_t last = end + 1;
+            end = start_of_part(all, last);
+            if (const std::expected<void, Error> added =
+                    add_term(all.subspan(end, last - end), weight);
+                !added) {
+                return added;
+            }
+            break;
         }
-        if (const std::expected<void, Error> added = scratch_.push_back(step); !added) {
-            return added;
+        }
+    }
+    while (sum_steps() > max_steps && join_oldest_terms()) {
+    }
+
+    if (const std::expected<void, Error> added = scratch_.push_back(FormulaStep{
+            .kind = Kind::constant,
+            .unit = FormulaUnit::length,
+            .value = constant.pixels,
+            .percent = constant.percent,
+        });
+        !added) {
+        return added;
+    }
+    for (std::size_t index = terms_.size(); index-- > 0;) {
+        const Term& term = terms_[index];
+        if (!scratch_.append(values_.span().subspan(term.first, term.count)) ||
+            !scratch_.push_back(FormulaStep{.kind = Kind::scale, .value = term.weight}) ||
+            !scratch_.push_back(FormulaStep{.kind = Kind::add, .count = 2})) {
+            return std::unexpected(Error::out_of_memory);
         }
     }
     return {};
+}
+
+// Adds a value to the terms, or its weight to the term of the same value.
+std::expected<void, Error> LengthFormulas::add_term(std::span<const FormulaStep> value,
+                                                    double weight) noexcept {
+    // A smaller weight changes no pixel.
+    constexpr double min_weight = 1e-9;
+    if (weight > -min_weight && weight < min_weight) {
+        return {};
+    }
+    for (Term& term : terms_.span()) {
+        if (std::ranges::equal(values_.span().subspan(term.first, term.count), value)) {
+            term.weight += weight;
+            return {};
+        }
+    }
+    const Term term{.first = values_.size(), .count = value.size(), .weight = weight};
+    if (const std::expected<void, Error> added = values_.append(value); !added) {
+        return added;
+    }
+    return terms_.push_back(term);
+}
+
+// The number of steps that append_sum() writes.
+std::size_t LengthFormulas::sum_steps() const noexcept {
+    std::size_t count = 1;
+    for (const Term& term : terms_.span()) {
+        count += term.count + 2;
+    }
+    return count;
+}
+
+// True when two values are different only in their numbers.
+bool LengthFormulas::have_same_functions(const Term& first, const Term& second) const noexcept {
+    return std::ranges::equal(values_.span().subspan(first.first, first.count),
+                              values_.span().subspan(second.first, second.count),
+                              [](const FormulaStep& left, const FormulaStep& right) noexcept {
+                                  return left.kind == right.kind &&
+                                         left.function == right.function &&
+                                         left.unit == right.unit && left.count == right.count;
+                              });
+}
+
+// Joins the oldest two terms with the same functions: the result is the same
+// when the functions choose the same argument in both, and else almost the
+// same, because old terms have small weights. Gives false when there are no
+// two such terms.
+bool LengthFormulas::join_oldest_terms() noexcept {
+    for (std::size_t old = terms_.size(); old-- > 1;) {
+        for (std::size_t index = old; index-- > 0;) {
+            Term& older = terms_[old];
+            const Term newer = terms_[index];
+            if ((older.weight < 0.0) != (newer.weight < 0.0) ||
+                !have_same_functions(older, newer)) {
+                continue;
+            }
+            const double weight = older.weight + newer.weight;
+            const double share = weight == 0.0 ? 0.0 : newer.weight / weight;
+            for (std::size_t step = 0; step < older.count; ++step) {
+                FormulaStep& kept = values_[older.first + step];
+                const FormulaStep& joined = values_[newer.first + step];
+                kept.value = mix(kept.value, joined.value, share);
+                kept.percent = mix(kept.percent, joined.percent, share);
+            }
+            older.weight = weight;
+            const std::span<Term> rest = terms_.span().subspan(index);
+            std::ranges::copy(rest.subspan(1), rest.begin());
+            terms_.truncate(terms_.size() - 1);
+            return true;
+        }
+    }
+    return false;
 }
 
 std::expected<std::uint16_t, FormulaFailure> LengthFormulas::add_mix(const Operand& from,
@@ -151,7 +306,10 @@ std::expected<std::uint16_t, FormulaFailure> LengthFormulas::add_mix(const Opera
     if (!append(from) || !append(goal) || !scratch_.push_back(FormulaStep{.kind = Kind::mix})) {
         return std::unexpected(FormulaFailure::out_of_memory);
     }
-    return add(scratch_.span());
+    if (!fits(scratch_.span(), max_mix_steps, max_mix_stack)) {
+        return std::unexpected(FormulaFailure::too_complex);
+    }
+    return find_or_add(scratch_.span());
 }
 
 std::expected<std::uint16_t, FormulaFailure>
@@ -164,13 +322,13 @@ LengthFormulas::add_from_end(const Operand& offset) noexcept {
         !scratch_.push_back(FormulaStep{.kind = Kind::add, .count = 2})) {
         return std::unexpected(FormulaFailure::out_of_memory);
     }
-    return add(scratch_.span());
+    return find_or_add(scratch_.span());
 }
 
 double LengthFormulas::resolve(std::uint16_t number, double progress, double basis,
                                double limit) const noexcept {
     constexpr double hundred = 100.0;
-    std::array<double, max_stack> storage{};
+    std::array<double, max_mix_stack> storage{};
     const std::span<double> stack(storage);
     std::size_t size = 0;
     for (const FormulaStep& step : steps(number)) {
@@ -205,9 +363,6 @@ double LengthFormulas::resolve(std::uint16_t number, double progress, double bas
             break;
         case Kind::mix:
             result = mix(taken[0], taken[1], progress);
-            break;
-        case Kind::fixed_mix:
-            result = mix(taken[0], taken[1], step.value);
             break;
         }
         stack[size++] = result;

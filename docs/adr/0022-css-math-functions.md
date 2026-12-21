@@ -54,6 +54,14 @@ comparison.
    half way from `min(100%, 300px)` to `50px` is
    `calc(0.5 * min(100%, 300px) + 25px)`.
 
+   A transition can start again before it ends, for example when a health bar
+   gets a new width in each frame. Chrome then puts the old mix in the new one,
+   and the formula grows with each start. The library writes the old mix as a
+   sum of its formulas, each one time with its weight. When the sum becomes too
+   long, the oldest formulas that have the same functions become one, with the
+   average of their numbers. Their weights are small then, so the movement has
+   no visible step.
+
 6. The numbers are `double` values. The core has its own sine, logarithm and
    the others, because it does not use `<cmath>`
    ([coding conventions](../coding-conventions.md)): the results are then the
@@ -62,8 +70,9 @@ comparison.
 7. Limits that keep the work of one value small: at most 32 functions and
    parentheses one inside the other, 64 numbers on the stack of a formula (so 64
    arguments), 1024 steps in a formula, and 65535 different formulas in one
-   document. A value past a limit gives the warning for a value that is not
-   valid. A transition past a limit changes at once.
+   document. A value past a limit has no effect and gives a warning. A
+   transition past a limit changes at once: this needs many formulas with
+   different functions in one transition.
 
 ## Consequences
 
@@ -80,6 +89,12 @@ comparison.
   - The library accepts a few values with a percentage that Chrome does not, for
     example `progress(10%, 0px, 100px)` and a radial gradient with the radius
     `calc(10% - 50px)`.
+  - When one argument of `min()`, `max()` or `clamp()` is NaN, the result is
+    NaN, as CSS Values 4, section 10.9, says, and so 0. Chrome ignores the
+    argument when another one has a percentage.
+  - An infinite factor of a sum with a percentage, such as
+    `clamp(0px, (100% - 300px) * infinity, 8px)`, uses the sign of the sum when
+    the size is known. Chrome gives the same result for each size.
   - `letter-spacing` takes no percentage, also not in `calc()`.
 - `round()`, `mod()` and the others give values that a browser before 2024 does
   not have. An author who checks a screen in a browser needs a current one.

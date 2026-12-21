@@ -397,8 +397,12 @@ double apply_math(MathFunction function, std::span<const double> arguments) noex
     case MathFunction::hypot:
         return hypotenuse(arguments);
     case MathFunction::log:
-        return arguments.size() == 1 ? logarithm(first)
-                                     : logarithm(first) / logarithm(arguments[1]);
+        if (arguments.size() == 1) {
+            return logarithm(first);
+        }
+        // The base 1 has no logarithm: NaN, as in Chrome.
+        return arguments[1] == 1.0 ? std::numeric_limits<double>::quiet_NaN()
+                                   : logarithm(first) / logarithm(arguments[1]);
     case MathFunction::exp:
         return power_of_e(first);
     case MathFunction::abs:

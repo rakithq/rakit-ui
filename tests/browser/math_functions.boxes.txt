@@ -1,5 +1,5 @@
 viewport 800 513
-body 0 0 800 514
+body 0 0 800 564
 page 0 0 400 92
 sum 0 0 363 5
 shorter 0 5 300 5
@@ -47,3 +47,14 @@ fitted-b 4 403 42.890625 5
 fitted-row 0 424 76 5
 fitted-row-a 0 424 35.65625 5
 fitted-row-b 49.25 424 26.75 5
+least 100 464 40 5
+least-child 100 464 40 5
+least-row 100 484 60 5
+least-row-item 100 484 30 5
+least-row-child 100 484 45 5
+open 0 514 800 36
+open-sum 0 514 800 11
+open-larger 0 525 800 12
+open-less 0 537 800 13
+open-column 0 550 800 14
+open-column-a 0 550 800 14

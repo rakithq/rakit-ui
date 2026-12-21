@@ -752,7 +752,10 @@ std::expected<void, ColorError> read_share(ComponentReader& reader, MixPart& par
     if (component.empty() || component.front().type != TokenType::percentage) {
         return {};
     }
-    const double share = component.front().number / hundred;
+    double share = component.front().number / hundred;
+    if (component.front().computed) {
+        share = std::clamp(share, 0.0, 1.0);
+    }
     if (part.has_share || share < 0.0 || share > 1.0) {
         return std::unexpected(ColorError::invalid);
     }
