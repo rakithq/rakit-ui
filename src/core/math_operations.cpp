@@ -57,10 +57,9 @@ double exact_remainder(double value, double step) noexcept {
     while (part <= value * half) {
         part += part;
     }
-    for (; part >= step; part *= half) {
-        if (value >= part) {
-            value -= part;
-        }
+    while (part >= step) {
+        value -= value >= part ? part : 0.0;
+        part *= half;
     }
     return value;
 }
