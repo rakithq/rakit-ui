@@ -407,6 +407,164 @@ TEST_CASE("cascade reads comments, a byte order mark and a block that the file d
     CHECK(cascade.diagnostics().empty());
 }
 
+TEST_CASE("cascade matches :root with the root element only, also with an attribute") {
+    const Cascade cascade(
+        R"(<html id="r" data-theme="dark"><body id="b"><p id="p"></p></body></html>)",
+        {
+            ":root { --size: 1px; --theme: 1px; height: 5px } "
+            ":ROOT[data-theme=dark] { --theme: 2px } :root[data-theme=light] { --theme: 3px } "
+            "p { width: var(--size); height: var(--theme) } :root > body { width: 4px }",
+        });
+
+    CHECK(cascade.value("r", "height") == "5px");
+    CHECK(cascade.value("b", "height") == "auto");
+    CHECK(cascade.value("b", "width") == "4px");
+    CHECK(cascade.value("p", "width") == "1px");
+    CHECK(cascade.value("p", "height") == "2px");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade matches :root only with the html element when other elements are beside it") {
+    const Cascade cascade(R"(<p id="a"></p><html id="r"></html><div id="b"></div>)",
+                          {":root { width: 1px }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("r", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "auto");
+}
+
+TEST_CASE("cascade gives the variables of :root to each element of a document with no html "
+          "element") {
+    const Cascade cascade(R"(<div id="a"></div><section><p id="b"></p></section>)",
+                          {":root { --size: 1px } div, p { width: var(--size) }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "1px");
+}
+
+TEST_CASE("cascade gives :root the specificity of a class") {
+    const Cascade cascade(R"(<html id="r" class="c"></html>)",
+                          {
+                              ":root { width: 1px } html { width: 2px }"
+                              ".c { height: 1px } :root { height: 2px } .c { height: 3px }",
+                          });
+
+    CHECK(cascade.value("r", "width") == "1px");
+    CHECK(cascade.value("r", "height") == "3px");
+}
+
+TEST_CASE("cascade keeps the other selectors of a list that has a pseudo-element") {
+    const Cascade cascade(R"(<div id="a"></div><p id="b"></p>)", {"div, p::before { width: 1px }"});
+
+    CHECK(cascade.value("a", "width") == "1px");
+    CHECK(cascade.value("b", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:7 the pseudo-element '::before' is not supported yet\n");
+}
+
+TEST_CASE("cascade reads the pseudo-elements that a browser reads, and drops a rule with "
+          "another one") {
+    // Chrome 159 gives the same results.
+    for (const std::string_view valid : {
+             "::before",
+             "::AFTER",
+             ":before",
+             ":After",
+             ":first-line",
+             ":first-letter",
+             "::first-line",
+             "::first-letter",
+             "::placeholder",
+             "::selection",
+             "::marker",
+             "::backdrop",
+             "::target-text",
+             "::spelling-error",
+             "::grammar-error",
+             "::view-transition",
+             "::cue",
+             "::file-selector-button",
+             "::details-content",
+             "::-webkit-slider-thumb",
+             "::-WEBKIT-any-name",
+             "::file-selector-button:hover:active",
+             "::-webkit-slider-thumb:focus",
+             "::b\\65 fore",
+             "div::before",
+             "div ::before",
+             "div > ::before",
+             ":root::before",
+         }) {
+        const std::string sheet = std::string(valid) + ", p { width: 1px }";
+        const Cascade cascade("<p id=\"a\"></p>", {sheet});
+        CHECK(cascade.value("a", "width") == "1px");
+        CHECK(cascade.diagnostics().find("the pseudo-element '") != std::string::npos);
+    }
+    for (const std::string_view invalid : {
+             "::-moz-placeholder",
+             "::-ms-expand",
+             "::foo",
+             ":placeholder",
+             ":selection",
+             ":: before",
+             ": before",
+             "::",
+             "::*",
+             "::before p",
+             "::before > p",
+             "::before.x",
+             "::before:hover",
+             "::before::after",
+             "::before:host",
+             "::-webkit-slider-thumb:checked",
+             "::-webkit-slider-thumb:hover p",
+             "::-webkit-slider-thumb::before",
+         }) {
+        const std::string sheet = std::string(invalid) + ", p { width: 1px }";
+        const Cascade cascade("<p id=\"a\"></p>", {sheet});
+        CHECK(cascade.value("a", "width") == "auto");
+        CHECK(cascade.diagnostics() == "warning a.css 1:1 the selector '" + std::string(invalid) +
+                                           "' is not supported: the rule has no effect\n");
+    }
+}
+
+TEST_CASE("cascade matches :host with nothing and keeps the other selectors of its list") {
+    for (const std::string_view host :
+         {":host", ":HOST", "p:host", ":host p", ":host.x", "p > :host"}) {
+        const std::string sheet = ":root, " + std::string(host) + " { --size: 1px } " +
+                                  std::string(host) + " { --size: 2px } p { width: var(--size) }";
+        const Cascade cascade(R"(<html><p id="a" class="x"></p></html>)", {sheet});
+        CHECK(cascade.value("a", "width") == "1px");
+        CHECK(cascade.diagnostics().empty());
+    }
+}
+
+TEST_CASE("cascade gives a pseudo-element with :host a warning, and drops :host with an argument") {
+    const Cascade cascade(R"(<p id="a"></p>)",
+                          {":host::before { width: 1px }\np, :host(.x) { width: 2px }"});
+
+    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:6 the pseudo-element '::before' is not supported yet\n"
+          "warning a.css 2:4 the selector ':host(.x)' is not supported: the rule has no effect\n");
+}
+
+TEST_CASE("cascade gives one warning for a list, and no warnings for declarations that no "
+          "element can use") {
+    const Cascade cascade(R"(<p id="a"></p>)",
+                          {
+                              "p::before, p::after { content: ''; width: 1px }\n"
+                              "p::after, p + p { width: 2px }\n"
+                              "p, p:after { width: 3px }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "3px");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:2 the pseudo-element '::before' is not supported yet\n"
+          "warning a.css 2:11 the selector 'p + p' is not supported: the rule has no effect\n"
+          "warning a.css 3:5 the pseudo-element ':after' is not supported yet\n");
+}
+
 TEST_CASE("cascade drops a rule with a selector that it does not support, with a warning") {
     const Cascade cascade("<div id=\"a\"></div>",
                           {

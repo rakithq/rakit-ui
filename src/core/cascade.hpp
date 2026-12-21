@@ -267,8 +267,7 @@ struct ElementStates {
 // their states, as the cascade does.
 class SelectorMatcher {
   public:
-    SelectorMatcher(const Dom& dom, const ElementStates& states) noexcept
-        : dom_(&dom), states_(states) {}
+    SelectorMatcher(const Dom& dom, const ElementStates& states) noexcept;
 
     // True when `selector` matches the element at `index`.
     [[nodiscard]] bool matches(const StyleSheet& sheet, const Selector& selector,
@@ -290,6 +289,8 @@ class SelectorMatcher {
 
     const Dom* dom_;
     ElementStates states_;
+    // The first html element with no parent, or no_node.
+    NodeIndex html_ = no_node;
 };
 
 // Computes the style of each element from the style sheets (in cascade

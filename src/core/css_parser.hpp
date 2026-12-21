@@ -58,6 +58,7 @@ enum class PseudoClass : std::uint8_t {
     enabled,
     focus,
     checked,
+    root,
 };
 
 // How an attribute selector compares the value of its attribute.

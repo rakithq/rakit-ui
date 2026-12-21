@@ -259,6 +259,58 @@ class DeclarationParser {
 constexpr std::uint32_t specificity_bits = 10;
 constexpr std::uint32_t max_specificity_part = (1U << specificity_bits) - 1;
 
+// A pseudo-element that a browser reads. The library does not draw them yet,
+// so a selector with one matches nothing.
+struct PseudoElement {
+    std::string_view name;
+    // True when one ':' is also valid, as in CSS 2.
+    bool one_colon = false;
+    // True when :hover, :active and :focus can come after it.
+    bool has_states = false;
+};
+
+// The pseudo-elements that the parser knows, with the rules of Chrome 159. A
+// browser drops a rule with a name that it does not know, such as
+// ::-moz-placeholder in Chrome. The parser does not read names with an
+// argument yet, such as ::part().
+constexpr std::array pseudo_elements = {
+    PseudoElement{.name = "before", .one_colon = true},
+    PseudoElement{.name = "after", .one_colon = true},
+    PseudoElement{.name = "first-line", .one_colon = true},
+    PseudoElement{.name = "first-letter", .one_colon = true},
+    PseudoElement{.name = "placeholder"},
+    PseudoElement{.name = "selection"},
+    PseudoElement{.name = "marker"},
+    PseudoElement{.name = "backdrop"},
+    PseudoElement{.name = "target-text"},
+    PseudoElement{.name = "spelling-error"},
+    PseudoElement{.name = "grammar-error"},
+    PseudoElement{.name = "view-transition"},
+    PseudoElement{.name = "cue", .has_states = true},
+    PseudoElement{.name = "file-selector-button", .has_states = true},
+    PseudoElement{.name = "details-content", .has_states = true},
+};
+
+// Chrome reads each name with this prefix, also one that it does not have.
+constexpr std::string_view webkit_prefix = "-webkit-";
+constexpr PseudoElement webkit_pseudo_element{.name = webkit_prefix, .has_states = true};
+
+// The pseudo-element with the name of `token`, or null.
+const PseudoElement* find_pseudo_element(const Token& token) noexcept {
+    if (token.type != TokenType::ident) {
+        return nullptr;
+    }
+    if (equals_ignoring_ascii_case(token.value.substr(0, webkit_prefix.size()), webkit_prefix)) {
+        return &webkit_pseudo_element;
+    }
+    for (const PseudoElement& known : pseudo_elements) {
+        if (equals_ignoring_ascii_case(token.value, known.name)) {
+            return &known;
+        }
+    }
+    return nullptr;
+}
+
 } // namespace
 
 // Reads a style sheet from its tokens.
@@ -385,7 +437,9 @@ class StyleSheetParser {
         if (!selectors) {
             return std::unexpected(selectors.error());
         }
-        if (*selectors) {
+        // A rule can have a valid list with no selector that can match: its
+        // declarations have no use, so they also give no warnings.
+        if (*selectors && sheet_->selectors_.size() != first_selector_) {
             const auto first_declaration = static_cast<std::uint32_t>(sheet_->declarations_.size());
             if (const std::expected<void, Error> parsed =
                     declarations.parse(TokenRange{.begin = open + 1, .end = block_last});
@@ -705,9 +759,11 @@ class StyleSheetParser {
 
     // Reads the selector list of a rule. Gives false, with a warning, when a
     // selector is not valid or not supported: then a browser drops the full
-    // rule.
+    // rule. A selector that is valid but can match nothing does not go into
+    // the sheet, so the list can be empty.
     std::expected<bool, Error> parse_selector_list(TokenRange range) noexcept {
         first_selector_ = static_cast<std::uint32_t>(sheet_->selectors_.size());
+        pseudo_element_ = TokenRange{.begin = 0, .end = 0};
         const auto first_compound = static_cast<std::uint32_t>(sheet_->compounds_.size());
         const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
         const auto drop = [&] noexcept {
@@ -746,10 +802,50 @@ class StyleSheetParser {
                 return false;
             }
             if (comma == all.end) {
-                return true;
+                break;
             }
             index = comma + 1;
         }
+        if (!pseudo_element_.empty()) {
+            const std::span<const Token> text =
+                tokens_.subspan(pseudo_element_.begin, pseudo_element_.end - pseudo_element_.begin);
+            warn(text.front().position, MessageBuilder()
+                                            .append("the pseudo-element '")
+                                            .append(source_text(text))
+                                            .append("' is not supported yet")
+                                            .view());
+        }
+        return true;
+    }
+
+    // Reads the pseudo-element at `index` and the states after it, and moves
+    // `index` after them. Gives false when there is no pseudo-element.
+    bool read_pseudo_element(TokenRange range, std::size_t& index) noexcept {
+        std::size_t name = index;
+        while (name < range.end && name < index + 2 && tokens_[name].type == TokenType::colon) {
+            ++name;
+        }
+        if (name == index || name == range.end) {
+            return false;
+        }
+        const PseudoElement* const found = find_pseudo_element(tokens_[name]);
+        if (found == nullptr || (name == index + 1 && !found->one_colon)) {
+            return false;
+        }
+        // The list gives one warning, for its first pseudo-element.
+        if (pseudo_element_.empty()) {
+            pseudo_element_ = TokenRange{.begin = index, .end = name + 1};
+        }
+        index = name + 1;
+        while (found->has_states && index < range.end) {
+            const std::expected<PseudoClass, NoPseudoClass> state = read_pseudo_class(range, index);
+            if (!state || (*state != PseudoClass::hover && *state != PseudoClass::active &&
+                           *state != PseudoClass::focus)) {
+                break;
+            }
+            index += 2;
+        }
+        return true;
     }
 
     // The counts of a specificity.
@@ -790,6 +886,9 @@ class StyleSheetParser {
         }
         if (is_ident(name, "checked")) {
             return PseudoClass::checked;
+        }
+        if (is_ident(name, "root")) {
+            return PseudoClass::root;
         }
         return std::unexpected(NoPseudoClass::no_match);
     }
@@ -845,9 +944,11 @@ class StyleSheetParser {
 
     // Reads the simple selectors of one compound from `index`, and moves
     // `index` after them. Gives the number of simple selectors: 0 when the
-    // tokens at `index` do not start a compound.
+    // tokens at `index` do not start a compound. Sets `matches_nothing` when
+    // no element can match the compound.
     std::expected<std::uint32_t, Error> parse_compound(TokenRange range, std::size_t& index,
-                                                       SpecificityCounts& counts) noexcept {
+                                                       SpecificityCounts& counts,
+                                                       bool& matches_nothing) noexcept {
         std::uint32_t count = 0;
         while (index < range.end) {
             const Token& token = tokens_[index];
@@ -884,6 +985,13 @@ class StyleSheetParser {
                 simple.name = tokens_[index].value;
                 simple.pseudo_class = *pseudo;
                 ++counts.classes;
+            } else if (token.type == TokenType::colon && index + 1 < range.end &&
+                       is_ident(tokens_[index + 1], "host")) {
+                // The library has no shadow trees, so no element is a host.
+                index += 2;
+                ++count;
+                matches_nothing = true;
+                continue;
             } else {
                 break;
             }
@@ -920,21 +1028,33 @@ class StyleSheetParser {
     }
 
     // Reads one complex selector. Gives false when it is not valid or not
-    // supported.
+    // supported. A selector that can match nothing does not go into the
+    // sheet.
     std::expected<bool, Error> parse_selector(TokenRange range) noexcept {
         if (range.empty()) {
             return false;
         }
         const auto first_compound = static_cast<std::uint32_t>(sheet_->compounds_.size());
+        const auto selector_first_simple =
+            static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
+        bool matches_nothing = false;
         SpecificityCounts counts{.ids = 0, .classes = 0, .types = 0};
         std::size_t index = range.begin;
         Combinator combinator = Combinator::none;
         while (true) {
             const auto first_simple = static_cast<std::uint32_t>(sheet_->simple_selectors_.size());
             const std::expected<std::uint32_t, Error> simple_count =
-                parse_compound(range, index, counts);
+                parse_compound(range, index, counts, matches_nothing);
             if (!simple_count) {
                 return std::unexpected(simple_count.error());
+            }
+            // Nothing can come after a pseudo-element.
+            if (read_pseudo_element(range, index)) {
+                matches_nothing = true;
+                if (index != range.end) {
+                    return false;
+                }
+                break;
             }
             if (*simple_count == 0) {
                 return false;
@@ -953,6 +1073,11 @@ class StyleSheetParser {
             if (!parse_combinator(range, index, combinator)) {
                 return false;
             }
+        }
+        if (matches_nothing) {
+            sheet_->compounds_.truncate(first_compound);
+            sheet_->simple_selectors_.truncate(selector_first_simple);
+            return true;
         }
         // The compounds are stored from right to left. Each compound keeps
         // the combinator to its left, which is the next compound now.
@@ -976,6 +1101,8 @@ class StyleSheetParser {
     DiagnosticSink diagnostics_;
     MathScratch math_;
     std::uint32_t first_selector_ = 0;
+    // The first pseudo-element of the last selector list, or empty.
+    TokenRange pseudo_element_{.begin = 0, .end = 0};
 };
 
 CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {
