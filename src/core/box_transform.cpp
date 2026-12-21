@@ -11,6 +11,10 @@ namespace rakit::ui {
 
 std::array<float, radius_count> used_radii(const LayoutBox& box, const Style& style) noexcept {
     const auto resolve = [&style](const Length& length, float size) noexcept {
+        // Each box that paints comes here, and most radii are in px.
+        if (length.type == LengthType::pixels) {
+            return std::max(length.value, 0.0F);
+        }
         // A calc() can be below 0: a radius is 0 then.
         return static_cast<float>(
             std::max(resolve_length(length, static_cast<double>(size), style.formulas), 0.0));
