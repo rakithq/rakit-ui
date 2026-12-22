@@ -541,8 +541,8 @@ class Context {
     static constexpr std::size_t max_vertices_16_bit = 65536;
     // Adds the indices of the two triangles of a quad whose first vertex is
     // `first`: top left, top right, bottom right, and top left, bottom right,
-    // bottom left. The caller reserved the room.
-    void add_triangles(std::uint32_t first) noexcept;
+    // bottom left.
+    std::expected<void, Error> add_triangles(std::uint32_t first) noexcept;
 
     // Opacity groups (src/core/opacity_groups.cpp).
     // An element with opacity below 1 between open_group() and

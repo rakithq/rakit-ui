@@ -228,14 +228,12 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
     };
     const rkui_command_clip no_clip{};
     const auto content = static_cast<std::uint32_t>(commands_.size() - group.first_command);
-    const std::array<std::expected<void, Error>, 6> added = {
+    const std::array<std::expected<void, Error>, 5> added = {
         commands_.replace(group.first_command, group.first_command, std::span(&command, 1)),
         material_data_.replace(group.first_command, group.first_command, std::span(&data, 1)),
         clips_.replace(group.first_command, group.first_command, std::span(&no_clip, 1)),
         draw_groups_.reserve_one_more(),
         vertices_.reserve_more(vertices_per_quad),
-        host_.index_size == 2 ? indices16_.reserve_more(indices_per_quad)
-                              : indices32_.reserve_more(indices_per_quad),
     };
     for (const std::expected<void, Error>& result : added) {
         if (!result) {
@@ -259,7 +257,9 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
     add_corner(right, bounds.y);
     add_corner(right, bottom);
     add_corner(bounds.x, bottom);
-    add_triangles(0);
+    if (const std::expected<void, Error> triangles = add_triangles(0); !triangles) {
+        return triangles;
+    }
     // The groups in this one moved with their commands.
     for (rkui_draw_group& inner : draw_groups_.span().subspan(group.first_group)) {
         ++inner.command;

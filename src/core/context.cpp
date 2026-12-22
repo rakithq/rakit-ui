@@ -6289,12 +6289,6 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     const Quad area = data != nullptr && (!moves_whole_pixels() || !on_device_pixels(quad))
                           ? widened(quad)
                           : quad;
-    if (const std::expected<void, Error> reserved = host_.index_size == 2
-                                                        ? indices16_.reserve_more(indices_per_quad)
-                                                        : indices32_.reserve_more(indices_per_quad);
-        !reserved) {
-        return reserved;
-    }
     // The vertices are written in their place. A copy of them reads each
     // color, just written as four bytes, as one value, and processors wait
     // for that: it made a long list up to 20% slower.
@@ -6326,23 +6320,31 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
             return part;
         }
     }
-    add_triangles(vertex_count - command.vertex_offset);
+    if (const std::expected<void, Error> triangles =
+            add_triangles(vertex_count - command.vertex_offset);
+        !triangles) {
+        return triangles;
+    }
     command.index_count += static_cast<std::uint32_t>(indices_per_quad);
     return {};
 }
 
-void Context::add_triangles(std::uint32_t first) noexcept {
+std::expected<void, Error> Context::add_triangles(std::uint32_t first) noexcept {
     // The corners of the two triangles.
     static constexpr std::array<std::uint32_t, indices_per_quad> triangles = {0, 1, 2, 0, 2, 3};
-    if (host_.index_size == 2) {
-        for (const std::uint32_t corner : triangles) {
-            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(first + corner));
+    const auto add_to =
+        [first]<class Index>(Array<Index>& indices) noexcept -> std::expected<void, Error> {
+        const std::expected<std::span<Index>, Error> added = indices.add(triangles.size());
+        if (!added) {
+            return std::unexpected(added.error());
         }
-        return;
-    }
-    for (const std::uint32_t corner : triangles) {
-        indices32_.push_back_within_capacity(first + corner);
-    }
+        const auto places = added->template first<indices_per_quad>();
+        for (std::size_t index = 0; index < places.size(); ++index) {
+            places[index] = static_cast<Index>(first + triangles.at(index));
+        }
+        return {};
+    };
+    return host_.index_size == 2 ? add_to(indices16_) : add_to(indices32_);
 }
 
 bool Context::join_first_command(const OpenGroup& group) noexcept {
