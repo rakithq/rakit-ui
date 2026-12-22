@@ -1707,7 +1707,8 @@ RKUI_API rkui_result rkui_key(rkui_context* context, rkui_key_id key, uint32_t* 
  * of a text input event of SDL.
  *
  * The text goes in at the caret. A new line or another control character
- * in the text does not go in.
+ * in the text does not go in. A password input (`type="password"`) shows a
+ * bullet for each character, or `*` when its font has no bullet.
  *
  * @param context The context.
  * @param text The text (UTF-8). It can be null when `text_length` is 0.
@@ -1852,7 +1853,9 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * and body, the attribute gives a warning at load and does nothing, because
  * the UI does not use the pointer there. `data-on-input` and
  * `data-on-change` work in the same way for the changes of form controls
- * (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE).
+ * (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE), and `data-on-back` for the
+ * back button (see rkui_back). A `data-on-` attribute with another name gives
+ * a warning at load and does nothing.
  *
  * @param context The context.
  * @param name The name (UTF-8). The comparison depends on case.
@@ -2131,6 +2134,9 @@ typedef struct rkui_binding {
  * - `{{expression}}` in text and in attribute values gives the value of the
  *   expression as text. Numbers have the form of JavaScript, for example "1"
  *   and "0.5", and booleans give "true" and "false".
+ * - `disabled="{{expression}}"`, with no other text in the value, disables
+ *   the element only while the value is true. With other text, `disabled`
+ *   always disables, as in HTML.
  * - `data-if="expression"` keeps the element only when the value is true.
  * - `data-for="item in list"` repeats the element for each item of a list
  *   binding. In it, `item` gives the item itself and `item.name` gives a

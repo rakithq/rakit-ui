@@ -29,6 +29,10 @@ enum class ControlType : std::uint8_t {
 // the library does not know, is a text input, as in HTML.
 ControlType control_type(const Dom& dom, const Node& node) noexcept;
 
+// True for the text of a password input (type="password" in any ASCII case):
+// it must not show, so the inline content has a mask for each character.
+bool is_password_text(const Dom& dom, const Node& node) noexcept;
+
 // True for an input that the player must fill in: it has the required
 // attribute, and its type can have it.
 bool is_required(const Dom& dom, const Node& node) noexcept;

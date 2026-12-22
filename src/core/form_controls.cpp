@@ -97,6 +97,18 @@ ControlType control_type(const Dom& dom, const Node& node) noexcept {
     return ControlType::text;
 }
 
+bool is_password_text(const Dom& dom, const Node& node) noexcept {
+    if (node.kind != NodeKind::text || node.parent == no_node) {
+        return false;
+    }
+    const Node& parent = dom.nodes()[node.parent];
+    if (parent.name_or_text != "input") {
+        return false;
+    }
+    const Attribute* type = dom.find_attribute(parent, "type");
+    return type != nullptr && equals_ignoring_ascii_case(type->value, "password");
+}
+
 bool is_required(const Dom& dom, const Node& node) noexcept {
     return input_rules(dom, node).can_be_required &&
            dom.find_attribute(node, "required") != nullptr;

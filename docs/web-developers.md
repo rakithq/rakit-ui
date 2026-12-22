@@ -6,8 +6,9 @@ different, and what takes the place of JavaScript. You do not need C or C++
 for it.
 
 This page is for the releases after 0.3.0. Release 0.3.0 does not have the
-`background` shorthand. Older releases also do not have grid, `calc()`, nested
-rules and many of the selectors on this page.
+`background` shorthand, shows the text of `<input type="password">`, and
+always disables a button with `disabled="{{locked}}"`. Older releases also do
+not have grid, `calc()`, nested rules and many of the selectors on this page.
 [CHANGELOG.md](../CHANGELOG.md) tells what is in each release.
 
 ## The short version
@@ -63,6 +64,9 @@ A few rules are different from a browser:
   `@font-face` and a TTF or OTF file, and give the bold font as its own
   `@font-face` rule with `font-weight: bold`. Text goes from left to right,
   and only Latin text is tested.
+- **A password needs a bullet in its font.** `<input type="password">` shows
+  one `•` for each character. When the font does not have this character, it
+  shows `*`.
 - **Images are PNG files.** Set the size in CSS: the attributes `width` and
   `height` have no effect.
 - **The page does not scroll.** Give a panel a height and
@@ -114,13 +118,16 @@ Some points to know:
 - `data-if` removes the element at once, so no transition runs at its end. A
   new element starts with its final style, so none runs at its start. To fade
   an element, keep it in the page and change a class with `data-class-NAME`.
-- `disabled` is on when the attribute is there, as in HTML, so
-  `disabled="{{locked}}"` always disables the button. Use two elements:
+- `disabled` can follow a value, which plain HTML cannot do. When its full
+  value is one `{{ }}` expression, the button is disabled only while the
+  expression is true:
 
   ```html
-  <button data-if="gold >= 100" data-on-click="buy()">Buy</button>
-  <button data-if="gold < 100" disabled>Buy</button>
+  <button disabled="{{gold < 100}}" data-on-click="buy()">Buy</button>
   ```
+
+  With a fixed value, `disabled` works as in HTML: `disabled="false"` also
+  disables. No other attribute has this rule: `{{ }}` gives it a text.
 
 - A list cannot be in an item of another list.
 
@@ -149,7 +156,7 @@ the table are the usual ones.
 
 The value is one call, with values as arguments. It is not JavaScript: it
 cannot set a variable or call two functions. These four events are the only
-ones. Another name, such as `data-on-hover`, does nothing and gives no
+ones. Another name, such as `data-on-hover`, does nothing and gives a
 warning. For a change of the look, use `:hover`, `:focus` and `:active`. For
 the start and the end of the focus and for the end of a transition, the
 programmer can add a listener in the code of the game.
@@ -283,7 +290,6 @@ these features. It is less work to write the few classes that a menu needs.
 | `<a>` | `<button data-on-click="...">` |
 | `<select>`, `<input type="radio">` | A row of buttons with `data-class-selected`, as for the language in the menu sample |
 | `<textarea>`, `<input type="number">` | `<input>` with one line of text |
-| `<input type="password">` | Nothing yet. **It shows the text that the player types.** |
 | `<table>` | Grid |
 | `<svg>`, `<canvas>`, `<video>` | A PNG file |
 | JPEG, WebP and SVG images | PNG |
