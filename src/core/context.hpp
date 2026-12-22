@@ -536,11 +536,10 @@ class Context {
     void swap_patch_arrays() noexcept;
     // The vertices of a quad of the draw list.
     static constexpr std::size_t vertices_per_quad = 4;
-    // The two triangles of a quad: top left, top right, bottom right, and top
-    // left, bottom right, bottom left.
-    static constexpr std::array<std::uint32_t, 6> quad_triangles = {0, 1, 2, 0, 2, 3};
-    // Adds the indices of a quad whose first vertex is `first`. The caller
-    // reserved the room.
+    static constexpr std::size_t indices_per_quad = 6;
+    // Adds the indices of the two triangles of a quad whose first vertex is
+    // `first`: top left, top right, bottom right, and top left, bottom right,
+    // bottom left. The caller reserved the room.
     void push_triangles(std::uint32_t first) noexcept;
 
     // Opacity groups (src/core/opacity_groups.cpp).

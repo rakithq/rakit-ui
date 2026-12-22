@@ -6316,9 +6316,9 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         !reserved) {
         return reserved;
     }
-    if (const std::expected<void, Error> reserved =
-            host_.index_size == 2 ? indices16_.reserve_more(quad_triangles.size())
-                                  : indices32_.reserve_more(quad_triangles.size());
+    if (const std::expected<void, Error> reserved = host_.index_size == 2
+                                                        ? indices16_.reserve_more(indices_per_quad)
+                                                        : indices32_.reserve_more(indices_per_quad);
         !reserved) {
         return reserved;
     }
@@ -6333,18 +6333,24 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         vertices_.push_back_within_capacity(corner);
     }
     push_triangles(vertex_count - command.vertex_offset);
-    command.index_count += static_cast<std::uint32_t>(quad_triangles.size());
+    command.index_count += static_cast<std::uint32_t>(indices_per_quad);
     return {};
 }
 
 void Context::push_triangles(std::uint32_t first) noexcept {
-    for (const std::uint32_t corner : quad_triangles) {
-        if (host_.index_size == 2) {
-            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(first + corner));
-        } else {
-            indices32_.push_back_within_capacity(first + corner);
-        }
+    if (host_.index_size == 2) {
+        const auto corner = static_cast<std::uint16_t>(first);
+        const std::array<std::uint16_t, indices_per_quad> indices = {
+            corner, static_cast<std::uint16_t>(corner + 1), static_cast<std::uint16_t>(corner + 2),
+            corner, static_cast<std::uint16_t>(corner + 2), static_cast<std::uint16_t>(corner + 3),
+        };
+        indices16_.append_within_capacity(indices);
+        return;
     }
+    const std::array<std::uint32_t, indices_per_quad> indices = {
+        first, first + 1, first + 2, first, first + 2, first + 3,
+    };
+    indices32_.append_within_capacity(indices);
 }
 
 bool Context::join_first_command(const OpenGroup& group) noexcept {
@@ -6361,7 +6367,7 @@ bool Context::join_first_command(const OpenGroup& group) noexcept {
     const rkui_draw_command moved = commands_[group.first_command];
     const std::uint32_t shift = moved.vertex_offset - previous.vertex_offset;
     const auto vertex_count =
-        static_cast<std::uint32_t>(moved.index_count / quad_triangles.size() * vertices_per_quad);
+        static_cast<std::uint32_t>(moved.index_count / indices_per_quad * vertices_per_quad);
     // Only the quads of these materials share a command (see add_quad()).
     const bool shares = moved.material == RKUI_MATERIAL_SOLID ||
                         moved.material == RKUI_MATERIAL_GLYPH ||

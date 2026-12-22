@@ -231,7 +231,7 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
         .scissor = rkui_rect{.x = 0.0F, .y = 0.0F, .width = 0.0F, .height = 0.0F},
         .index_offset = static_cast<std::uint32_t>(host_.index_size == 2 ? indices16_.size()
                                                                          : indices32_.size()),
-        .index_count = static_cast<std::uint32_t>(quad_triangles.size()),
+        .index_count = static_cast<std::uint32_t>(indices_per_quad),
         .vertex_offset = static_cast<std::uint32_t>(vertices_.size()),
     };
     const rkui_command_clip no_clip{};
@@ -242,8 +242,8 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
         clips_.replace(group.first_command, group.first_command, std::span(&no_clip, 1)),
         draw_groups_.reserve_one_more(),
         vertices_.reserve_more(vertices_per_quad),
-        host_.index_size == 2 ? indices16_.reserve_more(quad_triangles.size())
-                              : indices32_.reserve_more(quad_triangles.size()),
+        host_.index_size == 2 ? indices16_.reserve_more(indices_per_quad)
+                              : indices32_.reserve_more(indices_per_quad),
     };
     for (const std::expected<void, Error>& result : added) {
         if (!result) {
@@ -296,8 +296,8 @@ void Context::fade_parts(const OpenGroup& group) noexcept {
         const rkui_draw_command& command = commands_[index];
         // Each quad adds 4 vertices and 6 indices, so the place of the
         // indices gives the place of the vertices.
-        const std::size_t first = command.index_offset / quad_triangles.size() * vertices_per_quad;
-        const std::size_t count = command.index_count / quad_triangles.size() * vertices_per_quad;
+        const std::size_t first = command.index_offset / indices_per_quad * vertices_per_quad;
+        const std::size_t count = command.index_count / indices_per_quad * vertices_per_quad;
         for (rkui_vertex& vertex : vertices_.span().subspan(first, count)) {
             vertex.color[3] = faded_alpha(vertex.color[3], group.opacity);
         }
