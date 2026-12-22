@@ -286,6 +286,10 @@ TEST_CASE("logical margins, paddings, borders, insets and sizes give the boxes o
     CHECK(matches_browser("logical_sides"));
 }
 
+TEST_CASE("layers, @supports, nested rules and @property give the boxes of Chrome") {
+    CHECK(matches_browser("cascade_rules"));
+}
+
 TEST_CASE("transitions with logical names give the values of Chrome") {
     const std::string differences =
         rakit::test::compare_transitions_with_browser("logical_transitions");

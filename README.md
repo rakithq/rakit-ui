@@ -60,6 +60,10 @@ sample (right).*
   properties and `var()`, and `@media`. The selectors include `:not()`,
   `:is()`, `:nth-child()`, `:empty`, form states such as `:invalid`, and the
   combinators `+` and `~`.
+- CSS for current style sheets, such as the ones of Tailwind CSS 4: nested
+  rules with `&`, cascade layers (`@layer`), `@supports`, and `@property`
+  with a start value
+  ([ADR 0023](docs/adr/0023-css-layers-supports-nesting-and-registered-properties.md)).
 - Colors: names, hex, `rgb()`, `hsl()` and `hwb()`, and the newer
   `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` and `color-mix()`,
   also with `currentcolor`

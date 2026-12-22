@@ -48,8 +48,33 @@ struct CustomProperty {
     std::string_view name;
     // The tokens of the value, in the token list of the computed styles.
     std::uint32_t first_token;
+    // missing_value for a property with no value.
     std::uint32_t token_count;
 };
+
+// The token count of a custom property that has no value: it was in a cycle,
+// or a var() in it had no value.
+constexpr std::uint32_t missing_value = 0xFFFFFFFFU;
+
+// A custom property with an @property rule.
+struct RegisteredProperty {
+    // The name, and the value of an element with no other value.
+    CustomProperty start;
+    bool inherits;
+    // As in PropertyRule.
+    bool any_syntax;
+};
+
+// The property `name` in `registered`, which is in the order of the names, or
+// null.
+inline const RegisteredProperty* find_registered(std::span<const RegisteredProperty> registered,
+                                                 std::string_view name) noexcept {
+    const auto found =
+        std::ranges::lower_bound(registered, name, {}, [](const RegisteredProperty& each) noexcept {
+            return each.start.name;
+        });
+    return found != registered.end() && found->start.name == name ? &*found : nullptr;
+}
 
 // A style sheet for the cascade, and where its warnings go.
 struct StyleSheetInput {
@@ -69,6 +94,8 @@ class ComputedStyles {
         Array<Style> styles;
         Array<CustomProperty> custom_properties;
         Array<Token> tokens;
+        // In the order of their names.
+        Array<RegisteredProperty> registered;
         Array<std::uint8_t> tested;
         SoundNames sound_names;
         ColorMixes color_mixes;
@@ -81,9 +108,10 @@ class ComputedStyles {
 
     explicit ComputedStyles(Parts parts) noexcept
         : styles_(std::move(parts.styles)), custom_properties_(std::move(parts.custom_properties)),
-          tokens_(std::move(parts.tokens)), tested_(std::move(parts.tested)),
-          sound_names_(std::move(parts.sound_names)), color_mixes_(std::move(parts.color_mixes)),
-          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count) {}
+          tokens_(std::move(parts.tokens)), registered_(std::move(parts.registered)),
+          tested_(std::move(parts.tested)), sound_names_(std::move(parts.sound_names)),
+          color_mixes_(std::move(parts.color_mixes)), full_custom_count_(parts.full_custom_count),
+          full_token_count_(parts.full_token_count) {}
 
     // Gives all arrays away. The object then has no styles.
     [[nodiscard]] Parts release_parts() noexcept {
@@ -91,6 +119,7 @@ class ComputedStyles {
             .styles = std::move(styles_),
             .custom_properties = std::move(custom_properties_),
             .tokens = std::move(tokens_),
+            .registered = std::move(registered_),
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
             .color_mixes = std::move(color_mixes_),
@@ -121,10 +150,12 @@ class ComputedStyles {
         for (const CustomProperty& property :
              custom_properties_.span().subspan(style.first_custom, style.custom_count)) {
             if (property.name == name) {
-                return &property;
+                return property.token_count == missing_value ? nullptr : &property;
             }
         }
-        return nullptr;
+        const RegisteredProperty* const known = find_registered(registered_.span(), name);
+        return known == nullptr || known->start.token_count == missing_value ? nullptr
+                                                                             : &known->start;
     }
 
     // The sound name of the event `event` (an rkui_sound_event value) of the
@@ -257,6 +288,7 @@ class ComputedStyles {
     Array<Style> styles_;
     Array<CustomProperty> custom_properties_;
     Array<Token> tokens_;
+    Array<RegisteredProperty> registered_;
     Array<std::uint8_t> tested_;
     SoundNames sound_names_;
     ColorMixes color_mixes_;
@@ -293,6 +325,17 @@ std::expected<Array<SiblingPlaces>, Error> count_siblings(const Dom& dom,
 // empty when no sheet counts siblings.
 class SelectorMatcher {
   public:
+    // The result of a selector list for one element.
+    struct KnownResult {
+        // The selector list: the index of its first selector.
+        std::uint32_t list;
+        NodeIndex node;
+        // The round of the result (see start_round()), or 0 for no result.
+        std::uint32_t round;
+        bool beside;
+        bool result;
+    };
+
     SelectorMatcher(const Dom& dom, const ElementStates& states,
                     std::span<const SiblingPlaces> places = {}) noexcept;
 
@@ -301,6 +344,17 @@ class SelectorMatcher {
                                NodeIndex index) const noexcept {
         return matches(sheet, selector, Subject{.node = index, .beside = false});
     }
+
+    // Gives the matcher a table for the results of selector lists that have
+    // lists in them. All of its entries are zero, and its size is a power of
+    // two. With no table, the time of a match can be exponential in the depth
+    // of the lists.
+    void remember(std::span<KnownResult> known) noexcept { known_ = known; }
+    // Forgets the results. With a table, this must come before the first
+    // match for another element or with another sheet. `round` is a new number
+    // for each call, and not 0.
+    void start_round(std::uint32_t round) noexcept { round_ = round; }
+
     // True when a selector of the selector list of `rule` matches the
     // element at `index`.
     [[nodiscard]] bool matches_rule(const StyleSheet& sheet, const Rule& rule,
@@ -333,6 +387,9 @@ class SelectorMatcher {
                                       Subject subject) const noexcept;
     [[nodiscard]] bool matches_list(const StyleSheet& sheet, const SimpleSelector& simple,
                                     Subject subject) const noexcept;
+    // True when a selector of the list of `simple` matches.
+    [[nodiscard]] bool matches_any(const StyleSheet& sheet, const SimpleSelector& simple,
+                                   Subject subject) const noexcept;
     [[nodiscard]] bool has_state(Subject subject, std::uint8_t state) const noexcept;
     [[nodiscard]] bool matches_pseudo_class(PseudoClass pseudo_class,
                                             Subject subject) const noexcept;
@@ -350,6 +407,8 @@ class SelectorMatcher {
     const Dom* dom_;
     ElementStates states_;
     std::span<const SiblingPlaces> places_;
+    std::span<KnownResult> known_;
+    std::uint32_t round_ = 1;
     // The first html element with no parent, or no_node.
     NodeIndex html_ = no_node;
 };

@@ -497,6 +497,25 @@ TEST_CASE("stylesheet links that a browser does not apply to a screen load no fi
     CHECK(host.diagnostics.text().empty());
 }
 
+TEST_CASE("the layers and @property rules of a stylesheet link whose media query is false have "
+          "no effect") {
+    TestHost host;
+    host.files.add("menu.html",
+                   R"html(<link rel="stylesheet" href="off.css" media="(min-width: 99999px)">)html"
+                   R"(<link rel="stylesheet" href="a.css"><div id="a"></div>)");
+    host.files.add("off.css", "@layer late, early;"
+                              "@property --x { syntax: '*'; inherits: false; initial-value: 9px }");
+    host.files.add("a.css", "@layer early { div { width: 1px } } @layer late { div { width: 2px } }"
+                            "div { height: var(--x, 5px) }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(computed(context.get(), document, "a", "width") == "2px");
+    CHECK(computed(context.get(), document, "a", "height") == "5px");
+}
+
 TEST_CASE("a stylesheet link with a media query loads its file, and a bad query is false") {
     TestHost host;
     host.files.add("menu.html",

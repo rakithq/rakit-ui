@@ -876,8 +876,10 @@ struct Style {
     // accent-color is currentcolor, so that it follows a transition of color.
     std::uint8_t current_colors = 0;
     // The custom properties of the element: a range in the custom property
-    // list of the computed styles.
+    // list of the computed styles. The ones that its children inherit come
+    // first.
     std::uint32_t first_custom = 0;
+    std::uint32_t inherited_custom_count = 0;
     std::uint32_t custom_count = 0;
     // The sound of each event, in the order of rkui_sound_event: the number
     // of its name in the sound names of the computed styles (SoundNames), or
