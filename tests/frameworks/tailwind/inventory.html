@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: inventory</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="tailwind.css">
+</head>
+<body class="flex h-screen flex-col bg-slate-950 text-slate-200">
+  <header class="grid grid-cols-3 items-center gap-8 bg-black/40 px-8 py-4">
+    <div><div class="mb-1 flex justify-between text-sm"><span>Health</span><span>72 / 100</span></div>
+      <div class="h-3 overflow-hidden rounded-full bg-slate-800"><div class="h-full w-[72%] rounded-full bg-linear-to-r from-red-600 to-red-400"></div></div></div>
+    <div><div class="mb-1 flex justify-between text-sm"><span>Stamina</span><span>45 / 100</span></div>
+      <div class="h-3 overflow-hidden rounded-full bg-slate-800"><div class="h-full w-[45%] rounded-full bg-emerald-500"></div></div></div>
+    <div class="text-right"><span class="inline-flex items-center gap-2 rounded-full bg-amber-400/20 px-3 py-1 text-sm font-bold text-amber-300"><span class="size-2 animate-pulse rounded-full bg-amber-300"></span>1,250 gold</span></div>
+  </header>
+  <main class="grid grow grid-cols-3 gap-8 p-8">
+    <section class="col-span-2">
+      <h1 class="mb-4 text-3xl font-bold text-white">Inventory</h1>
+      <div class="grid grid-cols-4 gap-3">
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Rope<span class="absolute right-2 bottom-1 text-xs text-slate-400">x4</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Compass<span class="absolute right-2 bottom-1 text-xs text-slate-400">x1</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Lantern<span class="absolute right-2 bottom-1 text-xs text-slate-400">x2</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Bread<span class="absolute right-2 bottom-1 text-xs text-slate-400">x12</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Rum<span class="absolute right-2 bottom-1 text-xs text-slate-400">x3</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Map<span class="absolute right-2 bottom-1 text-xs text-slate-400">x1</span></button>
+        <button class="relative aspect-video rounded-lg border border-orange-400 bg-orange-500/20 p-2 text-left text-sm font-bold hover:border-orange-300">Saber<span class="absolute right-2 bottom-1 text-xs text-slate-400">x1</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Flintlock<span class="absolute right-2 bottom-1 text-xs text-slate-400">x2</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Powder<span class="absolute right-2 bottom-1 text-xs text-slate-400">x30</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Spyglass<span class="absolute right-2 bottom-1 text-xs text-slate-400">x1</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Pearl<span class="absolute right-2 bottom-1 text-xs text-slate-400">x7</span></button>
+        <button class="relative aspect-video rounded-lg border border-white/10 bg-slate-800 p-2 text-left text-sm font-bold hover:border-orange-300">Anchor<span class="absolute right-2 bottom-1 text-xs text-slate-400">x1</span></button>
+      </div>
+    </section>
+    <aside class="flex flex-col rounded-xl bg-slate-900 p-6 shadow-xl">
+      <h2 class="text-2xl font-bold text-white">Saber</h2>
+      <p class="mt-1 text-sm text-slate-400">A light blade for close fights.</p>
+      <dl class="mt-4 divide-y divide-white/10 text-sm">
+        <div class="flex justify-between py-2"><dt class="text-slate-400">Damage</dt><dd class="font-bold">34</dd></div>
+        <div class="flex justify-between py-2"><dt class="text-slate-400">Speed</dt><dd class="font-bold">1.2</dd></div>
+        <div class="flex justify-between py-2"><dt class="text-slate-400">Weight</dt><dd class="font-bold">2.5 kg</dd></div>
+      </dl>
+      <div class="mt-auto grid grid-cols-2 gap-3">
+        <button class="rounded-md bg-orange-500 py-2 font-bold text-slate-950 hover:bg-orange-400">Equip</button>
+        <button class="rounded-md bg-slate-800 py-2 font-bold disabled:opacity-50" disabled>Drop</button>
+      </div>
+    </aside>
+  </main>
+</body>
+</html>

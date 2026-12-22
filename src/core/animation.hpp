@@ -2,10 +2,14 @@
 
 #include "core/color.hpp"
 #include "core/dom.hpp"
+#include "core/error.hpp"
+#include "core/length.hpp"
+#include "core/length_formulas.hpp"
 #include "core/style.hpp"
 
 #include <array>
 #include <cstdint>
+#include <expected>
 
 namespace rakit::ui {
 
@@ -30,6 +34,10 @@ struct AnimatedValue {
     // (CSS Color 5, color-mix()). 1 for currentcolor, which has no
     // transition of its own.
     float current = 0.0F;
+    // Not 0: the part `current` is not currentcolor but this color-mix()
+    // with currentcolor (see ColorMixes), which follows the color too. A
+    // shadow has it in its color.
+    std::uint16_t mix = 0;
     // The number of transform functions or shadows.
     std::uint8_t count = 0;
     std::array<TransformFunction, max_transform_functions> transforms{};
@@ -54,6 +62,11 @@ bool is_animatable(Property property) noexcept;
 // look of the boxes.
 bool changes_layout(Property property) noexcept;
 
+// True when two styles of a node give the same layout: they can differ only
+// in properties that change the look of the boxes, such as colors, opacity,
+// shadows and transforms, and in the sounds.
+bool same_layout(const Style& before, const Style& after) noexcept;
+
 // True for an animatable property that other values of the element and of
 // its children depend on, for example em on font-size: the cascade must
 // compute the styles again when it changes.
@@ -67,22 +80,29 @@ bool is_inherited_paint(Property property) noexcept;
 // The value of `property` in `style`.
 AnimatedValue read_animated(Property property, const Style& style) noexcept;
 
-// Sets `property` of `style` to `value`. A border width snaps to the device
-// pixels of `pixel_ratio`, as a browser computes it.
-void write_animated(Property property, const AnimatedValue& value, Style& style,
-                    float pixel_ratio = 1.0F) noexcept;
+// Sets `property` of `style` to `value`. `mixes` has the color-mix() values
+// of the style. A border width snaps to the device pixels of `pixel_ratio`,
+// as a browser computes it.
+void write_animated(Property property, const AnimatedValue& value, ColorMixResolver& mixes,
+                    Style& style, float pixel_ratio = 1.0F) noexcept;
 
 // True when two values of `property` are the same computed value.
 bool same_animated(Property property, const AnimatedValue& first,
                    const AnimatedValue& second) noexcept;
 
-// Makes two values of `property` ready for interpolate(): shadow lists get
+// Makes two values of `property` ready for interpolate(): a color-mix()
+// with currentcolor in `from` becomes the color that it has now, shadow
+// lists get
 // the same length, and transform lists with other functions become a 2D
 // matrix after their common start. A percentage in a translate that goes
-// into a matrix is a part of the border box size `width` x `height`. Gives
-// false when the values cannot mix: then the property changes at once.
-bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue& goal, float width,
-                           float height) noexcept;
+// into a matrix is a part of the border box size `width` x `height`. Two
+// lengths with a formula get one formula in `formulas`, which has the
+// formulas of both values, so that interpolate() needs no memory. Gives
+// false when the values cannot mix: then the property changes at once. Gives
+// Error::out_of_memory when the host has no memory.
+std::expected<bool, Error> prepare_interpolation(Property property, AnimatedValue& from,
+                                                 AnimatedValue& goal, float width, float height,
+                                                 LengthFormulas& formulas) noexcept;
 
 // The value at `progress` between two prepared values: 0 gives `from` and 1
 // gives `goal`. A progress out of 0 to 1 (from a cubic-bezier() that goes
@@ -90,5 +110,8 @@ bool prepare_interpolation(Property property, AnimatedValue& from, AnimatedValue
 // property.
 AnimatedValue interpolate(Property property, const AnimatedValue& from, const AnimatedValue& goal,
                           double progress) noexcept;
+
+// Keeps the formula of each length of `value` in a sweep of `formulas`.
+void keep_formulas(const AnimatedValue& value, LengthFormulas& formulas) noexcept;
 
 } // namespace rakit::ui

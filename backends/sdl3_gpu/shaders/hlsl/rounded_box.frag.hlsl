@@ -153,7 +153,7 @@ float4 border_color_0(float2 p_4)
     float _S11 = material_0.shape_rect_0.y;
     float _S12 = material_0.shape_rect_0.x;
     float _S13 = p_4.x;
-    float4 parts_0 = float4(_S10 - _S11, _S12 + material_0.shape_rect_0.z - _S13, _S11 + material_0.shape_rect_0.w - _S10, _S13 - _S12) / _S9 + ((material_0.border_widths_0) <= 0.0f ? (float4)1.0e+09f : (float4)0.0f);
+    float4 parts_0 = float4(_S10 - _S11, _S12 + material_0.shape_rect_0.z - _S13, _S11 + material_0.shape_rect_0.w - _S10, _S13 - _S12) / _S9 + 1.0e+09f * step(material_0.border_widths_0, (float4)0.0f);
     float2  gradients_0[4L] = { float2(0.0f, 1.0f / _S9.x), float2(-1.0f / _S9.y, 0.0f), float2(0.0f, -1.0f / _S9.z), float2(1.0f / _S9.w, 0.0f) };
     int first_0 = int(0);
     int index_0 = 1L;

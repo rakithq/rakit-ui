@@ -17,6 +17,8 @@
 #include "core/html_parser.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/length.hpp"
+#include "core/length_formulas.hpp"
 #include "core/listeners.hpp"
 #include "core/math.hpp"
 #include "core/models.hpp"
@@ -179,11 +181,12 @@ GradientLine linear_gradient_line(const Image& image, const rkui_rect& tile) noe
     };
 }
 
-GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile) noexcept {
+GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile,
+                                  const LengthFormulas* formulas) noexcept {
     const auto width = static_cast<double>(tile.width);
     const auto height = static_cast<double>(tile.height);
     const auto place = [&](std::size_t axis, double size) noexcept {
-        const double offset = resolve_length(image.position.offsets.at(axis), size);
+        const double offset = resolve_length(image.position.offsets.at(axis), size, formulas);
         return image.position.from_end.at(axis) ? size - offset : offset;
     };
     const double center_x = static_cast<double>(tile.x) + place(0, width);
@@ -205,8 +208,10 @@ GradientLine radial_gradient_line(const Image& image, const rkui_rect& tile) noe
     double radius_y = 0.0;
     switch (image.size) {
     case RadialSize::lengths:
-        radius_x = resolve_length(image.radii[0], width);
-        radius_y = circle ? radius_x : resolve_length(image.radii[1], height);
+        // A calc() can be below 0: a radius is 0 then.
+        radius_x = std::max(resolve_length(image.radii[0], width, formulas), 0.0);
+        radius_y =
+            circle ? radius_x : std::max(resolve_length(image.radii[1], height, formulas), 0.0);
         break;
     case RadialSize::closest_side:
         radius_x = circle ? std::min(closest_x, closest_y) : closest_x;
@@ -260,13 +265,14 @@ void share_space(std::span<double> offsets, std::span<const bool> known) noexcep
 // CSS Images 3, section 3.5.3: the first and last stops with no position go
 // to the ends, a stop does not come before an earlier one, and the other
 // stops with no position share the space between their neighbors.
-std::array<float, max_gradient_stops> stop_offsets(const Image& image, double length) noexcept {
+std::array<float, max_gradient_stops> stop_offsets(const Image& image, double length,
+                                                   const LengthFormulas* formulas) noexcept {
     constexpr double hundred = 100.0;
     const auto offset_of = [&](const GradientStop& stop) noexcept {
         if (stop.position.type == LengthType::percent) {
             return static_cast<double>(stop.position.value) / hundred;
         }
-        return length > 0.0 ? static_cast<double>(stop.position.value) / length : 0.0;
+        return length > 0.0 ? resolve_length(stop.position, length, formulas) / length : 0.0;
     };
     // The color stops, with no hints: their indices in the stop list.
     std::array<std::size_t, max_gradient_stops> color_storage{};
@@ -340,12 +346,14 @@ rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
         const bool auto_width = size.lengths[0].is_auto();
         const bool auto_height = size.lengths[1].is_auto();
         if (!auto_width) {
-            tile_width = static_cast<float>(
-                resolve_length(size.lengths[0], static_cast<double>(area.width)));
+            tile_width = static_cast<float>(std::max(
+                resolve_length(size.lengths[0], static_cast<double>(area.width), style.formulas),
+                0.0));
         }
         if (!auto_height) {
-            tile_height = static_cast<float>(
-                resolve_length(size.lengths[1], static_cast<double>(area.height)));
+            tile_height = static_cast<float>(std::max(
+                resolve_length(size.lengths[1], static_cast<double>(area.height), style.formulas),
+                0.0));
         }
         // One auto size keeps the aspect ratio of the image.
         if (auto_width != auto_height && width > 0.0F && height > 0.0F) {
@@ -359,13 +367,8 @@ rkui_rect background_tile(const LayoutBox& box, const Style& style, float width,
     // A percentage of the position is a part of the free space. An offset
     // from the right or bottom side is the free space less the offset.
     const auto place = [&](std::size_t axis, float free) noexcept {
-        constexpr float hundred = 100.0F;
-        const Length length = style.background_position.offsets.at(axis);
-        float offset =
-            length.type == LengthType::percent ? free * length.value / hundred : length.value;
-        if (length.type == LengthType::mixed) {
-            offset += free * length.percent / hundred;
-        }
+        const auto offset = static_cast<float>(resolve_length(
+            style.background_position.offsets.at(axis), static_cast<double>(free), style.formulas));
         return style.background_position.from_end.at(axis) ? free - offset : offset;
     };
     return rkui_rect{
@@ -1310,6 +1313,7 @@ void keep_scroll(const Document& old, Document& now) noexcept {
 
 void Context::set_focus_quietly(const PointerTarget& target) noexcept {
     focus_target_ = target;
+    documents_[target.slot].document->set_focus_visible(focus_visible_);
     set_target_state(focus_target_, &Document::set_focus, target.node);
     focus_handle_ = element_handle(target.slot, target.node);
     focus_source_ = documents_[target.slot].document->source_of(target.node);
@@ -1344,8 +1348,7 @@ std::expected<void, Error> Context::settle_reload_focus() noexcept {
     if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
         return shown;
     }
-    document.layout(viewport_);
-    return {};
+    return document.layout(viewport_);
 }
 
 std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcept {
@@ -1595,8 +1598,17 @@ std::expected<void, Error> Context::visit_matches(std::uint64_t document, std::s
         return std::unexpected(query.error());
     }
     const Document& tree = *slot->document;
-    const SelectorMatcher matcher(tree.dom(),
-                                  ElementStates{.bits = tree.states(), .all = 0, .tested = {}});
+    Array<SiblingPlaces> places(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    if ((*query)->tests_places()) {
+        std::expected<Array<SiblingPlaces>, Error> counted = count_siblings(tree.dom(), allocator_);
+        if (!counted) {
+            allocator_.destroy(*query, RKUI_MEMORY_TAG_DOCUMENT);
+            return std::unexpected(counted.error());
+        }
+        places = std::move(*counted);
+    }
+    const SelectorMatcher matcher(
+        tree.dom(), ElementStates{.bits = tree.states(), .all = 0, .tested = {}}, places.span());
     const Rule& rule = (*query)->rules().front();
     const std::span<const Node> nodes = tree.dom().nodes();
     const auto slot_index = static_cast<std::uint32_t>(slot - documents_.data());
@@ -2027,19 +2039,19 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
     }
     const ComputedStyles& computed = found->document->computed();
     const LayoutBox* box = &found->document->boxes()[found->node];
-    const bool flex_item = found->document->is_flex_item(found->node);
+    const bool is_item = found->document->is_item(found->node);
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
     if (const std::expected<void, Error> written = computed.write_property(
-            found->node, name, measure, box, flex_item, found->document->styles());
+            found->node, name, measure, box, is_item, found->document->styles());
         !written) {
         return std::unexpected(written.error());
     }
     if (measure.length() <= capacity) {
         TextWriter writer(buffer, capacity);
         if (const std::expected<void, Error> written = computed.write_property(
-                found->node, name, writer, box, flex_item, found->document->styles());
+                found->node, name, writer, box, is_item, found->document->styles());
             !written) {
             return std::unexpected(written.error());
         }
@@ -2339,10 +2351,11 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
             if (const std::expected<void, Error> loaded = load_images(document); !loaded) {
                 return loaded;
             }
-            document.layout(viewport_);
             // Hit tests need the work space of the paint walk.
-            if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
-                return grown;
+            const std::expected<void, Error> done =
+                document.layout(viewport_).and_then([&] noexcept { return grow_layers(document); });
+            if (!done) {
+                return done;
             }
         }
     }
@@ -2621,7 +2634,9 @@ std::expected<void, Error> Context::update_frame() noexcept {
         if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
             return fail(shown.error());
         }
-        document.layout(viewport_);
+        if (const std::expected<void, Error> done = document.layout(viewport_); !done) {
+            return fail(done.error());
+        }
     }
     if (const std::expected<void, Error> painted = paint_frame(); !painted) {
         return fail(painted.error());
@@ -3044,6 +3059,7 @@ void Context::note_key_input() noexcept {
     if ((!focus_visible_ && has_focus())) {
         dirty_ = true;
         full_paint_ = true;
+        documents_[focus_target_.slot].document->set_focus_visible(true);
     }
     focus_visible_ = true;
 }
@@ -3699,6 +3715,9 @@ bool Context::move_focus(const PointerTarget& target) noexcept {
     }
     focus_target_ = target;
     focus_visible_ = !pointer_input_;
+    if (has_focus()) {
+        documents_[focus_target_.slot].document->set_focus_visible(focus_visible_);
+    }
     set_target_state(focus_target_, &Document::set_focus, focus_target_.node);
     focus_handle_ = 0;
     focus_source_ = no_node;
@@ -5772,7 +5791,7 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
     const float area_height = box.height - box.border.top - box.border.bottom;
     const rkui_rect tile = background_tile(box, style, area_width, area_height);
     const GradientLine line = image.type == ImageType::radial_gradient
-                                  ? radial_gradient_line(image, tile)
+                                  ? radial_gradient_line(image, tile, style.formulas)
                                   : linear_gradient_line(image, tile);
     rkui_material_data data{};
     data.shape.rect = rkui_rect{.x = box.x, .y = box.y, .width = box.width, .height = box.height};
@@ -5781,7 +5800,8 @@ std::expected<void, Error> Context::add_gradient(const LayoutBox& box, const Sty
     std::ranges::copy(line.geometry, std::begin(data.geometry));
     data.first_stop = static_cast<std::uint32_t>(gradient_stops_.size());
     data.stop_count = image.stop_count;
-    const std::array<float, max_gradient_stops> offsets = stop_offsets(image, line.length);
+    const std::array<float, max_gradient_stops> offsets =
+        stop_offsets(image, line.length, style.formulas);
     for (std::size_t index = 0; index < image.stop_count; ++index) {
         // The opacity goes into the vertex alpha, which the shader multiplies
         // by the color of the stops.

@@ -1,0 +1,4 @@
+:root { --pico-font-family: "Noto Sans"; }
+.menu button { width: 100%; }
+.row { display: flex; align-items: center; gap: 1rem; }
+.row > span { flex-grow: 1; }

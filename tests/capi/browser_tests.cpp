@@ -1,10 +1,15 @@
 // Compares the boxes of the library with boxes that headless Chrome recorded
 // for the fixtures in tests/browser.
 #include "browser_boxes.hpp"
+#include "input_fixture.hpp"
+#include "query.hpp"
 #include "rakit_test.hpp"
+#include "test_host.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdio>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -267,6 +272,82 @@ TEST_CASE("transitions give the values of Chrome at each time of the updates") {
     CHECK(differences.empty());
 }
 
+TEST_CASE("transitions of math functions give the values of Chrome") {
+    const std::string differences =
+        rakit::test::compare_transitions_with_browser("math_transitions");
+    if (!differences.empty()) {
+        std::fprintf(stderr, "math_transitions.html is not the same as in Chrome:\n%s",
+                     differences.c_str());
+    }
+    CHECK(differences.empty());
+}
+
+TEST_CASE("inline-flex boxes on lines of text give the boxes of Chrome") {
+    CHECK(matches_browser_text("inline_flex"));
+}
+
+TEST_CASE("fit-content, min-content and max-content give the boxes of Chrome") {
+    CHECK(matches_browser_text("content_sizes"));
+}
+
+TEST_CASE("aspect-ratio on boxes, images and flex items gives the boxes of Chrome") {
+    CHECK(matches_browser_text("aspect_ratio"));
+}
+
+TEST_CASE("the column and row sizes of a grid give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_tracks"));
+}
+
+TEST_CASE("the placement of the items of a grid gives the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_placement"));
+}
+
+TEST_CASE("auto-fill and auto-fit give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_auto_repeat"));
+}
+
+TEST_CASE("the flow of the items in rows or columns, also dense, gives the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_flow"));
+}
+
+TEST_CASE("the baselines of grid items give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_baselines"));
+}
+
+TEST_CASE("inline grids give the boxes of Chrome") {
+    CHECK(matches_browser_text("inline_grid"));
+}
+
+TEST_CASE("the alignment of grid items, columns and rows gives the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_alignment"));
+}
+
+TEST_CASE("grid items with other layouts, images, ratios and margins give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_items"));
+}
+
+TEST_CASE("logical margins, paddings, borders, insets and sizes give the boxes of Chrome") {
+    CHECK(matches_browser("logical_sides"));
+}
+
+TEST_CASE("layers, @supports, nested rules and @property give the boxes of Chrome") {
+    CHECK(matches_browser("cascade_rules"));
+}
+
+TEST_CASE("transitions with logical names give the values of Chrome") {
+    const std::string differences =
+        rakit::test::compare_transitions_with_browser("logical_transitions");
+    if (!differences.empty()) {
+        std::fprintf(stderr, "logical_transitions.html is not the same as in Chrome:\n%s",
+                     differences.c_str());
+    }
+    CHECK(differences.empty());
+}
+
+TEST_CASE("math functions in sizes, margins, gaps and offsets give the boxes of Chrome") {
+    CHECK(matches_browser("math_functions"));
+}
+
 TEST_CASE("custom tags with templates and slots give the boxes of the same tree in Chrome") {
     CHECK(matches_browser_text("templates"));
 }
@@ -492,4 +573,39 @@ TEST_CASE("boxes with a scale, a turn or a part-pixel move have the soft edges o
     const rakit::test::ImageScore turned = score("turned");
     CHECK(turned.score <= 0.4);
     CHECK(turned.worst <= 16);
+}
+
+TEST_CASE("each selector finds the same elements as in Chrome") {
+    // scripts/record-browser-selectors.py writes the file.
+    std::istringstream lines(rakit::test::read_browser_file("selectors.matches.txt"));
+    rakit::test::TestHost host;
+    // The page has no style sheet: its document type and its elements stay as
+    // they are.
+    const rakit::test::InputFixture screen(host, rakit::test::read_browser_file("selectors.html"),
+                                           "", {}, "");
+    REQUIRE(screen.ok());
+
+    int count = 0;
+    std::string differences;
+    for (std::string line; std::getline(lines, line);) {
+        const std::size_t tab = line.find('\t');
+        if (tab == std::string::npos) {
+            CHECK((line.empty() || line.starts_with("# ")));
+            continue;
+        }
+        ++count;
+        const std::string selector = line.substr(0, tab);
+        const std::string expected = line.substr(tab + 1);
+        if (const std::string actual =
+                rakit::test::matches_of(screen.get(), screen.document(), selector);
+            actual != expected) {
+            differences.append(selector).append("\n  Chrome: ").append(expected);
+            differences.append("\n  Rakit:  ").append(actual).append("\n");
+        }
+    }
+    CHECK(count > 300);
+    if (!differences.empty()) {
+        std::fprintf(stderr, "%s", differences.c_str());
+    }
+    CHECK(differences.empty());
 }

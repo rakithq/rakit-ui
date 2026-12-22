@@ -179,18 +179,18 @@ TEST_CASE("a stylesheet link with a URL or a path from a root gives a warning an
 TEST_CASE("style sheet warnings give the file, line and column in the style sheet") {
     TestHost host;
     host.files.add("menu.html", R"(<link rel="stylesheet" href="menu.css"><div id="a"></div>)");
-    host.files.add("menu.css",
-                   "div {\n  width: 10deg;\n  float: top;\n}\np:first-child { width: 1px }");
+    host.files.add("menu.css", "div {\n  width: 10deg;\n  float: top;\n}\np:has(b) { width: 1px }");
     const TestContext context(host);
     REQUIRE(context.ok());
     rkui_document document = 0;
 
     CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(host.diagnostics.text() ==
-          "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
+          "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
           "warning menu.css:3:3 the property 'float' is not supported\n"
-          "warning menu.css:5:1 the selector 'p:first-child' is not supported: the rule has no "
+          "warning menu.css:5:1 the selector 'p:has(b)' is not supported: the rule has no "
           "effect\n");
 }
 
@@ -346,6 +346,32 @@ TEST_CASE("computed style rejects a property that the library does not support a
                                           buffer.size(), nullptr) == RKUI_ERROR_INVALID_ARGUMENT);
 }
 
+TEST_CASE("computed style rejects a shorthand, also with a logical name") {
+    TestHost host;
+    host.files.add("menu.html", R"(<div id="a" style="border: 1px solid; margin: 1px"></div>)");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    const rkui_element element = find(context.get(), document, "a");
+    std::array<char, 32> buffer{};
+
+    for (const std::string_view name : {
+             "margin",
+             "border-left",
+             "margin-inline",
+             "border-inline",
+             "border-inline-start",
+             "border-block-end",
+         }) {
+        std::size_t length = 7;
+        CHECK(rkui_element_get_computed_style(context.get(), element, name.data(), name.size(),
+                                              buffer.data(), buffer.size(),
+                                              &length) == RKUI_ERROR_INVALID_ARGUMENT);
+        CHECK(length == 0);
+    }
+}
+
 TEST_CASE("computed style rejects a handle of an unloaded document or of no element") {
     TestHost host;
     host.files.add("menu.html", R"(<div id="a">text</div><p id="b"></p>)");
@@ -470,6 +496,25 @@ TEST_CASE("stylesheet links that a browser does not apply to a screen load no fi
     CHECK(computed(context.get(), document, "a", "width") == "1px");
     CHECK(computed(context.get(), document, "a", "height") == "2px");
     CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("the layers and @property rules of a stylesheet link whose media query is false have "
+          "no effect") {
+    TestHost host;
+    host.files.add("menu.html",
+                   R"html(<link rel="stylesheet" href="off.css" media="(min-width: 99999px)">)html"
+                   R"(<link rel="stylesheet" href="a.css"><div id="a"></div>)");
+    host.files.add("off.css", "@layer late, early;"
+                              "@property --x { syntax: '*'; inherits: false; initial-value: 9px }");
+    host.files.add("a.css", "@layer early { div { width: 1px } } @layer late { div { width: 2px } }"
+                            "div { height: var(--x, 5px) }");
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    rkui_document document = 0;
+
+    REQUIRE(load(context.get(), "menu.html", &document) == RKUI_OK);
+    CHECK(computed(context.get(), document, "a", "width") == "2px");
+    CHECK(computed(context.get(), document, "a", "height") == "5px");
 }
 
 TEST_CASE("a stylesheet link with a media query loads its file, and a bad query is false") {

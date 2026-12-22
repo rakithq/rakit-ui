@@ -35,7 +35,7 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKUI_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKUI_VERSION_MINOR 2
+#define RKUI_VERSION_MINOR 3
 /** @brief The patch version of this header. */
 #define RKUI_VERSION_PATCH 0
 
@@ -698,12 +698,27 @@ RKUI_API rkui_result rkui_document_find_element_by_id(rkui_context* context, rku
  * @brief Finds the first element of a document, in document order, that a
  * CSS selector list matches, as querySelector does in a browser.
  *
- * The selectors are the same as in the style sheets: `*`, type, class, id,
- * compound selectors, the child and descendant combinators, selector lists
- * and the pseudo-classes :hover, :active, :focus, :enabled and :disabled. The
- * query uses the elements and attributes of the last rkui_update, and the
- * :hover, :active and :focus states of now: an input call changes them at
- * once.
+ * The selectors are the same as in the style sheets:
+ * - `*`, type, class, id and attribute selectors, compound selectors, and
+ *   selector lists;
+ * - the combinators for a descendant (white space), a child (`>`), the next
+ *   sibling (`+`) and a later sibling (`~`);
+ * - :is(), :where() and :not() with a selector list;
+ * - :root, :empty, :first-child, :last-child, :only-child, :nth-child(),
+ *   :nth-last-child(), and the same ones for the type, such as
+ *   :first-of-type and :nth-of-type();
+ * - :hover, :active, :focus, :focus-visible, :focus-within, :enabled,
+ *   :disabled, :checked, :required, :optional, :read-only, :read-write,
+ *   :placeholder-shown, :indeterminate, :valid and :invalid. Only the
+ *   required attribute makes an element :invalid.
+ *
+ * The library does not support :has(), and no `of` in :nth-child(). In a
+ * document with no html element, :root matches each element with no parent, and
+ * the elements such as link and style before the content are not siblings of the
+ * content, because a browser puts them into the head. A selector with a pseudo-element such as
+ * ::before, or with :host, is valid but matches no element. The query uses the elements and
+ * attributes of the last rkui_update, and the states of now, such as :hover and :focus: an input
+ * call changes them at once.
  *
  * @param context The context of the document.
  * @param document The document.
@@ -751,8 +766,9 @@ RKUI_API rkui_result rkui_document_query_selector_all(rkui_context* context, rku
  * When the element has a box after the last rkui_update, width, height and
  * the margin and padding properties give the used size in px, as in a
  * browser. Else they give the computed value, for example "auto" or "50%".
- * A shorthand such as "margin" has no value of its own: it gives
- * RKUI_ERROR_INVALID_ARGUMENT.
+ * A logical name such as "margin-inline-start" gives the value of its side,
+ * here "margin-left". A shorthand such as "margin" or "margin-inline" has no
+ * value of its own: it gives RKUI_ERROR_INVALID_ARGUMENT.
  *
  * The text has no terminating zero. When `out_length` is larger than
  * `buffer_size`, the library writes nothing to `buffer`: call again with a
@@ -1228,9 +1244,14 @@ typedef struct rkui_vertex {
     float x;
     /** @brief The vertical position in pixels. */
     float y;
-    /** @brief The horizontal texture coordinate, from 0 to 1. */
+    /**
+     * @brief The horizontal texture coordinate, from 0 to 1, for
+     * RKUI_MATERIAL_GLYPH and RKUI_MATERIAL_GLYPH_COVERAGE. For the materials
+     * with material data, the horizontal position in the local space of the
+     * command, in px. RKUI_MATERIAL_SOLID does not use it.
+     */
     float u;
-    /** @brief The vertical texture coordinate, from 0 to 1. */
+    /** @brief The same as u, for the vertical direction. */
     float v;
     /** @brief Red, green, blue and alpha, from 0 to 255. */
     uint8_t color[4];

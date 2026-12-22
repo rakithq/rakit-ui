@@ -5,6 +5,7 @@
 #include "core/binding.hpp"
 #include "core/box_transform.hpp"
 #include "core/cascade.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_parser.hpp"
 #include "core/diagnostics.hpp"
 #include "core/dom.hpp"
@@ -14,6 +15,7 @@
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/paint_order.hpp"
 #include "core/repeat_filter.hpp"
@@ -27,7 +29,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -69,23 +70,43 @@ std::expected<Array<GlyphPlace>, Error> make_places(const InlineContent& content
     return places;
 }
 
+// All states of the element with the focus, and the states that come from the
+// value of a control. checked_styles() gives them to the elements together:
+// a cascade for each combination of them takes too long.
+constexpr auto all_focus_states = static_cast<std::uint8_t>(
+    unsigned{element_state_focus} | element_state_focus_visible | element_state_focus_within);
+constexpr auto value_states =
+    static_cast<std::uint8_t>(unsigned{element_state_checked} | element_state_blank);
+
+// The states that the pseudo-class tests, for used_states().
+std::uint8_t states_of(PseudoClass pseudo_class) noexcept {
+    switch (pseudo_class) {
+    case PseudoClass::hover:
+        return element_state_hover;
+    case PseudoClass::active:
+        return element_state_active;
+    case PseudoClass::focus:
+    case PseudoClass::focus_visible:
+    case PseudoClass::focus_within:
+        return all_focus_states;
+    case PseudoClass::checked:
+    case PseudoClass::placeholder_shown:
+    case PseudoClass::valid:
+    case PseudoClass::invalid:
+        return value_states;
+    default:
+        return 0;
+    }
+}
+
 // The state bits of the pseudo-classes that the sheets use. No element has
 // these states at the load.
 std::uint8_t used_states(std::span<const StyleSheetInput> sheets) noexcept {
     unsigned states = 0;
     for (const StyleSheetInput& input : sheets) {
         for (const SimpleSelector& simple : input.sheet->simple_selectors()) {
-            if (simple.kind != SimpleSelectorKind::pseudo_class) {
-                continue;
-            }
-            if (simple.pseudo_class == PseudoClass::hover) {
-                states |= element_state_hover;
-            } else if (simple.pseudo_class == PseudoClass::active) {
-                states |= element_state_active;
-            } else if (simple.pseudo_class == PseudoClass::focus) {
-                states |= element_state_focus;
-            } else if (simple.pseudo_class == PseudoClass::checked) {
-                states |= element_state_checked;
+            if (simple.kind == SimpleSelectorKind::pseudo_class) {
+                states |= states_of(simple.pseudo_class);
             }
         }
     }
@@ -113,6 +134,62 @@ void set_checked_states(const Dom& dom, std::span<std::uint8_t> states,
             states[index] = static_cast<std::uint8_t>(bits | initial_states(dom, nodes[index]));
         }
     }
+}
+
+// Gives element_state_blank to each text input that shows no text, and takes
+// it from the others.
+void set_blank_states(const Dom& dom, std::span<std::uint8_t> states) noexcept {
+    const std::span<const Node> nodes = dom.nodes();
+    for (NodeIndex index = 0; index < nodes.size(); ++index) {
+        if (control_type(dom, nodes[index]) != ControlType::text) {
+            continue;
+        }
+        const NodeIndex text = nodes[index].first_child;
+        const bool blank = text == no_node || nodes[text].name_or_text.empty();
+        const unsigned bits = states[index] & ~unsigned{element_state_blank};
+        states[index] = static_cast<std::uint8_t>(blank ? bits | element_state_blank : bits);
+    }
+}
+
+// Sets the bit `state` of `node` and its parents in `states`. no_node does
+// nothing.
+void set_state_bits(const Dom& dom, std::span<std::uint8_t> states, NodeIndex node,
+                    std::uint8_t state) noexcept {
+    for (NodeIndex index = node; index != no_node; index = dom.nodes()[index].parent) {
+        states[index] = static_cast<std::uint8_t>(states[index] | state);
+    }
+}
+
+// Gives the states of the focus to `node` and its parents. A text input
+// always shows its focus, as in a browser; another element only when
+// `visible`. no_node does nothing.
+void set_focus_states(const Dom& dom, std::span<std::uint8_t> states, NodeIndex node,
+                      bool visible) noexcept {
+    if (node == no_node) {
+        return;
+    }
+    set_state_bits(dom, states, node, element_state_focus_within);
+    const bool shows = visible || takes_typed_text(dom, dom.nodes()[node]);
+    const unsigned own = element_state_focus | (shows ? element_state_focus_visible : 0U);
+    states[node] = static_cast<std::uint8_t>(states[node] | own);
+}
+
+// True when the text of an element becomes empty or not empty between two
+// bound trees with the same structure and attributes, so that :empty can
+// match other elements. The text of an input does not count: it is not a
+// child in a browser, and `before` shows the typed text.
+bool changes_empty_text(const BoundTree& before, const BoundTree& after) noexcept {
+    const std::span<const Node> old_nodes = before.dom.nodes();
+    const std::span<const Node> nodes = after.dom.nodes();
+    for (std::size_t index = 0; index < nodes.size(); ++index) {
+        const NodeIndex parent = nodes[index].parent;
+        if (nodes[index].kind == NodeKind::text &&
+            nodes[index].name_or_text.empty() != old_nodes[index].name_or_text.empty() &&
+            (parent == no_node || nodes[parent].name_or_text != "input")) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // An array of `count` items with the value `value`.
@@ -271,30 +348,6 @@ bool same_attributes(const BoundTree& left, const BoundTree& right) noexcept {
     return true;
 }
 
-// True when two styles of a node give the same layout: they can differ
-// only in properties that change the look of the boxes, such as colors,
-// opacity, shadows and transforms.
-bool same_layout(const Style& before, const Style& after) noexcept {
-    Style looks = after;
-    for (std::size_t number = 0; number < longhand_count; ++number) {
-        const auto property = static_cast<Property>(number);
-        if (is_animatable(property) && !changes_layout(property)) {
-            copy_value(property, before, looks);
-        }
-    }
-    // The settings of the transitions and the custom properties point into
-    // the token and property lists of each cascade: the values that they give
-    // are in the other fields.
-    looks.transitions = before.transitions;
-    looks.first_custom = before.first_custom;
-    looks.custom_count = before.custom_count;
-    // The bytes after the last field are padding, which a copy need not
-    // keep. Bytes between fields can still differ: then this gives false,
-    // and the caller only lays out again.
-    constexpr std::size_t size = offsetof(Style, custom_count) + sizeof(Style::custom_count);
-    return std::memcmp(&looks, &before, size) == 0;
-}
-
 // Computes the styles of `dom` with `sheets` and the states `states`, and
 // reports the warnings of the cascade to the sink of each sheet, and the
 // warnings of the style attributes to `inline_diagnostics`. The
@@ -305,11 +358,11 @@ std::expected<ComputedStyles, Error>
 checked_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
                const Viewport& viewport, const HostAllocator& allocator,
-               std::span<const std::uint8_t> states) noexcept {
+               std::span<const std::uint8_t> states, LengthFormulas* formulas) noexcept {
     Array<std::uint8_t> reported(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    std::expected<ComputedStyles, Error> computed =
-        compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
-                       ElementStates{.bits = states, .all = 0, .tested = {}}, &reported);
+    std::expected<ComputedStyles, Error> computed = compute_styles(
+        dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
+        ElementStates{.bits = states, .all = 0, .tested = {}}, &reported, {}, nullptr, formulas);
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -317,6 +370,12 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
     // combination of the states that the sheets use gets a cascade.
     const unsigned used = used_states(sheets);
     for (unsigned combination = used; combination != 0; combination = (combination - 1) & used) {
+        const auto has_part_of = [combination](unsigned group) noexcept {
+            return (combination & group) != 0 && (combination & group) != group;
+        };
+        if (has_part_of(all_focus_states) || has_part_of(value_states)) {
+            continue;
+        }
         if (const std::expected<ComputedStyles, Error> checked =
                 compute_styles(dom, inline_styles, sheets, inline_diagnostics, viewport, allocator,
                                ElementStates{
@@ -324,7 +383,7 @@ checked_styles(const Dom& dom, const InlineStyles& inline_styles,
                                    .all = static_cast<std::uint8_t>(combination),
                                    .tested = {},
                                },
-                               &reported);
+                               &reported, {}, nullptr, formulas);
             !checked) {
             return std::unexpected(checked.error());
         }
@@ -382,8 +441,14 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     for (const Node& node : dom.nodes()) {
         states.push_back_within_capacity(initial_states(dom, node));
     }
-    std::expected<ComputedStyles, Error> computed = checked_styles(
-        dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span());
+    set_blank_states(dom, states.span());
+    std::expected<OwnedLengthFormulas, Error> formulas = OwnedLengthFormulas::create(allocator);
+    if (!formulas) {
+        return std::unexpected(formulas.error());
+    }
+    std::expected<ComputedStyles, Error> computed =
+        checked_styles(dom, *inline_styles, sheets, diagnostics, viewport, allocator, states.span(),
+                       formulas->get());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -422,21 +487,30 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!bound_of_source) {
         return std::unexpected(bound_of_source.error());
     }
-    return allocator.create<Document>(RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan),
-                                      std::move(*tree), std::move(sheet_list),
-                                      std::move(*quiet_sheets), std::move(*inline_styles),
-                                      std::move(*computed), std::move(*content), std::move(*places),
-                                      std::move(boxes), std::move(scratch), std::move(states),
-                                      std::move(*controls), std::move(*bound_of_source), allocator);
+    return allocator.create<Document>(
+        RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan), std::move(*tree),
+        std::move(sheet_list), std::move(*quiet_sheets), std::move(*inline_styles),
+        std::move(*computed), std::move(*content), std::move(*places), std::move(boxes),
+        std::move(scratch), std::move(states), std::move(*controls), std::move(*bound_of_source),
+        std::move(*formulas), allocator);
 }
 
 std::expected<Document::Presentation, Error>
 Document::present(const Dom& dom, const InlineStyles& inline_styles,
                   std::span<const std::uint8_t> states, const Viewport& viewport,
                   std::span<const StyleOverride> overrides) const noexcept {
-    std::expected<ComputedStyles, Error> computed = compute_styles(
-        dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport, allocator_,
-        ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr, overrides);
+    // The new styles keep the numbers of the color-mix() values, which the
+    // transitions compare and use. After many changes most of the mixes can
+    // be old: then the table starts again. The only effect is that two
+    // different mixes can get the same number (1 time in 65535), and then a
+    // change between them has no transition.
+    constexpr std::size_t max_kept_mixes = 1024;
+    const ColorMixes& mixes = computed_.color_mixes();
+    const bool keep_mixes = !overrides.empty() || mixes.size() <= max_kept_mixes;
+    std::expected<ComputedStyles, Error> computed =
+        compute_styles(dom, inline_styles, sheets_.span(), DiagnosticSink::none(), viewport,
+                       allocator_, ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr,
+                       overrides, keep_mixes ? &mixes : nullptr, formulas_.get());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -489,6 +563,7 @@ std::expected<void, Error> Document::change_transitions(std::span<const Style> a
         .dom = &dom,
         .boxes = boxes,
         .nodes = {},
+        .formulas = formulas_.get(),
     });
     if (!changed) {
         return std::unexpected(changed.error());
@@ -562,13 +637,15 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
         if (const std::expected<void, Error> copied = shown_.append(computed_.styles()); !copied) {
             return copied;
         }
-        transitions_.apply(shown_.span(), tree_.dom.nodes(), viewport.pixel_ratio);
+        ColorMixResolver mixes(computed_.color_mixes());
+        transitions_.apply(shown_.span(), tree_.dom.nodes(), mixes, viewport.pixel_ratio);
     }
     needs_shown_ = false;
     return {};
 }
 
 std::expected<bool, Error> Document::advance(double seconds, const Viewport& viewport) noexcept {
+    sweep_formulas();
     const std::expected<bool, Error> moved = transitions_.advance(seconds);
     if (!moved) {
         return std::unexpected(moved.error());
@@ -590,7 +667,7 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     // The style attributes gave their warnings at the load.
     std::expected<ComputedStyles, Error> computed =
         checked_styles(tree_.dom, inline_styles_, sheets, DiagnosticSink::none(), viewport,
-                       allocator_, states_.span());
+                       allocator_, states_.span(), formulas_.get());
     if (!computed) {
         return std::unexpected(computed.error());
     }
@@ -628,8 +705,25 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
     return {};
 }
 
+void Document::sweep_formulas() noexcept {
+    LengthFormulas& formulas = *formulas_.get();
+    if (!formulas.wants_sweep()) {
+        return;
+    }
+    formulas.start_sweep();
+    for (const Style& style : computed_.styles()) {
+        keep_formulas(style, formulas);
+    }
+    for (const Style& style : shown_.span()) {
+        keep_formulas(style, formulas);
+    }
+    transitions_.keep_formulas(formulas);
+    formulas.finish_sweep();
+}
+
 std::expected<void, Error> Document::restyle(const Viewport& viewport, bool all) noexcept {
     paint_full_ = true;
+    sweep_formulas();
     if (!all) {
         const std::expected<bool, Error> changed = restyle_changed(viewport);
         if (!changed) {
@@ -691,7 +785,7 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
     if (!changed.reserve(count) ||
         !recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport,
                           allocator_, ElementStates{.bits = states_.span(), .all = 0, .tested = {}},
-                          roots.span(), changed)) {
+                          roots.span(), changed, formulas_.get())) {
         // The full cascade makes all styles again.
         put_back(*backup);
         return false;
@@ -704,6 +798,7 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
             .dom = &tree_.dom,
             .boxes = boxes_.span(),
             .nodes = backup->nodes.span(),
+            .formulas = formulas_.get(),
         });
     if (!transitions) {
         put_back(*backup);
@@ -727,15 +822,23 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
 
 std::size_t Document::mark_restyle(Array<std::uint8_t>& roots,
                                    Array<std::uint8_t>& again) const noexcept {
+    constexpr std::uint8_t root_with_later_siblings = 2;
     const std::span<const Node> nodes = tree_.dom.nodes();
     const std::span<const std::uint8_t> tested = computed_.tested_states();
     std::size_t count = 0;
     for (NodeIndex index = 0; index < nodes.size(); ++index) {
         const auto moved = static_cast<unsigned>(states_[index] ^ styled_states_[index]);
-        const bool root = (moved & tested[index]) != 0;
+        const bool own = (moved & tested[index]) != 0;
+        // A selector can test the state for the elements after the node:
+        // then they are roots too, each one from the one before it.
+        const NodeIndex before = nodes[index].previous_sibling;
+        const bool spreads = (before != no_node && roots[before] == root_with_later_siblings) ||
+                             (own && (tested[index] & tested_for_later_siblings) != 0);
+        const bool root = own || spreads;
         const NodeIndex parent = nodes[index].parent;
         const bool computed = root || (parent != no_node && again[parent] != 0);
-        roots.push_back_within_capacity(root ? 1 : 0);
+        const std::uint8_t own_root = own ? 1 : 0;
+        roots.push_back_within_capacity(spreads ? root_with_later_siblings : own_root);
         again.push_back_within_capacity(computed ? 1 : 0);
         count += computed ? 1 : 0;
     }
@@ -785,19 +888,6 @@ void Document::show_after_change(const Viewport& viewport) noexcept {
         needs_shown_ = true;
     }
 }
-
-namespace {
-
-// Sets the bit `state` of `node` and its parents in `states`. no_node does
-// nothing.
-void set_state_bits(const Dom& dom, std::span<std::uint8_t> states, NodeIndex node,
-                    std::uint8_t state) noexcept {
-    for (NodeIndex index = node; index != no_node; index = dom.nodes()[index].parent) {
-        states[index] = static_cast<std::uint8_t>(states[index] | state);
-    }
-}
-
-} // namespace
 
 std::expected<Document::NodeChange, Error>
 Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_of_source,
@@ -865,10 +955,8 @@ Document::change_nodes(const BoundTree& tree, std::span<const NodeIndex> bound_o
     };
     set_state_bits(tree.dom, change.states.span(), change.hover, element_state_hover);
     set_state_bits(tree.dom, change.states.span(), change.active, element_state_active);
-    // :focus and the :active of the accept key are on the element only.
-    if (change.focus != no_node) {
-        change.states[change.focus] |= element_state_focus;
-    }
+    set_focus_states(tree.dom, change.states.span(), change.focus, focus_visible_);
+    // The :active of the accept key is on the element only.
     if (change.key_active != no_node) {
         change.states[change.key_active] |= element_state_active;
     }
@@ -890,7 +978,12 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         language_changed_ = false;
         return BindChange::none;
     }
-    if (structure && same_attributes(tree_, *tree)) {
+    const bool tests_empty =
+        std::ranges::any_of(sheets_.span(), [](const StyleSheetInput& input) noexcept {
+            return input.sheet->tests_empty();
+        });
+    if (structure && same_attributes(tree_, *tree) &&
+        !(tests_empty && changes_empty_text(tree_, *tree))) {
         if (const std::expected<void, Error> bound = bind_text(std::move(*tree), viewport);
             !bound) {
             return std::unexpected(bound.error());
@@ -902,6 +995,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         return BindChange::text;
     }
     paint_full_ = true;
+    sweep_formulas();
     std::expected<InlineStyles, Error> inline_styles =
         InlineStyles::create(tree->dom, allocator_, DiagnosticSink::none());
     if (!inline_styles) {
@@ -927,6 +1021,7 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         return structure ? node : remap[node];
     };
     show_input_texts(tree->dom, moved);
+    set_blank_states(tree->dom, states);
     // The styles of the new tree come with it, so that a read of the
     // document never sees the new nodes with the old styles.
     std::expected<Presentation, Error> presentation =
@@ -1337,11 +1432,23 @@ bool Document::set_focus(NodeIndex node) noexcept {
     if (node == focus_node_) {
         return false;
     }
-    set_own_state(focus_node_, element_state_focus, false);
-    set_own_state(node, element_state_focus, true);
+    set_state(focus_node_, all_focus_states, false);
+    set_focus_states(tree_.dom, states_.span(), node, focus_visible_);
     focus_node_ = node;
     needs_restyle_ = true;
     return true;
+}
+
+void Document::set_focus_visible(bool visible) noexcept {
+    if (visible == focus_visible_) {
+        return;
+    }
+    focus_visible_ = visible;
+    if (focus_node_ != no_node) {
+        set_own_state(focus_node_, element_state_focus_visible, false);
+        set_focus_states(tree_.dom, states_.span(), focus_node_, visible);
+        needs_restyle_ = true;
+    }
 }
 
 void Document::toggle_checked(NodeIndex node) noexcept {
@@ -1391,6 +1498,7 @@ std::expected<void, Error> Document::set_input_text(NodeIndex node, std::string_
     }
     set_input_caret(node, caret);
     show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+    set_blank_states(tree_.dom, states_.span());
     needs_restyle_ = true;
     return {};
 }
@@ -1432,6 +1540,7 @@ bool Document::end_pending() noexcept {
     bool changed = texts_.end_pending();
     if (changed) {
         show_input_texts(tree_.dom, [](NodeIndex same) noexcept { return same; });
+        set_blank_states(tree_.dom, states_.span());
         follow_host_texts();
         needs_restyle_ = true;
     }
@@ -1495,7 +1604,7 @@ void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept 
     }
 }
 
-void Document::layout(const Viewport& viewport) noexcept {
+std::expected<void, Error> Document::layout(const Viewport& viewport) noexcept {
     // The natural sizes are for the nodes of the last image pass; after a
     // bind that changed the nodes, the next pass has them.
     const std::span<const ReplacedSize> replaced = replaced_.size() == tree_.dom.nodes().size()
@@ -1509,13 +1618,20 @@ void Document::layout(const Viewport& viewport) noexcept {
         // Without memory for the list, the paint does all again.
         paint_full_ = paint_full_ || !paint_lines_.append(relayout_.span());
     } else {
+        if (const std::expected<void, Error> built =
+                grids_.build(tree_.dom.nodes(), styles(), &inline_content_);
+            !built) {
+            needs_layout_ = true;
+            return built;
+        }
         compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
-                       scratch_.span(), places_.span(), replaced);
+                       scratch_.span(), places_.span(), replaced, &grids_);
         paint_full_ = true;
     }
     relayout_.clear();
     scroll_inputs();
     needs_layout_ = false;
+    return {};
 }
 
 float Document::caret_x(NodeIndex node) const noexcept {

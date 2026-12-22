@@ -46,7 +46,7 @@ foreach(entry IN ITEMS solid_vert:vertex:solid_vert solid:fragment:solid_frag
     list(APPEND shader_headers "${spirv_header}" "${msl_header}")
 endforeach()
 
-add_library(rakit_ui_sdl3_gpu STATIC renderer.c ${shader_headers})
+add_library(rakit_ui_sdl3_gpu STATIC renderer.c scissor.c ${shader_headers})
 add_library(rakit::ui_sdl3_gpu ALIAS rakit_ui_sdl3_gpu)
 target_include_directories(rakit_ui_sdl3_gpu
     PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}"

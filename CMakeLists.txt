@@ -32,9 +32,12 @@ add_library(rakit_ui_core OBJECT
     src/core/box_transform.cpp
     src/core/cascade.cpp
     src/core/color.cpp
+    src/core/color_mixes.cpp
+    src/core/color_space.cpp
     src/core/context.cpp
     src/core/css_parser.cpp
     src/core/css_tokenizer.cpp
+    src/core/css_units.cpp
     src/core/debug_overlay.cpp
     src/core/decimal.cpp
     src/core/document.cpp
@@ -42,11 +45,16 @@ add_library(rakit_ui_core OBJECT
     src/core/easing.cpp
     src/core/expression.cpp
     src/core/form_controls.cpp
+    src/core/grid.cpp
+    src/core/grid_tracks.cpp
     src/core/html_parser.cpp
     src/core/inline_content.cpp
     src/core/layout.cpp
+    src/core/length_formulas.cpp
     src/core/listeners.cpp
     src/core/localization.cpp
+    src/core/math_functions.cpp
+    src/core/math_operations.cpp
     src/core/media_query.cpp
     src/core/memory_meter.cpp
     src/core/models.cpp
@@ -54,6 +62,7 @@ add_library(rakit_ui_core OBJECT
     src/core/spatial_navigation.cpp
     src/core/style.cpp
     src/core/templates.cpp
+    src/core/track_lists.cpp
     src/core/transitions.cpp
     src/core/user_agent_sheet.cpp)
 target_include_directories(rakit_ui_core PUBLIC include src)

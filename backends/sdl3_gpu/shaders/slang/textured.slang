@@ -8,6 +8,25 @@ import shapes;
 [[vk::binding(0, 2)]]
 Sampler2D image;
 
+// The size of the image in texels.
+float2 image_size() {
+    uint width;
+    uint height;
+    __target_switch {
+    case hlsl:
+        // HLSL has a texture and a sampler in place of a Sampler2D. The pinned
+        // slangc gives both to GetDimensions, which takes no sampler, so the
+        // call uses only the texture. The GLSL target does not know
+        // __getTexture().
+        image.__getTexture().GetDimensions(width, height);
+        break;
+    default:
+        image.GetDimensions(width, height);
+        break;
+    }
+    return float2(width, height);
+}
+
 // The coverage of the copies on one axis: on an axis with no repeat, only the
 // part from 0 to 1 has the image, with a soft edge of one pixel.
 float axis_coverage(float place, float pixels_per_unit) {
@@ -20,15 +39,12 @@ float4 main(Varyings input) : SV_Target0 {
     float4 geometry = material.geometry;
     float2 size = max(geometry.zw, 1e-6);
     float2 place = (input.uv - geometry.xy) / size;
-    uint texture_width;
-    uint texture_height;
-    image.GetDimensions(texture_width, texture_height);
     float2 pixels = size / pixel_size(input.uv);
     float coverage = shape_coverage(input.uv);
     float2 coordinates = place;
     // With no repeat, the sample stays half a texel inside the image, so that
     // linear filtering does not take the other side of the image.
-    float2 half_texel = 0.5 / float2(texture_width, texture_height);
+    float2 half_texel = 0.5 / image_size();
     if (!has_flag(flag_repeat_x)) {
         coverage *= axis_coverage(place.x, pixels.x);
         coordinates.x = clamp(place.x, half_texel.x, 1.0 - half_texel.x);

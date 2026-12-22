@@ -9,6 +9,8 @@ Rakit UI has the zlib license (see `LICENSE`). The library contains the third-pa
 
 The tests and the samples also use cuts of the Noto Sans fonts, with the SIL Open Font License 1.1 (`tests/browser/fonts/OFL.txt`). The library does not contain them.
 
+The pages in `tests/frameworks` use CSS files of Tailwind CSS, Bootstrap, Bulma and Pico CSS, with the MIT license (the license file is in each folder). The library does not contain them.
+
 ## HarfBuzz
 
 ```text

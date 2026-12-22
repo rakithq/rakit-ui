@@ -403,6 +403,7 @@ class Expander {
                 .parent = parent,
                 .first_child = no_node,
                 .next_sibling = no_node,
+                .previous_sibling = no_node,
                 .first_attribute = first_attribute,
                 .attribute_count = node.attribute_count,
                 .position = node.position,
@@ -415,12 +416,7 @@ class Expander {
             return std::unexpected(tracked.error());
         }
         NodeIndex& last = parent == no_node ? last_root_ : last_children_[parent];
-        if (last != no_node) {
-            nodes_[last].next_sibling = index;
-        } else if (parent != no_node) {
-            nodes_[parent].first_child = index;
-        }
-        last = index;
+        link_after(nodes_.span(), index, last);
         return index;
     }
 

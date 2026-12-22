@@ -1,12 +1,14 @@
 #pragma once
 
 #include "core/dom.hpp"
+#include "core/grid.hpp"
 #include "core/inline_content.hpp"
 #include "core/style.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 namespace rakit::ui {
@@ -80,13 +82,21 @@ struct GlyphPlace {
     float y;
 };
 
+// The baseline of content with no line. A baseline can be negative: it can be
+// over the top of the box.
+constexpr float no_baseline = std::numeric_limits<float>::lowest();
+
 // The result of the layout of the content of a box.
 struct ContentResult {
     float content_height = 0.0F;
+    // For a row of flex items with a single line, the content height with
+    // stretched items that have no content. For a grid, the height of its rows.
+    // Else 0.
+    float fixed_height = 0.0F;
     // The first and the last baseline of the content, from the top of the
-    // border box, or a negative value when the content has no line.
-    float first_baseline = -1.0F;
-    float last_baseline = -1.0F;
+    // border box, or no_baseline when the content has no line.
+    float first_baseline = no_baseline;
+    float last_baseline = no_baseline;
     // The top margin of the box, with the margins at the top of its first
     // children that collapse with it in a block container; and the bottom
     // margins of the last children of a block container.
@@ -116,6 +126,9 @@ struct ReplacedSize {
     float width = 0.0F;
     float height = 0.0F;
 };
+
+// The value of LayoutScratch::grid for a node that is not a grid.
+constexpr std::uint32_t no_grid = std::numeric_limits<std::uint32_t>::max();
 
 // The working state of the layout for one node. Only compute_layout() uses
 // it; the caller gives the memory, so that the layout needs no allocation.
@@ -168,6 +181,8 @@ struct LayoutScratch {
     std::array<ContentResult, 3> measure_results{};
     std::uint8_t measure_count = 0;
     std::uint8_t next_measure = 0;
+    // The grid of a grid container in the GridPlan, or no_grid.
+    std::uint32_t grid = no_grid;
     // The state of a flex item during the layout of its container, in px of
     // the content box.
     float flex_base = 0.0F;
@@ -191,6 +206,8 @@ struct LayoutScratch {
     // The distance from the top of the line to the baseline of its items
     // with align-self: baseline.
     float line_baseline = 0.0F;
+    // The cross size of the line with stretched items that have no content.
+    float fixed_cross = 0.0F;
 };
 
 // The deepest element that gets a box. The layout calls itself for each
@@ -199,18 +216,20 @@ struct LayoutScratch {
 constexpr std::uint32_t max_layout_depth = 256;
 
 // Computes the box of each node of a DOM from the computed styles, as block,
-// inline and flex layout of CSS, and the place of each glyph of the inline
+// inline, flex and grid layout of CSS, and the place of each glyph of the inline
 // content. The top-level elements are in a block of the size of the
 // viewport. `styles`, `boxes` and `scratch` have one item for each node, and
 // `places` one item for each glyph of `content`. With no inline content
 // (null), inline-level elements act as blocks. `replaced` has one item for
 // each node, or none: a replaced element gets its natural size, or keeps its
-// aspect ratio when its style gives one size.
+// aspect ratio when its style gives one size. `grids` is from
+// GridPlan::build() with the same nodes, styles and content; without it, a grid
+// container is a block.
 void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
                     const InlineContent* content, const Viewport& viewport,
                     std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
-                    std::span<GlyphPlace> places,
-                    std::span<const ReplacedSize> replaced = {}) noexcept;
+                    std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced = {},
+                    GridPlan* grids = nullptr) noexcept;
 
 // After a change of only the text in the runs of `containers`, with the
 // same nodes and styles, and boxes, scratch and places from compute_layout()

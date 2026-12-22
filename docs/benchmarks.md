@@ -29,6 +29,9 @@ median.
 | --- | --- | --- |
 | `update_changed` | `rkui_update` and `rkui_render` of a 1,000-element screen in which one bound value changed | less than 0.5 ms |
 | `update_unchanged` | The same with no change, and the allocations in it | close to 0 ms, no allocation |
+| `layout_flex` | An update of the same screen after the width of the inventory changed: all boxes get their layout again, with flex layout | (comparison) |
+| `layout_grid` | The same with a CSS grid for the slots and one in each slot | (comparison) |
+| `layout_unchanged` | An update of the screen with the grids with no change | close to 0 ms, no allocation |
 | `parse` | `rkui_document_load` of a 50 KB HTML and CSS screen | less than 5 ms |
 | `list_load` | Load and first frame of a data-for list of 2,000 rows (10,000 elements) | (slow spot) |
 | `list_change` | An update after one value of the list changed | (slow spot) |

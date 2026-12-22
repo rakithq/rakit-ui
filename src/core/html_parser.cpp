@@ -579,6 +579,7 @@ class Parser {
             .parent = open_element_,
             .first_child = no_node,
             .next_sibling = no_node,
+            .previous_sibling = no_node,
             .first_attribute = static_cast<std::uint32_t>(attributes_.size()),
             .attribute_count = 0,
             .position = position,
@@ -592,12 +593,7 @@ class Parser {
         }
         // Link the node after the last child of its parent.
         NodeIndex& last = open_element_ == no_node ? last_root_ : last_children_[open_element_];
-        if (last != no_node) {
-            nodes_[last].next_sibling = index;
-        } else if (open_element_ != no_node) {
-            nodes_[open_element_].first_child = index;
-        }
-        last = index;
+        link_after(nodes_.span(), index, last);
         return index;
     }
 

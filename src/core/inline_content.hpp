@@ -24,7 +24,7 @@ namespace rakit::ui {
 }
 
 // The inline content of a document: the text, the inline elements and the
-// inline-blocks of each block container, with whitespace processed and text
+// atomic boxes of each block container, with whitespace processed and text
 // shaped, ready for line layout. It depends only on the styles, not on the
 // viewport size, so a new layout does not shape the text again.
 
@@ -57,7 +57,8 @@ enum class InlineItemKind : std::uint8_t {
     open,
     // The end of an inline element: its right margin, border and padding.
     close,
-    // An inline-block, which a line holds as one box.
+    // An inline-block, inline-flex or inline-grid, which a line holds as one
+    // box.
     atomic,
     // A forced line break: a br element or a newline that white-space keeps.
     line_break,

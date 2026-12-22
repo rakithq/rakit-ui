@@ -29,6 +29,25 @@ enum class ControlType : std::uint8_t {
 // the library does not know, is a text input, as in HTML.
 ControlType control_type(const Dom& dom, const Node& node) noexcept;
 
+// True for an input that the player must fill in: it has the required
+// attribute, and its type can have it.
+bool is_required(const Dom& dom, const Node& node) noexcept;
+
+// True for an input whose value the player types, also when it is read-only
+// or disabled: a text input, but not a button such as type="submit".
+bool takes_typed_text(const Dom& dom, const Node& node) noexcept;
+
+// True for an input with a text that the player can change.
+bool is_read_write(const Dom& dom, const Node& node) noexcept;
+
+// True for an input with the placeholder attribute, whose type can have it.
+bool has_placeholder(const Dom& dom, const Node& node) noexcept;
+
+// True when a form checks the value of a node, so that it is valid or not
+// valid: an input or a submit button that the player can change. The library
+// does not know the state of the types radio and file, so they are not.
+bool has_validity(const Dom& dom, const Node& node) noexcept;
+
 // The value rules of a range from its min, max and step attributes, as in
 // HTML: min 0, max 100 and step 1 when an attribute is missing or not a
 // valid number, max at least min, and a step that is not above 0 is 1.

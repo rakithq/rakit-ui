@@ -1,10 +1,16 @@
 #include "core/style.hpp"
 
 #include "core/color.hpp"
+#include "core/color_mixes.hpp"
 #include "core/css_tokenizer.hpp"
+#include "core/css_units.hpp"
 #include "core/easing.hpp"
+#include "core/length.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
+#include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"
+#include "core/track_lists.hpp"
 
 #include <algorithm>
 #include <array>
@@ -48,6 +54,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "min-height", .property = Property::min_height},
     PropertyInfo{.name = "max-width", .property = Property::max_width},
     PropertyInfo{.name = "max-height", .property = Property::max_height},
+    PropertyInfo{.name = "aspect-ratio", .property = Property::aspect_ratio},
     PropertyInfo{.name = "margin-top", .property = Property::margin_top},
     PropertyInfo{.name = "margin-right", .property = Property::margin_right},
     PropertyInfo{.name = "margin-bottom", .property = Property::margin_bottom},
@@ -79,6 +86,17 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "align-items", .property = Property::align_items},
     PropertyInfo{.name = "align-self", .property = Property::align_self},
     PropertyInfo{.name = "align-content", .property = Property::align_content},
+    PropertyInfo{.name = "justify-items", .property = Property::justify_items},
+    PropertyInfo{.name = "justify-self", .property = Property::justify_self},
+    PropertyInfo{.name = "grid-template-columns", .property = Property::grid_template_columns},
+    PropertyInfo{.name = "grid-template-rows", .property = Property::grid_template_rows},
+    PropertyInfo{.name = "grid-auto-columns", .property = Property::grid_auto_columns},
+    PropertyInfo{.name = "grid-auto-rows", .property = Property::grid_auto_rows},
+    PropertyInfo{.name = "grid-auto-flow", .property = Property::grid_auto_flow},
+    PropertyInfo{.name = "grid-row-start", .property = Property::grid_row_start},
+    PropertyInfo{.name = "grid-row-end", .property = Property::grid_row_end},
+    PropertyInfo{.name = "grid-column-start", .property = Property::grid_column_start},
+    PropertyInfo{.name = "grid-column-end", .property = Property::grid_column_end},
     PropertyInfo{.name = "position", .property = Property::position},
     PropertyInfo{.name = "top", .property = Property::top},
     PropertyInfo{.name = "right", .property = Property::right},
@@ -141,6 +159,136 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
     PropertyInfo{.name = "inset", .property = Property::inset},
+    PropertyInfo{.name = "grid-template", .property = Property::grid_template},
+    PropertyInfo{.name = "grid-row", .property = Property::grid_row},
+    PropertyInfo{.name = "grid-column", .property = Property::grid_column},
+    PropertyInfo{.name = "grid-area", .property = Property::grid_area},
+    PropertyInfo{.name = "place-items", .property = Property::place_items},
+    PropertyInfo{.name = "place-self", .property = Property::place_self},
+    PropertyInfo{.name = "place-content", .property = Property::place_content},
+    PropertyInfo{.name = "margin-inline", .property = Property::margin_inline},
+    PropertyInfo{.name = "margin-block", .property = Property::margin_block},
+    PropertyInfo{.name = "padding-inline", .property = Property::padding_inline},
+    PropertyInfo{.name = "padding-block", .property = Property::padding_block},
+    PropertyInfo{.name = "inset-inline", .property = Property::inset_inline},
+    PropertyInfo{.name = "inset-block", .property = Property::inset_block},
+    PropertyInfo{.name = "border-inline-width", .property = Property::border_inline_width},
+    PropertyInfo{.name = "border-block-width", .property = Property::border_block_width},
+    PropertyInfo{.name = "border-inline-style", .property = Property::border_inline_style},
+    PropertyInfo{.name = "border-block-style", .property = Property::border_block_style},
+    PropertyInfo{.name = "border-inline-color", .property = Property::border_inline_color},
+    PropertyInfo{.name = "border-block-color", .property = Property::border_block_color},
+    PropertyInfo{.name = "border-inline", .property = Property::border_inline},
+    PropertyInfo{.name = "border-block", .property = Property::border_block},
+    PropertyInfo{.name = "inline-size", .property = Property::inline_size},
+    PropertyInfo{.name = "min-inline-size", .property = Property::min_inline_size},
+    PropertyInfo{.name = "max-inline-size", .property = Property::max_inline_size},
+    PropertyInfo{.name = "block-size", .property = Property::block_size},
+    PropertyInfo{.name = "min-block-size", .property = Property::min_block_size},
+    PropertyInfo{.name = "max-block-size", .property = Property::max_block_size},
+    PropertyInfo{.name = "margin-block-start", .property = Property::margin_block_start},
+    PropertyInfo{.name = "margin-block-end", .property = Property::margin_block_end},
+    PropertyInfo{.name = "margin-inline-start", .property = Property::margin_inline_start},
+    PropertyInfo{.name = "margin-inline-end", .property = Property::margin_inline_end},
+    PropertyInfo{.name = "padding-block-start", .property = Property::padding_block_start},
+    PropertyInfo{.name = "padding-block-end", .property = Property::padding_block_end},
+    PropertyInfo{.name = "padding-inline-start", .property = Property::padding_inline_start},
+    PropertyInfo{.name = "padding-inline-end", .property = Property::padding_inline_end},
+    PropertyInfo{.name = "inset-block-start", .property = Property::inset_block_start},
+    PropertyInfo{.name = "inset-block-end", .property = Property::inset_block_end},
+    PropertyInfo{.name = "inset-inline-start", .property = Property::inset_inline_start},
+    PropertyInfo{.name = "inset-inline-end", .property = Property::inset_inline_end},
+    PropertyInfo{.name = "border-block-start", .property = Property::border_block_start},
+    PropertyInfo{.name = "border-block-end", .property = Property::border_block_end},
+    PropertyInfo{.name = "border-inline-start", .property = Property::border_inline_start},
+    PropertyInfo{.name = "border-inline-end", .property = Property::border_inline_end},
+    PropertyInfo{
+        .name = "border-block-start-width",
+        .property = Property::border_block_start_width,
+    },
+    PropertyInfo{.name = "border-block-end-width", .property = Property::border_block_end_width},
+    PropertyInfo{
+        .name = "border-inline-start-width",
+        .property = Property::border_inline_start_width,
+    },
+    PropertyInfo{.name = "border-inline-end-width", .property = Property::border_inline_end_width},
+    PropertyInfo{
+        .name = "border-block-start-style",
+        .property = Property::border_block_start_style,
+    },
+    PropertyInfo{.name = "border-block-end-style", .property = Property::border_block_end_style},
+    PropertyInfo{
+        .name = "border-inline-start-style",
+        .property = Property::border_inline_start_style,
+    },
+    PropertyInfo{.name = "border-inline-end-style", .property = Property::border_inline_end_style},
+    PropertyInfo{
+        .name = "border-block-start-color",
+        .property = Property::border_block_start_color,
+    },
+    PropertyInfo{.name = "border-block-end-color", .property = Property::border_block_end_color},
+    PropertyInfo{
+        .name = "border-inline-start-color",
+        .property = Property::border_inline_start_color,
+    },
+    PropertyInfo{.name = "border-inline-end-color", .property = Property::border_inline_end_color},
+    PropertyInfo{
+        .name = "border-start-start-radius",
+        .property = Property::border_start_start_radius,
+    },
+    PropertyInfo{.name = "border-start-end-radius", .property = Property::border_start_end_radius},
+    PropertyInfo{.name = "border-end-start-radius", .property = Property::border_end_start_radius},
+    PropertyInfo{.name = "border-end-end-radius", .property = Property::border_end_end_radius},
+    PropertyInfo{.name = "grid-gap", .property = Property::grid_gap},
+    PropertyInfo{.name = "grid-row-gap", .property = Property::grid_row_gap},
+    PropertyInfo{.name = "grid-column-gap", .property = Property::grid_column_gap},
+};
+
+// The property of each logical name from first_logical_name, for text from
+// left to right, and of each old name.
+constexpr std::array<Property, property_count - static_cast<std::size_t>(first_logical_name)>
+    physical_properties = {
+        Property::width,
+        Property::min_width,
+        Property::max_width,
+        Property::height,
+        Property::min_height,
+        Property::max_height,
+        Property::margin_top,
+        Property::margin_bottom,
+        Property::margin_left,
+        Property::margin_right,
+        Property::padding_top,
+        Property::padding_bottom,
+        Property::padding_left,
+        Property::padding_right,
+        Property::top,
+        Property::bottom,
+        Property::left,
+        Property::right,
+        Property::border_top,
+        Property::border_bottom,
+        Property::border_left,
+        Property::border_right,
+        Property::border_top_width,
+        Property::border_bottom_width,
+        Property::border_left_width,
+        Property::border_right_width,
+        Property::border_top_style,
+        Property::border_bottom_style,
+        Property::border_left_style,
+        Property::border_right_style,
+        Property::border_top_color,
+        Property::border_bottom_color,
+        Property::border_left_color,
+        Property::border_right_color,
+        Property::border_top_left_radius,
+        Property::border_top_right_radius,
+        Property::border_bottom_left_radius,
+        Property::border_bottom_right_radius,
+        Property::gap,
+        Property::row_gap,
+        Property::column_gap,
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -227,6 +375,36 @@ constexpr std::array<Property, 2> flex_flow_longhands = {
     Property::flex_wrap,
 };
 constexpr std::array<Property, 2> gap_longhands = {Property::row_gap, Property::column_gap};
+constexpr std::array<Property, 2> grid_template_longhands = {
+    Property::grid_template_rows,
+    Property::grid_template_columns,
+};
+constexpr std::array<Property, 2> grid_row_longhands = {
+    Property::grid_row_start,
+    Property::grid_row_end,
+};
+constexpr std::array<Property, 2> grid_column_longhands = {
+    Property::grid_column_start,
+    Property::grid_column_end,
+};
+constexpr std::array<Property, 4> grid_area_longhands = {
+    Property::grid_row_start,
+    Property::grid_column_start,
+    Property::grid_row_end,
+    Property::grid_column_end,
+};
+constexpr std::array<Property, 2> place_items_longhands = {
+    Property::align_items,
+    Property::justify_items,
+};
+constexpr std::array<Property, 2> place_self_longhands = {
+    Property::align_self,
+    Property::justify_self,
+};
+constexpr std::array<Property, 2> place_content_longhands = {
+    Property::align_content,
+    Property::justify_content,
+};
 constexpr std::array<Property, 5> font_longhands = {
     Property::font_style,  Property::font_weight, Property::font_size,
     Property::line_height, Property::font_family,
@@ -243,6 +421,57 @@ constexpr std::array<Property, corner_count> radius_longhands = {
     Property::border_top_right_radius,
     Property::border_bottom_right_radius,
     Property::border_bottom_left_radius,
+};
+// The start and the end of two logical sides.
+constexpr std::array<Property, 2> margin_inline_longhands = {
+    Property::margin_left,
+    Property::margin_right,
+};
+constexpr std::array<Property, 2> margin_block_longhands = {
+    Property::margin_top,
+    Property::margin_bottom,
+};
+constexpr std::array<Property, 2> padding_inline_longhands = {
+    Property::padding_left,
+    Property::padding_right,
+};
+constexpr std::array<Property, 2> padding_block_longhands = {
+    Property::padding_top,
+    Property::padding_bottom,
+};
+constexpr std::array<Property, 2> inset_inline_longhands = {Property::left, Property::right};
+constexpr std::array<Property, 2> inset_block_longhands = {Property::top, Property::bottom};
+constexpr std::array<Property, 2> border_inline_width_longhands = {
+    Property::border_left_width,
+    Property::border_right_width,
+};
+constexpr std::array<Property, 2> border_block_width_longhands = {
+    Property::border_top_width,
+    Property::border_bottom_width,
+};
+constexpr std::array<Property, 2> border_inline_style_longhands = {
+    Property::border_left_style,
+    Property::border_right_style,
+};
+constexpr std::array<Property, 2> border_block_style_longhands = {
+    Property::border_top_style,
+    Property::border_bottom_style,
+};
+constexpr std::array<Property, 2> border_inline_color_longhands = {
+    Property::border_left_color,
+    Property::border_right_color,
+};
+constexpr std::array<Property, 2> border_block_color_longhands = {
+    Property::border_top_color,
+    Property::border_bottom_color,
+};
+constexpr std::array<Property, 6> border_inline_longhands = {
+    Property::border_left_width,  Property::border_left_style,  Property::border_left_color,
+    Property::border_right_width, Property::border_right_style, Property::border_right_color,
+};
+constexpr std::array<Property, 6> border_block_longhands = {
+    Property::border_top_width,    Property::border_top_style,    Property::border_top_color,
+    Property::border_bottom_width, Property::border_bottom_style, Property::border_bottom_color,
 };
 
 std::size_t offset_from(Property property, Property first) noexcept {
@@ -283,6 +512,16 @@ class Components {
         return parts_.at(index).size() == 1 ? parts_.at(index).data() : nullptr;
     }
 
+    // Only the `count` parts from `first`.
+    [[nodiscard]] Components only(std::size_t first, std::size_t count = 1) const noexcept {
+        Components result;
+        for (std::size_t index = 0; index < count; ++index) {
+            result.parts_.at(index) = parts_.at(first + index);
+        }
+        result.count_ = count;
+        return result;
+    }
+
   private:
     std::array<std::span<const Token>, capacity> parts_{};
     std::size_t count_ = 0;
@@ -295,129 +534,99 @@ struct LengthRules {
     bool allow_percent;
 };
 
-struct UnitInfo {
-    std::string_view name;
-    // The factor to px. 0 for a unit that depends on the context.
-    double to_pixels;
-};
-
-constexpr double pixels_per_inch = 96.0;
-constexpr double centimeters_per_inch = 2.54;
-constexpr double points_per_inch = 72.0;
-constexpr double picas_per_inch = 6.0;
-constexpr double millimeters_per_centimeter = 10.0;
-constexpr double quarters_per_centimeter = 40.0;
-
-constexpr std::array<UnitInfo, 13> units = {
-    UnitInfo{.name = "px", .to_pixels = 1.0},
-    UnitInfo{.name = "em", .to_pixels = 0.0},
-    UnitInfo{.name = "rem", .to_pixels = 0.0},
-    UnitInfo{.name = "vw", .to_pixels = 0.0},
-    UnitInfo{.name = "vh", .to_pixels = 0.0},
-    UnitInfo{.name = "vmin", .to_pixels = 0.0},
-    UnitInfo{.name = "vmax", .to_pixels = 0.0},
-    UnitInfo{.name = "in", .to_pixels = pixels_per_inch},
-    UnitInfo{.name = "cm", .to_pixels = pixels_per_inch / centimeters_per_inch},
-    UnitInfo{
-        .name = "mm",
-        .to_pixels = pixels_per_inch / centimeters_per_inch / millimeters_per_centimeter,
-    },
-    UnitInfo{
-        .name = "q",
-        .to_pixels = pixels_per_inch / centimeters_per_inch / quarters_per_centimeter,
-    },
-    UnitInfo{.name = "pt", .to_pixels = pixels_per_inch / points_per_inch},
-    UnitInfo{.name = "pc", .to_pixels = pixels_per_inch / picas_per_inch},
-};
-
-// The px in one unit of a length that depends on the context, such as em.
-double context_unit(std::string_view unit, const ValueContext& context) noexcept {
-    constexpr double hundred = 100.0;
-    const auto width = static_cast<double>(context.viewport.width);
-    const auto height = static_cast<double>(context.viewport.height);
-    if (equals_ignoring_ascii_case(unit, "em")) {
-        return static_cast<double>(context.font_size);
-    }
-    if (equals_ignoring_ascii_case(unit, "rem")) {
-        return static_cast<double>(context.root_font_size);
-    }
-    if (equals_ignoring_ascii_case(unit, "vw")) {
-        return width / hundred;
-    }
-    if (equals_ignoring_ascii_case(unit, "vh")) {
-        return height / hundred;
-    }
-    if (equals_ignoring_ascii_case(unit, "vmin")) {
-        return std::min(width, height) / hundred;
-    }
-    return std::max(width, height) / hundred;
+// The nearest value from -max_length to max_length (CSS Values 4, sections
+// 5.1 and 10.12): style sheets use a very large length for "as much as
+// possible", such as the radius of a round button.
+float limited(double value) noexcept {
+    constexpr auto limit = static_cast<double>(max_length);
+    return static_cast<float>(std::clamp(value, -limit, limit));
 }
 
-// Gives ValueResult::too_large for a value whose size is more than
-// max_length. A NaN or an infinite value is too large too.
-std::expected<float, ValueResult> limited(double value) noexcept {
-    const double size = value < 0.0 ? -value : value;
-    if (!(size <= static_cast<double>(max_length))) {
-        return std::unexpected(ValueResult::too_large);
+// The number of `token` for a value of 0 or more. A negative number is not
+// valid, but the result of a math function goes to 0.
+std::expected<double, ValueResult> non_negative_number(const Token& token) noexcept {
+    if (token.number >= 0.0) {
+        return token.number;
     }
-    return static_cast<float>(value);
+    if (!token.computed) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return 0.0;
+}
+
+// True for a 0 with no unit that the author wrote, which can be a length or
+// an angle.
+bool is_plain_zero(const Token& token) noexcept {
+    return token.type == TokenType::number && token.number == 0.0 && !token.computed;
+}
+
+// The number of a dimension in px, degrees or seconds. Gives
+// ValueResult::invalid when the unit is not of the kind `kind`.
+std::expected<double, ValueResult> dimension_value(const Token& token, UnitKind kind,
+                                                   const ValueContext& context) noexcept {
+    const CssUnit unit =
+        token.type == TokenType::dimension ? find_unit(token.value, context) : CssUnit();
+    if (unit.kind != kind) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return token.number * unit.factor;
 }
 
 // A length such as "10px", "1.5em" or "0", or a percentage such as "50%".
 LengthResult parse_length(const Token& token, const ValueContext& context,
                           LengthRules rules) noexcept {
-    if (token.type == TokenType::number && token.number == 0.0) {
+    if (is_plain_zero(token)) {
         return pixels(0.0F);
     }
+    if (token.type == TokenType::math_length && rules.allow_percent) {
+        // It can be negative. The layout and the paint then use 0 where a
+        // negative value is not allowed.
+        return context.math_lengths[static_cast<std::size_t>(token.number)];
+    }
     const bool percent = token.type == TokenType::percentage && rules.allow_percent;
-    if ((!percent && token.type != TokenType::dimension) ||
-        (!rules.allow_negative && token.number < 0.0)) {
+    std::expected<double, ValueResult> number = token.number;
+    if (!percent) {
+        number = dimension_value(token, UnitKind::length, context);
+    }
+    if (!number || (!rules.allow_negative && token.number < 0.0 && !token.computed)) {
         return std::unexpected(ValueResult::invalid);
     }
-    if (percent) {
-        const std::expected<float, ValueResult> value = limited(token.number);
-        if (!value) {
-            return std::unexpected(value.error());
-        }
-        return Length{.value = *value, .type = LengthType::percent};
-    }
-    // CSS units do not depend on case.
-    // A loop and not std::ranges::find_if, whose iterator is not a pointer
-    // with all standard libraries.
-    const UnitInfo* unit = nullptr;
-    for (const UnitInfo& info : units) {
-        if (equals_ignoring_ascii_case(token.value, info.name)) {
-            unit = &info;
-            break;
-        }
-    }
-    if (unit == nullptr) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    const double factor =
-        unit->to_pixels != 0.0 ? unit->to_pixels : context_unit(token.value, context);
-    const std::expected<float, ValueResult> value = limited(token.number * factor);
-    if (!value) {
-        return std::unexpected(value.error());
-    }
-    return pixels(*value);
+    return Length{
+        .value = limited(rules.allow_negative ? *number : std::max(*number, 0.0)),
+        .type = percent ? LengthType::percent : LengthType::pixels,
+    };
 }
 
-// A width or a height: auto, or a length or percentage of 0 or more.
-LengthResult parse_size(const Token& token, const ValueContext& context) noexcept {
-    if (is_ident(token, "auto")) {
-        return keyword_length(LengthType::auto_value);
+// A length or percentage of 0 or more, or the keyword `word`, which gives
+// `type`.
+LengthResult parse_length_or(const Token& token, std::string_view word, LengthType type,
+                             const ValueContext& context) noexcept {
+    if (is_ident(token, word)) {
+        return keyword_length(type);
     }
     return parse_length(token, context,
                         LengthRules{.allow_negative = false, .allow_percent = true});
 }
 
-LengthResult parse_max_size(const Token& token, const ValueContext& context) noexcept {
-    if (is_ident(token, "none")) {
-        return keyword_length(LengthType::none);
+// A width, a height or one of their limits: a length or percentage of 0 or
+// more, a size of the content, or the keyword `word`, which gives `type`.
+LengthResult parse_size(const Token& token, std::string_view word, LengthType type,
+                        const ValueContext& context) noexcept {
+    constexpr std::array<std::pair<std::string_view, LengthType>, 6> content_sizes = {
+        std::pair<std::string_view, LengthType>{"min-content", LengthType::min_content},
+        {"max-content", LengthType::max_content},
+        {"fit-content", LengthType::fit_content},
+        // The older names, which Chrome reads too.
+        {"-webkit-min-content", LengthType::min_content},
+        {"-webkit-max-content", LengthType::max_content},
+        {"-webkit-fit-content", LengthType::fit_content},
+    };
+    for (const auto& [name, size] : content_sizes) {
+        if (is_ident(token, name)) {
+            return keyword_length(size);
+        }
     }
-    return parse_length(token, context,
-                        LengthRules{.allow_negative = false, .allow_percent = true});
+    return parse_length_or(token, word, type, context);
 }
 
 LengthResult parse_margin(const Token& token, const ValueContext& context) noexcept {
@@ -433,18 +642,14 @@ LengthResult parse_padding(const Token& token, const ValueContext& context) noex
 }
 
 LengthResult parse_gap(const Token& token, const ValueContext& context) noexcept {
-    if (is_ident(token, "normal")) {
-        return keyword_length(LengthType::normal);
-    }
-    return parse_length(token, context,
-                        LengthRules{.allow_negative = false, .allow_percent = true});
+    return parse_length_or(token, "normal", LengthType::normal, context);
 }
 
 LengthResult parse_flex_basis(const Token& token, const ValueContext& context) noexcept {
     if (is_ident(token, "content")) {
         return keyword_length(LengthType::content);
     }
-    return parse_size(token, context);
+    return parse_length_or(token, "auto", LengthType::auto_value, context);
 }
 
 // A radius of a corner: a length or percentage of 0 or more.
@@ -497,13 +702,27 @@ float font_size_keyword(const Token& token) noexcept {
     return 0.0F;
 }
 
+// The nearest integer. A value in the middle goes up, as in Chrome.
+double rounded_up_at_half(double value) noexcept {
+    constexpr double half = 0.5;
+    const std::array<double, 2> arguments = {value + half, 1.0};
+    return apply_math(MathFunction::round_down, arguments);
+}
+
+// The px of a length of 0 or more whose percentage is a part of the font
+// size.
+float length_of_font_size(const Length& length, const ValueContext& context) noexcept {
+    const double size =
+        resolve_length(length, static_cast<double>(context.font_size), context.formulas);
+    return limited(std::max(size, 0.0));
+}
+
 // The font size: em and percentages are parts of the font size of the
 // parent, in `context.font_size`.
 std::expected<float, ValueResult> parse_font_size(const Token& token,
                                                   const ValueContext& context) noexcept {
     // A browser uses this ratio between two sizes for smaller and larger.
     constexpr float relative_ratio = 1.2F;
-    constexpr double hundred = 100.0;
     if (const float keyword = font_size_keyword(token); keyword != 0.0F) {
         return keyword;
     }
@@ -518,11 +737,7 @@ std::expected<float, ValueResult> parse_font_size(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    if (length->type == LengthType::percent) {
-        return limited(static_cast<double>(context.font_size) * static_cast<double>(length->value) /
-                       hundred);
-    }
-    return length->value;
+    return length_of_font_size(*length, context);
 }
 
 // An alpha value: a number or a percentage, clamped to the range from 0 to 1.
@@ -539,283 +754,137 @@ std::expected<float, ValueResult> parse_alpha(const Token& token) noexcept {
     return static_cast<float>(std::clamp(value, 0.0, 1.0));
 }
 
-// A z-index: auto, or an integer. A value out of the range of int32 takes
-// the nearest value in it, as in Chrome.
+// An integer. A value out of the range of int32 takes the nearest value in
+// it, as in Chrome.
+std::expected<std::int32_t, ValueResult> parse_integer(const Token& token) noexcept {
+    // The text of an integer has only digits and a sign.
+    std::string_view digits = token.text;
+    if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
+        digits.remove_prefix(1);
+    }
+    const bool is_integer =
+        !digits.empty() && std::ranges::all_of(digits, [](char character) noexcept {
+            return character >= '0' && character <= '9';
+        });
+    if (token.type != TokenType::number || (!token.computed && !is_integer)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const double number =
+        std::clamp(token.number, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
+                   static_cast<double>(std::numeric_limits<std::int32_t>::max()));
+    return static_cast<std::int32_t>(rounded_up_at_half(number));
+}
+
+// A z-index: auto, or an integer.
 std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style) noexcept {
     if (is_ident(token, "auto")) {
         style.z_index_auto = true;
         style.z_index = 0;
         return {};
     }
-    std::string_view digits = token.text;
-    if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
-        digits.remove_prefix(1);
-    }
-    if (token.type != TokenType::number || digits.empty() ||
-        !std::ranges::all_of(
-            digits, [](char character) noexcept { return character >= '0' && character <= '9'; })) {
-        return std::unexpected(ValueResult::invalid);
+    const std::expected<std::int32_t, ValueResult> number = parse_integer(token);
+    if (!number) {
+        return std::unexpected(number.error());
     }
     style.z_index_auto = false;
-    style.z_index = static_cast<std::int32_t>(
-        std::clamp(token.number, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
-                   static_cast<double>(std::numeric_limits<std::int32_t>::max())));
+    style.z_index = *number;
     return {};
 }
 
 std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
-    if (token.type != TokenType::number || token.number < 0.0) {
+    if (token.type != TokenType::number) {
         return std::unexpected(ValueResult::invalid);
     }
-    return limited(token.number);
+    const std::expected<double, ValueResult> number = non_negative_number(token);
+    if (!number) {
+        return std::unexpected(number.error());
+    }
+    return limited(*number);
 }
 
-struct NamedColor {
-    std::string_view name;
-    std::uint32_t rgb;
-};
-
-// The named colors of CSS Color 4, section 6.1.
-constexpr std::array<NamedColor, 148> named_colors = {
-    {
-        {.name = "aliceblue", .rgb = 0xF0F8FF},
-        {.name = "antiquewhite", .rgb = 0xFAEBD7},
-        {.name = "aqua", .rgb = 0x00FFFF},
-        {.name = "aquamarine", .rgb = 0x7FFFD4},
-        {.name = "azure", .rgb = 0xF0FFFF},
-        {.name = "beige", .rgb = 0xF5F5DC},
-        {.name = "bisque", .rgb = 0xFFE4C4},
-        {.name = "black", .rgb = 0x000000},
-        {.name = "blanchedalmond", .rgb = 0xFFEBCD},
-        {.name = "blue", .rgb = 0x0000FF},
-        {.name = "blueviolet", .rgb = 0x8A2BE2},
-        {.name = "brown", .rgb = 0xA52A2A},
-        {.name = "burlywood", .rgb = 0xDEB887},
-        {.name = "cadetblue", .rgb = 0x5F9EA0},
-        {.name = "chartreuse", .rgb = 0x7FFF00},
-        {.name = "chocolate", .rgb = 0xD2691E},
-        {.name = "coral", .rgb = 0xFF7F50},
-        {.name = "cornflowerblue", .rgb = 0x6495ED},
-        {.name = "cornsilk", .rgb = 0xFFF8DC},
-        {.name = "crimson", .rgb = 0xDC143C},
-        {.name = "cyan", .rgb = 0x00FFFF},
-        {.name = "darkblue", .rgb = 0x00008B},
-        {.name = "darkcyan", .rgb = 0x008B8B},
-        {.name = "darkgoldenrod", .rgb = 0xB8860B},
-        {.name = "darkgray", .rgb = 0xA9A9A9},
-        {.name = "darkgreen", .rgb = 0x006400},
-        {.name = "darkgrey", .rgb = 0xA9A9A9},
-        {.name = "darkkhaki", .rgb = 0xBDB76B},
-        {.name = "darkmagenta", .rgb = 0x8B008B},
-        {.name = "darkolivegreen", .rgb = 0x556B2F},
-        {.name = "darkorange", .rgb = 0xFF8C00},
-        {.name = "darkorchid", .rgb = 0x9932CC},
-        {.name = "darkred", .rgb = 0x8B0000},
-        {.name = "darksalmon", .rgb = 0xE9967A},
-        {.name = "darkseagreen", .rgb = 0x8FBC8F},
-        {.name = "darkslateblue", .rgb = 0x483D8B},
-        {.name = "darkslategray", .rgb = 0x2F4F4F},
-        {.name = "darkslategrey", .rgb = 0x2F4F4F},
-        {.name = "darkturquoise", .rgb = 0x00CED1},
-        {.name = "darkviolet", .rgb = 0x9400D3},
-        {.name = "deeppink", .rgb = 0xFF1493},
-        {.name = "deepskyblue", .rgb = 0x00BFFF},
-        {.name = "dimgray", .rgb = 0x696969},
-        {.name = "dimgrey", .rgb = 0x696969},
-        {.name = "dodgerblue", .rgb = 0x1E90FF},
-        {.name = "firebrick", .rgb = 0xB22222},
-        {.name = "floralwhite", .rgb = 0xFFFAF0},
-        {.name = "forestgreen", .rgb = 0x228B22},
-        {.name = "fuchsia", .rgb = 0xFF00FF},
-        {.name = "gainsboro", .rgb = 0xDCDCDC},
-        {.name = "ghostwhite", .rgb = 0xF8F8FF},
-        {.name = "gold", .rgb = 0xFFD700},
-        {.name = "goldenrod", .rgb = 0xDAA520},
-        {.name = "gray", .rgb = 0x808080},
-        {.name = "green", .rgb = 0x008000},
-        {.name = "greenyellow", .rgb = 0xADFF2F},
-        {.name = "grey", .rgb = 0x808080},
-        {.name = "honeydew", .rgb = 0xF0FFF0},
-        {.name = "hotpink", .rgb = 0xFF69B4},
-        {.name = "indianred", .rgb = 0xCD5C5C},
-        {.name = "indigo", .rgb = 0x4B0082},
-        {.name = "ivory", .rgb = 0xFFFFF0},
-        {.name = "khaki", .rgb = 0xF0E68C},
-        {.name = "lavender", .rgb = 0xE6E6FA},
-        {.name = "lavenderblush", .rgb = 0xFFF0F5},
-        {.name = "lawngreen", .rgb = 0x7CFC00},
-        {.name = "lemonchiffon", .rgb = 0xFFFACD},
-        {.name = "lightblue", .rgb = 0xADD8E6},
-        {.name = "lightcoral", .rgb = 0xF08080},
-        {.name = "lightcyan", .rgb = 0xE0FFFF},
-        {.name = "lightgoldenrodyellow", .rgb = 0xFAFAD2},
-        {.name = "lightgray", .rgb = 0xD3D3D3},
-        {.name = "lightgreen", .rgb = 0x90EE90},
-        {.name = "lightgrey", .rgb = 0xD3D3D3},
-        {.name = "lightpink", .rgb = 0xFFB6C1},
-        {.name = "lightsalmon", .rgb = 0xFFA07A},
-        {.name = "lightseagreen", .rgb = 0x20B2AA},
-        {.name = "lightskyblue", .rgb = 0x87CEFA},
-        {.name = "lightslategray", .rgb = 0x778899},
-        {.name = "lightslategrey", .rgb = 0x778899},
-        {.name = "lightsteelblue", .rgb = 0xB0C4DE},
-        {.name = "lightyellow", .rgb = 0xFFFFE0},
-        {.name = "lime", .rgb = 0x00FF00},
-        {.name = "limegreen", .rgb = 0x32CD32},
-        {.name = "linen", .rgb = 0xFAF0E6},
-        {.name = "magenta", .rgb = 0xFF00FF},
-        {.name = "maroon", .rgb = 0x800000},
-        {.name = "mediumaquamarine", .rgb = 0x66CDAA},
-        {.name = "mediumblue", .rgb = 0x0000CD},
-        {.name = "mediumorchid", .rgb = 0xBA55D3},
-        {.name = "mediumpurple", .rgb = 0x9370DB},
-        {.name = "mediumseagreen", .rgb = 0x3CB371},
-        {.name = "mediumslateblue", .rgb = 0x7B68EE},
-        {.name = "mediumspringgreen", .rgb = 0x00FA9A},
-        {.name = "mediumturquoise", .rgb = 0x48D1CC},
-        {.name = "mediumvioletred", .rgb = 0xC71585},
-        {.name = "midnightblue", .rgb = 0x191970},
-        {.name = "mintcream", .rgb = 0xF5FFFA},
-        {.name = "mistyrose", .rgb = 0xFFE4E1},
-        {.name = "moccasin", .rgb = 0xFFE4B5},
-        {.name = "navajowhite", .rgb = 0xFFDEAD},
-        {.name = "navy", .rgb = 0x000080},
-        {.name = "oldlace", .rgb = 0xFDF5E6},
-        {.name = "olive", .rgb = 0x808000},
-        {.name = "olivedrab", .rgb = 0x6B8E23},
-        {.name = "orange", .rgb = 0xFFA500},
-        {.name = "orangered", .rgb = 0xFF4500},
-        {.name = "orchid", .rgb = 0xDA70D6},
-        {.name = "palegoldenrod", .rgb = 0xEEE8AA},
-        {.name = "palegreen", .rgb = 0x98FB98},
-        {.name = "paleturquoise", .rgb = 0xAFEEEE},
-        {.name = "palevioletred", .rgb = 0xDB7093},
-        {.name = "papayawhip", .rgb = 0xFFEFD5},
-        {.name = "peachpuff", .rgb = 0xFFDAB9},
-        {.name = "peru", .rgb = 0xCD853F},
-        {.name = "pink", .rgb = 0xFFC0CB},
-        {.name = "plum", .rgb = 0xDDA0DD},
-        {.name = "powderblue", .rgb = 0xB0E0E6},
-        {.name = "purple", .rgb = 0x800080},
-        {.name = "rebeccapurple", .rgb = 0x663399},
-        {.name = "red", .rgb = 0xFF0000},
-        {.name = "rosybrown", .rgb = 0xBC8F8F},
-        {.name = "royalblue", .rgb = 0x4169E1},
-        {.name = "saddlebrown", .rgb = 0x8B4513},
-        {.name = "salmon", .rgb = 0xFA8072},
-        {.name = "sandybrown", .rgb = 0xF4A460},
-        {.name = "seagreen", .rgb = 0x2E8B57},
-        {.name = "seashell", .rgb = 0xFFF5EE},
-        {.name = "sienna", .rgb = 0xA0522D},
-        {.name = "silver", .rgb = 0xC0C0C0},
-        {.name = "skyblue", .rgb = 0x87CEEB},
-        {.name = "slateblue", .rgb = 0x6A5ACD},
-        {.name = "slategray", .rgb = 0x708090},
-        {.name = "slategrey", .rgb = 0x708090},
-        {.name = "snow", .rgb = 0xFFFAFA},
-        {.name = "springgreen", .rgb = 0x00FF7F},
-        {.name = "steelblue", .rgb = 0x4682B4},
-        {.name = "tan", .rgb = 0xD2B48C},
-        {.name = "teal", .rgb = 0x008080},
-        {.name = "thistle", .rgb = 0xD8BFD8},
-        {.name = "tomato", .rgb = 0xFF6347},
-        {.name = "turquoise", .rgb = 0x40E0D0},
-        {.name = "violet", .rgb = 0xEE82EE},
-        {.name = "wheat", .rgb = 0xF5DEB3},
-        {.name = "white", .rgb = 0xFFFFFF},
-        {.name = "whitesmoke", .rgb = 0xF5F5F5},
-        {.name = "yellow", .rgb = 0xFFFF00},
-        {.name = "yellowgreen", .rgb = 0x9ACD32},
-    },
-};
-
-// A color as a name, transparent, currentcolor, in hex (#rgb, #rgba, #rrggbb
-// or #rrggbbaa), or a color function such as rgb(). `component` is one
-// component value: one token, or a function and its arguments.
-std::expected<ColorValue, ValueResult> parse_color(std::span<const Token> component) noexcept {
-    if (component.empty()) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    if (component[0].type == TokenType::function) {
-        const std::expected<Color, ColorFunctionError> color = parse_color_function(component);
-        if (!color) {
-            return std::unexpected(ValueResult::invalid);
+// aspect-ratio: auto || <number> [ / <number> ]? (CSS Sizing 4, section 5.1).
+std::expected<AspectRatio, ValueResult> parse_aspect_ratio(const Components& parts) noexcept {
+    AspectRatio result{.width = 0.0F, .height = 1.0F, .is_auto = false, .has_ratio = false};
+    std::size_t index = 0;
+    // Reads auto, which can be before or after the ratio.
+    const auto read_auto = [&] noexcept {
+        if (!result.is_auto && index < parts.size() && parts.single(index) != nullptr &&
+            is_ident(*parts.single(index), "auto")) {
+            result.is_auto = true;
+            ++index;
         }
-        return ColorValue{.color = *color, .is_current = false};
-    }
-    const Token& token = component[0];
-    constexpr std::uint8_t opaque = 0xFF;
-    if (token.type == TokenType::ident) {
-        if (equals_ignoring_ascii_case(token.value, "transparent")) {
-            return ColorValue{
-                .color = {.red = 0, .green = 0, .blue = 0, .alpha = 0},
-                .is_current = false,
-            };
+    };
+    const auto read_number = [&] noexcept -> std::expected<float, ValueResult> {
+        const Token* token = index < parts.size() ? parts.single(index) : nullptr;
+        ++index;
+        return token != nullptr ? parse_factor(*token) : std::unexpected(ValueResult::invalid);
+    };
+    const auto at_slash = [&] noexcept {
+        const Token* token = index < parts.size() ? parts.single(index) : nullptr;
+        return token != nullptr && token->type == TokenType::delim && token->value == "/";
+    };
+    read_auto();
+    if (index < parts.size()) {
+        const std::expected<float, ValueResult> width = read_number();
+        if (!width) {
+            return std::unexpected(width.error());
         }
-        if (equals_ignoring_ascii_case(token.value, "currentcolor")) {
-            return ColorValue{.color = {}, .is_current = true};
-        }
-        constexpr unsigned red_shift = 16;
-        constexpr unsigned green_shift = 8;
-        constexpr std::uint32_t byte_mask = 0xFF;
-        for (const NamedColor& named : named_colors) {
-            if (equals_ignoring_ascii_case(token.value, named.name)) {
-                return ColorValue{
-                    .color =
-                        {
-                            .red = static_cast<std::uint8_t>((named.rgb >> red_shift) & byte_mask),
-                            .green =
-                                static_cast<std::uint8_t>((named.rgb >> green_shift) & byte_mask),
-                            .blue = static_cast<std::uint8_t>(named.rgb & byte_mask),
-                            .alpha = opaque,
-                        },
-                    .is_current = false,
-                };
+        result.width = *width;
+        if (at_slash()) {
+            ++index;
+            const std::expected<float, ValueResult> height = read_number();
+            if (!height) {
+                return std::unexpected(height.error());
             }
+            result.height = *height;
         }
+        result.has_ratio = true;
+        read_auto();
+    }
+    if (index < parts.size() || (!result.is_auto && !result.has_ratio)) {
         return std::unexpected(ValueResult::invalid);
     }
-    const std::string_view text = token.value;
-    if (token.type != TokenType::hash || !std::ranges::all_of(text, is_hex_digit)) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    // In the short forms, each digit stands for two equal digits: #f80 is
-    // #ff8800. Without an alpha digit, the color is opaque.
-    constexpr std::size_t short_rgb = 3;
-    constexpr std::size_t short_rgba = 4;
-    constexpr std::size_t long_rgb = 6;
-    constexpr std::size_t long_rgba = 8;
-    const bool short_form = text.size() == short_rgb || text.size() == short_rgba;
-    if (!short_form && text.size() != long_rgb && text.size() != long_rgba) {
-        return std::unexpected(ValueResult::invalid);
-    }
-    constexpr std::uint32_t short_form_factor = 0x11;
-    constexpr std::uint32_t digit_base = 16;
-    const std::size_t digits = short_form ? 1 : 2;
-    const auto channel = [&](std::size_t number) noexcept {
-        const std::string_view part = text.substr(std::min(number * digits, text.size()), digits);
-        if (part.empty()) {
-            return opaque;
-        }
-        return static_cast<std::uint8_t>(short_form ? hex_digit_value(part[0]) * short_form_factor
-                                                    : (hex_digit_value(part[0]) * digit_base) +
-                                                          hex_digit_value(part[1]));
-    };
-    return ColorValue{
-        .color = {.red = channel(0), .green = channel(1), .blue = channel(2), .alpha = channel(3)},
-        .is_current = false,
-    };
+    return result;
 }
 
-// A color in which currentcolor is `current`: the color of the element, or
-// of its parent for the color property itself.
-std::expected<Color, ValueResult> parse_resolved_color(std::span<const Token> component,
-                                                       Color current) noexcept {
-    const std::expected<ColorValue, ValueResult> color = parse_color(component);
+// Why a component is not a color, as the result of its value.
+ValueResult result_of(ColorError error) noexcept {
+    return error == ColorError::out_of_memory ? ValueResult::out_of_memory : ValueResult::invalid;
+}
+
+// True when the host had no memory for a color. A parser that tries other
+// forms after a color must stop then: the value can be correct.
+bool has_no_memory(const std::expected<ColorValue, ValueResult>& color) noexcept {
+    return !color && color.error() == ValueResult::out_of_memory;
+}
+
+// A color value. `component` is one component value: one token, or a
+// function and its arguments. currentcolor in a color-mix() is the color of
+// the element.
+std::expected<ColorValue, ValueResult> parse_color_component(std::span<const Token> component,
+                                                             const ValueContext& context) noexcept {
+    const std::expected<ColorValue, ColorError> color =
+        parse_color(component, CurrentColor{.color = context.color, .mixes = context.color_mixes});
     if (!color) {
-        return std::unexpected(color.error());
+        return std::unexpected(result_of(color.error()));
     }
-    return color->is_current ? current : color->color;
+    return *color;
+}
+
+// Reads a color in which currentcolor is `current`: the color of the
+// element, or of its parent for the color property itself. `mix` gets the
+// number of a color-mix() with currentcolor, else 0.
+std::expected<void, ValueResult> read_resolved_color(std::span<const Token> component,
+                                                     Color current, const ValueContext& context,
+                                                     Color& target, std::uint16_t& mix) noexcept {
+    const std::expected<ColorValue, ColorError> color =
+        parse_color(component, CurrentColor{.color = current, .mixes = context.color_mixes});
+    if (!color) {
+        return std::unexpected(result_of(color.error()));
+    }
+    target = color->is_current ? current : color->color;
+    mix = color->mix;
+    return {};
 }
 
 // The target of a -rk-nav-* property: auto (an empty id) or an id selector.
@@ -928,12 +997,26 @@ constexpr std::array<std::pair<std::string_view, Alignment>, 11> align_content_w
     },
 };
 
+constexpr std::array<std::pair<std::string_view, Alignment>, 12> justify_items_words = {
+    {
+        {"normal", Alignment::normal},
+        {"stretch", Alignment::stretch},
+        {"flex-start", Alignment::flex_start},
+        {"flex-end", Alignment::flex_end},
+        {"center", Alignment::center},
+        {"start", Alignment::start},
+        {"end", Alignment::end},
+        {"self-start", Alignment::self_start},
+        {"self-end", Alignment::self_end},
+        {"left", Alignment::left},
+        {"right", Alignment::right},
+        {"baseline", Alignment::baseline},
+    },
+};
+
 // The display values of CSS Display 3 that the library does not support
 // yet. They give display: block with a warning.
-constexpr std::array<std::string_view, 19> block_display_words = {
-    "inline-flex",
-    "grid",
-    "inline-grid",
+constexpr std::array<std::string_view, 16> block_display_words = {
     "flow-root",
     "list-item",
     "contents",
@@ -967,6 +1050,15 @@ std::expected<Display, ValueResult> parse_display(const Token& token) noexcept {
     }
     if (is_ident(token, "inline-block")) {
         return Display::inline_block;
+    }
+    if (is_ident(token, "inline-flex")) {
+        return Display::inline_flex;
+    }
+    if (is_ident(token, "grid")) {
+        return Display::grid;
+    }
+    if (is_ident(token, "inline-grid")) {
+        return Display::inline_grid;
     }
     if (std::ranges::any_of(block_display_words, [&](std::string_view word) noexcept {
             return is_ident(token, word);
@@ -1010,6 +1102,35 @@ parse_alignment(const Components& parts,
         }
     }
     return std::unexpected(ValueResult::invalid);
+}
+
+// grid-auto-flow: row or column, dense, or both in any order.
+std::expected<GridAutoFlow, ValueResult> parse_grid_auto_flow(const Components& parts) noexcept {
+    bool column = false;
+    bool dense = false;
+    bool has_axis = false;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const Token* word = parts.single(index);
+        if (word == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const bool is_column = is_ident(*word, "column");
+        if (is_ident(*word, "dense") && !dense) {
+            dense = true;
+        } else if ((is_column || is_ident(*word, "row")) && !has_axis) {
+            has_axis = true;
+            column = is_column;
+        } else {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    if (column) {
+        return dense ? GridAutoFlow::column_dense : GridAutoFlow::column;
+    }
+    if (!dense && !has_axis) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return dense ? GridAutoFlow::row_dense : GridAutoFlow::row;
 }
 
 constexpr std::array<std::pair<std::string_view, FontStyle>, 3> font_style_words = {
@@ -1095,9 +1216,10 @@ std::expected<float, ValueResult> parse_font_weight(const Token& token,
         }
         return parent < black_limit ? normal_font_weight : bold_font_weight;
     }
-    if (token.type == TokenType::number && token.number >= static_cast<double>(min_font_weight) &&
-        token.number <= static_cast<double>(max_font_weight)) {
-        return static_cast<float>(token.number);
+    const double weight = std::clamp(token.number, static_cast<double>(min_font_weight),
+                                     static_cast<double>(max_font_weight));
+    if (token.type == TokenType::number && (token.computed || token.number == weight)) {
+        return static_cast<float>(weight);
     }
     return std::unexpected(ValueResult::invalid);
 }
@@ -1125,15 +1247,11 @@ std::expected<FontStyle, ValueResult> parse_font_style(const Components& parts) 
 // 0 or more. A percentage is a part of the font size of the element.
 std::expected<LineHeight, ValueResult> parse_line_height(const Token& token,
                                                          const ValueContext& context) noexcept {
-    constexpr double hundred = 100.0;
     if (is_ident(token, "normal")) {
         return LineHeight{.value = 0.0F, .type = LineHeightType::normal};
     }
     if (token.type == TokenType::number) {
-        if (token.number < 0.0) {
-            return std::unexpected(ValueResult::invalid);
-        }
-        const std::expected<float, ValueResult> factor = limited(token.number);
+        const std::expected<float, ValueResult> factor = parse_factor(token);
         if (!factor) {
             return std::unexpected(factor.error());
         }
@@ -1144,15 +1262,10 @@ std::expected<LineHeight, ValueResult> parse_line_height(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    if (length->type == LengthType::percent) {
-        const std::expected<float, ValueResult> pixels = limited(
-            static_cast<double>(context.font_size) * static_cast<double>(length->value) / hundred);
-        if (!pixels) {
-            return std::unexpected(pixels.error());
-        }
-        return LineHeight{.value = *pixels, .type = LineHeightType::pixels};
-    }
-    return LineHeight{.value = length->value, .type = LineHeightType::pixels};
+    return LineHeight{
+        .value = length_of_font_size(*length, context),
+        .type = LineHeightType::pixels,
+    };
 }
 
 // A letter spacing: normal or a length, which can be negative.
@@ -1278,7 +1391,7 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
     std::array<float, max_lengths> lengths{};
     std::size_t length_count = 0;
     bool has_color = false;
-    ColorValue color{.color = {}, .is_current = true};
+    ColorValue color{.color = Color(), .is_current = true, .mix = 0};
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
         const std::span<const Token> component = cursor.next_component();
         const Token& token = component[0];
@@ -1287,8 +1400,12 @@ std::expected<TextShadow, ValueResult> read_shadow(TokenCursor& cursor,
             !has_color &&
             (length_count == 0 ||
              (length_count >= 2 && (cursor.done() || cursor.peek().type == TokenType::comma)));
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(component);
-            parsed && color_place) {
+        const std::expected<ColorValue, ValueResult> parsed =
+            parse_color_component(component, context);
+        if (has_no_memory(parsed)) {
+            return std::unexpected(parsed.error());
+        }
+        if (parsed && color_place) {
             color = *parsed;
             has_color = true;
             continue;
@@ -1368,7 +1485,7 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
         .y = 0.0F,
         .blur = 0.0F,
         .spread = 0.0F,
-        .color = ColorValue{.color = {}, .is_current = true},
+        .color = ColorValue{.color = Color(), .is_current = true, .mix = 0},
         .inset = false,
     };
     while (!cursor.done() && cursor.peek().type != TokenType::comma) {
@@ -1379,8 +1496,12 @@ std::expected<BoxShadow, ValueResult> read_box_shadow(TokenCursor& cursor,
             lengths_done = length_count > 0;
             continue;
         }
-        if (const std::expected<ColorValue, ValueResult> parsed = parse_color(component);
-            parsed && !has_color) {
+        const std::expected<ColorValue, ValueResult> parsed =
+            parse_color_component(component, context);
+        if (has_no_memory(parsed)) {
+            return std::unexpected(parsed.error());
+        }
+        if (parsed && !has_color) {
             shadow.color = *parsed;
             has_color = true;
             lengths_done = length_count > 0;
@@ -1488,28 +1609,15 @@ std::span<const Token> function_arguments(std::span<const Token> tokens,
 
 // An angle in degrees: deg, grad, rad or turn, or 0 with no unit.
 std::expected<float, ValueResult> parse_angle(const Token& token) noexcept {
-    constexpr double degrees_per_grad = 0.9;
-    constexpr double degrees_per_radian = 57.29577951308232;
-    constexpr double degrees_per_turn = 360.0;
-    if (token.type == TokenType::number && token.number == 0.0) {
+    if (is_plain_zero(token)) {
         return 0.0F;
     }
-    if (token.type != TokenType::dimension) {
-        return std::unexpected(ValueResult::invalid);
+    const std::expected<double, ValueResult> degrees =
+        dimension_value(token, UnitKind::angle, ValueContext());
+    if (!degrees) {
+        return std::unexpected(degrees.error());
     }
-    double factor = 0.0;
-    if (equals_ignoring_ascii_case(token.value, "deg")) {
-        factor = 1.0;
-    } else if (equals_ignoring_ascii_case(token.value, "grad")) {
-        factor = degrees_per_grad;
-    } else if (equals_ignoring_ascii_case(token.value, "rad")) {
-        factor = degrees_per_radian;
-    } else if (equals_ignoring_ascii_case(token.value, "turn")) {
-        factor = degrees_per_turn;
-    } else {
-        return std::unexpected(ValueResult::invalid);
-    }
-    return limited(token.number * factor);
+    return limited(*degrees);
 }
 
 // The direction of a linear gradient: an angle, or "to" and one or two sides.
@@ -1599,6 +1707,40 @@ std::expected<PositionPart, ValueResult> parse_position_part(const Token& token,
     return PositionPart{.length = *length, .axis = 0};
 }
 
+// Reads the offset of `axis` in `position` after its side keyword: a length
+// or a percentage. A formula from the right or bottom side becomes one from
+// the left or top side, as in Chrome, so that a transition finds all formulas
+// from the same side.
+std::expected<void, ValueResult> parse_side_offset(const Token& token, const ValueContext& context,
+                                                   std::size_t axis, Position& position) noexcept {
+    const LengthResult read =
+        parse_length(token, context, LengthRules{.allow_negative = true, .allow_percent = true});
+    if (!read) {
+        return std::unexpected(read.error());
+    }
+    Length& offset = position.offsets.at(axis);
+    offset = *read;
+    if (offset.type != LengthType::formula || !position.from_end.at(axis)) {
+        return {};
+    }
+    position.from_end.at(axis) = false;
+    if (context.formulas == nullptr) {
+        return {};
+    }
+    const std::expected<std::uint16_t, FormulaFailure> number =
+        context.formulas->add_from_end(LengthFormulas::Operand{
+            .formula = offset.formula,
+            .progress = 0.0,
+            .pixels = 0.0,
+            .percent = 0.0,
+        });
+    if (!number) {
+        return std::unexpected(value_result(number.error()));
+    }
+    offset.formula = *number;
+    return {};
+}
+
 // A position of 3 or 4 values from `parts[first]`: a side keyword of each
 // axis, each one with an offset after it, or center with no offset.
 std::expected<Position, ValueResult> parse_side_position(const Components& parts, std::size_t first,
@@ -1635,13 +1777,12 @@ std::expected<Position, ValueResult> parse_side_position(const Components& parts
         // An offset is a length or a percentage, not a keyword.
         const Token* next = index < parts.size() ? parts.single(index) : nullptr;
         if (next != nullptr && next->type != TokenType::ident) {
-            const LengthResult offset = parse_length(
-                *next, context, LengthRules{.allow_negative = true, .allow_percent = true});
-            if (!offset) {
+            ++index;
+            if (const std::expected<void, ValueResult> offset =
+                    parse_side_offset(*next, context, axis, position);
+                !offset) {
                 return std::unexpected(offset.error());
             }
-            position.offsets.at(axis) = *offset;
-            ++index;
         }
     }
     if (centers + static_cast<std::size_t>(given[0]) + static_cast<std::size_t>(given[1]) != 2) {
@@ -1746,7 +1887,7 @@ std::expected<void, ValueResult> check_radial_lengths(const RadialParts& parts,
     image.size = RadialSize::lengths;
     const RadialShape shape = parts.length_count == 1 ? RadialShape::circle : RadialShape::ellipse;
     if ((image.has_shape && image.shape != shape) ||
-        (shape == RadialShape::circle && image.radii[0].type == LengthType::percent)) {
+        (shape == RadialShape::circle && image.radii[0].type != LengthType::pixels)) {
         return std::unexpected(ValueResult::invalid);
     }
     image.shape = shape;
@@ -1826,11 +1967,14 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
     if (parts.size() == 0 || parts.size() > 3) {
         return std::unexpected(ValueResult::invalid);
     }
-    const std::expected<ColorValue, ValueResult> color = parse_color(parts[0]);
+    const std::expected<ColorValue, ValueResult> color = parse_color_component(parts[0], context);
     if (color) {
         list.last_was_hint = false;
         ++list.color_count;
         return add_color_stop(parts, *color, context, image, list.too_many);
+    }
+    if (has_no_memory(color)) {
+        return std::unexpected(color.error());
     }
     const Token* first = parts.single(0);
     if (first == nullptr || parts.size() != 1 || list.last_was_hint ||
@@ -1843,7 +1987,7 @@ std::expected<void, ValueResult> read_stop_argument(const Components& parts,
         parse_length(*first, context, LengthRules{.allow_negative = true, .allow_percent = true});
     if (image.stop_count < max_gradient_stops) {
         image.stops.at(image.stop_count++) = GradientStop{
-            .color = ColorValue{.color = {}, .is_current = false},
+            .color = ColorValue{.color = Color(), .is_current = false, .mix = 0},
             .position = *position,
             .has_position = true,
             .hint = true,
@@ -1894,7 +2038,11 @@ std::expected<void, ValueResult> parse_gradient(std::span<const Token> arguments
         return std::unexpected(ValueResult::invalid);
     }
     // The first argument is a color stop when it starts with a color.
-    if (parse_color(first[0])) {
+    const std::expected<ColorValue, ValueResult> color = parse_color_component(first[0], context);
+    if (has_no_memory(color)) {
+        return std::unexpected(color.error());
+    }
+    if (color) {
         return read_color_stops(arguments, 0, context, image);
     }
     const std::expected<void, ValueResult> start =
@@ -2038,7 +2186,8 @@ std::expected<void, ValueResult> read_transform_argument(const Token& token, std
         if (token.type != TokenType::number) {
             return std::unexpected(ValueResult::invalid);
         }
-        return use_value(limited(token.number), function.factor.at(axis));
+        function.factor.at(axis) = limited(token.number);
+        return {};
     case TransformKind::rotate:
         return use_value(parse_angle(token), function.angle);
     case TransformKind::matrix:
@@ -2282,7 +2431,7 @@ std::expected<void, ValueResult> apply_sides(const Components& parts, Parse pars
 struct BorderParts {
     float width = 3.0F;
     BorderStyle style = BorderStyle::none;
-    ColorValue color{.color = {}, .is_current = true};
+    ColorValue color{.color = Color(), .is_current = true, .mix = 0};
 };
 
 std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
@@ -2308,9 +2457,6 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
             has_width = true;
             continue;
         }
-        if (width.error() == ValueResult::too_large) {
-            return std::unexpected(ValueResult::too_large);
-        }
         if (const auto line = parse_keyword(token, border_style_words); line) {
             if (has_style) {
                 return std::unexpected(ValueResult::invalid);
@@ -2319,8 +2465,12 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
             has_style = true;
             continue;
         }
-        const std::expected<ColorValue, ValueResult> color = parse_color(parts[index]);
-        if (!color || has_color) {
+        const std::expected<ColorValue, ValueResult> color =
+            parse_color_component(parts[index], context);
+        if (!color) {
+            return std::unexpected(color.error());
+        }
+        if (has_color) {
             return std::unexpected(ValueResult::invalid);
         }
         result.color = *color;
@@ -2455,6 +2605,326 @@ std::expected<void, ValueResult> apply_gap(const Components& parts, const ValueC
     return {};
 }
 
+// Reads the columns or rows of grid-template-columns and the three others
+// into the track lists of the document, or only checks them when the value has
+// no document.
+class TrackListParser {
+  public:
+    explicit TrackListParser(const ValueContext& context) noexcept
+        : context_(&context),
+          lists_(context.formulas == nullptr ? nullptr : &context.formulas->track_lists()) {}
+
+    // Gives the number of the list: 0 for `initial`, which is none or auto. A
+    // template can have repeat().
+    std::expected<std::uint16_t, ValueResult>
+    parse(std::span<const Token> value, std::string_view initial, bool is_template) noexcept {
+        const std::span<const Token> tokens = trim_white_space(value);
+        if (tokens.size() == 1 && is_ident(tokens[0], initial)) {
+            return std::uint16_t{0};
+        }
+        if (lists_ != nullptr) {
+            lists_->start();
+        }
+        const std::expected<std::uint32_t, ValueResult> count = read_sizes(tokens, is_template);
+        if (!count) {
+            return std::unexpected(count.error());
+        }
+        // Next to auto-fill or auto-fit, each size must be known before the
+        // items (CSS Grid 1, section 7.2.3.1).
+        if (repeats_to_fit_ && !all_fixed_) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (lists_ == nullptr) {
+            return std::uint16_t{0};
+        }
+        const std::expected<std::uint16_t, TrackListFailure> number = lists_->finish();
+        if (!number) {
+            return std::unexpected(number.error() == TrackListFailure::full
+                                       ? ValueResult::too_many_track_lists
+                                       : ValueResult::out_of_memory);
+        }
+        return *number;
+    }
+
+  private:
+    // Reads one size after the other, and gives the number of columns or rows
+    // with their repeats.
+    // NOLINTNEXTLINE(misc-no-recursion): a repeat() cannot be in another one.
+    std::expected<std::uint32_t, ValueResult> read_sizes(std::span<const Token> tokens,
+                                                         bool allow_repeat) noexcept {
+        std::uint32_t count = 0;
+        std::size_t index = 0;
+        while (index < tokens.size()) {
+            const Token& token = tokens[index];
+            if (token.type == TokenType::whitespace) {
+                ++index;
+                continue;
+            }
+            const std::size_t end = opens_block(token.type) ? block_end(tokens, index) : index + 1;
+            const std::span<const Token> part = tokens.subspan(index, end - index);
+            std::expected<std::uint32_t, ValueResult> added = 1U;
+            if (allow_repeat && is_function(token, "repeat")) {
+                added = read_repeat(function_arguments(part, 0));
+            } else if (const std::expected<void, ValueResult> read = read_size(part); !read) {
+                added = std::unexpected(read.error());
+            }
+            if (!added) {
+                return added;
+            }
+            count += *added;
+            if (count > max_grid_number) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            index = end;
+        }
+        if (count == 0) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return count;
+    }
+
+    // Reads the first argument of repeat(): a number, auto-fill or auto-fit.
+    // A list can have only one repeat() with auto-fill or auto-fit.
+    std::expected<std::uint16_t, ValueResult>
+    read_repeat_count(std::span<const Token> value) noexcept {
+        if (value.size() != 1) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const bool fits = is_ident(value[0], "auto-fit");
+        if (fits || is_ident(value[0], "auto-fill")) {
+            if (std::exchange(repeats_to_fit_, true)) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            return fits ? repeat_auto_fit : repeat_auto_fill;
+        }
+        const std::expected<std::int32_t, ValueResult> repeats = parse_integer(value[0]);
+        if (!repeats) {
+            return std::unexpected(repeats.error());
+        }
+        // The result of a math function goes to 1.
+        const std::int32_t count = value[0].computed ? std::max(*repeats, 1) : *repeats;
+        if (count < 1 || std::cmp_greater(count, max_grid_number)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return static_cast<std::uint16_t>(count);
+    }
+
+    // Reads the arguments of repeat(), and gives the number of columns or rows:
+    // for auto-fill and auto-fit, the smallest one.
+    std::expected<std::uint32_t, ValueResult>
+    // NOLINTNEXTLINE(misc-no-recursion): a repeat() cannot be in another one.
+    read_repeat(std::span<const Token> arguments) noexcept {
+        std::size_t position = 0;
+        const std::span<const Token> first = trim_white_space(next_argument(arguments, position));
+        const std::expected<std::uint16_t, ValueResult> count = read_repeat_count(first);
+        if (!count) {
+            return std::unexpected(count.error());
+        }
+        const std::size_t start = lists_ == nullptr ? 0 : lists_->pending().size();
+        const std::expected<std::uint32_t, ValueResult> size =
+            read_sizes(arguments.subspan(position), false);
+        if (!size) {
+            return size;
+        }
+        if (lists_ != nullptr) {
+            TrackListItem& item = lists_->pending()[start];
+            item.repeat_count = *count;
+            item.repeat_size = static_cast<std::uint16_t>(*size);
+        }
+        return *count >= repeat_auto_fill ? *size : *count * *size;
+    }
+
+    std::expected<void, ValueResult> read_size(std::span<const Token> part) noexcept {
+        const std::expected<TrackSize, ValueResult> size = parse_track_size(part);
+        if (!size) {
+            return std::unexpected(size.error());
+        }
+        all_fixed_ = all_fixed_ && size->kind != TrackSizeKind::fit_content &&
+                     (is_fixed(size->min) || is_fixed(size->max));
+        if (lists_ != nullptr &&
+            !lists_->add(TrackListItem{.size = *size, .repeat_count = 0, .repeat_size = 0})) {
+            return std::unexpected(ValueResult::out_of_memory);
+        }
+        return {};
+    }
+
+    // One size: a single one, minmax() or fit-content().
+    [[nodiscard]] std::expected<TrackSize, ValueResult>
+    parse_track_size(std::span<const Token> part) const noexcept {
+        if (part.size() == 1) {
+            const LengthResult size = parse_breadth(part[0], true);
+            if (!size) {
+                return std::unexpected(size.error());
+            }
+            return TrackSize{.kind = TrackSizeKind::single, .min = *size, .max = *size};
+        }
+        const std::span<const Token> arguments = function_arguments(part, 0);
+        std::size_t position = 0;
+        const std::span<const Token> first = trim_white_space(next_argument(arguments, position));
+        const bool has_second = position > 0 && position <= arguments.size() &&
+                                arguments[position - 1].type == TokenType::comma;
+        const std::span<const Token> second = trim_white_space(arguments.subspan(position));
+        if (is_function(part[0], "minmax") && first.size() == 1 && second.size() == 1) {
+            const LengthResult min = parse_breadth(first[0], false);
+            const LengthResult max = parse_breadth(second[0], true);
+            if (!min || !max) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            return TrackSize{.kind = TrackSizeKind::minmax, .min = *min, .max = *max};
+        }
+        if (is_function(part[0], "fit-content") && first.size() == 1 && !has_second) {
+            const LengthResult limit = parse_padding(first[0], *context_);
+            if (!limit) {
+                return std::unexpected(limit.error());
+            }
+            return TrackSize{
+                .kind = TrackSizeKind::fit_content,
+                .min = keyword_length(LengthType::auto_value),
+                .max = *limit,
+            };
+        }
+        return std::unexpected(ValueResult::invalid);
+    }
+
+    [[nodiscard]] LengthResult parse_breadth(const Token& token, bool allow_fr) const noexcept {
+        if (is_ident(token, "min-content")) {
+            return keyword_length(LengthType::min_content);
+        }
+        if (is_ident(token, "max-content")) {
+            return keyword_length(LengthType::max_content);
+        }
+        if (allow_fr && token.type == TokenType::dimension &&
+            equals_ignoring_ascii_case(token.value, "fr")) {
+            return token.number < 0.0
+                       ? LengthResult(std::unexpected(ValueResult::invalid))
+                       : Length{.value = limited(token.number), .type = LengthType::fraction};
+        }
+        return parse_length_or(token, "auto", LengthType::auto_value, *context_);
+    }
+
+    static bool is_function(const Token& token, std::string_view name) noexcept {
+        return token.type == TokenType::function && equals_ignoring_ascii_case(token.value, name);
+    }
+
+    // True for a length or a percentage.
+    static bool is_fixed(const Length& size) noexcept {
+        return size.type == LengthType::pixels || size.has_percent();
+    }
+
+    const ValueContext* context_;
+    TrackLists* lists_;
+    // True when the list has auto-fill or auto-fit.
+    bool repeats_to_fit_ = false;
+    // True when each size has a length or a percentage as its min or its max.
+    bool all_fixed_ = true;
+};
+
+// Sets grid-template-columns or one of the three others.
+std::expected<void, ValueResult> apply_tracks(Property property, std::span<const Token> value,
+                                              const ValueContext& context, Style& style) noexcept {
+    const bool is_template = property <= Property::grid_template_rows;
+    const std::expected<std::uint16_t, ValueResult> number =
+        TrackListParser(context).parse(value, is_template ? "none" : "auto", is_template);
+    if (!number) {
+        return std::unexpected(number.error());
+    }
+    track_number(style, property) = *number;
+    return {};
+}
+
+// The index of the next '/' of `value` that is not in a block, from `start`,
+// or the size of `value`.
+std::size_t find_slash(std::span<const Token> value, std::size_t start = 0) noexcept {
+    std::size_t index = start;
+    while (index < value.size()) {
+        if (value[index].type == TokenType::delim && value[index].value == "/") {
+            break;
+        }
+        index = opens_block(value[index].type) ? block_end(value, index) : index + 1;
+    }
+    return index;
+}
+
+// The grid-template shorthand: none, or rows '/' columns.
+std::expected<void, ValueResult> apply_grid_template(std::span<const Token> value,
+                                                     const ValueContext& context,
+                                                     Style& style) noexcept {
+    const std::span<const Token> tokens = trim_white_space(value);
+    if (tokens.size() == 1 && is_ident(tokens[0], "none")) {
+        track_number(style, Property::grid_template_rows) = 0;
+        track_number(style, Property::grid_template_columns) = 0;
+        return {};
+    }
+    const std::size_t slash = find_slash(tokens);
+    if (slash == tokens.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (const std::expected<void, ValueResult> rows =
+            apply_tracks(Property::grid_template_rows, tokens.first(slash), context, style);
+        !rows) {
+        return rows;
+    }
+    return apply_tracks(Property::grid_template_columns, tokens.subspan(slash + 1), context, style);
+}
+
+// A side of an item in its grid: auto, the number of a line, or span and a
+// number, in any order.
+std::expected<GridLine, ValueResult> parse_grid_line(std::span<const Token> value) noexcept {
+    constexpr auto limit = static_cast<std::int32_t>(max_grid_number);
+    Components parts;
+    if (!parts.split(value) || parts.size() < 1 || parts.size() > 2 || parts.single(0) == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (parts.size() == 1) {
+        const Token& token = *parts.single(0);
+        if (is_ident(token, "auto")) {
+            return GridLine{};
+        }
+        const std::expected<std::int32_t, ValueResult> number = parse_integer(token);
+        if (!number || *number == 0 || *number > limit || *number < -limit) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return GridLine{.line = static_cast<std::int16_t>(*number), .span = 0};
+    }
+    if (parts.single(1) == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const bool span_first = is_ident(*parts.single(0), "span");
+    const Token& word = *parts.single(span_first ? 0 : 1);
+    const Token& token = *parts.single(span_first ? 1 : 0);
+    const std::expected<std::int32_t, ValueResult> number = parse_integer(token);
+    if (!is_ident(word, "span") || !number || *number > limit || (*number < 1 && !token.computed)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return GridLine{.line = 0, .span = static_cast<std::uint16_t>(std::max(*number, 1))};
+}
+
+// grid-row, grid-column and grid-area: one side for each longhand, with '/'
+// between them. A missing side is auto.
+std::expected<void, ValueResult> apply_grid_lines(Property property, std::span<const Token> value,
+                                                  Style& style) noexcept {
+    const std::span<const Property> sides = longhands_of(property);
+    std::array<GridLine, grid_line_count> lines{};
+    std::size_t count = 0;
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        const std::size_t end = find_slash(value, start);
+        const std::expected<GridLine, ValueResult> line =
+            count < sides.size() ? parse_grid_line(value.subspan(start, end - start))
+                                 : std::unexpected(ValueResult::invalid);
+        if (!line) {
+            return std::unexpected(line.error());
+        }
+        lines.at(count) = *line;
+        ++count;
+        start = end + 1;
+    }
+    for (std::size_t side = 0; side < sides.size(); ++side) {
+        grid_line(style, sides[side]) = lines.at(side);
+    }
+    return {};
+}
+
 // A border-*-radius longhand: a horizontal radius and an optional vertical
 // radius. With one radius, both are the same.
 std::expected<CornerRadius, ValueResult> parse_corner_radius(const Components& parts,
@@ -2540,7 +3010,8 @@ parse_background_size(const Components& parts, const ValueContext& context) noex
         if (token == nullptr) {
             return std::unexpected(ValueResult::invalid);
         }
-        const LengthResult length = parse_size(*token, context);
+        const LengthResult length =
+            parse_length_or(*token, "auto", LengthType::auto_value, context);
         if (!length) {
             return std::unexpected(length.error());
         }
@@ -2623,23 +3094,21 @@ apply_nine_slice(std::span<const Token> value, const ValueContext& context, Styl
 
 // A <time> in seconds: a dimension in s or ms.
 std::expected<float, ValueResult> parse_time(const Token& token) noexcept {
-    constexpr double milliseconds_per_second = 1000.0;
-    if (token.type != TokenType::dimension) {
-        return std::unexpected(ValueResult::invalid);
+    const std::expected<double, ValueResult> seconds =
+        dimension_value(token, UnitKind::time, ValueContext());
+    if (!seconds) {
+        return std::unexpected(seconds.error());
     }
-    if (equals_ignoring_ascii_case(token.value, "s")) {
-        return limited(token.number);
-    }
-    if (equals_ignoring_ascii_case(token.value, "ms")) {
-        return limited(token.number / milliseconds_per_second);
-    }
-    return std::unexpected(ValueResult::invalid);
+    return limited(*seconds);
 }
 
 // A time of 0 or more, for a duration.
 std::expected<float, ValueResult> parse_duration(const Token& token) noexcept {
     const std::expected<float, ValueResult> time = parse_time(token);
     if (time && *time < 0.0F) {
+        if (token.computed) {
+            return 0.0F;
+        }
         return std::unexpected(ValueResult::invalid);
     }
     return time;
@@ -2859,6 +3328,9 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     const auto line = [](const Token& token) noexcept {
         return parse_keyword(token, border_style_words);
     };
+    const auto color = [&](std::span<const Token> component) noexcept {
+        return parse_color_component(component, context);
+    };
     switch (property) {
     case Property::margin:
         return apply_sides(parts, margin, style.margin);
@@ -2871,20 +3343,23 @@ std::expected<void, ValueResult> apply_shorthand(Property property, const Compon
     case Property::border_style:
         return apply_sides(parts, line, style.border_style);
     case Property::border_color:
-        return apply_sides(parts, parse_color, style.border_color);
+        return apply_sides(parts, color, style.border_color);
     case Property::border:
     case Property::border_top:
     case Property::border_right:
     case Property::border_bottom:
-    case Property::border_left: {
+    case Property::border_left:
+    case Property::border_inline:
+    case Property::border_block: {
         const std::expected<BorderParts, ValueResult> border = parse_border(parts, context);
         if (!border) {
             return std::unexpected(border.error());
         }
-        for (std::size_t side = 0; side < side_count; ++side) {
-            if (property == Property::border ||
-                offset_from(property, Property::border_top) == side) {
-                set_border_side(style, side, *border);
+        // The border widths come first of the border longhands: one for each
+        // side to set.
+        for (const Property longhand : longhands_of(property)) {
+            if (longhand <= Property::border_left_width) {
+                set_border_side(style, offset_from(longhand, Property::border_top_width), *border);
             }
         }
         return {};
@@ -2930,6 +3405,14 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_items_words, true), style.align_self);
     case Property::align_content:
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
+    case Property::justify_items:
+        return use_value(parse_alignment(parts, justify_items_words, false), style.justify_items);
+    case Property::justify_self:
+        return use_value(parse_alignment(parts, justify_items_words, true), style.justify_self);
+    case Property::grid_auto_flow:
+        return use_value(parse_grid_auto_flow(parts), style.grid_auto_flow);
+    case Property::aspect_ratio:
+        return use_value(parse_aspect_ratio(parts), style.aspect_ratio);
     case Property::font_style:
         return use_value(parse_font_style(parts), style.font_style);
     case Property::transform_origin: {
@@ -2965,23 +3448,26 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         parts.size() == 1 ? parts[0] : std::span<const Token>();
     switch (property) {
     case Property::color:
-        return use_value(parse_resolved_color(component, context.parent_color), style.color);
+        return read_resolved_color(component, context.parent_color, context, style.color,
+                                   style.color_mix);
     case Property::border_top_color:
     case Property::border_right_color:
     case Property::border_bottom_color:
     case Property::border_left_color:
         return use_value(
-            parse_color(component),
+            parse_color_component(component, context),
             std::span(style.border_color)[offset_from(property, Property::border_top_color)]);
     case Property::background_color:
-        return use_value(parse_resolved_color(component, context.color), style.background_color);
+        return read_resolved_color(component, context.color, context, style.background_color,
+                                   style.background_mix);
     case Property::accent_color: {
         if (component.size() == 1 && is_ident(component[0], "auto")) {
             style.accent_color_auto = true;
+            style.accent_mix = 0;
             return {};
         }
-        const std::expected<void, ValueResult> used =
-            use_value(parse_resolved_color(component, context.color), style.accent_color);
+        const std::expected<void, ValueResult> used = read_resolved_color(
+            component, context.color, context, style.accent_color, style.accent_mix);
         if (used) {
             style.accent_color_auto = false;
         }
@@ -3034,10 +3520,12 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     case Property::height:
     case Property::min_width:
     case Property::min_height:
-        return use_value(parse_size(*token, context), *length_slot(property, style));
+        return use_value(parse_size(*token, "auto", LengthType::auto_value, context),
+                         *length_slot(property, style));
     case Property::max_width:
     case Property::max_height:
-        return use_value(parse_max_size(*token, context), *length_slot(property, style));
+        return use_value(parse_size(*token, "none", LengthType::none, context),
+                         *length_slot(property, style));
     case Property::margin_top:
     case Property::margin_right:
     case Property::margin_bottom:
@@ -3096,8 +3584,15 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
 
 } // namespace
 
-std::span<const Property> longhands_of(const Property& property) noexcept {
-    switch (property) {
+Property physical_property(Property property) noexcept {
+    return property < first_logical_name
+               ? property
+               : physical_properties.at(offset_from(property, first_logical_name));
+}
+
+std::span<const Property> longhands_of(Property property) noexcept {
+    const Property physical = physical_property(property);
+    switch (physical) {
     case Property::margin:
         return margin_longhands;
     case Property::inset:
@@ -3110,7 +3605,7 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
     case Property::border_right:
     case Property::border_bottom:
     case Property::border_left:
-        return border_side_longhands.at(offset_from(property, Property::border_top));
+        return border_side_longhands.at(offset_from(physical, Property::border_top));
     case Property::border_width:
         return border_width_longhands;
     case Property::border_style:
@@ -3123,6 +3618,20 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return flex_flow_longhands;
     case Property::gap:
         return gap_longhands;
+    case Property::grid_template:
+        return grid_template_longhands;
+    case Property::grid_row:
+        return grid_row_longhands;
+    case Property::grid_column:
+        return grid_column_longhands;
+    case Property::grid_area:
+        return grid_area_longhands;
+    case Property::place_items:
+        return place_items_longhands;
+    case Property::place_self:
+        return place_self_longhands;
+    case Property::place_content:
+        return place_content_longhands;
     case Property::font:
         return font_longhands;
     case Property::overflow:
@@ -3131,8 +3640,36 @@ std::span<const Property> longhands_of(const Property& property) noexcept {
         return radius_longhands;
     case Property::transition:
         return transition_longhands;
+    case Property::margin_inline:
+        return margin_inline_longhands;
+    case Property::margin_block:
+        return margin_block_longhands;
+    case Property::padding_inline:
+        return padding_inline_longhands;
+    case Property::padding_block:
+        return padding_block_longhands;
+    case Property::inset_inline:
+        return inset_inline_longhands;
+    case Property::inset_block:
+        return inset_block_longhands;
+    case Property::border_inline_width:
+        return border_inline_width_longhands;
+    case Property::border_block_width:
+        return border_block_width_longhands;
+    case Property::border_inline_style:
+        return border_inline_style_longhands;
+    case Property::border_block_style:
+        return border_block_style_longhands;
+    case Property::border_inline_color:
+        return border_inline_color_longhands;
+    case Property::border_block_color:
+        return border_block_color_longhands;
+    case Property::border_inline:
+        return border_inline_longhands;
+    case Property::border_block:
+        return border_block_longhands;
     default:
-        return std::span(all_longhands).subspan(static_cast<std::size_t>(property), 1);
+        return std::span(all_longhands).subspan(static_cast<std::size_t>(physical), 1);
     }
 }
 
@@ -3148,10 +3685,10 @@ std::expected<Property, ValueResult> find_property(std::string_view name) noexce
 // The values of a property that takes a color.
 constexpr std::string_view color_values =
     "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-    "transparent or currentcolor";
+    "lab(), lch(), oklab(), oklch(), color(), color-mix(), transparent or currentcolor";
 constexpr std::string_view auto_or_color_values =
     "auto, a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-    "transparent or currentcolor";
+    "lab(), lch(), oklab(), oklch(), color(), color-mix(), transparent or currentcolor";
 
 std::string_view expected_value(Property property) noexcept {
     switch (property) {
@@ -3187,17 +3724,27 @@ std::string_view expected_value(Property property) noexcept {
     case Property::overflow:
         return "1 or 2 values of visible, hidden, clip, scroll or auto";
     case Property::display:
-        return "inline, block, inline-block, flex or none";
+        return "inline, block, inline-block, flex, inline-flex, grid, inline-grid or none";
     case Property::box_sizing:
         return "content-box or border-box";
     case Property::width:
     case Property::height:
     case Property::min_width:
     case Property::min_height:
-        return "auto, or a length or percentage of 0 or more";
+    case Property::inline_size:
+    case Property::block_size:
+    case Property::min_inline_size:
+    case Property::min_block_size:
+        return "auto, min-content, max-content, fit-content, or a length or percentage of 0 or "
+               "more";
     case Property::max_width:
     case Property::max_height:
-        return "none, or a length or percentage of 0 or more";
+    case Property::max_inline_size:
+    case Property::max_block_size:
+        return "none, min-content, max-content, fit-content, or a length or percentage of 0 or "
+               "more";
+    case Property::aspect_ratio:
+        return "auto, a ratio such as 16 / 9, or both";
     case Property::margin_top:
     case Property::margin_right:
     case Property::margin_bottom:
@@ -3206,6 +3753,14 @@ std::string_view expected_value(Property property) noexcept {
     case Property::right:
     case Property::bottom:
     case Property::left:
+    case Property::margin_block_start:
+    case Property::margin_inline_end:
+    case Property::margin_block_end:
+    case Property::margin_inline_start:
+    case Property::inset_block_start:
+    case Property::inset_inline_end:
+    case Property::inset_block_end:
+    case Property::inset_inline_start:
         return "a length, a percentage or auto";
     case Property::position:
         return "static, relative or absolute";
@@ -3215,21 +3770,37 @@ std::string_view expected_value(Property property) noexcept {
     case Property::padding_right:
     case Property::padding_bottom:
     case Property::padding_left:
+    case Property::padding_block_start:
+    case Property::padding_inline_end:
+    case Property::padding_block_end:
+    case Property::padding_inline_start:
         return "a length or percentage of 0 or more";
     case Property::border_top_width:
     case Property::border_right_width:
     case Property::border_bottom_width:
     case Property::border_left_width:
+    case Property::border_block_start_width:
+    case Property::border_inline_end_width:
+    case Property::border_block_end_width:
+    case Property::border_inline_start_width:
         return "thin, medium, thick, or a length of 0 or more";
     case Property::border_top_style:
     case Property::border_right_style:
     case Property::border_bottom_style:
     case Property::border_left_style:
+    case Property::border_block_start_style:
+    case Property::border_inline_end_style:
+    case Property::border_block_end_style:
+    case Property::border_inline_start_style:
         return "a border style such as none or solid";
     case Property::border_top_color:
     case Property::border_right_color:
     case Property::border_bottom_color:
     case Property::border_left_color:
+    case Property::border_block_start_color:
+    case Property::border_inline_end_color:
+    case Property::border_block_end_color:
+    case Property::border_inline_start_color:
         return color_values;
     case Property::flex_direction:
         return "row, row-reverse, column or column-reverse";
@@ -3242,12 +3813,47 @@ std::string_view expected_value(Property property) noexcept {
         return "auto, content, or a length or percentage of 0 or more";
     case Property::row_gap:
     case Property::column_gap:
+    case Property::grid_row_gap:
+    case Property::grid_column_gap:
         return "normal, or a length or percentage of 0 or more";
     case Property::justify_content:
         return "a value such as flex-start, center or space-between";
     case Property::align_items:
     case Property::align_self:
+    case Property::justify_items:
+    case Property::justify_self:
         return "a value such as stretch, flex-start or center";
+    case Property::place_items:
+    case Property::place_self:
+        return "1 or 2 values such as stretch, start or center";
+    case Property::place_content:
+        return "1 or 2 values such as stretch, center or space-between";
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+        return "none, or up to 1000 sizes: a length, a percentage, fr, auto, min-content, "
+               "max-content, minmax(), fit-content(), or repeat() with a number, auto-fill or "
+               "auto-fit";
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows:
+        return "sizes: a length, a percentage, fr, auto, min-content, max-content, minmax() or "
+               "fit-content()";
+    case Property::grid_auto_flow:
+        return "row, column, dense, or dense and one of the two others";
+    case Property::grid_template:
+        return "none, or the sizes of the rows, '/' and the sizes of the columns";
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        return "auto, a line number from 1 to 1000 or from -1 to -1000, or span and a number "
+               "from 1 to 1000";
+    case Property::grid_row:
+    case Property::grid_column:
+        return "1 or 2 values with '/' between them: auto, a line number from 1 to 1000 or from "
+               "-1 to -1000, or span and a number from 1 to 1000";
+    case Property::grid_area:
+        return "1 to 4 values with '/' between them: auto, a line number from 1 to 1000 or from "
+               "-1 to -1000, or span and a number from 1 to 1000";
     case Property::align_content:
         return "a value such as stretch, flex-start or space-between";
     case Property::background_color:
@@ -3263,6 +3869,10 @@ std::string_view expected_value(Property property) noexcept {
     case Property::border_top_right_radius:
     case Property::border_bottom_right_radius:
     case Property::border_bottom_left_radius:
+    case Property::border_start_start_radius:
+    case Property::border_start_end_radius:
+    case Property::border_end_end_radius:
+    case Property::border_end_start_radius:
         return "1 or 2 lengths or percentages of 0 or more";
     case Property::border_radius:
         return "1 to 4 lengths or percentages of 0 or more, and '/' and 1 to 4 more";
@@ -3296,11 +3906,25 @@ std::string_view expected_value(Property property) noexcept {
         return "1 to 4 lengths, percentages or auto";
     case Property::padding:
         return "1 to 4 lengths or percentages of 0 or more";
+    case Property::margin_inline:
+    case Property::margin_block:
+    case Property::inset_inline:
+    case Property::inset_block:
+        return "1 or 2 lengths, percentages or auto";
+    case Property::padding_inline:
+    case Property::padding_block:
+        return "1 or 2 lengths or percentages of 0 or more";
     case Property::border:
     case Property::border_top:
     case Property::border_right:
     case Property::border_bottom:
     case Property::border_left:
+    case Property::border_block_start:
+    case Property::border_inline_end:
+    case Property::border_block_end:
+    case Property::border_inline_start:
+    case Property::border_inline:
+    case Property::border_block:
         return "a width, a style and a color, each one at most once";
     case Property::border_width:
         return "1 to 4 border widths";
@@ -3308,11 +3932,21 @@ std::string_view expected_value(Property property) noexcept {
         return "1 to 4 border styles";
     case Property::border_color:
         return "1 to 4 colors";
+    case Property::border_inline_width:
+    case Property::border_block_width:
+        return "1 or 2 border widths";
+    case Property::border_inline_style:
+    case Property::border_block_style:
+        return "1 or 2 border styles";
+    case Property::border_inline_color:
+    case Property::border_block_color:
+        return "1 or 2 colors";
     case Property::flex:
         return "none, auto, or a grow factor, a shrink factor and a basis";
     case Property::flex_flow:
         return "a flex direction and a flex wrap, each one at most once";
     case Property::gap:
+    case Property::grid_gap:
         return "normal, or 1 or 2 lengths or percentages of 0 or more";
     case Property::transition_property:
         return "none, all, or property names separated by commas";
@@ -3331,6 +3965,55 @@ std::string_view expected_value(Property property) noexcept {
 }
 
 namespace {
+
+// Sets the start and the end of two logical sides from 1 or 2 values. Each
+// value has the form of a value of the longhand of its side.
+std::expected<void, ValueResult> apply_two_sides(Property property, const Components& parts,
+                                                 const ValueContext& context,
+                                                 Style& style) noexcept {
+    const std::span<const Property> sides = longhands_of(property);
+    if (parts.size() > sides.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    for (std::size_t side = 0; side < sides.size(); ++side) {
+        const std::size_t part = side < parts.size() ? side : 0;
+        if (const std::expected<void, ValueResult> applied =
+                apply_longhand(sides[side], parts.only(part), context, style);
+            !applied) {
+            return applied;
+        }
+    }
+    return {};
+}
+
+// place-items, place-self and place-content: the align property, then the
+// justify property. One value is for both.
+std::expected<void, ValueResult> apply_place(Property property, const Components& parts,
+                                             const ValueContext& context, Style& style) noexcept {
+    const std::span<const Property> sides = longhands_of(property);
+    // A value has 1 or 2 words, as "first baseline".
+    constexpr std::size_t max_words = 2;
+    for (std::size_t words = std::min(parts.size(), max_words); words > 0; --words) {
+        const Components first = parts.only(0, words);
+        if (const std::expected<void, ValueResult> applied =
+                apply_longhand(sides[0], first, context, style);
+            !applied) {
+            continue;
+        }
+        if (words < parts.size()) {
+            return apply_longhand(sides[1], parts.only(words, parts.size() - words), context,
+                                  style);
+        }
+        if (property == Property::place_content &&
+            (style.align_content == Alignment::baseline ||
+             style.align_content == Alignment::last_baseline)) {
+            style.justify_content = Alignment::start;
+            return {};
+        }
+        return apply_longhand(sides[1], first, context, style);
+    }
+    return std::unexpected(ValueResult::invalid);
+}
 
 std::expected<void, ValueResult> apply_any_value(Property property, std::span<const Token> value,
                                                  const ValueContext& context,
@@ -3369,6 +4052,30 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     case Property::transition_delay:
     case Property::transition:
         return apply_transition(property, value, style);
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows:
+        return apply_tracks(property, value, context, style);
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        return use_value(parse_grid_line(value), grid_line(style, property));
+    case Property::grid_row:
+    case Property::grid_column:
+    case Property::grid_area:
+        return apply_grid_lines(property, value, style);
+    case Property::grid_template: {
+        // A shorthand sets all of its longhands or none of them.
+        Style result = style;
+        const std::expected<void, ValueResult> applied =
+            apply_grid_template(value, context, result);
+        if (applied) {
+            style = result;
+        }
+        return applied;
+    }
     case Property::border_radius: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -3400,13 +4107,21 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     }
     // A shorthand sets all of its longhands or none of them.
     Style result = style;
-    if (const std::expected<void, ValueResult> applied =
-            apply_shorthand(property, parts, context, result);
-        !applied) {
-        return applied;
+    const bool two_sides =
+        property >= Property::margin_inline && property <= Property::border_block_color;
+    const bool is_place = property >= Property::place_items && property <= Property::place_content;
+    std::expected<void, ValueResult> applied;
+    if (two_sides) {
+        applied = apply_two_sides(property, parts, context, result);
+    } else if (is_place) {
+        applied = apply_place(property, parts, context, result);
+    } else {
+        applied = apply_shorthand(property, parts, context, result);
     }
-    style = result;
-    return {};
+    if (applied) {
+        style = result;
+    }
+    return applied;
 }
 
 } // namespace
@@ -3414,7 +4129,7 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept {
     const std::expected<void, ValueResult> applied =
-        apply_any_value(property, value, context, style);
+        apply_any_value(physical_property(property), value, context, style);
     if (!applied) {
         return applied;
     }
@@ -3434,6 +4149,32 @@ const Length* length_value(Property property, const Style& style) noexcept {
 
 Length* length_value(Property property, Style& style) noexcept {
     return length_slot(property, style);
+}
+
+void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept {
+    if (mixes.empty()) {
+        return;
+    }
+    const auto resolve = [&](std::uint16_t mix, Color& color) noexcept {
+        if (mix != 0) {
+            color = mixes.resolve(mix, style.color);
+        }
+    };
+    resolve(style.background_mix, style.background_color);
+    resolve(style.accent_mix, style.accent_color);
+    for (ColorValue& border : style.border_color) {
+        resolve(border.mix, border.color);
+    }
+    for (TextShadow& shadow : std::span(style.text_shadows).first(style.text_shadow_count)) {
+        resolve(shadow.color.mix, shadow.color.color);
+    }
+    for (BoxShadow& shadow : std::span(style.box_shadows).first(style.box_shadow_count)) {
+        resolve(shadow.color.mix, shadow.color.color);
+    }
+    Image& image = style.background_image;
+    for (GradientStop& stop : std::span(image.stops).first(image.stop_count)) {
+        resolve(stop.color.mix, stop.color.color);
+    }
 }
 
 void copy_value(Property property, const Style& from, Style& target) noexcept {
@@ -3550,11 +4291,39 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::align_content:
         target.align_content = from.align_content;
         return;
+    case Property::justify_items:
+        target.justify_items = from.justify_items;
+        return;
+    case Property::justify_self:
+        target.justify_self = from.justify_self;
+        return;
+    case Property::grid_auto_flow:
+        target.grid_auto_flow = from.grid_auto_flow;
+        return;
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows: {
+        const std::size_t list = side_of(Property::grid_template_columns);
+        std::span(target.tracks)[list] = std::span(from.tracks)[list];
+        return;
+    }
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        grid_line(target, property) = grid_line(from, property);
+        return;
+    case Property::aspect_ratio:
+        target.aspect_ratio = from.aspect_ratio;
+        return;
     case Property::background_color:
         target.background_color = from.background_color;
+        target.background_mix = from.background_mix;
         return;
     case Property::accent_color:
         target.accent_color = from.accent_color;
+        target.accent_mix = from.accent_mix;
         target.accent_color_auto = from.accent_color_auto;
         return;
     case Property::rk_nav_up:
@@ -3633,6 +4402,12 @@ std::string_view keyword_name(Display value) noexcept {
         return "block";
     case Display::flex:
         return "flex";
+    case Display::inline_flex:
+        return "inline-flex";
+    case Display::grid:
+        return "grid";
+    case Display::inline_grid:
+        return "inline-grid";
     case Display::none:
         return "none";
     }
@@ -3796,6 +4571,20 @@ std::string_view keyword_name(FlexWrap value) noexcept {
     return {};
 }
 
+std::string_view keyword_name(GridAutoFlow value) noexcept {
+    switch (value) {
+    case GridAutoFlow::row:
+        return "row";
+    case GridAutoFlow::column:
+        return "column";
+    case GridAutoFlow::row_dense:
+        return "dense";
+    case GridAutoFlow::column_dense:
+        return "column dense";
+    }
+    return {};
+}
+
 std::string_view keyword_name(Alignment value) noexcept {
     switch (value) {
     case Alignment::auto_value:
@@ -3862,14 +4651,66 @@ TransitionItem read_transition_item(const TransitionTokens& value, Property long
     return result;
 }
 
-double resolve_length(Length length, double size) noexcept {
+double resolve_length(Length length, double size, const LengthFormulas* formulas) noexcept {
     constexpr double hundred = 100.0;
+    if (length.type == LengthType::formula) {
+        return formulas == nullptr
+                   ? 0.0
+                   : formulas->resolve(length.formula, static_cast<double>(length.value), size,
+                                       static_cast<double>(max_length));
+    }
     if (length.type == LengthType::mixed) {
         return static_cast<double>(length.value) +
                (static_cast<double>(length.percent) * size / hundred);
     }
     return length.type == LengthType::percent ? static_cast<double>(length.value) * size / hundred
                                               : static_cast<double>(length.value);
+}
+
+ValueResult value_result(FormulaFailure failure) noexcept {
+    switch (failure) {
+    case FormulaFailure::out_of_memory:
+        return ValueResult::out_of_memory;
+    case FormulaFailure::full:
+        return ValueResult::too_many_formulas;
+    case FormulaFailure::too_complex:
+        break;
+    }
+    return ValueResult::invalid;
+}
+
+void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept {
+    const auto keep = [&formulas](std::span<const Length> lengths) noexcept {
+        for (const Length& length : lengths) {
+            formulas.keep(length.formula);
+        }
+    };
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        if (const Length* length = length_value(static_cast<Property>(number), style);
+            length != nullptr) {
+            formulas.keep(length->formula);
+        }
+    }
+    for (const CornerRadius& radius : style.radii) {
+        formulas.keep(radius.horizontal.formula);
+        formulas.keep(radius.vertical.formula);
+    }
+    keep(style.background_image.radii);
+    keep(style.background_image.position.offsets);
+    for (const GradientStop& stop :
+         std::span(style.background_image.stops).first(style.background_image.stop_count)) {
+        formulas.keep(stop.position.formula);
+    }
+    keep(style.background_size.lengths);
+    keep(style.background_position.offsets);
+    keep(style.transform_origin);
+    for (const TransformFunction& function :
+         std::span(style.transforms).first(style.transform_count)) {
+        keep(function.offset);
+    }
+    for (const std::uint16_t list : style.tracks) {
+        formulas.keep_tracks(list);
+    }
 }
 
 MatrixParts matrix_of(const TransformFunction& function) noexcept {

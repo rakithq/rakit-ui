@@ -11,9 +11,11 @@
 #include "core/error.hpp"
 #include "core/font_face.hpp"
 #include "core/form_controls.hpp"
+#include "core/grid.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/paint_order.hpp"
 #include "core/shape_cache.hpp"
@@ -91,24 +93,25 @@ class Document {
              Array<StyleSheetInput> sheets, InlineStyles inline_styles, ComputedStyles computed,
              InlineContent inline_content, Array<GlyphPlace> places, Array<LayoutBox> boxes,
              Array<LayoutScratch> scratch, Array<std::uint8_t> states, Array<ControlState> controls,
-             Array<NodeIndex> bound_of_source, const HostAllocator& allocator) noexcept
+             Array<NodeIndex> bound_of_source, OwnedLengthFormulas formulas,
+             const HostAllocator& allocator) noexcept
         : source_(std::move(source)), plan_(std::move(plan)), tree_(std::move(tree)),
           sheet_list_(std::move(sheet_list)), sheets_(std::move(sheets)),
-          inline_styles_(std::move(inline_styles)), computed_(std::move(computed)),
-          inline_content_(std::move(inline_content)), places_(std::move(places)),
-          boxes_(std::move(boxes)), scratch_(std::move(scratch)), states_(std::move(states)),
-          styled_states_(allocator, RKUI_MEMORY_TAG_DOCUMENT), controls_(std::move(controls)),
-          bound_of_source_(std::move(bound_of_source)), remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          path_(allocator, RKUI_MEMORY_TAG_DOCUMENT), edits_(allocator),
-          font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
+          formulas_(std::move(formulas)), inline_styles_(std::move(inline_styles)),
+          computed_(std::move(computed)), inline_content_(std::move(inline_content)),
+          places_(std::move(places)), boxes_(std::move(boxes)), scratch_(std::move(scratch)),
+          states_(std::move(states)), styled_states_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          controls_(std::move(controls)), bound_of_source_(std::move(bound_of_source)),
+          remap_(allocator, RKUI_MEMORY_TAG_DOCUMENT), path_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          edits_(allocator), font_faces_(allocator, RKUI_MEMORY_TAG_DOCUMENT), texts_(allocator),
           sheet_paths_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
           shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
           relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), shape_cache_(allocator),
-          allocator_(allocator) {
+          paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), grids_(allocator),
+          shape_cache_(allocator), allocator_(allocator) {
         // The styles of a new document are from these states. Without
         // memory, the first restyle computes all styles.
         if (!styled_states_.append(states_.span())) {
@@ -268,10 +271,11 @@ class Document {
     [[nodiscard]] std::span<const GlyphPlace> glyph_places() const noexcept {
         return places_.span();
     }
-    // True when the node is an element with a box in a flex container.
-    [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
+    // True when the node is an element with a box in a flex or grid
+    // container.
+    [[nodiscard]] bool is_item(NodeIndex node) const noexcept {
         const NodeIndex parent = tree_.dom.nodes()[node].parent;
-        return parent != no_node && styles()[parent].display == Display::flex &&
+        return parent != no_node && is_item_container(styles()[parent].display) &&
                styles()[node].display != Display::none;
     }
 
@@ -313,9 +317,13 @@ class Document {
     bool set_hover(NodeIndex node) noexcept;
     // Gives :active to `node` and its parents, as set_hover() gives :hover.
     bool set_active(NodeIndex node) noexcept;
-    // Gives :focus to `node` only, and takes it from the element before.
-    // no_node takes it away. Gives true when an element changed.
+    // Gives :focus to `node` only, and :focus-within to `node` and its
+    // parents, and takes them from the element before. no_node takes them
+    // away. Gives true when an element changed.
     bool set_focus(NodeIndex node) noexcept;
+    // Says if the element with the focus matches :focus-visible: true after
+    // input from keys. A text input always matches it.
+    void set_focus_visible(bool visible) noexcept;
     // Gives :active to `node` only, for a press of the accept key, as a
     // browser does for Space. It stays with the :active of the pointer.
     bool set_key_active(NodeIndex node) noexcept;
@@ -371,8 +379,9 @@ class Document {
     // old styles, when the host has no memory.
     std::expected<void, Error> restyle(const Viewport& viewport, bool all = false) noexcept;
 
-    // Computes the box of each element. Needs no memory.
-    void layout(const Viewport& viewport) noexcept;
+    // Computes the box of each element. Only a document with a grid can need
+    // memory; on failure, the next update tries again.
+    std::expected<void, Error> layout(const Viewport& viewport) noexcept;
 
     // Moves the time of the running transitions forward by `seconds`, and
     // computes the shown styles again. Gives true when the shown styles
@@ -452,7 +461,8 @@ class Document {
         Array<NodeIndex> nodes;
     };
     // Marks the roots of restyle_changed(): the nodes whose changed states a
-    // selector tests, and in `again` these and their children. Gives the
+    // selector tests, with their later siblings when it tests the state for
+    // them, and in `again` these and their children. Gives the
     // number of nodes in `again`. The arrays have room for all nodes.
     std::size_t mark_restyle(Array<std::uint8_t>& roots, Array<std::uint8_t>& again) const noexcept;
     std::expected<StyleBackup, Error> back_up_styles(std::span<const std::uint8_t> again,
@@ -460,6 +470,9 @@ class Document {
     void put_back(const StyleBackup& backup) noexcept;
     // Ends a restyle: notes the states and shows the new styles.
     void finish_restyle(const Viewport& viewport) noexcept;
+    // Frees the formulas that no style and no transition uses, when there can
+    // be many of them. Call it only when no other styles use the table.
+    void sweep_formulas() noexcept;
     // Makes the shown styles again after a change of the styles or the
     // text.
     void show_after_change(const Viewport& viewport) noexcept;
@@ -543,6 +556,9 @@ class Document {
     StyleSheetList sheet_list_;
     // The sheets for the cascade, with sinks that drop all diagnostics.
     Array<StyleSheetInput> sheets_;
+    // The formulas of the lengths of the computed styles, the shown styles
+    // and the transitions.
+    OwnedLengthFormulas formulas_;
     InlineStyles inline_styles_;
     ComputedStyles computed_;
     InlineContent inline_content_;
@@ -597,12 +613,16 @@ class Document {
     // See paint_full().
     Array<NodeIndex> paint_lines_;
     bool paint_full_ = true;
+    // The places of the items in the grids of the last layout.
+    GridPlan grids_;
     // The shaped text of the last builds of the inline content. A cache only:
     // present() and the other const steps can fill it.
     mutable ShapeCache shape_cache_;
     HostAllocator allocator_;
     bool needs_layout_ = true;
     bool needs_restyle_ = false;
+    // See set_focus_visible().
+    bool focus_visible_ = false;
     // The element with :hover that the pointer is over, or no_node.
     NodeIndex hover_node_ = no_node;
     // The element with :active that a press started on, or no_node.

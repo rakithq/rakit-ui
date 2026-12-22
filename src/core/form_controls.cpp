@@ -4,6 +4,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/inline_content.hpp"
+#include "core/math.hpp"
 #include "core/pixels.hpp"
 #include "core/source_cursor.hpp"
 #include "core/style.hpp"
@@ -18,6 +19,69 @@
 #include <string_view>
 
 namespace rakit::ui {
+namespace {
+
+// Which of the HTML rules for an input apply to its type.
+struct InputRules {
+    bool can_be_required = false;
+    // The player types its value, so it can have the readonly attribute.
+    bool can_be_read_only = false;
+    bool can_have_placeholder = false;
+    bool can_be_valid = false;
+};
+
+struct InputTypeRules {
+    std::string_view type;
+    InputRules rules;
+};
+
+constexpr InputRules date_rules{
+    .can_be_required = true,
+    .can_be_read_only = true,
+    .can_be_valid = true,
+};
+
+constexpr std::array input_types = {
+    InputTypeRules{.type = "hidden", .rules = {}},
+    InputTypeRules{.type = "button", .rules = {}},
+    InputTypeRules{.type = "reset", .rules = {}},
+    InputTypeRules{.type = "submit", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "image", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "range", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "color", .rules = {.can_be_valid = true}},
+    InputTypeRules{.type = "checkbox", .rules = {.can_be_required = true, .can_be_valid = true}},
+    InputTypeRules{.type = "radio", .rules = {.can_be_required = true}},
+    InputTypeRules{.type = "file", .rules = {.can_be_required = true}},
+    InputTypeRules{.type = "date", .rules = date_rules},
+    InputTypeRules{.type = "month", .rules = date_rules},
+    InputTypeRules{.type = "week", .rules = date_rules},
+    InputTypeRules{.type = "time", .rules = date_rules},
+    InputTypeRules{.type = "datetime-local", .rules = date_rules},
+};
+
+// The rules of a node: all false when it is not an input. An input with no
+// type, or with a type that is not in the list, has the rules of a text
+// input.
+InputRules input_rules(const Dom& dom, const Node& node) noexcept {
+    if (node.kind != NodeKind::element || node.name_or_text != "input") {
+        return InputRules{};
+    }
+    if (const Attribute* type = dom.find_attribute(node, "type"); type != nullptr) {
+        for (const InputTypeRules& known : input_types) {
+            if (equals_ignoring_ascii_case(type->value, known.type)) {
+                return known.rules;
+            }
+        }
+    }
+    return InputRules{
+        .can_be_required = true,
+        .can_be_read_only = true,
+        .can_have_placeholder = true,
+        .can_be_valid = true,
+    };
+}
+
+} // namespace
 
 ControlType control_type(const Dom& dom, const Node& node) noexcept {
     if (node.kind != NodeKind::element || node.name_or_text != "input") {
@@ -31,6 +95,38 @@ ControlType control_type(const Dom& dom, const Node& node) noexcept {
         return ControlType::range;
     }
     return ControlType::text;
+}
+
+bool is_required(const Dom& dom, const Node& node) noexcept {
+    return input_rules(dom, node).can_be_required &&
+           dom.find_attribute(node, "required") != nullptr;
+}
+
+bool takes_typed_text(const Dom& dom, const Node& node) noexcept {
+    return input_rules(dom, node).can_be_read_only;
+}
+
+bool is_read_write(const Dom& dom, const Node& node) noexcept {
+    return takes_typed_text(dom, node) && dom.find_attribute(node, "readonly") == nullptr &&
+           !dom.is_disabled(node);
+}
+
+bool has_placeholder(const Dom& dom, const Node& node) noexcept {
+    return input_rules(dom, node).can_have_placeholder &&
+           dom.find_attribute(node, "placeholder") != nullptr;
+}
+
+bool has_validity(const Dom& dom, const Node& node) noexcept {
+    if (dom.is_disabled(node)) {
+        return false;
+    }
+    if (node.kind == NodeKind::element && node.name_or_text == "button") {
+        // A button with no type, or with an unknown one, is a submit button.
+        const Attribute* type = dom.find_attribute(node, "type");
+        return type == nullptr || (!equals_ignoring_ascii_case(type->value, "button") &&
+                                   !equals_ignoring_ascii_case(type->value, "reset"));
+    }
+    return input_rules(dom, node).can_be_valid && dom.find_attribute(node, "readonly") == nullptr;
 }
 
 std::expected<double, NotNumber> parse_html_number(std::string_view text) noexcept {
@@ -77,20 +173,6 @@ std::expected<double, NotNumber> parse_html_number(std::string_view text) noexce
 
 namespace {
 
-// The largest whole number at or below `value`. The core has no <cmath>.
-// Doubles from 2^52 up have no fraction, so they stay as they are, and NaN
-// stays NaN.
-double floor_number(double value) noexcept {
-    constexpr double no_fraction = 4503599627370496.0;
-    // NaN is not in the range either.
-    const bool has_fraction = value > -no_fraction && value < no_fraction;
-    if (!has_fraction) {
-        return value;
-    }
-    const auto truncated = static_cast<double>(static_cast<std::int64_t>(value));
-    return truncated > value ? truncated - 1.0 : truncated;
-}
-
 // The number of digits after the point in the shortest text of `value`,
 // or -1 for a text with an exponent.
 int decimal_places(double value) noexcept {
@@ -122,7 +204,7 @@ double round_to_places(double value, int places) noexcept {
     constexpr double no_fraction = 4503599627370496.0;
     const double scaled = value * scale;
     const bool small = scaled > -no_fraction && scaled < no_fraction;
-    return small ? floor_number(scaled + half) / scale : value;
+    return small ? floor_of(scaled + half) / scale : value;
 }
 
 // The number of an attribute, or `fallback`.
@@ -209,7 +291,7 @@ double RangeRules::sanitize(double value) const noexcept {
     }
     // Round half up to the nearest step from min, then step down when the
     // step is above max.
-    const double steps = floor_number(((clamped - min) / step) + 0.5);
+    const double steps = floor_of(((clamped - min) / step) + 0.5);
     double stepped = min + (steps * step);
     if (stepped > max) {
         stepped -= step;

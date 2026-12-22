@@ -17,10 +17,22 @@ draws the draw list that the library returns, with its own renderer.
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.2.0.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.3.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
+
+## Documentation
+
+- [Getting started](docs/getting-started.md): add the library with CMake, and
+  show a first menu in a window.
+- [Rakit UI for web developers](docs/web-developers.md): what is the same as on
+  the web, what is different, and what takes the place of JavaScript.
+- [Draw with your own renderer](docs/custom-renderer.md): the draw list, the
+  materials and the textures, for the renderer of your engine.
+- [include/rakit_ui.h](include/rakit_ui.h): the full C API, with a comment on
+  each function.
+- [docs/adr](docs/adr): the reasons for the design.
 
 ## Why
 
@@ -47,10 +59,34 @@ sample (right).*
   it as `<menu-item>`, and put the content of each use in its `<slot>`
   elements, with names and fallback content.
 - CSS files with the cascade, specificity, `!important`, custom
-  properties and `var()`, and `@media`.
-- Layout: the box model, block flow and flexbox. `position: relative`
-  and `absolute` with insets and `z-index`, which also sets the order of
-  hit tests.
+  properties and `var()`, and `@media`. The selectors include `:not()`,
+  `:is()`, `:nth-child()`, `:empty`, form states such as `:invalid`, and the
+  combinators `+` and `~`.
+- CSS for current style sheets, such as the ones of Tailwind CSS 4: nested
+  rules with `&`, cascade layers (`@layer`), `@supports`, and `@property`
+  with a start value
+  ([ADR 0023](docs/adr/0023-css-layers-supports-nesting-and-registered-properties.md)).
+- Colors: names, hex, `rgb()`, `hsl()` and `hwb()`, and the newer
+  `lab()`, `lch()`, `oklab()`, `oklch()`, `color()` and `color-mix()`,
+  also with `currentcolor`
+  ([ADR 0021](docs/adr/0021-css-color-spaces.md)).
+- Math: `calc()`, `min()`, `max()`, `clamp()` and the other CSS math
+  functions, such as `round()`, `sin()` and `pow()`, in all properties
+  that take a number, with `var()` and in transitions
+  ([ADR 0022](docs/adr/0022-css-math-functions.md)).
+- Layout: the box model, block flow and flexbox, with `inline-flex` in a
+  line of text, `aspect-ratio`, and the sizes `fit-content`, `min-content`
+  and `max-content`. `position: relative` and `absolute` with insets and
+  `z-index`, which also sets the order of hit tests. The logical names of
+  sides and sizes, such as `margin-inline`, `padding-block-start` and
+  `inline-size`, for text from left to right.
+- CSS grid, also `inline-grid`: columns and rows with `fr`, `minmax()`,
+  `fit-content()` and `repeat()` with a number, `auto-fill` or `auto-fit`,
+  items with line numbers and spans, `grid-auto-flow` with `column` and
+  `dense`, gaps, alignment and baselines, for inventories, hotbars and skill
+  screens. A binding can give the place of an item, as in
+  `style="grid-column: {{item.x}} / span {{item.width}}"`
+  ([ADR 0024](docs/adr/0024-css-grid-layout.md)).
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.
@@ -60,9 +96,9 @@ sample (right).*
   (hinted with FreeType), and large text gets SDF glyphs, so text stays
   sharp at all sizes.
 - Input: the pointer, the keyboard and the gamepad. `:hover`, `:active`,
-  `:focus` and `:disabled`, `data-on-click` and `data-on-back` calls, and
-  spatial navigation that moves the focus as Chrome does with spatial
-  navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
+  `:focus`, `:focus-visible` and `:disabled`, `data-on-click` and
+  `data-on-back` calls, and spatial navigation that moves the focus as
+  Chrome does with spatial navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
 - Sounds: `-rk-sound-hover`, `-focus`, `-press`, `-click`, `-back` and
   `-input` give a sound name to each event in CSS, and the UI gives the
   name to a sound callback of the game, which plays it with any audio
@@ -137,7 +173,8 @@ my_draw(&draw_list); /* vertices, indices and draw commands */
 ```
 
 Each function gives an `rkui_result`; the example does not check them. For
-a full program, see [samples/text/main.c](samples/text/main.c).
+a full program, see [Getting started](docs/getting-started.md) and
+[samples/text/main.c](samples/text/main.c).
 
 ## Build
 
@@ -145,9 +182,11 @@ Needs CMake 3.28 or later, Ninja, and a C++23 compiler with `std::expected`
 (MSVC 2022 17.3, GCC 13, Clang 19, Apple Clang 15, or later).
 
 The first configure downloads the pinned releases of HarfBuzz and FreeType
-(`cmake/RakitTextDependencies.cmake`). For a build with no network, set
-`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ` and
-`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` to folders with the same
+(`cmake/RakitTextDependencies.cmake`) and the pinned Wuffs file, which
+decodes PNG images (`cmake/RakitImageDependencies.cmake`). For a build with
+no network, set `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ`,
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` and
+`FETCHCONTENT_SOURCE_DIR_RAKIT_UI_WUFFS` to folders with the same
 releases. A program that ships Rakit UI also gives the notices in
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 

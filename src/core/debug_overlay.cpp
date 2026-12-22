@@ -25,15 +25,15 @@ namespace {
 // is a change of this one place.
 struct OverlayLook {
     Color outline;
-    float outline_width;
+    float outline_width = 0.0F;
     Color margin;
     Color border;
     Color padding;
     Color content;
     Color focus;
-    float focus_width;
+    float focus_width = 0.0F;
     // The space between the border box and the focus outline.
-    float focus_offset;
+    float focus_offset = 0.0F;
 };
 
 constexpr OverlayLook look{

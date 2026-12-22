@@ -3,8 +3,12 @@
 #include "core/color.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
+#include "core/length.hpp"
+#include "core/length_formulas.hpp"
+#include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
+#include "core/track_lists.hpp"
 
 #include <algorithm>
 #include <array>
@@ -17,52 +21,50 @@
 
 namespace rakit::ui {
 
-// A color property value: a color, or currentcolor, which is the value of
-// the color property of the element.
-struct ColorValue {
-    Color color;
-    bool is_current;
+class ColorMixResolver;
+
+// The value of aspect-ratio: auto, a ratio, or both.
+struct AspectRatio {
+    float width = 0.0F;
+    float height = 0.0F;
+    bool is_auto = true;
+    bool has_ratio = false;
+
+    bool operator==(const AspectRatio&) const = default;
 };
-
-enum class LengthType : std::uint8_t {
-    pixels,
-    percent,
-    auto_value,
-    none,
-    normal,
-    content,
-    // Pixels plus a percentage, as calc(10% + 4px): only a transition
-    // between pixels and a percentage gives it.
-    mixed,
-};
-
-// A computed length: pixels, a percentage that layout resolves, or a
-// keyword.
-struct Length {
-    // Pixels or a percentage. 0 for a keyword. The pixels of a mixed length.
-    float value;
-    LengthType type;
-    // The percentage of a mixed length.
-    float percent = 0.0F;
-
-    [[nodiscard]] bool is_auto() const noexcept { return type == LengthType::auto_value; }
-};
-
-constexpr Length pixels(float value) noexcept {
-    return Length{.value = value, .type = LengthType::pixels};
-}
-
-constexpr Length keyword_length(LengthType type) noexcept {
-    return Length{.value = 0.0F, .type = type};
-}
 
 enum class Display : std::uint8_t {
     inline_level,
     block,
     inline_block,
     flex,
+    inline_flex,
+    grid,
+    inline_grid,
     none,
 };
+
+// True for a box that lays out its children as flex items.
+constexpr bool is_flex_container(Display display) noexcept {
+    return display == Display::flex || display == Display::inline_flex;
+}
+
+// True for a box that lays out its children as grid items.
+constexpr bool is_grid_container(Display display) noexcept {
+    return display == Display::grid || display == Display::inline_grid;
+}
+
+// True for a box whose children are flex items or grid items.
+constexpr bool is_item_container(Display display) noexcept {
+    return is_flex_container(display) || is_grid_container(display);
+}
+
+// True for a box that a line holds as one box: an inline-block, an inline-flex
+// or an inline-grid.
+constexpr bool is_atomic_inline(Display display) noexcept {
+    return display == Display::inline_block || display == Display::inline_flex ||
+           display == Display::inline_grid;
+}
 
 enum class BoxSizing : std::uint8_t {
     content_box,
@@ -95,8 +97,8 @@ enum class FlexWrap : std::uint8_t {
     wrap_reverse,
 };
 
-// The values of justify-content, align-items, align-self and
-// align-content. Each property accepts only some of them.
+// The values of justify-content, align-content, and the -items and -self
+// properties. Each property accepts only some of them.
 enum class Alignment : std::uint8_t {
     normal,
     auto_value,
@@ -115,6 +117,30 @@ enum class Alignment : std::uint8_t {
     space_between,
     space_around,
     space_evenly,
+};
+
+// The value of grid-auto-flow: the axis that the items with no place fill
+// first. With dense, an item can go into an empty cell before the last item.
+enum class GridAutoFlow : std::uint8_t {
+    row,
+    column,
+    row_dense,
+    column_dense,
+};
+
+// The largest line number, span and repeat count of a grid that a style
+// sheet can have, and the most columns or rows of one list.
+constexpr std::uint32_t max_grid_number = 1000;
+
+// The value of grid-row-start or one of the three others: auto when both
+// numbers are 0.
+struct GridLine {
+    // The number of a line, from 1 at the start, or from -1 at the end.
+    std::int16_t line = 0;
+    // For span: how many rows or columns.
+    std::uint16_t span = 0;
+
+    bool operator==(const GridLine&) const = default;
 };
 
 enum class FontStyle : std::uint8_t {
@@ -177,6 +203,8 @@ struct LineHeight {
     // The factor or the px. 0 for normal.
     float value;
     LineHeightType type;
+
+    bool operator==(const LineHeight&) const = default;
 };
 
 // The most identifiers of a family name with no quotes that the library
@@ -194,6 +222,8 @@ struct FontFamily {
     [[nodiscard]] std::span<const std::string_view> name_words() const noexcept {
         return std::span(words).first(word_count);
     }
+
+    bool operator==(const FontFamily&) const = default;
 };
 
 // The most names of a font-family list that the library keeps. A browser
@@ -201,22 +231,26 @@ struct FontFamily {
 constexpr std::size_t max_font_families = 4;
 
 struct TextShadow {
-    float x;
-    float y;
-    float blur;
+    float x = 0.0F;
+    float y = 0.0F;
+    float blur = 0.0F;
     ColorValue color;
+
+    bool operator==(const TextShadow&) const = default;
 };
 
 // The most shadows of a text-shadow list that the library keeps.
 constexpr std::size_t max_text_shadows = 4;
 
 struct BoxShadow {
-    float x;
-    float y;
-    float blur;
-    float spread;
+    float x = 0.0F;
+    float y = 0.0F;
+    float blur = 0.0F;
+    float spread = 0.0F;
     ColorValue color;
-    bool inset;
+    bool inset = false;
+
+    bool operator==(const BoxShadow&) const = default;
 };
 
 // The most shadows of a box-shadow list that the library keeps.
@@ -254,9 +288,11 @@ struct GradientStop {
     ColorValue color;
     // px or a percentage of the gradient line, when has_position is true.
     Length position;
-    bool has_position;
+    bool has_position = false;
     // A color hint: a position with no color, between two color stops.
     bool hint = false;
+
+    bool operator==(const GradientStop&) const = default;
 };
 
 // The most color stops of a gradient that the library keeps.
@@ -272,6 +308,8 @@ constexpr float center_percent = 50.0F;
 struct Position {
     std::array<Length, 2> offsets;
     std::array<bool, 2> from_end{false, false};
+
+    bool operator==(const Position&) const = default;
 };
 
 // The default angle of a linear gradient: to the bottom.
@@ -309,6 +347,8 @@ struct Image {
     bool has_position = false;
     std::array<GradientStop, max_gradient_stops> stops{};
     std::uint8_t stop_count = 0;
+
+    bool operator==(const Image&) const = default;
 };
 
 enum class BackgroundSizeKind : std::uint8_t {
@@ -326,6 +366,8 @@ struct BackgroundSize {
         Length{.value = 0.0F, .type = LengthType::auto_value},
         Length{.value = 0.0F, .type = LengthType::auto_value},
     };
+
+    bool operator==(const BackgroundSize&) const = default;
 };
 
 // A -rk-nine-slice value: an image and the insets of its four sides in
@@ -338,6 +380,8 @@ struct NineSlice {
     // Top, right, bottom and left: the order of side_top and the other
     // indices below.
     std::array<float, 4> insets{};
+
+    bool operator==(const NineSlice&) const = default;
 };
 
 enum class TransformKind : std::uint8_t {
@@ -361,6 +405,8 @@ struct TransformFunction {
     float angle = 0.0F;
     // matrix: the shear factor.
     float shear = 0.0F;
+
+    bool operator==(const TransformFunction&) const = default;
 };
 
 // The most functions of a transform list that the library keeps.
@@ -371,6 +417,8 @@ constexpr std::size_t max_transform_functions = 8;
 struct CornerRadius {
     Length horizontal;
     Length vertical;
+
+    bool operator==(const CornerRadius&) const = default;
 };
 
 // The indices of the four corners in the arrays of a style, as in
@@ -398,8 +446,10 @@ constexpr std::size_t side_left = 3;
 constexpr std::size_t side_count = 4;
 
 // The properties that the library supports, other than custom properties:
-// first the longhands, then the shorthands. font-size is first, because em
-// in the other properties uses it.
+// first the longhands, then the shorthands, then the logical names of one
+// other property. font-size is first, because em in the other properties
+// uses it. A style has only physical sides: longhands_of() and
+// physical_property() give the physical side of a logical one.
 enum class Property : std::uint8_t {
     font_size,
     color,
@@ -423,6 +473,7 @@ enum class Property : std::uint8_t {
     min_height,
     max_width,
     max_height,
+    aspect_ratio,
     margin_top,
     margin_right,
     margin_bottom,
@@ -454,6 +505,17 @@ enum class Property : std::uint8_t {
     align_items,
     align_self,
     align_content,
+    justify_items,
+    justify_self,
+    grid_template_columns,
+    grid_template_rows,
+    grid_auto_columns,
+    grid_auto_rows,
+    grid_auto_flow,
+    grid_row_start,
+    grid_row_end,
+    grid_column_start,
+    grid_column_end,
     position,
     top,
     right,
@@ -509,11 +571,83 @@ enum class Property : std::uint8_t {
     border_radius,
     transition,
     inset,
+    grid_template,
+    grid_row,
+    grid_column,
+    grid_area,
+    place_items,
+    place_self,
+    place_content,
+    // Shorthands of two logical sides. The ones up to border_block_color
+    // take one value for each side.
+    margin_inline,
+    margin_block,
+    padding_inline,
+    padding_block,
+    inset_inline,
+    inset_block,
+    border_inline_width,
+    border_block_width,
+    border_inline_style,
+    border_block_style,
+    border_inline_color,
+    border_block_color,
+    border_inline,
+    border_block,
+    // The logical and the old names of one other property.
+    inline_size,
+    min_inline_size,
+    max_inline_size,
+    block_size,
+    min_block_size,
+    max_block_size,
+    margin_block_start,
+    margin_block_end,
+    margin_inline_start,
+    margin_inline_end,
+    padding_block_start,
+    padding_block_end,
+    padding_inline_start,
+    padding_inline_end,
+    inset_block_start,
+    inset_block_end,
+    inset_inline_start,
+    inset_inline_end,
+    border_block_start,
+    border_block_end,
+    border_inline_start,
+    border_inline_end,
+    border_block_start_width,
+    border_block_end_width,
+    border_inline_start_width,
+    border_inline_end_width,
+    border_block_start_style,
+    border_block_end_style,
+    border_inline_start_style,
+    border_inline_end_style,
+    border_block_start_color,
+    border_block_end_color,
+    border_inline_start_color,
+    border_inline_end_color,
+    border_start_start_radius,
+    border_start_end_radius,
+    border_end_start_radius,
+    border_end_end_radius,
+    grid_gap,
+    grid_row_gap,
+    grid_column_gap,
 };
 
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
-constexpr std::size_t property_count = static_cast<std::size_t>(Property::inset) + 1;
+// The first name of one other property.
+constexpr Property first_logical_name = Property::inline_size;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::grid_column_gap) + 1;
 constexpr std::size_t nav_direction_count = 4;
+// grid-template-columns, grid-template-rows, grid-auto-columns and
+// grid-auto-rows.
+constexpr std::size_t track_property_count = 4;
+// grid-row-start, grid-row-end, grid-column-start and grid-column-end.
+constexpr std::size_t grid_line_count = 4;
 // The events of the sound hooks: one -rk-sound-* property for each one.
 constexpr std::size_t sound_event_count = 6;
 
@@ -526,13 +660,27 @@ constexpr std::size_t sound_event_of(Property property) noexcept {
     return static_cast<std::size_t>(property) - static_cast<std::size_t>(Property::rk_sound_hover);
 }
 
+// `property` must be a physical property or a shorthand of two sides: see
+// physical_property().
 constexpr bool is_shorthand(Property property) noexcept {
     return static_cast<std::size_t>(property) >= longhand_count;
 }
 
-// The longhands that a property sets: its own longhands for a shorthand, and
-// the property itself for a longhand.
-std::span<const Property> longhands_of(const Property& property) noexcept;
+// The physical property of a logical name such as margin-inline-start, the
+// newer name of an old one such as grid-gap, and `property` itself for each
+// other property. Lines go from left to right and
+// from top to bottom.
+//
+// Only this function and longhands_of() know where the start is. A
+// declaration keeps its logical name, and the cascade asks for the physical
+// one for each element. So text from right to left needs only the direction
+// of the element as one more parameter here.
+Property physical_property(Property property) noexcept;
+
+// The physical longhands that a property sets: its own longhands for a
+// shorthand, and the property itself for a longhand. For two logical sides,
+// first the start, then the end.
+std::span<const Property> longhands_of(Property property) noexcept;
 
 // True for a property that inherits: an element with no declaration for it
 // gets the value of its parent.
@@ -633,6 +781,17 @@ struct ValueContext {
     Color color = black;
     // The computed font-weight of the parent, for bolder and lighter.
     float parent_font_weight = normal_font_weight;
+    // Keeps the color-mix() values with currentcolor of the computed styles.
+    // Null for a check of a value.
+    ColorMixes* color_mixes = nullptr;
+    // Keeps the formulas of the lengths of the computed styles. Null for a
+    // check of a value.
+    LengthFormulas* formulas = nullptr;
+    // True when the basis of the percentages can be negative, so that 10% is
+    // not always less than 20%.
+    bool basis_can_be_negative = false;
+    // The lengths of the math_length tokens of the value.
+    std::span<const Length> math_lengths;
 };
 
 // The value of a transition longhand: the tokens of its declaration, which
@@ -654,6 +813,8 @@ struct TransitionTokens {
     [[nodiscard]] std::span<const Token> tokens() const noexcept {
         return data == nullptr ? std::span<const Token>() : std::span(data, size);
     }
+
+    bool operator==(const TransitionTokens&) const = default;
 };
 
 // The transition longhands, in the order of Property and of
@@ -688,6 +849,7 @@ struct Style {
     Length min_height = keyword_length(LengthType::auto_value);
     Length max_width = keyword_length(LengthType::none);
     Length max_height = keyword_length(LengthType::none);
+    AspectRatio aspect_ratio;
     // Top, right, bottom and left (side_top and the other indices).
     std::array<Length, side_count> margin{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
     std::array<Length, side_count> padding{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
@@ -712,10 +874,10 @@ struct Style {
     };
     std::array<BorderStyle, side_count> border_style{};
     std::array<ColorValue, side_count> border_color{
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
-        ColorValue{.color = {}, .is_current = true},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
+        ColorValue{.color = Color(), .is_current = true, .mix = 0},
     };
     FlexDirection flex_direction = FlexDirection::row;
     FlexWrap flex_wrap = FlexWrap::nowrap;
@@ -728,6 +890,15 @@ struct Style {
     Alignment align_items = Alignment::normal;
     Alignment align_self = Alignment::auto_value;
     Alignment align_content = Alignment::normal;
+    Alignment justify_items = Alignment::normal;
+    Alignment justify_self = Alignment::auto_value;
+    GridAutoFlow grid_auto_flow = GridAutoFlow::row;
+    // The numbers of the lists of grid-template-columns and the others, in
+    // the order of Property, in the TrackLists of `formulas`. 0 for the
+    // initial value.
+    std::array<std::uint16_t, track_property_count> tracks{};
+    // grid-row-start and the others, in the order of Property.
+    std::array<GridLine, grid_line_count> grid_lines{};
     Color background_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
     // The fill color of the look of checkboxes and ranges, when
     // accent_color_auto is false.
@@ -745,7 +916,9 @@ struct Style {
         CornerRadius{.horizontal = pixels(0.0F), .vertical = pixels(0.0F)},
     };
     std::array<BoxShadow, max_box_shadows> box_shadows{};
-    std::uint8_t box_shadow_count = 0;
+    // Has the formulas of the lengths of the style. Null for a style with no
+    // formula, as the initial style.
+    const LengthFormulas* formulas = nullptr;
     Image background_image{};
     BackgroundSize background_size{};
     // The x and y of the background image in the background positioning
@@ -764,6 +937,8 @@ struct Style {
     float opacity = 1.0F;
     std::array<TransformFunction, max_transform_functions> transforms{};
     std::uint8_t transform_count = 0;
+    // The number of box shadows. It is here so that the style has less padding.
+    std::uint8_t box_shadow_count = 0;
     // The x and y of the transform origin: px, or a percentage of the border
     // box.
     std::array<Length, 2> transform_origin{
@@ -780,14 +955,21 @@ struct Style {
     // accent-color is currentcolor, so that it follows a transition of color.
     std::uint8_t current_colors = 0;
     // The custom properties of the element: a range in the custom property
-    // list of the computed styles.
+    // list of the computed styles. The ones that its children inherit come
+    // first.
     std::uint32_t first_custom = 0;
+    std::uint32_t inherited_custom_count = 0;
     std::uint32_t custom_count = 0;
     // The sound of each event, in the order of rkui_sound_event: the number
     // of its name in the sound names of the computed styles (SoundNames), or
-    // 0 for none. A number, and not the name, keeps the style small. The
-    // fields after custom_count do not change the layout (same_layout()).
+    // 0 for none. A number, and not the name, keeps the style small.
     std::array<std::uint16_t, sound_event_count> sounds{};
+    // The color-mix() with currentcolor of color, background-color and
+    // accent-color, as ColorValue::mix. The mix of color uses the color of
+    // the parent, and a child inherits only its result.
+    std::uint16_t color_mix = 0;
+    std::uint16_t background_mix = 0;
+    std::uint16_t accent_mix = 0;
 
     // The computed border width of a side: 0 when the side has no style.
     [[nodiscard]] float border_width(std::size_t side) const noexcept {
@@ -796,12 +978,13 @@ struct Style {
                    ? 0.0F
                    : std::span(border_widths)[side];
     }
+
+    bool operator==(const Style&) const = default;
 };
 
 // Why the cascade does not use a value.
 enum class ValueResult : std::uint8_t {
     invalid,
-    too_large,
     unknown_property,
     // A display value that the library does not support yet. The style gets
     // display: block, with a warning.
@@ -821,6 +1004,12 @@ enum class ValueResult : std::uint8_t {
     // A background-image with more than one image. The style keeps the first
     // one, with a warning.
     image_layers,
+    // The document has no number left for the length formula of the value.
+    too_many_formulas,
+    // The document has no number left for the columns or rows of the value.
+    too_many_track_lists,
+    // The host has no memory for a part of the value.
+    out_of_memory,
 };
 
 // True for a result that still applies the value, with a warning.
@@ -885,6 +1074,11 @@ parse_sound_name(std::span<const Token> value) noexcept;
 // each of its longhands.
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept;
+
+// Gives each color-mix() with currentcolor in `style`, other than the one of
+// the color property, its color for the color of the style. `mixes` has the
+// mixes of the style.
+void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept;
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;
@@ -952,6 +1146,33 @@ inline std::string_view nav_target(const Style& style, Property property) noexce
                                 static_cast<std::size_t>(Property::rk_nav_up)];
 }
 
+// The value of grid-row-start or one of the three others.
+inline GridLine& grid_line(Style& style, Property property) noexcept {
+    return std::span(style.grid_lines)[static_cast<std::size_t>(property) -
+                                       static_cast<std::size_t>(Property::grid_row_start)];
+}
+
+inline GridLine grid_line(const Style& style, Property property) noexcept {
+    return std::span(style.grid_lines)[static_cast<std::size_t>(property) -
+                                       static_cast<std::size_t>(Property::grid_row_start)];
+}
+
+// The number of the list of grid-template-columns or one of the three others.
+inline std::uint16_t& track_number(Style& style, Property property) noexcept {
+    return std::span(style.tracks)[static_cast<std::size_t>(property) -
+                                   static_cast<std::size_t>(Property::grid_template_columns)];
+}
+
+// The sizes of grid-template-columns or one of the three others. Empty for
+// the initial value.
+inline std::span<const TrackListItem> track_list(Property property, const Style& style) noexcept {
+    const std::uint16_t number =
+        std::span(style.tracks)[static_cast<std::size_t>(property) -
+                                static_cast<std::size_t>(Property::grid_template_columns)];
+    return style.formulas == nullptr ? std::span<const TrackListItem>()
+                                     : style.formulas->track_lists().items(number);
+}
+
 // The largest length in pixels. Each integer up to it has an exact float, and
 // a sum of a few such lengths stays finite.
 constexpr float max_length = 16777216.0F;
@@ -970,6 +1191,7 @@ std::string_view keyword_name(BorderStyle value) noexcept;
 std::string_view keyword_name(FlexDirection value) noexcept;
 std::string_view keyword_name(FlexWrap value) noexcept;
 std::string_view keyword_name(Alignment value) noexcept;
+std::string_view keyword_name(GridAutoFlow value) noexcept;
 std::string_view keyword_name(RadialSize value) noexcept;
 // The name of a background-repeat value from its two axes.
 std::string_view repeat_name(std::array<bool, 2> repeat) noexcept;
@@ -988,7 +1210,15 @@ struct MatrixParts {
 MatrixParts matrix_of(const TransformFunction& function) noexcept;
 
 // The resolved value of a length that can be a percentage of `size`.
-double resolve_length(Length length, double size) noexcept;
+// `formulas` are the formulas of the style of the length.
+double resolve_length(Length length, double size, const LengthFormulas* formulas) noexcept;
+
+// The result of a value whose formula the table did not keep.
+ValueResult value_result(FormulaFailure failure) noexcept;
+
+// Keeps the formula of each length of `style`, and its lists of columns and
+// rows, in a sweep of `formulas`.
+void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept;
 
 namespace detail {
 
@@ -1061,7 +1291,223 @@ template <class Writer> void write_length(Writer& writer, float pixels) noexcept
     writer.append("px");
 }
 
-template <class Writer> void write_length(Writer& writer, Length length) noexcept {
+// Writes the text of a formula as Chrome does: the constant of a sum or a
+// product comes first, and a sum or a product in another one has
+// parentheses.
+template <class Writer> class FormulaWriter {
+  public:
+    FormulaWriter(Writer& writer, const LengthFormulas& formulas, Length length) noexcept
+        : writer_(&writer), steps_(formulas.steps(length.formula)),
+          progress_(static_cast<double>(length.value)) {}
+
+    void write() noexcept {
+        if (steps_.empty()) {
+            return;
+        }
+        // A function alone needs no calc().
+        const bool is_function = steps_.back().kind == Kind::function;
+        writer_->append(is_function ? "" : "calc(");
+        write_part(steps_.size(), Place::whole);
+        writer_->append(is_function ? "" : ")");
+    }
+
+  private:
+    using Kind = FormulaStep::Kind;
+
+    // Where a part is, for its parentheses.
+    enum class Place : std::uint8_t {
+        // An argument or the full formula.
+        whole,
+        // In a sum, which needs none for another sum.
+        in_sum,
+        in_product,
+    };
+
+    // The end of the operand `index` of the part that ends before `end`.
+    [[nodiscard]] std::size_t operand_end(std::size_t end, std::size_t index) const noexcept {
+        const std::size_t count = steps_[end - 1].operand_count();
+        std::size_t place = end - 1;
+        for (std::size_t skipped = index + 1; skipped < count; ++skipped) {
+            place = start_of_part(steps_, place);
+        }
+        return place;
+    }
+
+    void write_value(double value) noexcept {
+        constexpr auto limit = static_cast<double>(max_length);
+        const double low = value > -limit ? value : -limit;
+        const double limited = low < limit ? low : limit;
+        write_number(*writer_, static_cast<float>(is_nan(value) ? 0.0 : limited));
+    }
+
+    void write_with_unit(double value, FormulaUnit unit) noexcept {
+        write_value(value);
+        switch (unit) {
+        case FormulaUnit::number:
+            break;
+        case FormulaUnit::length:
+            writer_->append("px");
+            break;
+        case FormulaUnit::percent:
+            writer_->append("%");
+            break;
+        case FormulaUnit::angle:
+            writer_->append("deg");
+            break;
+        case FormulaUnit::time:
+            writer_->append("s");
+            break;
+        }
+    }
+
+    // The text after the number of a percentage.
+    static std::string_view ratio_text(FormulaUnit unit) noexcept {
+        switch (unit) {
+        case FormulaUnit::number:
+            return "% / 1px";
+        case FormulaUnit::angle:
+            return "% * 1deg / 1px";
+        case FormulaUnit::time:
+            return "% * 1s / 1px";
+        case FormulaUnit::length:
+        case FormulaUnit::percent:
+            break;
+        }
+        return "%";
+    }
+
+    // Writes a constant with its parts times `weight`: the percentage comes
+    // first.
+    void write_constant(const FormulaStep& step, double weight, Place place) noexcept {
+        const double value = step.value * weight;
+        if (step.percent == 0.0) {
+            write_with_unit(value, step.unit);
+            return;
+        }
+        // A percentage in a number, an angle or a time, as in 100% / 1000px.
+        // The text divides too, because a percentage alone is a length.
+        const bool is_ratio = step.unit != FormulaUnit::length && step.unit != FormulaUnit::percent;
+        const bool is_sum = value != 0.0;
+        const bool has_parentheses = (is_sum || is_ratio) && place == Place::in_product;
+        writer_->append(has_parentheses ? "(" : "");
+        write_value(step.percent * weight);
+        writer_->append(ratio_text(step.unit));
+        if (is_sum) {
+            writer_->append(value < 0.0 ? " - " : " + ");
+            write_with_unit(value < 0.0 ? -value : value, step.unit);
+        }
+        writer_->append(has_parentheses ? ")" : "");
+    }
+
+    // Writes one end of a mix with its weight, and " + " before it when it
+    // is not the first text.
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_weighted(std::size_t end, double weight, bool& first) noexcept {
+        if (weight == 0.0) {
+            return;
+        }
+        writer_->append(first ? "" : " + ");
+        first = false;
+        if (steps_[end - 1].kind == Kind::constant) {
+            write_constant(steps_[end - 1], weight, Place::in_sum);
+        } else if (weight == 1.0) {
+            write_part(end, Place::in_sum);
+        } else {
+            writer_->append("(");
+            write_value(weight);
+            writer_->append(" * ");
+            write_part(end, Place::in_product);
+            writer_->append(")");
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_mix(std::size_t end, double progress) noexcept {
+        const std::size_t from = operand_end(end, 0);
+        const std::size_t goal = operand_end(end, 1);
+        bool first = true;
+        if (steps_[goal - 1].kind == Kind::constant) {
+            write_weighted(goal, progress, first);
+            write_weighted(from, 1.0 - progress, first);
+        } else {
+            write_weighted(from, 1.0 - progress, first);
+            write_weighted(goal, progress, first);
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_sum(std::size_t end) noexcept {
+        for (std::size_t index = 0; index < steps_[end - 1].count; ++index) {
+            const std::size_t part = operand_end(end, index);
+            const bool subtracts = steps_[part - 1].kind == Kind::negate;
+            if (index != 0) {
+                writer_->append(subtracts ? " - " : " + ");
+            }
+            if (subtracts) {
+                write_part(part - 1, Place::in_product);
+            } else {
+                write_part(part, Place::in_sum);
+            }
+        }
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_function(std::size_t end) noexcept {
+        const FormulaStep& step = steps_[end - 1];
+        writer_->append(math_function_start(step.function));
+        for (std::size_t index = 0; index < step.count; ++index) {
+            writer_->append(index == 0 ? "" : ", ");
+            write_part(operand_end(end, index), Place::whole);
+        }
+        writer_->append(")");
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): LengthFormulas::max_steps limits the depth.
+    void write_part(std::size_t end, Place place) noexcept {
+        const FormulaStep& step = steps_[end - 1];
+        if (step.kind == Kind::constant) {
+            write_constant(step, 1.0, place);
+            return;
+        }
+        if (step.kind == Kind::function) {
+            write_function(end);
+            return;
+        }
+        const bool is_sum = step.kind == Kind::add || step.kind == Kind::mix;
+        const bool groups = place == Place::in_product || (place == Place::in_sum && !is_sum);
+        writer_->append(groups ? "(" : "");
+        switch (step.kind) {
+        case Kind::add:
+            write_sum(end);
+            break;
+        case Kind::mix:
+            write_mix(end, progress_);
+            break;
+        case Kind::scale:
+            write_value(step.value);
+            writer_->append(" * ");
+            write_part(end - 1, Place::in_product);
+            break;
+        case Kind::negate:
+            writer_->append("-1 * ");
+            write_part(end - 1, Place::in_product);
+            break;
+        default:
+            write_part(operand_end(end, 0), Place::in_product);
+            writer_->append(step.kind == Kind::divide ? " / " : " * ");
+            write_part(operand_end(end, 1), Place::in_product);
+            break;
+        }
+        writer_->append(groups ? ")" : "");
+    }
+
+    Writer* writer_;
+    std::span<const FormulaStep> steps_;
+    double progress_;
+};
+
+template <class Writer>
+void write_length(Writer& writer, Length length, const LengthFormulas* formulas) noexcept {
     switch (length.type) {
     case LengthType::pixels:
         write_length(writer, length.value);
@@ -1082,6 +1528,15 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
     case LengthType::content:
         writer.append("content");
         return;
+    case LengthType::min_content:
+        writer.append("min-content");
+        return;
+    case LengthType::max_content:
+        writer.append("max-content");
+        return;
+    case LengthType::fit_content:
+        writer.append("fit-content");
+        return;
     case LengthType::mixed:
         writer.append("calc(");
         write_number(writer, length.percent);
@@ -1089,6 +1544,99 @@ template <class Writer> void write_length(Writer& writer, Length length) noexcep
         write_length(writer, length.value < 0.0F ? -length.value : length.value);
         writer.append(")");
         return;
+    case LengthType::formula:
+        if (formulas != nullptr) {
+            FormulaWriter<Writer>(writer, *formulas, length).write();
+        }
+        return;
+    case LengthType::fraction:
+        write_number(writer, length.value);
+        writer.append("fr");
+        return;
+    }
+}
+
+// Writes the value of aspect-ratio, such as "auto 16 / 9".
+template <class Writer> void write_aspect_ratio(Writer& writer, const AspectRatio& ratio) noexcept {
+    if (ratio.is_auto) {
+        writer.append(ratio.has_ratio ? "auto " : "auto");
+    }
+    if (ratio.has_ratio) {
+        write_number(writer, ratio.width);
+        writer.append(" / ");
+        write_number(writer, ratio.height);
+    }
+}
+
+// Writes the size of a column or a row.
+template <class Writer>
+void write_track_size(Writer& writer, const TrackSize& size,
+                      const LengthFormulas* formulas) noexcept {
+    switch (size.kind) {
+    case TrackSizeKind::single:
+        write_length(writer, size.max, formulas);
+        return;
+    case TrackSizeKind::minmax:
+        writer.append("minmax(");
+        write_length(writer, size.min, formulas);
+        writer.append(", ");
+        write_length(writer, size.max, formulas);
+        writer.append(")");
+        return;
+    case TrackSizeKind::fit_content:
+        writer.append("fit-content(");
+        write_length(writer, size.max, formulas);
+        writer.append(")");
+        return;
+    }
+}
+
+// Writes the computed value of grid-template-columns, grid-auto-rows and the
+// two others: the sizes as the author wrote them, with each length in px. A
+// browser gives the used sizes of the columns and rows of a grid.
+template <class Writer>
+void write_tracks(Writer& writer, std::span<const TrackListItem> items, std::string_view initial,
+                  const LengthFormulas* formulas) noexcept {
+    if (items.empty()) {
+        writer.append(initial);
+        return;
+    }
+    std::size_t repeat_end = 0;
+    for (std::size_t index = 0; index < items.size(); ++index) {
+        const TrackListItem& item = items[index];
+        writer.append(index != 0 ? " " : "");
+        if (item.repeat_size != 0) {
+            writer.append("repeat(");
+            if (item.repeats_to_fit()) {
+                writer.append(item.repeat_count == repeat_auto_fit ? "auto-fit" : "auto-fill");
+            } else {
+                write_decimal(writer, item.repeat_count, 0, 0);
+            }
+            writer.append(", ");
+            repeat_end = index + item.repeat_size;
+        }
+        write_track_size(writer, item.size, formulas);
+        writer.append(index + 1 == repeat_end ? ")" : "");
+    }
+}
+
+template <class Writer> void write_line_height(Writer& writer, const Style& style) noexcept {
+    if (style.line_height.type == LineHeightType::normal) {
+        writer.append("normal");
+    } else {
+        write_length(writer, line_height_pixels(style));
+    }
+}
+
+// Writes the value of grid-row-start and the others.
+template <class Writer> void write_grid_line(Writer& writer, GridLine line) noexcept {
+    if (line.span != 0) {
+        writer.append("span ");
+        write_number(writer, static_cast<float>(line.span));
+    } else if (line.line != 0) {
+        write_number(writer, static_cast<float>(line.line));
+    } else {
+        writer.append("auto");
     }
 }
 
@@ -1193,12 +1741,12 @@ template <class Writer> void write_color(Writer& writer, Color color) noexcept {
 // Writes the radii of a corner, as a browser does: one length when the two
 // radii are the same.
 template <class Writer>
-void write_corner_radius(Writer& writer, const CornerRadius& radius) noexcept {
-    write_length(writer, radius.horizontal);
-    if (radius.vertical.type != radius.horizontal.type ||
-        radius.vertical.value != radius.horizontal.value) {
+void write_corner_radius(Writer& writer, const CornerRadius& radius,
+                         const LengthFormulas* formulas) noexcept {
+    write_length(writer, radius.horizontal, formulas);
+    if (radius.vertical != radius.horizontal) {
         writer.append(" ");
-        write_length(writer, radius.vertical);
+        write_length(writer, radius.vertical, formulas);
     }
 }
 
@@ -1243,22 +1791,26 @@ template <class Writer> void write_sides(Writer& writer, std::uint8_t sides) noe
 
 // Writes a position: two offsets, or a side and an offset for each axis when
 // one offset is from the right or bottom side.
-template <class Writer> void write_position(Writer& writer, const Position& position) noexcept {
+template <class Writer>
+void write_position(Writer& writer, const Position& position,
+                    const LengthFormulas* formulas) noexcept {
     if (!position.from_end[0] && !position.from_end[1]) {
-        write_length(writer, position.offsets[0]);
+        write_length(writer, position.offsets[0], formulas);
         writer.append(" ");
-        write_length(writer, position.offsets[1]);
+        write_length(writer, position.offsets[1], formulas);
         return;
     }
     writer.append(position.from_end[0] ? "right " : "left ");
-    write_length(writer, position.offsets[0]);
+    write_length(writer, position.offsets[0], formulas);
     writer.append(position.from_end[1] ? " bottom " : " top ");
-    write_length(writer, position.offsets[1]);
+    write_length(writer, position.offsets[1], formulas);
 }
 
 // Writes what comes before the color stops of a gradient, with ", " after
 // it, or nothing when the author gave nothing.
-template <class Writer> void write_gradient_start(Writer& writer, const Image& image) noexcept {
+template <class Writer>
+void write_gradient_start(Writer& writer, const Image& image,
+                          const LengthFormulas* formulas) noexcept {
     if (image.type == ImageType::linear_gradient) {
         if (!image.has_direction) {
             return;
@@ -1284,10 +1836,10 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
     if (image.size == RadialSize::lengths) {
         writer.append(space ? " " : "");
-        write_length(writer, image.radii[0]);
+        write_length(writer, image.radii[0], formulas);
         if (image.shape == RadialShape::ellipse) {
             writer.append(" ");
-            write_length(writer, image.radii[1]);
+            write_length(writer, image.radii[1], formulas);
         }
         space = true;
     } else if (image.size != RadialSize::farthest_corner) {
@@ -1295,7 +1847,7 @@ template <class Writer> void write_gradient_start(Writer& writer, const Image& i
     }
     if (image.has_position) {
         part("at ");
-        write_position(writer, image.position);
+        write_position(writer, image.position, formulas);
     }
     if (space) {
         writer.append(", ");
@@ -1329,9 +1881,9 @@ template <class Writer> void write_transforms(Writer& writer, const Style& style
         switch (function.kind) {
         case TransformKind::translate:
             writer.append("translate(");
-            write_length(writer, function.offset[0]);
+            write_length(writer, function.offset[0], style.formulas);
             writer.append(", ");
-            write_length(writer, function.offset[1]);
+            write_length(writer, function.offset[1], style.formulas);
             break;
         case TransformKind::scale:
             writer.append("scale(");
@@ -1354,7 +1906,8 @@ template <class Writer> void write_transforms(Writer& writer, const Style& style
 
 // Writes a background-size value: auto, cover, contain or two sizes.
 template <class Writer>
-void write_background_size(Writer& writer, const BackgroundSize& size) noexcept {
+void write_background_size(Writer& writer, const BackgroundSize& size,
+                           const LengthFormulas* formulas) noexcept {
     if (size.kind == BackgroundSizeKind::cover) {
         writer.append("cover");
         return;
@@ -1363,16 +1916,17 @@ void write_background_size(Writer& writer, const BackgroundSize& size) noexcept 
         writer.append("contain");
         return;
     }
-    write_length(writer, size.lengths[0]);
+    write_length(writer, size.lengths[0], formulas);
     if (!size.lengths[1].is_auto() || !size.lengths[0].is_auto()) {
         writer.append(" ");
-        write_length(writer, size.lengths[1]);
+        write_length(writer, size.lengths[1], formulas);
     }
 }
 
 // Writes a background-image value, as a browser computes it.
 template <class Writer>
-void write_image(Writer& writer, const Image& image, Color current) noexcept {
+void write_image(Writer& writer, const Image& image, Color current,
+                 const LengthFormulas* formulas) noexcept {
     switch (image.type) {
     case ImageType::none:
         writer.append("none");
@@ -1388,30 +1942,31 @@ void write_image(Writer& writer, const Image& image, Color current) noexcept {
     }
     writer.append(image.type == ImageType::linear_gradient ? "linear-gradient("
                                                            : "radial-gradient(");
-    write_gradient_start(writer, image);
+    write_gradient_start(writer, image, formulas);
     for (std::size_t index = 0; index < image.stop_count; ++index) {
         const GradientStop& stop = std::span(image.stops)[index];
         writer.append(index != 0 ? ", " : "");
         if (stop.hint) {
-            write_length(writer, stop.position);
+            write_length(writer, stop.position, formulas);
             continue;
         }
         write_color(writer, stop.color.is_current ? current : stop.color.color);
         if (stop.has_position) {
             writer.append(" ");
-            write_length(writer, stop.position);
+            write_length(writer, stop.position, formulas);
         }
     }
     writer.append(")");
 }
 
 // Writes letter-spacing as a browser computes it: 0 is normal.
-template <class Writer> void write_letter_spacing(Writer& writer, Length spacing) noexcept {
+template <class Writer>
+void write_letter_spacing(Writer& writer, Length spacing, const LengthFormulas* formulas) noexcept {
     if (spacing.type == LengthType::pixels && spacing.value == 0.0F) {
         writer.append("normal");
         return;
     }
-    write_length(writer, spacing);
+    write_length(writer, spacing, formulas);
 }
 
 // Writes a time in seconds, as a browser computes it: "0.25s".
@@ -1535,7 +2090,7 @@ Length* length_value(Property property, Style& style) noexcept;
 template <class Writer>
 void write_value(Property property, const Style& style, Writer& writer) noexcept {
     if (const Length* length = length_value(property, style); length != nullptr) {
-        detail::write_length(writer, *length);
+        detail::write_length(writer, *length, style.formulas);
         return;
     }
     const auto side_of = [property](Property first) noexcept {
@@ -1558,14 +2113,10 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         writer.append(keyword_name(style.font_style));
         return;
     case Property::line_height:
-        if (style.line_height.type == LineHeightType::normal) {
-            writer.append("normal");
-        } else {
-            detail::write_length(writer, line_height_pixels(style));
-        }
+        detail::write_line_height(writer, style);
         return;
     case Property::letter_spacing:
-        detail::write_letter_spacing(writer, style.letter_spacing);
+        detail::write_letter_spacing(writer, style.letter_spacing, style.formulas);
         return;
     case Property::text_align:
         writer.append(keyword_name(style.text_align));
@@ -1661,6 +2212,32 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::align_content:
         writer.append(keyword_name(style.align_content));
         return;
+    case Property::justify_items:
+        writer.append(keyword_name(style.justify_items));
+        return;
+    case Property::justify_self:
+        writer.append(keyword_name(style.justify_self));
+        return;
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows:
+        detail::write_tracks(writer, track_list(property, style),
+                             property <= Property::grid_template_rows ? "none" : "auto",
+                             style.formulas);
+        return;
+    case Property::grid_auto_flow:
+        writer.append(keyword_name(style.grid_auto_flow));
+        return;
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        detail::write_grid_line(writer, grid_line(style, property));
+        return;
+    case Property::aspect_ratio:
+        detail::write_aspect_ratio(writer, style.aspect_ratio);
+        return;
     case Property::background_color:
         detail::write_color(writer, style.background_color);
         return;
@@ -1685,13 +2262,14 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::border_bottom_right_radius:
     case Property::border_bottom_left_radius:
         detail::write_corner_radius(
-            writer, std::span(style.radii)[side_of(Property::border_top_left_radius)]);
+            writer, std::span(style.radii)[side_of(Property::border_top_left_radius)],
+            style.formulas);
         return;
     case Property::box_shadow:
         detail::write_box_shadows(writer, style);
         return;
     case Property::background_image:
-        detail::write_image(writer, style.background_image, style.color);
+        detail::write_image(writer, style.background_image, style.color, style.formulas);
         return;
     case Property::opacity:
         detail::write_number(writer, style.opacity);
@@ -1700,15 +2278,15 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         detail::write_transforms(writer, style);
         return;
     case Property::transform_origin:
-        detail::write_length(writer, style.transform_origin[0]);
+        detail::write_length(writer, style.transform_origin[0], style.formulas);
         writer.append(" ");
-        detail::write_length(writer, style.transform_origin[1]);
+        detail::write_length(writer, style.transform_origin[1], style.formulas);
         return;
     case Property::background_size:
-        detail::write_background_size(writer, style.background_size);
+        detail::write_background_size(writer, style.background_size, style.formulas);
         return;
     case Property::background_position:
-        detail::write_position(writer, style.background_position);
+        detail::write_position(writer, style.background_position, style.formulas);
         return;
     case Property::background_repeat:
         writer.append(repeat_name(style.background_repeat));

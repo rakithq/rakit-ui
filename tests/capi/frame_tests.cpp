@@ -121,14 +121,17 @@ TEST_CASE("a style gives a warning for each property and value that is not suppo
               "  background-color: purpleish; margin\"></div>");
 
     CHECK(host.diagnostics.text() ==
-          "warning screen.html:1:20 the value '10deg' of 'width' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
+          "warning screen.html:1:20 the value '10deg' of 'width' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
           "warning screen.html:1:27 the property 'float' is not supported\n"
-          "warning screen.html:1:47 the value '-4px' of 'height' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
+          "warning screen.html:1:47 the value '-4px' of 'height' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
           "warning screen.html:2:21 the value 'purpleish' of 'background-color' is not "
           "supported: use a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), "
-          "hsla(), hwb(), transparent or currentcolor\n"
+          "hsla(), hwb(), lab(), lch(), oklab(), oklch(), color(), color-mix(), transparent or "
+          "currentcolor\n"
           "warning screen.html:2:32 expected ':' after 'margin'\n");
 }
 
@@ -331,13 +334,15 @@ TEST_CASE("a style gives a warning for a length with no digits and a color with 
               "<div style=\"width: px; height: .px; background-color: #12g\"></div>");
 
     CHECK(host.diagnostics.text() ==
-          "warning screen.html:1:20 the value 'px' of 'width' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
-          "warning screen.html:1:32 the value '.px' of 'height' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
+          "warning screen.html:1:20 the value 'px' of 'width' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
+          "warning screen.html:1:32 the value '.px' of 'height' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
           "warning screen.html:1:55 the value '#12g' of 'background-color' is not supported: use "
           "a color name, #rgb, #rgba, #rrggbb, #rrggbbaa, rgb(), rgba(), hsl(), hsla(), hwb(), "
-          "transparent or currentcolor\n");
+          "lab(), lch(), oklab(), oklch(), color(), color-mix(), transparent or currentcolor\n");
 }
 
 TEST_CASE("a style with a character reference reports its warnings at the start of the value") {
@@ -352,7 +357,7 @@ TEST_CASE("a style with a character reference reports its warnings at the start 
           "warning screen.html:1:13 the property 'colour' is not supported\n");
 }
 
-TEST_CASE("a style gives a warning for a length too large for the layout") {
+TEST_CASE("a length too large for the layout becomes the largest length, with no warning") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(context.ok());
@@ -362,11 +367,7 @@ TEST_CASE("a style gives a warning for a length too large for the layout") {
         " background-color: #fff\"></div>"
         "<div style=\"width: 16777217px; height: 1px; background-color: #fff\"></div>");
 
-    CHECK(host.diagnostics.text() ==
-          "warning screen.html:1:20 the value '99999999999999999999999999999999999999999999px' of "
-          "'width' is too large: the largest length is 16777216px\n"
-          "warning screen.html:1:137 the value '16777217px' of 'width' is too large: the largest "
-          "length is 16777216px\n");
+    CHECK(host.diagnostics.text().empty());
 }
 
 TEST_CASE("a style reads the unit px in any case") {

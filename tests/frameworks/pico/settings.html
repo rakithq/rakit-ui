@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<html data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <title>Iron Tide: settings</title>
+  <link rel="stylesheet" href="../fonts.css">
+  <link rel="stylesheet" href="pico.css">
+  <link rel="stylesheet" href="game.css">
+</head>
+<body>
+  <main class="container">
+    <nav><ul><li><h1>Settings</h1></li></ul><ul><li><button class="secondary">Back</button></li></ul></nav>
+    <article>
+      <h2>Audio</h2>
+      <label>Volume <input type="range" value="80"></label>
+      <label>Music <input type="range" value="60"></label>
+      <h2>Video</h2>
+      <fieldset>
+        <label><input type="checkbox" role="switch" checked> Fullscreen</label>
+        <label><input type="checkbox"> Vertical sync</label>
+      </fieldset>
+      <div class="grid">
+        <label>Player name <input type="text" value="Captain Reyes"><small>Other players see this name.</small></label>
+        <div role="group"><button>English</button><button class="secondary">Deutsch</button><button class="secondary">Indonesia</button></div>
+      </div>
+    </article>
+  </main>
+</body>
+</html>

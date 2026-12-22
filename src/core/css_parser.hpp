@@ -34,6 +34,9 @@ struct Declaration {
     // True when the value has a var() function. The cascade then checks the
     // value after it puts in the variables.
     bool has_var;
+    // True when the value has a math function such as calc(). The cascade
+    // then computes it for each element (see resolve_math()).
+    bool has_math;
     // The place of the value, or of the ':' when the value is empty.
     SourcePosition position;
 };
@@ -45,6 +48,10 @@ enum class SimpleSelectorKind : std::uint8_t {
     class_name,
     pseudo_class,
     attribute,
+    // :nth-child() and the other ones that count siblings.
+    position,
+    // :is(), :where(), :not() and :host() with a selector list, and '&'.
+    selector_list,
 };
 
 // The pseudo-classes that the library supports.
@@ -54,7 +61,50 @@ enum class PseudoClass : std::uint8_t {
     disabled,
     enabled,
     focus,
+    focus_visible,
+    focus_within,
     checked,
+    root,
+    // The library has no shadow trees, so it matches nothing.
+    host,
+    // '&' in no style rule: as root, but it adds no specificity.
+    top_level_nesting,
+    first_child,
+    last_child,
+    only_child,
+    only_of_type,
+    empty,
+    required,
+    optional,
+    read_only,
+    read_write,
+    placeholder_shown,
+    indeterminate,
+    valid,
+    invalid,
+};
+
+// Which siblings count for the place of an element, and from which end.
+enum class SiblingCount : std::uint8_t {
+    child,
+    last_child,
+    of_type,
+    last_of_type,
+};
+
+// What a pseudo-class with a selector list tests.
+enum class ListTest : std::uint8_t {
+    // :is(): the element matches a selector of the list.
+    any,
+    // :where(): as any, but it adds no specificity.
+    any_with_no_specificity,
+    // :not(): the element matches no selector of the list.
+    none,
+    // :host(): matches nothing, as :host.
+    host,
+    // '&' in a nested rule: as any, with the selectors of the rule around
+    // it.
+    nesting,
 };
 
 // How an attribute selector compares the value of its attribute.
@@ -63,8 +113,14 @@ enum class AttributeMatch : std::uint8_t {
     exists,
     // [name=value]: the value is the same text.
     equals,
-    // [name=value i]: the value is the same text in any ASCII case.
-    equals_ignoring_case,
+    // [name~=value]: a word of the value is the text.
+    has_word,
+    // [name|=value]: the value is the text, or starts with it and a '-'.
+    equals_or_starts_with_dash,
+    // [name^=value], [name$=value] and [name*=value].
+    starts_with,
+    ends_with,
+    contains,
 };
 
 struct SimpleSelector {
@@ -76,6 +132,20 @@ struct SimpleSelector {
     // For the kind attribute: the value to compare and how.
     std::string_view value;
     AttributeMatch attribute_match = AttributeMatch::exists;
+    // The value of the attribute compares in any ASCII case.
+    bool any_case = false;
+    // For the kind position: the places step * n + offset, for each n of 0
+    // or more. The first place is 1.
+    SiblingCount count = SiblingCount::child;
+    std::int32_t step = 0;
+    std::int32_t offset = 0;
+    // For the kind selector_list: the list, in the selectors of the sheet.
+    // Until the parser reads the list, its place in the tokens.
+    ListTest list_test = ListTest::any;
+    std::uint32_t first_selector = 0;
+    std::uint32_t selector_count = 0;
+    // A selector of the list has a list too.
+    bool has_inner_lists = false;
 };
 
 // How a compound selector relates to the compound on its left.
@@ -84,6 +154,9 @@ enum class Combinator : std::uint8_t {
     none,
     descendant,
     child,
+    // '+' and '~': an element before this one, with the same parent.
+    next_sibling,
+    subsequent_sibling,
 };
 
 // Simple selectors that all match one element, such as "div.menu#start".
@@ -100,6 +173,14 @@ struct Selector {
     std::uint32_t compound_count;
     // (ids, classes, types), 10 bits each, ids in the high bits.
     std::uint32_t specificity;
+    // No element can match it, for example because it has a pseudo-element.
+    bool matches_nothing;
+    // The levels of the lists in it, such as :is(), and the number of its
+    // simple selectors with the ones in the lists. A '&' counts as the list of
+    // the rule around it. The parser limits both, because a few nested rules
+    // can make a very large selector.
+    std::uint8_t list_depth;
+    std::uint16_t size;
 };
 
 // A style rule: a selector list and a declaration block.
@@ -111,6 +192,21 @@ struct Rule {
     // The @media block of the rule (its index plus one), or 0 for a rule
     // that applies at all viewport sizes.
     std::uint32_t media_block;
+    // The layer of the rule (the index of its LayerUse plus one), or 0 for a
+    // rule in no layer.
+    std::uint32_t layer;
+};
+
+// One name of an @layer rule: "@layer a.b" uses the layer "a", and then the
+// layer "b" in it. The uses are in the order of the sheet. The cascade finds
+// the uses that are the same layer, and the order of the layers.
+struct LayerUse {
+    // Empty for a layer with no name, which is always a new layer.
+    std::string_view name;
+    // The use of the layer around this one (its index plus one), or 0.
+    std::uint32_t parent;
+    // The @media block of the @layer rule, as in a Rule.
+    std::uint32_t media_block;
 };
 
 // The query list of an @media rule, inside the @media block `parent` (its
@@ -118,6 +214,23 @@ struct Rule {
 struct MediaBlock {
     std::uint32_t root;
     std::uint32_t parent;
+};
+
+// An @property rule: how a custom property inherits, and its value on an
+// element where no declaration gives one.
+struct PropertyRule {
+    std::string_view name;
+    bool inherits;
+    // The syntax is "*". Then a value whose var() fails gives no value, and
+    // with another syntax, it gives the inherited or the start value.
+    bool any_syntax;
+    // The start value, in the token list of the sheet.
+    bool has_start_value;
+    std::uint32_t first_token;
+    std::uint32_t token_count;
+    // As in a Rule.
+    std::uint32_t media_block;
+    std::uint32_t layer;
 };
 
 // One source of an @font-face rule that the library can use: a url() with no
@@ -153,8 +266,7 @@ enum class CssWideKeyword : std::uint8_t {
 
 CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept;
 
-// Writes the warning for a value that `property` does not accept, or that is
-// too large.
+// Writes the warning for a value that `property` does not accept.
 void append_value_warning(MessageBuilder& message, std::span<const Token> value,
                           std::string_view name, Property property, ValueResult result) noexcept;
 
@@ -183,7 +295,14 @@ class StyleSheet {
     StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept;
 
     [[nodiscard]] std::span<const Rule> rules() const noexcept { return rules_.span(); }
+    // The selectors of the rules, and of the lists in pseudo-classes such as
+    // :not(). The selectors of a list are one after another.
     [[nodiscard]] std::span<const Selector> selectors() const noexcept { return selectors_.span(); }
+    // True when a selector counts siblings: the matcher then needs a
+    // SiblingPlaces.
+    [[nodiscard]] bool tests_places() const noexcept { return tests_places_; }
+    // True when a selector has :empty, which text can change.
+    [[nodiscard]] bool tests_empty() const noexcept { return tests_empty_; }
     [[nodiscard]] std::span<const Compound> compounds() const noexcept { return compounds_.span(); }
     [[nodiscard]] std::span<const SimpleSelector> simple_selectors() const noexcept {
         return simple_selectors_.span();
@@ -192,6 +311,9 @@ class StyleSheet {
         return declarations_.span();
     }
     [[nodiscard]] std::span<const Token> tokens() const noexcept { return tokens_.span(); }
+    [[nodiscard]] std::span<const PropertyRule> property_rules() const noexcept {
+        return property_rules_.span();
+    }
     [[nodiscard]] std::span<const FontFaceRule> font_faces() const noexcept {
         return font_faces_.span();
     }
@@ -203,6 +325,10 @@ class StyleSheet {
     // one) and the blocks around it. Block 0 matches all viewports.
     [[nodiscard]] bool block_matches(std::uint32_t block, const Viewport& viewport) const noexcept;
     [[nodiscard]] std::size_t media_block_count() const noexcept { return media_blocks_.size(); }
+
+    [[nodiscard]] std::span<const LayerUse> layer_uses() const noexcept {
+        return layer_uses_.span();
+    }
 
     // True when the viewport matches the media query of the link of the
     // sheet. A sheet with no query matches all viewports.
@@ -230,12 +356,16 @@ class StyleSheet {
     Array<Rule> rules_;
     Array<MediaNode> media_nodes_;
     Array<MediaBlock> media_blocks_;
+    Array<LayerUse> layer_uses_;
+    Array<PropertyRule> property_rules_;
     Array<FontFaceRule> font_faces_;
     Array<FontSource> font_sources_;
     Array<char> link_media_text_;
     Array<char> link_media_decoded_;
     Array<Token> link_media_tokens_;
     std::uint32_t link_media_ = no_media_node;
+    bool tests_places_ = false;
+    bool tests_empty_ = false;
 };
 
 // The declarations of the style attributes of a DOM.
