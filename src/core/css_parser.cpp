@@ -293,7 +293,6 @@ class DeclarationParser {
     // Checks a value with no var() and no CSS-wide keyword.
     std::expected<void, ValueResult> check(Property property,
                                            std::span<const Token> value) noexcept {
-        Style scratch;
         ValueContext context;
         if (has_math(value)) {
             const std::expected<MathValue, ValueResult> computed =
@@ -304,7 +303,7 @@ class DeclarationParser {
             value = computed->tokens;
             context.math_lengths = computed->lengths;
         }
-        return apply_value(property, value, context, scratch);
+        return apply_value(property, value, context, checked_style_);
     }
 
     DeclarationSource source_;
@@ -312,6 +311,9 @@ class DeclarationParser {
     DiagnosticSink diagnostics_;
     Array<Declaration>* out_;
     MathScratch* math_;
+    // Gets the value of each declaration that check() reads. Only the result of
+    // the check counts, so all declarations share it.
+    Style checked_style_;
 };
 
 // The specificity parts are 10 bits each; a larger count stays at the

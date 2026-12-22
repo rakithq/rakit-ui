@@ -4066,35 +4066,12 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     case Property::grid_column:
     case Property::grid_area:
         return apply_grid_lines(property, value, style);
-    case Property::grid_template: {
-        // A shorthand sets all of its longhands or none of them.
-        Style result = style;
-        const std::expected<void, ValueResult> applied =
-            apply_grid_template(value, context, result);
-        if (applied) {
-            style = result;
-        }
-        return applied;
-    }
-    case Property::border_radius: {
-        // A shorthand sets all of its longhands or none of them.
-        Style result = style;
-        const std::expected<void, ValueResult> applied =
-            apply_border_radius(value, context, result);
-        if (applied) {
-            style = result;
-        }
-        return applied;
-    }
-    case Property::font: {
-        // A shorthand sets all of its longhands or none of them.
-        Style result = style;
-        const std::expected<void, ValueResult> applied = apply_font(value, context, result);
-        if (applied || applied.error() == ValueResult::list_too_long) {
-            style = result;
-        }
-        return applied;
-    }
+    case Property::grid_template:
+        return apply_grid_template(value, context, style);
+    case Property::border_radius:
+        return apply_border_radius(value, context, style);
+    case Property::font:
+        return apply_font(value, context, style);
     default:
         break;
     }
@@ -4105,23 +4082,16 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     if (!is_shorthand(property)) {
         return apply_longhand(property, parts, context, style);
     }
-    // A shorthand sets all of its longhands or none of them.
-    Style result = style;
     const bool two_sides =
         property >= Property::margin_inline && property <= Property::border_block_color;
     const bool is_place = property >= Property::place_items && property <= Property::place_content;
-    std::expected<void, ValueResult> applied;
     if (two_sides) {
-        applied = apply_two_sides(property, parts, context, result);
-    } else if (is_place) {
-        applied = apply_place(property, parts, context, result);
-    } else {
-        applied = apply_shorthand(property, parts, context, result);
+        return apply_two_sides(property, parts, context, style);
     }
-    if (applied) {
-        style = result;
+    if (is_place) {
+        return apply_place(property, parts, context, style);
     }
-    return applied;
+    return apply_shorthand(property, parts, context, style);
 }
 
 } // namespace
@@ -4175,6 +4145,25 @@ void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept {
     for (GradientStop& stop : std::span(image.stops).first(image.stop_count)) {
         resolve(stop.color.mix, stop.color.color);
     }
+}
+
+void copy_inherited_values(const Style& from, Style& target) noexcept {
+    target.font_size = from.font_size;
+    target.color = from.color;
+    target.font_families = from.font_families;
+    target.font_family_count = from.font_family_count;
+    target.font_weight = from.font_weight;
+    target.font_style = from.font_style;
+    target.line_height = from.line_height;
+    target.letter_spacing = from.letter_spacing;
+    target.text_align = from.text_align;
+    target.white_space = from.white_space;
+    target.text_shadows = from.text_shadows;
+    target.text_shadow_count = from.text_shadow_count;
+    target.pointer_events = from.pointer_events;
+    target.accent_color = from.accent_color;
+    target.accent_mix = from.accent_mix;
+    target.accent_color_auto = from.accent_color_auto;
 }
 
 void copy_value(Property property, const Style& from, Style& target) noexcept {
