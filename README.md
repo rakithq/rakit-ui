@@ -26,6 +26,8 @@ sample (right).*
 
 - [Getting started](docs/getting-started.md): add the library with CMake, and
   show a first menu in a window.
+- [Rakit UI for web developers](docs/web-developers.md): what is the same as on
+  the web, what is different, and what takes the place of JavaScript.
 - [Draw with your own renderer](docs/custom-renderer.md): the draw list, the
   materials and the textures, for the renderer of your engine.
 - [include/rakit_ui.h](include/rakit_ui.h): the full C API, with a comment on

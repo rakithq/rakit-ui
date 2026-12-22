@@ -599,6 +599,8 @@ text with no font is not drawn.
 
 ## Next steps
 
+- [Rakit UI for web developers](web-developers.md): the page for the person
+  who writes the HTML and CSS files.
 - [Draw with your own renderer](custom-renderer.md): the draw list, the
   materials and the textures.
 - [rakit_ui.h](../include/rakit_ui.h): the full C API, with a comment on each
