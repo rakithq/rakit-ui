@@ -259,7 +259,7 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
     add_corner(right, bounds.y);
     add_corner(right, bottom);
     add_corner(bounds.x, bottom);
-    push_triangles(0);
+    add_triangles(0);
     // The groups in this one moved with their commands.
     for (rkui_draw_group& inner : draw_groups_.span().subspan(group.first_group)) {
         ++inner.command;

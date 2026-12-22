@@ -120,6 +120,18 @@ template <class T> class Array {
         }
     }
 
+    // Adds `count` items when the capacity has room for them, with no
+    // allocation, and gives them. They have no value: the caller writes each
+    // of them. Gives an empty span when it has no room.
+    [[nodiscard]] std::span<T> add_within_capacity(std::size_t count) noexcept {
+        if (count > capacity_ - size_) {
+            return {};
+        }
+        const std::span<T> items(items_ + size_, count);
+        size_ += count;
+        return items;
+    }
+
     // Removes the first item that is equal to `item`, and moves the items
     // after it one place to the front. Does nothing when no item is equal.
     void erase_first(const T& item) noexcept {

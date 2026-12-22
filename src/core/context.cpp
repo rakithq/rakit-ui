@@ -6289,28 +6289,7 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     const Quad area = data != nullptr && (!moves_whole_pixels() || !on_device_pixels(quad))
                           ? widened(quad)
                           : quad;
-    const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
-                                      float v_coordinate) noexcept {
-        rkui_vertex vertex{};
-        vertex.x = x_position;
-        vertex.y = y_position;
-        vertex.u = u_coordinate;
-        vertex.v = v_coordinate;
-        vertex.color[0] = color.red;
-        vertex.color[1] = color.green;
-        vertex.color[2] = color.blue;
-        vertex.color[3] = color.alpha;
-        return vertex;
-    };
-    std::array<rkui_vertex, vertices_per_quad> corners = {
-        make_vertex(area.left, area.top, area.u0, area.v0),
-        make_vertex(area.right, area.top, area.u1, area.v0),
-        make_vertex(area.right, area.bottom, area.u1, area.v1),
-        make_vertex(area.left, area.bottom, area.u0, area.v1),
-    };
-    // The transform moves the positions only: u and v stay in local space.
-    transform_corners(material, corners);
-    if (const std::expected<void, Error> reserved = vertices_.reserve_more(corners.size());
+    if (const std::expected<void, Error> reserved = vertices_.reserve_more(vertices_per_quad);
         !reserved) {
         return reserved;
     }
@@ -6320,32 +6299,51 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         !reserved) {
         return reserved;
     }
+    // The vertices are written in their place. A copy of them reads each
+    // color, just written as four bytes, as one value, and processors wait
+    // for that: it made a long list up to 20% slower.
+    const std::span<rkui_vertex> corners = vertices_.add_within_capacity(vertices_per_quad);
+    const auto write_vertex = [&color](rkui_vertex& vertex, float x_position, float y_position,
+                                       float u_coordinate, float v_coordinate) noexcept {
+        vertex.x = x_position;
+        vertex.y = y_position;
+        vertex.u = u_coordinate;
+        vertex.v = v_coordinate;
+        vertex.color[0] = color.red;
+        vertex.color[1] = color.green;
+        vertex.color[2] = color.blue;
+        vertex.color[3] = color.alpha;
+    };
+    write_vertex(corners[0], area.left, area.top, area.u0, area.v0);
+    write_vertex(corners[1], area.right, area.top, area.u1, area.v0);
+    write_vertex(corners[2], area.right, area.bottom, area.u1, area.v1);
+    write_vertex(corners[3], area.left, area.bottom, area.u0, area.v1);
+    // The transform moves the positions only: u and v stay in local space.
+    transform_corners(material, corners.first<vertices_per_quad>());
     if (open_groups_ > 0) {
-        if (const std::expected<void, Error> added = add_group_part(corners, material, data);
+        if (const std::expected<void, Error> added =
+                add_group_part(corners.first<vertices_per_quad>(), material, data);
             !added) {
             return added;
         }
     }
-    for (const rkui_vertex& corner : corners) {
-        vertices_.push_back_within_capacity(corner);
-    }
-    push_triangles(vertex_count - command.vertex_offset);
+    add_triangles(vertex_count - command.vertex_offset);
     command.index_count += static_cast<std::uint32_t>(indices_per_quad);
     return {};
 }
 
-void Context::push_triangles(std::uint32_t first) noexcept {
-    const std::array<std::uint32_t, indices_per_quad> indices = {
-        first, first + 1, first + 2, first, first + 2, first + 3,
+void Context::add_triangles(std::uint32_t first) noexcept {
+    // The corners of the two triangles.
+    static constexpr std::array<std::uint32_t, indices_per_quad> triangles = {0, 1, 2, 0, 2, 3};
+    const auto write = [first]<class Index>(std::span<Index> indices) noexcept {
+        for (std::size_t index = 0; index < indices.size(); ++index) {
+            indices[index] = static_cast<Index>(first + triangles.at(index));
+        }
     };
     if (host_.index_size == 2) {
-        for (const std::uint32_t index : indices) {
-            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(index));
-        }
-        return;
-    }
-    for (const std::uint32_t index : indices) {
-        indices32_.push_back_within_capacity(index);
+        write(indices16_.add_within_capacity(indices_per_quad));
+    } else {
+        write(indices32_.add_within_capacity(indices_per_quad));
     }
 }
 
