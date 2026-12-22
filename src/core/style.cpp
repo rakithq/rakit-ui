@@ -92,6 +92,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "grid-template-rows", .property = Property::grid_template_rows},
     PropertyInfo{.name = "grid-auto-columns", .property = Property::grid_auto_columns},
     PropertyInfo{.name = "grid-auto-rows", .property = Property::grid_auto_rows},
+    PropertyInfo{.name = "grid-auto-flow", .property = Property::grid_auto_flow},
     PropertyInfo{.name = "grid-row-start", .property = Property::grid_row_start},
     PropertyInfo{.name = "grid-row-end", .property = Property::grid_row_end},
     PropertyInfo{.name = "grid-column-start", .property = Property::grid_column_start},
@@ -1015,8 +1016,7 @@ constexpr std::array<std::pair<std::string_view, Alignment>, 12> justify_items_w
 
 // The display values of CSS Display 3 that the library does not support
 // yet. They give display: block with a warning.
-constexpr std::array<std::string_view, 17> block_display_words = {
-    "inline-grid",
+constexpr std::array<std::string_view, 16> block_display_words = {
     "flow-root",
     "list-item",
     "contents",
@@ -1056,6 +1056,9 @@ std::expected<Display, ValueResult> parse_display(const Token& token) noexcept {
     }
     if (is_ident(token, "grid")) {
         return Display::grid;
+    }
+    if (is_ident(token, "inline-grid")) {
+        return Display::inline_grid;
     }
     if (std::ranges::any_of(block_display_words, [&](std::string_view word) noexcept {
             return is_ident(token, word);
@@ -1099,6 +1102,35 @@ parse_alignment(const Components& parts,
         }
     }
     return std::unexpected(ValueResult::invalid);
+}
+
+// grid-auto-flow: row or column, dense, or both in any order.
+std::expected<GridAutoFlow, ValueResult> parse_grid_auto_flow(const Components& parts) noexcept {
+    bool column = false;
+    bool dense = false;
+    bool has_axis = false;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        const Token* word = parts.single(index);
+        if (word == nullptr) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const bool is_column = is_ident(*word, "column");
+        if (is_ident(*word, "dense") && !dense) {
+            dense = true;
+        } else if ((is_column || is_ident(*word, "row")) && !has_axis) {
+            has_axis = true;
+            column = is_column;
+        } else {
+            return std::unexpected(ValueResult::invalid);
+        }
+    }
+    if (column) {
+        return dense ? GridAutoFlow::column_dense : GridAutoFlow::column;
+    }
+    if (!dense && !has_axis) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return dense ? GridAutoFlow::row_dense : GridAutoFlow::row;
 }
 
 constexpr std::array<std::pair<std::string_view, FontStyle>, 3> font_style_words = {
@@ -2597,6 +2629,11 @@ class TrackListParser {
         if (!count) {
             return std::unexpected(count.error());
         }
+        // Next to auto-fill or auto-fit, each size must be known before the
+        // items (CSS Grid 1, section 7.2.3.1).
+        if (repeats_to_fit_ && !all_fixed_) {
+            return std::unexpected(ValueResult::invalid);
+        }
         if (lists_ == nullptr) {
             return std::uint16_t{0};
         }
@@ -2646,21 +2683,42 @@ class TrackListParser {
         return count;
     }
 
-    // Reads the arguments of repeat(): a number and sizes.
+    // Reads the first argument of repeat(): a number, auto-fill or auto-fit.
+    // A list can have only one repeat() with auto-fill or auto-fit.
+    std::expected<std::uint16_t, ValueResult>
+    read_repeat_count(std::span<const Token> value) noexcept {
+        if (value.size() != 1) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const bool fits = is_ident(value[0], "auto-fit");
+        if (fits || is_ident(value[0], "auto-fill")) {
+            if (std::exchange(repeats_to_fit_, true)) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            return fits ? repeat_auto_fit : repeat_auto_fill;
+        }
+        const std::expected<std::int32_t, ValueResult> repeats = parse_integer(value[0]);
+        if (!repeats) {
+            return std::unexpected(repeats.error());
+        }
+        // The result of a math function goes to 1.
+        const std::int32_t count = value[0].computed ? std::max(*repeats, 1) : *repeats;
+        if (count < 1 || std::cmp_greater(count, max_grid_number)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return static_cast<std::uint16_t>(count);
+    }
+
+    // Reads the arguments of repeat(), and gives the number of columns or rows:
+    // for auto-fill and auto-fit, the smallest one.
     std::expected<std::uint32_t, ValueResult>
     // NOLINTNEXTLINE(misc-no-recursion): a repeat() cannot be in another one.
     read_repeat(std::span<const Token> arguments) noexcept {
         std::size_t position = 0;
         const std::span<const Token> first = trim_white_space(next_argument(arguments, position));
-        const std::expected<std::int32_t, ValueResult> repeats =
-            first.size() == 1 ? parse_integer(first[0]) : std::unexpected(ValueResult::invalid);
-        if (!repeats) {
-            return std::unexpected(repeats.error());
-        }
-        // The result of a math function goes to 1.
-        const std::int32_t count = first[0].computed ? std::max(*repeats, 1) : *repeats;
-        if (count < 1 || std::cmp_greater(count, max_grid_number)) {
-            return std::unexpected(ValueResult::invalid);
+        const std::expected<std::uint16_t, ValueResult> count = read_repeat_count(first);
+        if (!count) {
+            return std::unexpected(count.error());
         }
         const std::size_t start = lists_ == nullptr ? 0 : lists_->pending().size();
         const std::expected<std::uint32_t, ValueResult> size =
@@ -2670,10 +2728,10 @@ class TrackListParser {
         }
         if (lists_ != nullptr) {
             TrackListItem& item = lists_->pending()[start];
-            item.repeat_count = static_cast<std::uint16_t>(count);
+            item.repeat_count = *count;
             item.repeat_size = static_cast<std::uint16_t>(*size);
         }
-        return static_cast<std::uint32_t>(count) * *size;
+        return *count >= repeat_auto_fill ? *size : *count * *size;
     }
 
     std::expected<void, ValueResult> read_size(std::span<const Token> part) noexcept {
@@ -2681,6 +2739,8 @@ class TrackListParser {
         if (!size) {
             return std::unexpected(size.error());
         }
+        all_fixed_ = all_fixed_ && size->kind != TrackSizeKind::fit_content &&
+                     (is_fixed(size->min) || is_fixed(size->max));
         if (lists_ != nullptr &&
             !lists_->add(TrackListItem{.size = *size, .repeat_count = 0, .repeat_size = 0})) {
             return std::unexpected(ValueResult::out_of_memory);
@@ -2746,8 +2806,17 @@ class TrackListParser {
         return token.type == TokenType::function && equals_ignoring_ascii_case(token.value, name);
     }
 
+    // True for a length or a percentage.
+    static bool is_fixed(const Length& size) noexcept {
+        return size.type == LengthType::pixels || size.has_percent();
+    }
+
     const ValueContext* context_;
     TrackLists* lists_;
+    // True when the list has auto-fill or auto-fit.
+    bool repeats_to_fit_ = false;
+    // True when each size has a length or a percentage as its min or its max.
+    bool all_fixed_ = true;
 };
 
 // Sets grid-template-columns or one of the three others.
@@ -3340,6 +3409,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, justify_items_words, false), style.justify_items);
     case Property::justify_self:
         return use_value(parse_alignment(parts, justify_items_words, true), style.justify_self);
+    case Property::grid_auto_flow:
+        return use_value(parse_grid_auto_flow(parts), style.grid_auto_flow);
     case Property::aspect_ratio:
         return use_value(parse_aspect_ratio(parts), style.aspect_ratio);
     case Property::font_style:
@@ -3653,7 +3724,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::overflow:
         return "1 or 2 values of visible, hidden, clip, scroll or auto";
     case Property::display:
-        return "inline, block, inline-block, flex, inline-flex, grid or none";
+        return "inline, block, inline-block, flex, inline-flex, grid, inline-grid or none";
     case Property::box_sizing:
         return "content-box or border-box";
     case Property::width:
@@ -3760,11 +3831,14 @@ std::string_view expected_value(Property property) noexcept {
     case Property::grid_template_columns:
     case Property::grid_template_rows:
         return "none, or up to 1000 sizes: a length, a percentage, fr, auto, min-content, "
-               "max-content, minmax(), fit-content(), or repeat() with a number";
+               "max-content, minmax(), fit-content(), or repeat() with a number, auto-fill or "
+               "auto-fit";
     case Property::grid_auto_columns:
     case Property::grid_auto_rows:
         return "sizes: a length, a percentage, fr, auto, min-content, max-content, minmax() or "
                "fit-content()";
+    case Property::grid_auto_flow:
+        return "row, column, dense, or dense and one of the two others";
     case Property::grid_template:
         return "none, or the sizes of the rows, '/' and the sizes of the columns";
     case Property::grid_row_start:
@@ -4223,6 +4297,9 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::justify_self:
         target.justify_self = from.justify_self;
         return;
+    case Property::grid_auto_flow:
+        target.grid_auto_flow = from.grid_auto_flow;
+        return;
     case Property::grid_template_columns:
     case Property::grid_template_rows:
     case Property::grid_auto_columns:
@@ -4329,6 +4406,8 @@ std::string_view keyword_name(Display value) noexcept {
         return "inline-flex";
     case Display::grid:
         return "grid";
+    case Display::inline_grid:
+        return "inline-grid";
     case Display::none:
         return "none";
     }
@@ -4488,6 +4567,20 @@ std::string_view keyword_name(FlexWrap value) noexcept {
         if (wrap == value) {
             return name;
         }
+    }
+    return {};
+}
+
+std::string_view keyword_name(GridAutoFlow value) noexcept {
+    switch (value) {
+    case GridAutoFlow::row:
+        return "row";
+    case GridAutoFlow::column:
+        return "column";
+    case GridAutoFlow::row_dense:
+        return "dense";
+    case GridAutoFlow::column_dense:
+        return "column dense";
     }
     return {};
 }

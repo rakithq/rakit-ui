@@ -5,7 +5,9 @@
 #include "core/grid.hpp"
 #include "core/grid_tracks.hpp"
 #include "core/host_allocator.hpp"
+#include "core/length_formulas.hpp"
 #include "core/style.hpp"
+#include "core/track_lists.hpp"
 #include "rakit_test.hpp"
 #include "test_host.hpp"
 
@@ -22,21 +24,28 @@ using rakit::test::CountingAllocator;
 using rakit::ui::Display;
 using rakit::ui::Error;
 using rakit::ui::Grid;
+using rakit::ui::GridAutoFlow;
 using rakit::ui::GridAxis;
 using rakit::ui::GridItem;
 using rakit::ui::GridLine;
 using rakit::ui::GridPlan;
 using rakit::ui::GridRange;
+using rakit::ui::GridRepeats;
 using rakit::ui::GridSpace;
 using rakit::ui::GridTrack;
 using rakit::ui::HostAllocator;
+using rakit::ui::LengthFormulas;
 using rakit::ui::no_node;
 using rakit::ui::Node;
 using rakit::ui::NodeIndex;
 using rakit::ui::NodeKind;
+using rakit::ui::repeat_auto_fill;
+using rakit::ui::repeat_auto_fit;
 using rakit::ui::Style;
+using rakit::ui::TrackListItem;
 using rakit::ui::TrackMax;
 using rakit::ui::TrackMin;
+using rakit::ui::TrackSize;
 using rakit::ui::TrackSizing;
 
 namespace {
@@ -95,13 +104,33 @@ struct Place {
     GridLine column_end = any;
 };
 
-// A grid with no column or row lists, and its items.
+// The columns and rows of a grid, and how its items flow.
+struct Container {
+    std::vector<TrackListItem> columns;
+    std::vector<TrackListItem> rows;
+    GridAutoFlow flow = GridAutoFlow::row;
+};
+
+// `count` columns or rows of one repeat().
+TrackListItem repeat(std::uint16_t count) {
+    return TrackListItem{.size = TrackSize(), .repeat_count = count, .repeat_size = 1};
+}
+
+// A grid and its items.
 class Placement {
   public:
-    Placement(std::initializer_list<Place> places) {
+    Placement(std::initializer_list<Place> places) : Placement(Container(), places) {}
+
+    Placement(const Container& container, std::initializer_list<Place> places)
+        : formulas_(HostAllocator(memory_.interface())) {
         const auto count = static_cast<NodeIndex>(places.size());
         nodes_.push_back(node(no_node, count == 0 ? no_node : 1, no_node));
-        styles_.emplace_back().display = Display::grid;
+        Style& grid = styles_.emplace_back();
+        grid.display = Display::grid;
+        grid.grid_auto_flow = container.flow;
+        grid.formulas = &formulas_;
+        grid.tracks[0] = add_list(container.columns);
+        grid.tracks[1] = add_list(container.rows);
         for (const Place& place : places) {
             const auto index = static_cast<NodeIndex>(nodes_.size());
             nodes_.push_back(node(0, no_node, index < count ? index + 1 : no_node));
@@ -120,14 +149,19 @@ class Placement {
     [[nodiscard]] std::span<const Style> styles() const noexcept { return styles_; }
 
     // The cells of each item as "column+count,row+count", then the numbers of
-    // columns and rows.
-    [[nodiscard]] std::string text() const {
+    // columns and rows. `repeats` is for a grid with auto-fill or auto-fit.
+    [[nodiscard]] std::string text(GridRepeats repeats = GridRepeats()) const {
         CountingAllocator counting;
         GridPlan plan{HostAllocator(counting.interface())};
         CHECK(plan.build(nodes_, styles_, nullptr).has_value());
         CHECK(plan.grids().size() == 1);
         std::string text;
-        for (const Grid& grid : plan.grids()) {
+        for (Grid& grid : plan.grids()) {
+            if (grid.repeats_to_fit) {
+                const std::size_t before = counting.total_allocations();
+                plan.place(grid, repeats, nodes_, styles_);
+                CHECK(counting.total_allocations() == before);
+            }
             for (const GridItem& placed : plan.items(grid)) {
                 text += std::to_string(placed.columns.first) + "+" +
                         std::to_string(placed.columns.count) + "," +
@@ -141,6 +175,18 @@ class Placement {
     }
 
   private:
+    std::uint16_t add_list(const std::vector<TrackListItem>& items) {
+        if (items.empty()) {
+            return 0;
+        }
+        rakit::ui::TrackLists& lists = formulas_.track_lists();
+        lists.start();
+        for (const TrackListItem& item : items) {
+            CHECK(lists.add(item).has_value());
+        }
+        return lists.finish().value_or(std::uint16_t{0});
+    }
+
     static Node node(NodeIndex parent, NodeIndex first_child, NodeIndex next) {
         return Node{
             .kind = NodeKind::element,
@@ -155,6 +201,8 @@ class Placement {
         };
     }
 
+    CountingAllocator memory_;
+    LengthFormulas formulas_;
     std::vector<Node> nodes_;
     std::vector<Style> styles_;
 };
@@ -244,6 +292,97 @@ TEST_CASE("an item in many rows keeps the items after it out of its cells") {
     CHECK(Placement({Place{.row_start = line(5), .column_start = line(3)},
                      Place{.row_start = span(3)}, Place{}, Place{}, Place{}, Place{}})
               .text() == "2+1,4+1 0+1,0+3 1+1,0+1 2+1,0+1 1+1,1+1 2+1,1+1 3x5");
+}
+
+TEST_CASE("a small rounding error does not make the other fr tracks smaller") {
+    // The first item is 0.00001 px larger than two of three parts.
+    const std::vector<GridItem> items = {item(1, 1, 179.90677F, 179.90677F)};
+    CHECK(sizes({fraction(0.5F), fraction(1.0F)}, items, TrackSizing{.available = 269.86F}) ==
+          "90 180");
+}
+
+TEST_CASE("dense puts an item in the first free cells of the grid") {
+    constexpr Place cell;
+    constexpr Place wide{.column_start = span(3)};
+    constexpr Place square{.row_start = span(2), .column_start = span(2)};
+    const auto places = {cell, wide, cell, cell, square, cell};
+    CHECK(Placement(Container{.columns = {repeat(3)}, .rows = {}}, places).text() ==
+          "0+1,0+1 0+3,1+1 0+1,2+1 1+1,2+1 0+2,3+2 2+1,3+1 3x5");
+    CHECK(Placement(Container{.columns = {repeat(3)}, .rows = {}, .flow = GridAutoFlow::row_dense},
+                    places)
+              .text() == "0+1,0+1 0+3,1+1 1+1,0+1 2+1,0+1 0+2,2+2 2+1,2+1 3x4");
+}
+
+TEST_CASE("dense puts an item with a line in the first free cells of its row or column") {
+    CHECK(Placement(Container{.columns = {repeat(4)}, .rows = {}, .flow = GridAutoFlow::row_dense},
+                    {Place{.row_start = line(1), .column_start = line(2)},
+                     Place{.row_start = line(1), .column_start = span(2)},
+                     Place{.row_start = line(1)}, Place{.column_start = line(2)},
+                     Place{.column_start = line(1)}})
+              .text() == "1+1,0+1 2+2,0+1 0+1,0+1 1+1,1+1 0+1,1+1 4x2");
+}
+
+TEST_CASE("an item in many rows keeps dense items out of all its cells") {
+    CHECK(Placement(Container{.columns = {repeat(2)}, .rows = {}, .flow = GridAutoFlow::row_dense},
+                    {Place{.row_start = line(1), .column_start = line(1), .row_end = span(10)},
+                     Place{.column_start = span(2)}, Place{}, Place{}})
+              .text() == "0+1,0+10 0+2,10+1 1+1,0+1 1+1,1+1 2x11");
+}
+
+TEST_CASE("grid-auto-flow: column fills the columns first") {
+    constexpr Place cell;
+    constexpr Place tall{.row_start = span(2)};
+    constexpr Place in_column{.column_start = line(2)};
+    constexpr Place in_row{.row_start = line(-2)};
+    CHECK(Placement(Container{.columns = {}, .rows = {}, .flow = GridAutoFlow::column},
+                    {cell, cell, cell})
+              .text() == "0+1,0+1 1+1,0+1 2+1,0+1 3x1");
+    const auto places = {tall, tall, cell, in_column, in_row};
+    CHECK(Placement(Container{.columns = {}, .rows = {repeat(3)}, .flow = GridAutoFlow::column},
+                    places)
+              .text() == "0+1,0+2 1+1,1+2 2+1,0+1 1+1,0+1 2+1,2+1 3x3");
+    CHECK(
+        Placement(Container{.columns = {}, .rows = {repeat(3)}, .flow = GridAutoFlow::column_dense},
+                  places)
+            .text() == "0+1,0+2 1+1,1+2 0+1,2+1 1+1,0+1 2+1,2+1 3x3");
+}
+
+TEST_CASE("the items of a grid with auto-fill get their places for the number of repeats") {
+    constexpr Place cell;
+    const Placement placement(
+        Container{.columns = {TrackListItem(), repeat(repeat_auto_fill)}, .rows = {}},
+        {Place{.column_start = line(-1)}, Place{.column_start = span(2)}, cell, cell});
+    CHECK(placement.text(GridRepeats{.columns = 1}) == "2+1,0+1 0+2,1+1 2+1,1+1 0+1,2+1 3x3");
+    CHECK(placement.text(GridRepeats{.columns = 3}) == "4+1,0+1 0+2,1+1 2+1,1+1 3+1,1+1 5x2");
+}
+
+TEST_CASE("auto-fit takes out the repeated tracks with no item") {
+    const std::vector<TrackListItem> list = {
+        TrackListItem(),
+        repeat(repeat_auto_fit),
+        TrackListItem(),
+    };
+    const Placement placement(
+        Container{.columns = list, .rows = {}},
+        {Place{.column_start = line(3)}, Place{.column_start = line(6), .column_end = span(2)}});
+    // The first and the last column of the list stay with no item.
+    CHECK(placement.text(GridRepeats{.columns = 8}) == "1+1,0+1 2+2,0+1 5x1");
+    CHECK(Placement(Container{.columns = {repeat(repeat_auto_fit)}, .rows = {}}, {})
+              .text(GridRepeats{.columns = 5}) == "0x0");
+}
+
+TEST_CASE("the number of repeats keeps a grid in the limit of tracks") {
+    const std::vector<TrackListItem> list = {repeat(100), repeat(repeat_auto_fill)};
+    CHECK(rakit::ui::max_repeats(list) == 900);
+    CHECK(rakit::ui::max_repeats(std::vector<TrackListItem>{repeat(100)}) == 1);
+    CHECK(Placement(Container{.columns = list, .rows = {}},
+                    {Place{.column_start = line(-1)}, Place{}})
+              .text(GridRepeats{.columns = 900}) == "1000+1,0+1 0+1,1+1 1001x2");
+}
+
+TEST_CASE("the tracks can end before the explicit grid when it has no size") {
+    CHECK(Placement({Place{.row_start = span(2), .column_start = line(1), .row_end = line(-2)}})
+              .text() == "0+1,0+2 1x2");
 }
 
 TEST_CASE("a grid with 2,000 items makes as many rows, also above the limit of line numbers") {

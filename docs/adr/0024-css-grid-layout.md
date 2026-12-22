@@ -56,7 +56,8 @@ column flow and for subgrid.
 
 8. A written line number, span or repeat count can be at most 1000, and a list
    of sizes can have at most 1000 columns or rows with its `repeat()` parts. A
-   larger value has no effect and gives a warning. The rows that the placement
+   larger value has no effect and gives a warning. `auto-fill` and `auto-fit`
+   stop at 1000 columns or rows in the list. The rows that the placement
    makes for the items have no such limit, so a list of 2,000 rows can be a
    grid.
 
@@ -94,3 +95,10 @@ column flow and for subgrid.
   different when the item has content that is larger, or is in a second grid
   or flex container with a ratio.
 - `justify-self` has no effect on blocks out of a grid and on absolute boxes.
+- A grid with `auto-fill` or `auto-fit` in its rows and with
+  `grid-auto-flow: column`, whose width comes from its content and whose height
+  comes from the grid around it: the width can be the one of another number of
+  columns. A `height`, or `top` and `bottom` on an absolute box, gives the same
+  width as in Chrome.
+- An `auto-fit` column of `minmax(min-content, 50px)` with no item takes no
+  space. Chrome keeps some space for it.

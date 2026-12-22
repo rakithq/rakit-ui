@@ -302,6 +302,22 @@ TEST_CASE("the placement of the items of a grid gives the boxes of Chrome") {
     CHECK(matches_browser_text("grid_placement"));
 }
 
+TEST_CASE("auto-fill and auto-fit give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_auto_repeat"));
+}
+
+TEST_CASE("the flow of the items in rows or columns, also dense, gives the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_flow"));
+}
+
+TEST_CASE("the baselines of grid items give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_baselines"));
+}
+
+TEST_CASE("inline grids give the boxes of Chrome") {
+    CHECK(matches_browser_text("inline_grid"));
+}
+
 TEST_CASE("the alignment of grid items, columns and rows gives the boxes of Chrome") {
     CHECK(matches_browser_text("grid_alignment"));
 }

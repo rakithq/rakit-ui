@@ -32,13 +32,21 @@ struct TrackSize {
     bool operator==(const TrackSize&) const = default;
 };
 
+// The values of TrackListItem::repeat_count for repeat(auto-fill, ...) and
+// repeat(auto-fit, ...): the layout finds how many times they repeat.
+constexpr std::uint16_t repeat_auto_fill = 0xFFFE;
+constexpr std::uint16_t repeat_auto_fit = 0xFFFF;
+
 // One item of a list such as "100px repeat(3, 1fr 2fr)", which has 3 items.
 struct TrackListItem {
     TrackSize size;
-    // In the first item of a repeat(): how many times it repeats, and how many
-    // items it has. 0 in all other items.
+    // In the first item of a repeat(): how many times it repeats, or
+    // repeat_auto_fill or repeat_auto_fit, and how many items it has. 0 in all
+    // other items.
     std::uint16_t repeat_count = 0;
     std::uint16_t repeat_size = 0;
+
+    [[nodiscard]] bool repeats_to_fit() const noexcept { return repeat_count >= repeat_auto_fill; }
 
     bool operator==(const TrackListItem&) const = default;
 };

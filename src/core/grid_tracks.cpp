@@ -27,6 +27,10 @@ constexpr std::array all_steps{
 // The value of `planned` and `room` for a track that does not take part.
 constexpr float none = -1.0F;
 
+// How much smaller than its content a track can be from the rounding of its
+// part, in px.
+constexpr float rounding = 1.0F / 64.0F;
+
 bool changes_limits(Step step) noexcept {
     return step == Step::intrinsic_maximums || step == Step::max_content_maximums;
 }
@@ -287,7 +291,7 @@ float fraction_size(std::span<GridTrack> tracks, float space, float gap) noexcep
             if (track.room < 0.0F) {
                 continue;
             }
-            if (size * track.max_value < track.base) {
+            if (size * track.max_value < track.base - rounding) {
                 track.room = none;
                 space -= track.base;
                 changed = true;
@@ -402,6 +406,8 @@ void set_track(GridTrack& track, TrackMin min, float min_value, TrackMax max,
     track.max_value = max_value;
     track.base = min == TrackMin::fixed ? min_value : 0.0F;
     track.limit = max == TrackMax::fixed ? std::max(max_value, track.base) : endless;
+    track.first_baseline = no_track_baseline;
+    track.last_baseline = no_track_baseline;
     track.growable = false;
 }
 
