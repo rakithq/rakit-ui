@@ -50,7 +50,7 @@ element with `data-if`, and does not fill in templates.
 
 Most of what you use for a layout works: the cascade, variables, nested
 rules, `@media`, `@layer`, flexbox, grid, `position: absolute`, scroll panels,
-transitions, transforms, gradients and shadows. The
+transitions, animations, transforms, gradients and shadows. The
 [list of features](../README.md#what-works-today) has the details.
 
 A few rules are different from a browser:
@@ -115,9 +115,10 @@ in an expression as `&lt;`: `{{hp &lt; 10}}`. In an attribute, `<` is fine.
 
 Some points to know:
 
-- `data-if` removes the element at once, so no transition runs at its end. A
-  new element starts with its final style, so none runs at its start. To fade
-  an element, keep it in the page and change a class with `data-class-NAME`.
+- `data-if` removes the element at once, so nothing moves at its end. A new
+  element starts with its final style, so no transition runs at its start, but
+  an `animation` does. To fade an element out, keep it in the page and change a
+  class with `data-class-NAME`.
 - `disabled` can follow a value, which plain HTML cannot do. When its full
   value is one `{{ }}` expression, the button is disabled only while the
   expression is true:
@@ -140,6 +141,7 @@ An attribute names the function of the game that an event calls:
 | `data-on-click` | The player clicks the element, or presses Enter or the A button on it. |
 | `data-on-input` | The value of an input changes, for example at each step of a slider. |
 | `data-on-change` | The player ends a change, for example with the release of a slider. |
+| `data-on-animationend` | A CSS animation of the element, or of an element in it, ends. |
 | `data-on-back` | The player presses Escape or the B button while the focus is in the element. With no focus, only the one on `<body>` works. |
 
 ```html
@@ -155,11 +157,74 @@ The game decides which key or button means "accept" and "back"; the ones in
 the table are the usual ones.
 
 The value is one call, with values as arguments. It is not JavaScript: it
-cannot set a variable or call two functions. These four events are the only
+cannot set a variable or call two functions. These five events are the only
 ones. Another name, such as `data-on-hover`, does nothing and gives a
 warning. For a change of the look, use `:hover`, `:focus` and `:active`. For
 the start and the end of the focus and for the end of a transition, the
 programmer can add a listener in the code of the game.
+
+## Animations
+
+`@keyframes` and `animation` work as on the web, for the same properties as
+`transition`: colors, `opacity`, `transform`, sizes, spaces, shadows and
+`background-position`. Another property in a keyframe, such as `display`, does
+nothing and gives a warning.
+
+```css
+.spinner { width: 36px; height: 36px; border: 5px solid #334155; border-top-color: #38bdf8;
+           border-radius: 50%; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+```
+
+For a sprite sheet with 8 images of 64 px side by side, move the background
+with `steps()`:
+
+```css
+.coin { width: 64px; height: 64px; background-image: url(coin.png);
+        animation: coin 0.8s steps(8) infinite; }
+@keyframes coin { to { background-position: -512px 0; } }
+```
+
+With `reverse` or `alternate`, go only to the last image, or the empty place
+after it shows for a moment: `steps(8, jump-none)` and `-448px`.
+
+An animation starts when its element gets it: when a class adds it, when
+`data-if` adds the element, or when the screen loads. `data-on-animationend`
+tells the game about the end. This is a damage number that goes away after
+its animation:
+
+```html
+<div data-model="fight">
+  <div data-for="hit in hits">
+    <p class="damage" data-if="hit.visible" data-on-animationend="hide_hit(hit.id)">-{{hit.damage}}</p>
+  </div>
+</div>
+```
+
+```css
+.damage { font-size: 28px; color: #fca5a5; animation: damage 1.4s ease-out forwards; }
+@keyframes damage {
+  from { transform: scale(0.6); }
+  30% { transform: scale(1); opacity: 1; }
+  to { transform: translateY(-36px); opacity: 0; }
+}
+```
+
+- **Give such a list a fixed number of items**, for example 10 places for
+  damage numbers, and show each with `data-if`. An element of a list keeps its
+  animation by its position. When the game removes the first item, the second
+  one becomes the first one and takes over its animation.
+- An element with two animations calls the function of
+  `data-on-animationend` at the end of each one. Put the second animation on
+  an element around it.
+- To start an animation again on the same element, the class or the element
+  must go away for one update of the UI.
+- `animation-play-state: paused` stops one animation. When the game stops the
+  time of the UI, all of them stop.
+- An animation with `infinite` makes the UI draw each frame. One or two
+  spinners cost little. Do not leave many of them on a large screen, and take
+  them out with `data-if` when the player does not see them: `opacity: 0` does
+  not stop them.
 
 ## Agree on the names
 
@@ -258,7 +323,7 @@ Each of these gives a warning, unless the table says something else.
 | `background-attachment`, `background-clip`, `background-origin`, and their words in `background`, such as `fixed` and `text` | The background scrolls with its element and fills the box |
 | A gradient that repeats, or that fills only a part of its box | An element with the size of the gradient, or a PNG file. There is no warning. |
 | More than 8 shadows in one `box-shadow` | The first 8 |
-| `@keyframes`, `animation` | `transition` with a class from `data-class-NAME` |
+| `animation-composition`, `animation-timeline` | More than one animation in `animation`, for different properties |
 | `::before`, `::after` | An element in the HTML |
 | `position: fixed` | `position: absolute` on an element with no positioned parent |
 | `position: sticky` | An element outside the scroll panel |

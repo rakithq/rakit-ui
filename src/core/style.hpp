@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string_view>
 #include <utility>
@@ -564,6 +565,14 @@ enum class Property : std::uint8_t {
     transition_duration,
     transition_timing_function,
     transition_delay,
+    animation_name,
+    animation_duration,
+    animation_timing_function,
+    animation_delay,
+    animation_iteration_count,
+    animation_direction,
+    animation_fill_mode,
+    animation_play_state,
     // Shorthands.
     margin,
     padding,
@@ -582,6 +591,7 @@ enum class Property : std::uint8_t {
     overflow,
     border_radius,
     transition,
+    animation,
     inset,
     grid_template,
     grid_row,
@@ -651,7 +661,7 @@ enum class Property : std::uint8_t {
     grid_column_gap,
 };
 
-constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
+constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::animation_play_state) + 1;
 // The first name of one other property.
 constexpr Property first_logical_name = Property::inline_size;
 constexpr std::size_t property_count = static_cast<std::size_t>(Property::grid_column_gap) + 1;
@@ -807,32 +817,36 @@ struct ValueContext {
     std::span<const Length> math_lengths;
 };
 
-// The value of a transition longhand: the tokens of its declaration, which
-// live as long as the style sheets of the document. The library reads the
-// list items from the tokens when it needs them.
-struct TransitionTokens {
+// The value of a transition or animation longhand: the tokens of its
+// declaration, which live as long as the style sheets of the document. The
+// library reads the list items from the tokens when it needs them. A style
+// has 12 of them, so they are small.
+struct ListTokens {
     // Null for the initial value.
     const Token* data = nullptr;
     std::uint32_t size = 0;
-    // True when the tokens are a value of the transition shorthand: the
-    // longhand is its part of each item.
-    bool shorthand = false;
-    // True for tokens after var() substitution: they are at `first` in the
+    // 1 when the tokens are a value of the shorthand: the longhand is its
+    // part of each item.
+    std::uint32_t shorthand : 1 = 0;
+    // 1 for tokens after var() substitution: they are at `first` in the
     // token list of the computed styles, and the cascade sets `data` at its
     // end, also in the styles that inherit them.
-    bool substituted = false;
-    std::uint32_t first = 0;
+    std::uint32_t substituted : 1 = 0;
+    std::uint32_t first : 30 = 0;
 
     [[nodiscard]] std::span<const Token> tokens() const noexcept {
         return data == nullptr ? std::span<const Token>() : std::span(data, size);
     }
 
-    bool operator==(const TransitionTokens&) const = default;
+    bool operator==(const ListTokens&) const = default;
 };
 
 // The transition longhands, in the order of Property and of
 // Style::transitions.
 constexpr std::size_t transition_longhand_count = 4;
+// The animation longhands, in the order of Property and of
+// Style::animations.
+constexpr std::size_t animation_longhand_count = 8;
 
 // The computed values of an element. A value that the cascade does not set
 // has its initial value.
@@ -954,7 +968,9 @@ struct Style {
     };
     // transition-property, transition-duration, transition-timing-function
     // and transition-delay.
-    std::array<TransitionTokens, transition_longhand_count> transitions{};
+    std::array<ListTokens, transition_longhand_count> transitions{};
+    // animation-name and the other animation longhands.
+    std::array<ListTokens, animation_longhand_count> animations{};
     // The inherited_bit() of each inherited property that has the value of
     // the parent: the element has no declaration of its own, or inherit.
     std::uint8_t from_parent = 0;
@@ -1131,29 +1147,91 @@ struct TransitionItem {
     Easing easing;
 };
 
-// The number of items of the value of a transition longhand: 1 for the
-// initial value.
-std::size_t transition_item_count(const TransitionTokens& value) noexcept;
+// The number of items of the value of a transition or animation longhand: 1
+// for the initial value.
+std::size_t list_item_count(const ListTokens& value) noexcept;
 
 // Reads the item `index` of the value of the transition longhand
 // `longhand`. Only the part of that longhand is set: the other parts keep
 // their initial values. With `points`, a linear() timing function writes its
 // points there. The value must be valid.
-TransitionItem read_transition_item(const TransitionTokens& value, Property longhand,
-                                    std::size_t index, LinearPoints* points) noexcept;
+TransitionItem read_transition_item(const ListTokens& value, Property longhand, std::size_t index,
+                                    LinearPoints* points) noexcept;
+
+enum class AnimationDirection : std::uint8_t {
+    normal,
+    reverse,
+    alternate,
+    alternate_reverse,
+};
+
+enum class AnimationFill : std::uint8_t {
+    none,
+    forwards,
+    backwards,
+    both,
+};
+
+// One item of the animation properties. Each longhand gives its own part.
+struct AnimationItem {
+    // The name of the @keyframes rule, or empty for none.
+    std::string_view name;
+    // In seconds.
+    float duration = 0.0F;
+    float delay = 0.0F;
+    Easing easing;
+    // Infinity for infinite.
+    float iterations = 1.0F;
+    AnimationDirection direction = AnimationDirection::normal;
+    AnimationFill fill = AnimationFill::none;
+    bool paused = false;
+};
+
+// The name of an @keyframes rule, or an item of animation-name other than
+// none: an identifier or a string. Gives an empty name for another token, and
+// for a name that is not valid.
+std::string_view keyframes_name(const Token& token) noexcept;
+
+// True for none and for the words that cannot be a <custom-ident>, such as
+// inherit: only a string can have such a name.
+bool is_reserved_animation_name(std::string_view name) noexcept;
+
+// Reads the item `index` of the value of the animation longhand `longhand`, as
+// read_transition_item() does for a transition longhand.
+AnimationItem read_animation_item(const ListTokens& value, Property longhand, std::size_t index,
+                                  LinearPoints* points) noexcept;
 
 // The name of a property as a browser writes it, for example "margin-top".
 std::string_view property_name(Property property) noexcept;
 
 // The value of the transition longhand `longhand` in a style.
-inline TransitionTokens& transition_tokens(Style& style, Property longhand) noexcept {
+inline ListTokens& transition_tokens(Style& style, Property longhand) noexcept {
     return std::span(style.transitions)[static_cast<std::size_t>(longhand) -
                                         static_cast<std::size_t>(Property::transition_property)];
 }
 
-inline const TransitionTokens& transition_tokens(const Style& style, Property longhand) noexcept {
+inline const ListTokens& transition_tokens(const Style& style, Property longhand) noexcept {
     return std::span(style.transitions)[static_cast<std::size_t>(longhand) -
                                         static_cast<std::size_t>(Property::transition_property)];
+}
+
+constexpr bool is_transition_longhand(Property property) noexcept {
+    return property >= Property::transition_property && property <= Property::transition_delay;
+}
+
+constexpr bool is_animation_longhand(Property property) noexcept {
+    return property >= Property::animation_name && property <= Property::animation_play_state;
+}
+
+// The value of the animation longhand `longhand` in a style.
+inline ListTokens& animation_tokens(Style& style, Property longhand) noexcept {
+    return std::span(style.animations)[static_cast<std::size_t>(longhand) -
+                                       static_cast<std::size_t>(Property::animation_name)];
+}
+
+inline const ListTokens& animation_tokens(const Style& style, Property longhand) noexcept {
+    return std::span(style.animations)[static_cast<std::size_t>(longhand) -
+                                       static_cast<std::size_t>(Property::animation_name)];
 }
 
 // The target id of a -rk-nav-* property.
@@ -2063,8 +2141,8 @@ void write_easing(Writer& writer, const Easing& easing, const LinearPoints& poin
 // Writes the computed value of a transition longhand: its part of each item.
 template <class Writer>
 void write_transition_longhand(Writer& writer, const Style& style, Property longhand) noexcept {
-    const TransitionTokens& value = transition_tokens(style, longhand);
-    const std::size_t count = transition_item_count(value);
+    const ListTokens& value = transition_tokens(style, longhand);
+    const std::size_t count = list_item_count(value);
     for (std::size_t index = 0; index < count; ++index) {
         writer.append(index != 0 ? ", " : "");
         LinearPoints points;
@@ -2091,6 +2169,88 @@ void write_transition_longhand(Writer& writer, const Style& style, Property long
             break;
         case Property::transition_delay:
             write_seconds(writer, item.delay);
+            break;
+        default:
+            write_easing(writer, item.easing, points);
+            break;
+        }
+    }
+}
+
+// Writes the name of an animation as a browser does (CSSOM, section 2.1): an
+// identifier with escapes, or a string when the identifier would be a
+// keyword. An empty name is none.
+template <class Writer> void write_animation_name(Writer& writer, std::string_view name) noexcept {
+    if (name.empty()) {
+        writer.append("none");
+        return;
+    }
+    if (is_reserved_animation_name(name)) {
+        writer.append("\"");
+        writer.append(name);
+        writer.append("\"");
+        return;
+    }
+    for (std::size_t index = 0; index < name.size(); ++index) {
+        const char character = name[index];
+        const std::string_view text = name.substr(index, 1);
+        const bool digit = character >= '0' && character <= '9';
+        if (digit && (index == 0 || (index == 1 && name[0] == '-'))) {
+            writer.append("\\3");
+            writer.append(text);
+            writer.append(" ");
+            continue;
+        }
+        const bool letter =
+            (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z');
+        const bool other = static_cast<unsigned char>(character) > 0x7FU || character == '_' ||
+                           (character == '-' && name.size() > 1);
+        writer.append(digit || letter || other ? "" : "\\");
+        writer.append(text);
+    }
+}
+
+// Writes the computed value of an animation longhand: its part of each item.
+template <class Writer>
+void write_animation_longhand(Writer& writer, const Style& style, Property longhand) noexcept {
+    constexpr std::array<std::string_view, 4> directions = {
+        "normal",
+        "reverse",
+        "alternate",
+        "alternate-reverse",
+    };
+    constexpr std::array<std::string_view, 4> fills = {"none", "forwards", "backwards", "both"};
+    const ListTokens& value = animation_tokens(style, longhand);
+    const std::size_t count = list_item_count(value);
+    for (std::size_t index = 0; index < count; ++index) {
+        writer.append(index != 0 ? ", " : "");
+        LinearPoints points;
+        const AnimationItem item = read_animation_item(value, longhand, index, &points);
+        switch (longhand) {
+        case Property::animation_name:
+            write_animation_name(writer, item.name);
+            break;
+        case Property::animation_duration:
+            write_seconds(writer, item.duration);
+            break;
+        case Property::animation_delay:
+            write_seconds(writer, item.delay);
+            break;
+        case Property::animation_iteration_count:
+            if (item.iterations == std::numeric_limits<float>::infinity()) {
+                writer.append("infinite");
+            } else {
+                write_number(writer, item.iterations);
+            }
+            break;
+        case Property::animation_direction:
+            writer.append(directions.at(static_cast<std::size_t>(item.direction)));
+            break;
+        case Property::animation_fill_mode:
+            writer.append(fills.at(static_cast<std::size_t>(item.fill)));
+            break;
+        case Property::animation_play_state:
+            writer.append(item.paused ? "paused" : "running");
             break;
         default:
             write_easing(writer, item.easing, points);
@@ -2317,6 +2477,16 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
     case Property::transition_timing_function:
     case Property::transition_delay:
         detail::write_transition_longhand(writer, style, property);
+        return;
+    case Property::animation_name:
+    case Property::animation_duration:
+    case Property::animation_timing_function:
+    case Property::animation_delay:
+    case Property::animation_iteration_count:
+    case Property::animation_direction:
+    case Property::animation_fill_mode:
+    case Property::animation_play_state:
+        detail::write_animation_longhand(writer, style, property);
         return;
     case Property::rk_nine_slice:
         if (style.nine_slice.url.empty()) {

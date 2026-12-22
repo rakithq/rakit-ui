@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdint>
 #include <expected>
+#include <span>
 
 namespace rakit::ui {
 
@@ -47,15 +48,28 @@ struct AnimatedValue {
     std::array<float, max_box_shadows> shadow_current{};
 };
 
-// The value of a running transition for the cascade: it wins over all
-// declarations of the element.
+// The value that a running transition or animation gives a property: it wins
+// over the declarations of the element.
 struct StyleOverride {
     NodeIndex node = no_node;
     Property property = Property::font_size;
     AnimatedValue value;
 };
 
-// True for a property that a transition can change.
+// A property of a node.
+struct NodeProperty {
+    NodeIndex node = no_node;
+    Property property = Property::font_size;
+
+    friend auto operator<=>(const NodeProperty&, const NodeProperty&) noexcept = default;
+};
+
+// True when the element and each of its parents have a display other than
+// none in `styles`: only such an element can have transitions and
+// animations.
+bool is_rendered(const Dom& dom, std::span<const Style> styles, NodeIndex node) noexcept;
+
+// True for a property that a transition or an animation can change.
 bool is_animatable(Property property) noexcept;
 
 // True for an animatable property that changes the layout, not only the

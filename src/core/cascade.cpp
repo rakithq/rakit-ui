@@ -11,6 +11,7 @@
 #include "core/error.hpp"
 #include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
+#include "core/keyframes.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math_functions.hpp"
 #include "core/sound_names.hpp"
@@ -430,6 +431,7 @@ class Cascader {
           layer_places_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           tested_(allocator, RKUI_MEMORY_TAG_DOCUMENT), sound_names_(allocator),
           color_mixes_(allocator), math_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          keyframes_rules_(allocator, RKUI_MEMORY_TAG_DOCUMENT), keyframes_(allocator),
           flags_(reported != nullptr ? reported : &reported_) {}
 
     std::expected<ComputedStyles, Error> run() noexcept {
@@ -460,10 +462,9 @@ class Cascader {
                 return std::unexpected(computed.error());
             }
         }
-        point_transitions();
         const std::size_t custom_count = custom_properties_.size();
         const std::size_t token_count = tokens_.size();
-        return ComputedStyles(ComputedStyles::Parts{
+        ComputedStyles::Parts parts{
             .styles = std::move(styles_),
             .custom_properties = std::move(custom_properties_),
             .tokens = std::move(tokens_),
@@ -471,16 +472,19 @@ class Cascader {
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
             .color_mixes = std::move(color_mixes_),
+            .keyframes = std::move(keyframes_),
             .full_custom_count = custom_count,
             .full_token_count = token_count,
-        });
+        };
+        parts.point_lists();
+        return ComputedStyles(std::move(parts));
     }
 
     // Computes the styles of the subtrees of `roots` again in `computed`
     // (see recompute_styles()).
-    std::expected<void, Error> recompute(ComputedStyles& computed,
-                                         std::span<const std::uint8_t> roots,
-                                         Array<NodeIndex>& changed) noexcept {
+    std::expected<KeyframeSet, Error> recompute(ComputedStyles& computed,
+                                                std::span<const std::uint8_t> roots,
+                                                Array<NodeIndex>& changed) noexcept {
         ComputedStyles::Parts parts = computed.release_parts();
         // The old entries of the custom properties stay: when they are more
         // than the live ones, a full cascade frees them.
@@ -499,8 +503,9 @@ class Cascader {
         tested_ = std::move(parts.tested);
         sound_names_ = std::move(parts.sound_names);
         color_mixes_ = std::move(parts.color_mixes);
-        const auto put_back = [&] noexcept {
-            computed = ComputedStyles(ComputedStyles::Parts{
+        KeyframeSet old_keyframes = std::move(parts.keyframes);
+        const auto put_back = [&](bool done) noexcept {
+            ComputedStyles::Parts result{
                 .styles = std::move(styles_),
                 .custom_properties = std::move(custom_properties_),
                 .tokens = std::move(tokens_),
@@ -508,19 +513,22 @@ class Cascader {
                 .tested = std::move(tested_),
                 .sound_names = std::move(sound_names_),
                 .color_mixes = std::move(color_mixes_),
+                .keyframes = std::move(done ? keyframes_ : old_keyframes),
                 .full_custom_count = full_custom_count,
                 .full_token_count = full_token_count,
-            });
+            };
+            result.point_lists();
+            computed = ComputedStyles(std::move(result));
         };
         const std::span<const Node> nodes = dom_->nodes();
         Array<std::uint8_t> again(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
         if (const std::expected<void, Error> prepared = prepare(); !prepared) {
-            put_back();
-            return prepared;
+            put_back(false);
+            return std::unexpected(prepared.error());
         }
         if (const std::expected<void, Error> reserved = again.reserve(nodes.size()); !reserved) {
-            put_back();
-            return reserved;
+            put_back(false);
+            return std::unexpected(reserved.error());
         }
         // A node is computed again when it or a parent is a root. Parents
         // come before their children.
@@ -548,31 +556,39 @@ class Cascader {
                                    },
                                    places_.span());
         matcher_.remember(known_results_.span());
+        std::span<const ElementAnimation> old_animations = old_keyframes.animations.span();
         for (NodeIndex index = 0; index < nodes.size(); ++index) {
-            if (again[index] == 0) {
-                continue;
-            }
-            if (const std::expected<void, Error> added = changed.push_back(index); !added) {
+            const auto after =
+                std::ranges::upper_bound(old_animations, index, {}, &ElementAnimation::node);
+            const auto old_count = static_cast<std::size_t>(after - old_animations.begin());
+            const std::span<const ElementAnimation> animations = old_animations.first(old_count);
+            old_animations = old_animations.subspan(old_count);
+            if (const std::expected<void, Error> done =
+                    again[index] == 0 ? keep_keyframes(old_keyframes, animations)
+                                      : compute_node_again(index, changed);
+                !done) {
                 mark_all_tested(again.span());
-                put_back();
-                return added;
-            }
-            // The children set the bits of their selectors again. A later
-            // sibling can keep its style, so the bits that it set stay.
-            if ((tested_[index] & tested_for_later_siblings) == 0) {
-                tested_[index] = 0;
-            }
-            styles_[index] = initial_style();
-            if (const std::expected<void, Error> computed_node = compute_node(index);
-                !computed_node) {
-                mark_all_tested(again.span());
-                put_back();
-                return computed_node;
+                put_back(false);
+                return std::unexpected(done.error());
             }
         }
-        point_transitions();
-        put_back();
-        return {};
+        put_back(true);
+        return old_keyframes;
+    }
+
+    // Computes the old style of a node again, and adds the node to `changed`.
+    std::expected<void, Error> compute_node_again(NodeIndex index,
+                                                  Array<NodeIndex>& changed) noexcept {
+        if (const std::expected<void, Error> added = changed.push_back(index); !added) {
+            return added;
+        }
+        // The children set the bits of their selectors again. A later
+        // sibling can keep its style, so the bits that it set stay.
+        if ((tested_[index] & tested_for_later_siblings) == 0) {
+            tested_[index] = 0;
+        }
+        styles_[index] = initial_style();
+        return compute_node(index);
     }
 
   private:
@@ -607,21 +623,6 @@ class Cascader {
         }
         blockify(index);
         return {};
-    }
-
-    // The token list does not move any more: points each substituted
-    // transition value at its tokens, also the inherited copies.
-    void point_transitions() noexcept {
-        if (tokens_.empty()) {
-            return;
-        }
-        for (Style& style : styles_.span()) {
-            for (TransitionTokens& value : style.transitions) {
-                if (value.substituted) {
-                    value.data = tokens_.span().subspan(value.first).data();
-                }
-            }
-        }
     }
 
     // A text node gets the inherited values of its parent, as the anonymous
@@ -665,6 +666,13 @@ class Cascader {
     // Numbers each declaration of the sheets and the style attributes, so
     // that each one gives its warning only once, not once for each element.
     std::expected<void, Error> prepare() noexcept {
+        if (const std::expected<void, Error> prepared = prepare_rules(); !prepared) {
+            return prepared;
+        }
+        return find_rules(&StyleSheet::keyframes_rules, keyframes_rules_);
+    }
+
+    std::expected<void, Error> prepare_rules() noexcept {
         std::uint32_t count = 0;
         if (const std::expected<void, Error> reserved =
                 first_declaration_numbers_.reserve(sheets_.size() + 1);
@@ -1040,23 +1048,28 @@ class Cascader {
                           : layer_places_[first_layer_places_[source] + layer - 1];
     }
 
-    // Finds the @property rule of each name: the last one in the last layer.
-    // Copies the start values, so that they live as long as the styles.
-    std::expected<void, Error> register_properties() noexcept {
-        struct Found {
-            const PropertyRule* rule;
-            std::uint32_t source;
-            std::uint32_t place;
-            // The number of the rule in all sheets.
-            std::uint32_t order;
-        };
-        Array<Found> found(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    // A rule that defines a name, such as @property, and its sheet.
+    template <class NamedRule> struct FoundRule {
+        const NamedRule* rule;
+        std::uint32_t source;
+        std::uint32_t place;
+        // The number of the rule in all sheets.
+        std::uint32_t order;
+    };
+
+    // Finds the rule of each name in the rules that `rules_of` gives for a
+    // sheet: the last one in the last layer. The rules are in the order of
+    // their names.
+    template <class NamedRule>
+    std::expected<void, Error> find_rules(std::span<const NamedRule> (StyleSheet::*rules_of)()
+                                              const noexcept,
+                                          Array<FoundRule<NamedRule>>& found) noexcept {
         for (std::uint32_t source = 0; source < sheets_.size(); ++source) {
-            for (const PropertyRule& rule : sheets_[source].sheet->property_rules()) {
+            for (const NamedRule& rule : (sheets_[source].sheet->*rules_of)()) {
                 if (!media_applies(source, 0) || !media_applies(source, rule.media_block)) {
                     continue;
                 }
-                if (const std::expected<void, Error> added = found.push_back(Found{
+                if (const std::expected<void, Error> added = found.push_back(FoundRule<NamedRule>{
                         .rule = &rule,
                         .source = source,
                         .place = layer_place(source, rule.layer),
@@ -1068,22 +1081,33 @@ class Cascader {
             }
         }
         // For each name, the rule that wins comes first.
+        using Found = FoundRule<NamedRule>;
         std::ranges::sort(found.span(), [](const Found& left, const Found& right) noexcept {
             if (left.rule->name != right.rule->name) {
                 return left.rule->name < right.rule->name;
             }
             return left.place != right.place ? left.place > right.place : left.order > right.order;
         });
+        const auto rest = std::ranges::unique(
+            found.span(), {}, [](const Found& each) noexcept { return each.rule->name; });
+        found.truncate(found.size() - rest.size());
+        return {};
+    }
+
+    // Finds the @property rules. Copies the start values, so that they live
+    // as long as the styles.
+    std::expected<void, Error> register_properties() noexcept {
+        Array<FoundRule<PropertyRule>> found(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        if (const std::expected<void, Error> rules = find_rules(&StyleSheet::property_rules, found);
+            !rules) {
+            return rules;
+        }
         if (const std::expected<void, Error> reserved = registered_.reserve(found.size());
             !reserved) {
             return reserved;
         }
-        for (const Found& each : found.span()) {
+        for (const FoundRule<PropertyRule>& each : found.span()) {
             const PropertyRule& rule = *each.rule;
-            if (!registered_.empty() &&
-                registered_[registered_.size() - 1].start.name == rule.name) {
-                continue;
-            }
             registered_.push_back_within_capacity(RegisteredProperty{
                 .start =
                     CustomProperty{
@@ -1609,6 +1633,14 @@ class Cascader {
         case Property::transition_duration:
         case Property::transition_timing_function:
         case Property::transition_delay:
+        case Property::animation_name:
+        case Property::animation_duration:
+        case Property::animation_timing_function:
+        case Property::animation_delay:
+        case Property::animation_iteration_count:
+        case Property::animation_direction:
+        case Property::animation_fill_mode:
+        case Property::animation_play_state:
             return false;
         default:
             return true;
@@ -1722,9 +1754,9 @@ class Cascader {
         const bool uses_math = declaration.has_var ? has_math(value) : declaration.has_math;
         // The tokens of a new value need a place that lives as long as the
         // styles.
-        const bool keeps_transition_tokens = (declaration.has_var || uses_math) &&
-                                             property >= Property::transition_property &&
-                                             property <= Property::transition_delay;
+        const bool keeps_list_tokens =
+            (declaration.has_var || uses_math) &&
+            (is_transition_longhand(property) || is_animation_longhand(property));
         apply_declaration(property, declaration, value, uses_math, context, style);
         Style& applied_style = applied_style_;
         const std::expected<void, ValueResult>& applied = applied_result_;
@@ -1755,10 +1787,10 @@ class Cascader {
             // copy it.
             style.color_mix = applied_style.color_mix;
         }
-        if (keeps_transition_tokens) {
+        if (keeps_list_tokens) {
             // Each new value ends the use of applied_style_ for this one, so
             // math_ still has the tokens of applied_style_.
-            return keep_transition_tokens(property, uses_math ? math_.tokens.span() : value, style);
+            return keep_list_tokens(property, uses_math ? math_.tokens.span() : value, style);
         }
         return {};
     }
@@ -1799,20 +1831,23 @@ class Cascader {
         return {};
     }
 
-    // A transition value keeps its tokens. After var() substitution they are
-    // in the scratch list, so the value gets a copy in the token list of the
-    // computed styles. run() points the value at the copy at the end, when
-    // the list does not move any more; until then, no code reads it.
-    std::expected<void, Error>
-    keep_transition_tokens(Property property, std::span<const Token> value, Style& style) noexcept {
+    // A transition or animation value keeps its tokens. After var()
+    // substitution they are in the scratch list, so the value gets a copy in
+    // the token list of the computed styles. point_lists() points the value
+    // at the copy at the end, when the list does not move any more; until
+    // then, code reads it through current().
+    std::expected<void, Error> keep_list_tokens(Property property, std::span<const Token> value,
+                                                Style& style) noexcept {
         const auto first = static_cast<std::uint32_t>(tokens_.size());
         if (const std::expected<void, Error> added = tokens_.append(value); !added) {
             return added;
         }
-        TransitionTokens& kept = transition_tokens(style, property);
+        ListTokens& kept = is_animation_longhand(property) ? animation_tokens(style, property)
+                                                           : transition_tokens(style, property);
         kept.data = nullptr;
-        kept.substituted = true;
-        kept.first = first;
+        kept.substituted = 1;
+        constexpr std::uint32_t first_mask = (1U << 30U) - 1U;
+        kept.first = first & first_mask;
         return {};
     }
 
@@ -1864,6 +1899,7 @@ class Cascader {
             }
         }
         if (!overrides_.empty()) {
+            copy_value(property, style, base_style_);
             apply_overrides(element.index, property, style);
         }
         return {};
@@ -1975,6 +2011,255 @@ class Cascader {
         mark_from_parent(winners, parent != nullptr, style);
         // An inherited color-mix() still has the color for the parent.
         resolve_mixes(mix_resolver_, style);
+        return compute_animations(element, context, style);
+    }
+
+    // The tokens of a list value now: keep_list_tokens() leaves a value with
+    // var() with no pointer until the end of the cascade.
+    [[nodiscard]] ListTokens current(ListTokens value) const noexcept {
+        if (value.substituted) {
+            value.data = tokens_.span().subspan(value.first).data();
+        }
+        return value;
+    }
+
+    // The items of the animation longhands of `style` for the place `item` in
+    // animation-name. A shorter list repeats.
+    [[nodiscard]] AnimationItem read_animation(const Style& style,
+                                               std::size_t item) const noexcept {
+        const auto read = [&](Property longhand) noexcept {
+            const ListTokens value = current(animation_tokens(style, longhand));
+            return read_animation_item(value, longhand, item % list_item_count(value), nullptr);
+        };
+        return AnimationItem{
+            .name = read(Property::animation_name).name,
+            .duration = read(Property::animation_duration).duration,
+            .delay = read(Property::animation_delay).delay,
+            .easing = read(Property::animation_timing_function).easing,
+            .iterations = read(Property::animation_iteration_count).iterations,
+            .direction = read(Property::animation_direction).direction,
+            .fill = read(Property::animation_fill_mode).fill,
+            .paused = read(Property::animation_play_state).paused,
+        };
+    }
+
+    // Computes the keyframes of the animations of an element, after its style.
+    std::expected<void, Error> compute_animations(const Element& element,
+                                                  const ValueContext& context,
+                                                  const Style& style) noexcept {
+        const ListTokens names = current(animation_tokens(style, Property::animation_name));
+        if (names.tokens().empty() || keyframes_rules_.empty()) {
+            return {};
+        }
+        // The values of the element with no transition and no animation.
+        base_style_.current_colors = style.current_colors;
+        const Style& base = overrides_.empty() ? style : base_style_;
+        const std::size_t count = list_item_count(names);
+        for (std::size_t item = 0; item < count; ++item) {
+            const std::string_view name =
+                read_animation_item(names, Property::animation_name, item, nullptr).name;
+            const auto rule = std::ranges::lower_bound(
+                keyframes_rules_.span(), name, {},
+                [](const FoundRule<KeyframesRule>& each) noexcept { return each.rule->name; });
+            if (name.empty() || rule == keyframes_rules_.span().end() || rule->rule->name != name) {
+                continue;
+            }
+            const ListTokens timing = animation_tokens(style, Property::animation_timing_function);
+            const std::size_t first = keyframes_.values.size();
+            if (const std::expected<void, Error> computed =
+                    compute_keyframes(element, *rule, context, base);
+                !computed) {
+                return computed;
+            }
+            if (const std::expected<void, Error> added =
+                    keyframes_.animations.push_back(ElementAnimation{
+                        .node = element.index,
+                        .item = static_cast<std::uint32_t>(item),
+                        .settings = read_animation(style, item),
+                        .timing = timing,
+                        .timing_item =
+                            static_cast<std::uint32_t>(item % list_item_count(current(timing))),
+                        .first_value = static_cast<std::uint32_t>(first),
+                        .value_count = static_cast<std::uint32_t>(keyframes_.values.size() - first),
+                    });
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
+    // Adds the values of the keyframes of `found` for an element with the
+    // style `base`, in the order of the properties and the offsets.
+    std::expected<void, Error> compute_keyframes(const Element& element,
+                                                 const FoundRule<KeyframesRule>& found,
+                                                 const ValueContext& context,
+                                                 const Style& base) noexcept {
+        const std::size_t first = keyframes_.values.size();
+        const std::span<const Keyframe> keyframes =
+            sheets_[found.source].sheet->keyframes().subspan(found.rule->first_keyframe,
+                                                             found.rule->keyframe_count);
+        for (std::size_t number = 0; number < keyframes.size(); ++number) {
+            if (const std::expected<void, Error> computed =
+                    compute_keyframe(element, found.source, keyframes[number],
+                                     static_cast<std::uint32_t>(number + 1), context, base);
+                !computed) {
+                return computed;
+            }
+        }
+        // A property with no value at 0% or 100% has the value of the element
+        // there. A real keyframe wins over it.
+        LonghandSet known{};
+        const std::size_t end = keyframes_.values.size();
+        for (std::size_t index = first; index < end; ++index) {
+            const Property property = keyframes_.values[index].property;
+            const auto number = static_cast<std::size_t>(property);
+            std::uint64_t& word = std::span(known)[number / set_word_bits];
+            const std::uint64_t bit = std::uint64_t{1} << (number % set_word_bits);
+            if ((word & bit) != 0) {
+                continue;
+            }
+            word |= bit;
+            for (const float offset : {0.0F, 1.0F}) {
+                KeyframeValue value;
+                value.property = property;
+                value.offset = offset;
+                value.value = read_animated(property, base);
+                if (const std::expected<void, Error> added = keyframes_.values.push_back(value);
+                    !added) {
+                    return added;
+                }
+            }
+        }
+        const std::span<KeyframeValue> values = keyframes_.values.span().subspan(first);
+        // The later one of two keyframes at the same place wins: it comes
+        // first here.
+        const auto place = [](const KeyframeValue& value) noexcept {
+            return std::pair(value.property, value.offset);
+        };
+        std::ranges::sort(values,
+                          [place](const KeyframeValue& left, const KeyframeValue& right) noexcept {
+                              return place(left) == place(right) ? right.keyframe < left.keyframe
+                                                                 : place(left) < place(right);
+                          });
+        const auto rest = std::ranges::unique(values, {}, place);
+        keyframes_.values.truncate(keyframes_.values.size() - rest.size());
+        return {};
+    }
+
+    // A keyframe for an element, and its last declaration of each longhand.
+    struct KeyframeDeclarations {
+        std::array<const Declaration*, longhand_count> last{};
+        std::uint32_t source = 0;
+    };
+
+    // Computes the value of `property` of a keyframe in keyframe_style_. Gives
+    // false when the keyframe has no value for it.
+    std::expected<bool, Error> compute_keyframe_value(const Element& element,
+                                                      const KeyframeDeclarations& declared,
+                                                      Property property,
+                                                      ValueContext context) noexcept {
+        const auto number = static_cast<std::size_t>(property);
+        const Declaration* const declaration = declared.last.at(number);
+        const Candidate* const winner = element.winners[number];
+        // An important declaration of the element wins over animations.
+        if (declaration == nullptr || (winner != nullptr && winner->declaration->important)) {
+            return false;
+        }
+        const StyleSheet& sheet = *sheets_[declared.source].sheet;
+        const Candidate candidate{
+            .declaration = declaration,
+            .tokens = sheet.tokens(),
+            .source = declared.source,
+            .declaration_number =
+                first_declaration_numbers_[declared.source] +
+                static_cast<std::uint32_t>(declaration - sheet.declarations().data()),
+            .key = {},
+        };
+        if (property == Property::font_size) {
+            context.font_size =
+                element.parent == nullptr ? initial_font_size : element.parent->font_size;
+        }
+        if (const std::expected<void, Error> computed =
+                compute_property(property, candidate, element.parent, context, keyframe_style_);
+            !computed) {
+            return std::unexpected(computed.error());
+        }
+        keyframe_style_.current_colors =
+            has_word(trim_white_space(value_of(candidate)), "currentcolor")
+                ? current_background | current_accent
+                : 0;
+        return true;
+    }
+
+    // Adds the value of each property of one keyframe.
+    std::expected<void, Error> compute_keyframe(const Element& element, std::uint32_t source,
+                                                const Keyframe& keyframe, std::uint32_t number,
+                                                const ValueContext& context,
+                                                const Style& base) noexcept {
+        const StyleSheet& sheet = *sheets_[source].sheet;
+        KeyframeDeclarations declared{.source = source};
+        for (const Declaration& declaration :
+             sheet.declarations().subspan(keyframe.first_declaration, keyframe.declaration_count)) {
+            for (const Property longhand : longhands_of(declaration.property)) {
+                declared.last.at(static_cast<std::size_t>(longhand)) = &declaration;
+            }
+        }
+        keyframe_style_ = base;
+        keyframe_style_.formulas = formulas_;
+        const std::expected<bool, Error> has_timing =
+            compute_keyframe_value(element, declared, Property::animation_timing_function, context);
+        if (!has_timing) {
+            return std::unexpected(has_timing.error());
+        }
+        KeyframeValue result;
+        result.offset = keyframe.offset;
+        result.keyframe = number;
+        if (*has_timing) {
+            result.timing = animation_tokens(keyframe_style_, Property::animation_timing_function);
+            result.easing = read_animation_item(current(result.timing),
+                                                Property::animation_timing_function, 0, nullptr)
+                                .easing;
+        }
+        for (std::size_t index = 0; index < longhand_count; ++index) {
+            const auto property = static_cast<Property>(index);
+            if (!is_animatable(property)) {
+                continue;
+            }
+            const std::expected<bool, Error> computed =
+                compute_keyframe_value(element, declared, property, context);
+            if (!computed) {
+                return std::unexpected(computed.error());
+            }
+            if (!*computed) {
+                continue;
+            }
+            result.property = property;
+            result.value = read_animated(property, keyframe_style_);
+            keyframe_style_.color = base.color;
+            if (const std::expected<void, Error> added = keyframes_.values.push_back(result);
+                !added) {
+                return added;
+            }
+        }
+        return {};
+    }
+
+    // Copies the animations of a node that the cascade does not compute
+    // again.
+    std::expected<void, Error> keep_keyframes(const KeyframeSet& old,
+                                              std::span<const ElementAnimation> kept) noexcept {
+        for (ElementAnimation animation : kept) {
+            const std::span<const KeyframeValue> values = old.values_of(animation);
+            animation.first_value = static_cast<std::uint32_t>(keyframes_.values.size());
+            if (const std::expected<void, Error> added = keyframes_.values.append(values); !added) {
+                return added;
+            }
+            if (const std::expected<void, Error> added = keyframes_.animations.push_back(animation);
+                !added) {
+                return added;
+            }
+        }
         return {};
     }
 
@@ -2086,6 +2371,13 @@ class Cascader {
     ColorMixes color_mixes_;
     ColorMixResolver mix_resolver_{color_mixes_};
     MathScratch math_;
+    // The @keyframes rule of each name, in the order of the names.
+    Array<FoundRule<KeyframesRule>> keyframes_rules_;
+    KeyframeSet keyframes_;
+    // The style with the values of one keyframe.
+    Style keyframe_style_{};
+    // With overrides: the style of the current element without them.
+    Style base_style_{};
     // The warning flags of the caller, or reported_.
     Array<std::uint8_t>* flags_;
     // The custom properties of the current element.
@@ -2547,6 +2839,27 @@ bool SelectorMatcher::matches_rule(const StyleSheet& sheet, const Rule& rule,
         [&](const Selector& selector) noexcept { return matches(sheet, selector, index); });
 }
 
+void ComputedStyles::Parts::point_lists() noexcept {
+    const auto point = [this](ListTokens& value) noexcept {
+        if (value.substituted) {
+            value.data = tokens.span().subspan(value.first).data();
+        }
+    };
+    if (tokens.empty()) {
+        return;
+    }
+    for (Style& style : styles.span()) {
+        std::ranges::for_each(style.transitions, point);
+        std::ranges::for_each(style.animations, point);
+    }
+    for (ElementAnimation& animation : keyframes.animations.span()) {
+        point(animation.timing);
+    }
+    for (KeyframeValue& value : keyframes.values.span()) {
+        point(value.timing);
+    }
+}
+
 std::expected<ComputedStyles, Error>
 compute_styles(const Dom& dom, const InlineStyles& inline_styles,
                std::span<const StyleSheetInput> sheets, const DiagnosticSink& inline_diagnostics,
@@ -2559,7 +2872,7 @@ compute_styles(const Dom& dom, const InlineStyles& inline_styles,
         .run();
 }
 
-std::expected<void, Error>
+std::expected<KeyframeSet, Error>
 recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
                  std::span<const StyleSheetInput> sheets, const Viewport& viewport,
                  const HostAllocator& allocator, const ElementStates& states,

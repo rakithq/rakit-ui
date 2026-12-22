@@ -319,6 +319,8 @@ class PlanReader {
                 done = read_handler(index, node, attribute, HandlerEvent::input);
             } else if (attribute.name == "data-on-change") {
                 done = read_handler(index, node, attribute, HandlerEvent::change);
+            } else if (attribute.name == "data-on-animationend") {
+                done = read_handler(index, node, attribute, HandlerEvent::animation_end);
             } else if (attribute.name.starts_with(handler_prefix)) {
                 warn_unknown_event(attribute);
             } else if (attribute.name == "data-value") {
@@ -345,7 +347,7 @@ class PlanReader {
              MessageBuilder()
                  .append(attribute.name)
                  .append(" has no effect: the events are data-on-click, data-on-back, "
-                         "data-on-input and data-on-change")
+                         "data-on-input, data-on-change and data-on-animationend")
                  .view());
     }
 

@@ -39,3 +39,19 @@ body { margin: 0; padding: 16px; font: 14px Noto Sans; color: #e2e8f0; }
 .press:active { background-color: #ea580c; }
 .glow { background-color: #020617; font-weight: bold; font-size: 22px; color: #ffffff;
         text-shadow: 0 0 6px #38bdf8, 2px 2px 0 #1d4ed8; }
+/* A loading spinner: one turn each second, with no end. */
+.loading { background-color: #1e293b; border-radius: 12px; }
+.spinner { width: 36px; height: 36px; margin: 6px auto 0; border: 5px solid #334155;
+           border-top-color: #38bdf8; border-radius: 50%; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+/* A damage number: it jumps out, goes up and fades. A game shows one for each
+ * hit, with no infinite, and removes it with data-on-animationend. */
+.fight { background-color: #450a0a; border-radius: 12px; }
+.damage { margin: 16px 0 0; text-align: center; font-weight: bold; font-size: 28px; color: #fca5a5;
+          text-shadow: 0 2px 4px #000000; animation: damage 1.4s ease-out infinite; }
+@keyframes damage {
+  from { transform: scale(0.6); }
+  15% { transform: scale(1.4); color: #ffffff; }
+  30% { transform: scale(1); opacity: 1; }
+  to { transform: translateY(-36px); opacity: 0; }
+}

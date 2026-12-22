@@ -28,6 +28,7 @@ option(RAKIT_UI_BUILD_COMPARISON
 # The core: all behavior, in C++. Internal; tests at module seams use it.
 add_library(rakit_ui_core OBJECT
     src/core/animation.cpp
+    src/core/animations.cpp
     src/core/binding.cpp
     src/core/box_transform.cpp
     src/core/cascade.cpp
