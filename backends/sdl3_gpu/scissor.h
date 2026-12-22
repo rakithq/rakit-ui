@@ -21,8 +21,8 @@ extern "C" {
  * last command stays. */
 int rkui_sdl3_gpu_scissor_edge(float edge, uint32_t size);
 
-/* A rectangle on whole pixels. The C names of this backend have a prefix.
- * NOLINTNEXTLINE(readability-identifier-naming) */
+/* A rectangle on whole pixels. */
+/* NOLINTNEXTLINE(readability-identifier-naming): C names have a prefix. */
 typedef struct rkui_sdl3_gpu_area {
     uint32_t left;
     uint32_t top;
