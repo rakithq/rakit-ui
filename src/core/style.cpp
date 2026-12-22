@@ -163,6 +163,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "grid-row", .property = Property::grid_row},
     PropertyInfo{.name = "grid-column", .property = Property::grid_column},
     PropertyInfo{.name = "grid-area", .property = Property::grid_area},
+    PropertyInfo{.name = "background", .property = Property::background},
     PropertyInfo{.name = "place-items", .property = Property::place_items},
     PropertyInfo{.name = "place-self", .property = Property::place_self},
     PropertyInfo{.name = "place-content", .property = Property::place_content},
@@ -393,6 +394,10 @@ constexpr std::array<Property, 4> grid_area_longhands = {
     Property::grid_row_end,
     Property::grid_column_end,
 };
+constexpr std::array<Property, 5> background_longhands = {
+    Property::background_color,    Property::background_image,  Property::background_size,
+    Property::background_position, Property::background_repeat,
+};
 constexpr std::array<Property, 2> place_items_longhands = {
     Property::align_items,
     Property::justify_items,
@@ -511,6 +516,9 @@ class Components {
     [[nodiscard]] const Token* single(std::size_t index) const noexcept {
         return parts_.at(index).size() == 1 ? parts_.at(index).data() : nullptr;
     }
+
+    // Adds one part. The value must have less than `capacity` parts.
+    void add(std::span<const Token> part) noexcept { parts_.at(count_++) = part; }
 
     // Only the `count` parts from `first`.
     [[nodiscard]] Components only(std::size_t first, std::size_t count = 1) const noexcept {
@@ -1803,6 +1811,7 @@ std::expected<Position, ValueResult> parse_position(const Components& parts, std
         return std::unexpected(ValueResult::invalid);
     }
     std::array<PositionPart, 2> values{};
+    bool are_keywords = true;
     for (std::size_t index = 0; index < count; ++index) {
         const Token* token = parts.single(first + index);
         if (token == nullptr) {
@@ -1813,6 +1822,7 @@ std::expected<Position, ValueResult> parse_position(const Components& parts, std
             return std::unexpected(part.error());
         }
         values.at(index) = *part;
+        are_keywords = are_keywords && token->type == TokenType::ident;
     }
     constexpr float center = 50.0F;
     if (count == 1) {
@@ -1822,7 +1832,8 @@ std::expected<Position, ValueResult> parse_position(const Components& parts, std
                                              : std::array<Length, 2>{values[0].length, middle},
         };
     }
-    if (values[0].axis == 'y' || values[1].axis == 'x') {
+    // Only two keywords can have the vertical one first.
+    if (are_keywords && (values[0].axis == 'y' || values[1].axis == 'x')) {
         std::swap(values[0], values[1]);
     }
     if (values[0].axis == 'y' || values[1].axis == 'x') {
@@ -2119,7 +2130,7 @@ std::expected<void, ValueResult> apply_background_image(std::span<const Token> v
         return parsed;
     }
     if (layer.size() != value.size()) {
-        return std::unexpected(ValueResult::image_layers);
+        return std::unexpected(ValueResult::background_layers);
     }
     return {};
 }
@@ -3054,6 +3065,271 @@ parse_background_repeat(const Components& parts) noexcept {
     return std::array<bool, 2>{*horizontal, *vertical};
 }
 
+// The next components of `cursor` for which `accepts` gives true: at most
+// `limit`.
+template <class Accepts>
+Components take_components(TokenCursor& cursor, std::size_t limit, Accepts accepts) noexcept {
+    Components parts;
+    while (parts.size() < limit && !cursor.done() && accepts(cursor.peek())) {
+        parts.add(cursor.next_component());
+    }
+    return parts;
+}
+
+// A word of the background shorthand that sets background-attachment,
+// background-origin or background-clip, which the library does not have.
+enum class BackgroundWord : std::uint8_t {
+    scroll,
+    fixed,
+    local,
+    border_box,
+    padding_box,
+    content_box,
+    // These two are only for the clip.
+    text,
+    border_area,
+};
+
+constexpr std::array<std::pair<std::string_view, BackgroundWord>, 8> background_words = {
+    {
+        {"scroll", BackgroundWord::scroll},
+        {"fixed", BackgroundWord::fixed},
+        {"local", BackgroundWord::local},
+        {"border-box", BackgroundWord::border_box},
+        {"padding-box", BackgroundWord::padding_box},
+        {"content-box", BackgroundWord::content_box},
+        {"text", BackgroundWord::text},
+        {"border-area", BackgroundWord::border_area},
+    },
+};
+
+// One layer of the background shorthand. A part that the author does not
+// write has its initial value.
+struct BackgroundLayer {
+    Image image{};
+    Position position = top_left;
+    BackgroundSize size;
+    std::array<bool, 2> repeat{true, true};
+    // The component of the color, or empty.
+    std::span<const Token> color;
+    BackgroundWord attachment = BackgroundWord::scroll;
+    // The boxes of the origin and the clip.
+    BackgroundWord origin = BackgroundWord::padding_box;
+    BackgroundWord clip = BackgroundWord::border_box;
+
+    // True when a word of the layer has an effect in a browser. With no
+    // image, only the clip has one.
+    [[nodiscard]] bool has_active_word() const noexcept {
+        return clip != BackgroundWord::border_box ||
+               (image.type != ImageType::none &&
+                (attachment != BackgroundWord::scroll || origin != BackgroundWord::padding_box));
+    }
+};
+
+// Reads the parts of one layer of the background shorthand: each one at most
+// once, in any order, but the size comes after the position and a '/'.
+class BackgroundLayerReader {
+  public:
+    BackgroundLayerReader(const ValueContext& context, BackgroundLayer& layer) noexcept
+        : context_(&context), layer_(&layer) {}
+
+    // The result can be a warning that keeps the layer.
+    std::expected<void, ValueResult> read(std::span<const Token> tokens) noexcept {
+        TokenCursor cursor(tokens);
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        std::expected<void, ValueResult> result;
+        while (!cursor.done()) {
+            const std::expected<void, ValueResult> part = read_part(cursor);
+            if (!part && !keeps_value(part.error())) {
+                return part;
+            }
+            if (!part) {
+                result = part;
+            }
+        }
+        return set_clip_words().and_then([&] noexcept { return result; });
+    }
+
+  private:
+    // Notes a part of the layer. Gives an error for the second one.
+    static std::expected<void, ValueResult> once(bool& given) noexcept {
+        if (given) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        given = true;
+        return {};
+    }
+
+    std::expected<void, ValueResult> read_part(TokenCursor& cursor) noexcept {
+        const Token& token = cursor.peek();
+        const auto is_position = [this](const Token& part) noexcept {
+            return is_read(parse_position_part(part, *context_));
+        };
+        if (is_position(token)) {
+            return once(has_position_).and_then([&] noexcept {
+                return read_position(cursor, take_components(cursor, 4, is_position));
+            });
+        }
+        if (const std::expected<BackgroundWord, ValueResult> word =
+                parse_keyword(token, background_words);
+            word) {
+            cursor.next();
+            return add_word(cursor, *word);
+        }
+        if (is_repeat(token)) {
+            return once(has_repeat_).and_then([&] noexcept {
+                return use_value(parse_background_repeat(take_components(cursor, 2, is_repeat)),
+                                 layer_->repeat);
+            });
+        }
+        const std::span<const Token> component = cursor.next_component();
+        // A component that is no image and no color makes the value not
+        // valid, so the image of the layer does not matter after it.
+        const std::expected<void, ValueResult> read =
+            parse_image(component, 0, *context_, layer_->image);
+        if (read || read.error() != ValueResult::invalid) {
+            return once(has_image_).and_then([&] noexcept { return read; });
+        }
+        // The caller reads the color, because only the last layer can have one.
+        layer_->color = component;
+        return once(has_color_);
+    }
+
+    // True for a value of the correct type, also when the document has no
+    // room for it.
+    template <class Value>
+    static bool is_read(const std::expected<Value, ValueResult>& value) noexcept {
+        return value || value.error() != ValueResult::invalid;
+    }
+
+    static bool is_repeat(const Token& token) noexcept {
+        return is_ident(token, "repeat") || is_ident(token, "no-repeat") ||
+               is_ident(token, "repeat-x") || is_ident(token, "repeat-y");
+    }
+
+    // Reads a position, and the size after it.
+    std::expected<void, ValueResult> read_position(TokenCursor& cursor,
+                                                   const Components& parts) noexcept {
+        const std::expected<void, ValueResult> read =
+            use_value(parse_position(parts, 0, *context_), layer_->position);
+        if (!read || cursor.done() || cursor.peek().type != TokenType::delim ||
+            cursor.peek().value != "/") {
+            return read;
+        }
+        cursor.next();
+        const auto is_size = [this](const Token& token) noexcept {
+            return is_ident(token, "cover") || is_ident(token, "contain") ||
+                   is_read(parse_length_or(token, "auto", LengthType::auto_value, *context_));
+        };
+        return use_value(parse_background_size(take_components(cursor, 2, is_size), *context_),
+                         layer_->size);
+    }
+
+    // Reads what comes after `word`, which the cursor has read.
+    std::expected<void, ValueResult> add_word(TokenCursor& cursor, BackgroundWord word) noexcept {
+        switch (word) {
+        case BackgroundWord::scroll:
+        case BackgroundWord::fixed:
+        case BackgroundWord::local:
+            layer_->attachment = word;
+            return once(has_attachment_);
+        case BackgroundWord::text:
+        case BackgroundWord::border_area:
+            return read_clip_words(cursor, word);
+        default:
+            // The first box is for the origin and the clip, and the second one
+            // is for the clip.
+            layer_->clip = word;
+            if (!has_origin_) {
+                layer_->origin = word;
+                return once(has_origin_);
+            }
+            return once(has_clip_);
+        }
+    }
+
+    // text and border-area are for the clip, and one can come directly after
+    // the other.
+    std::expected<void, ValueResult> read_clip_words(TokenCursor& cursor,
+                                                     BackgroundWord word) noexcept {
+        const bool is_text = word == BackgroundWord::text;
+        if (!cursor.done() && is_ident(cursor.peek(), is_text ? "border-area" : "text")) {
+            cursor.next();
+        }
+        return once(has_clip_words_);
+    }
+
+    // The words take the place of the box of the clip.
+    std::expected<void, ValueResult> set_clip_words() noexcept {
+        if (!has_clip_words_) {
+            return {};
+        }
+        layer_->clip = BackgroundWord::text;
+        return once(has_clip_);
+    }
+
+    const ValueContext* context_;
+    BackgroundLayer* layer_;
+    bool has_image_ = false;
+    bool has_position_ = false;
+    bool has_repeat_ = false;
+    bool has_attachment_ = false;
+    bool has_origin_ = false;
+    bool has_clip_ = false;
+    bool has_clip_words_ = false;
+    bool has_color_ = false;
+};
+
+// The background shorthand: layers separated by commas, and a color in the
+// last one. The style gets the first layer and the color. The longhands that
+// the value does not give get their initial values.
+std::expected<void, ValueResult>
+apply_background(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    std::expected<void, ValueResult> result;
+    std::size_t position = 0;
+    bool is_last = false;
+    for (bool is_first = true; !is_last; is_first = false) {
+        BackgroundLayer layer;
+        const std::expected<void, ValueResult> read =
+            BackgroundLayerReader(context, layer).read(next_argument(value, position));
+        if (!read && !keeps_value(read.error())) {
+            return read;
+        }
+        // After a comma at the end of the value comes an empty layer.
+        is_last = position == value.size() && value.back().type != TokenType::comma;
+        if (!layer.color.empty() && !is_last) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (is_last) {
+            style.background_color = transparent;
+            style.background_mix = 0;
+            if (!layer.color.empty()) {
+                if (const std::expected<void, ValueResult> color =
+                        read_resolved_color(layer.color, context.color, context,
+                                            style.background_color, style.background_mix);
+                    !color) {
+                    return color;
+                }
+            }
+        }
+        if (is_first) {
+            style.background_image = layer.image;
+            style.background_position = layer.position;
+            style.background_size = layer.size;
+            style.background_repeat = layer.repeat;
+            result = read;
+            if (read && layer.has_active_word()) {
+                result = std::unexpected(ValueResult::background_word);
+            }
+        } else {
+            result = std::unexpected(ValueResult::background_layers);
+        }
+    }
+    return result;
+}
+
 // A -rk-nine-slice value: none, or url() and 1 to 4 numbers of 0 or more, in
 // the order of CSS sides.
 std::expected<void, ValueResult>
@@ -3632,6 +3908,8 @@ std::span<const Property> longhands_of(Property property) noexcept {
         return place_self_longhands;
     case Property::place_content:
         return place_content_longhands;
+    case Property::background:
+        return background_longhands;
     case Property::font:
         return font_longhands;
     case Property::overflow:
@@ -3892,6 +4170,9 @@ std::string_view expected_value(Property property) noexcept {
         return "1 or 2 lengths, percentages or keywords such as left and top";
     case Property::background_repeat:
         return "repeat, no-repeat, repeat-x or repeat-y";
+    case Property::background:
+        return "a color, an image such as url() or linear-gradient(), a position, '/' and a size, "
+               "and a repeat such as no-repeat, each one at most once";
     case Property::rk_nine_slice:
         return "none, or url() and 1 to 4 numbers of 0 or more";
     case Property::rk_sound_hover:
@@ -4070,6 +4351,8 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
         return apply_grid_template(value, context, style);
     case Property::border_radius:
         return apply_border_radius(value, context, style);
+    case Property::background:
+        return apply_background(value, context, style);
     case Property::font:
         return apply_font(value, context, style);
     default:
@@ -4111,6 +4394,16 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
         }
     }
     return {};
+}
+
+bool has_word(std::span<const Token> value, std::string_view word) noexcept {
+    for (std::size_t index = 0; index < value.size();) {
+        if (is_ident(value[index], word)) {
+            return true;
+        }
+        index = opens_block(value[index].type) ? block_end(value, index) : index + 1;
+    }
+    return false;
 }
 
 const Length* length_value(Property property, const Style& style) noexcept {

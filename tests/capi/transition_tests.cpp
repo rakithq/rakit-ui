@@ -643,6 +643,33 @@ TEST_CASE("an update that has no memory for the start of a transition fails, nev
     }
 }
 
+TEST_CASE(
+    "background follows a color transition, and a transition of background changes its color") {
+    TestHost host;
+    const InputFixture screen(
+        host, R"(<div id="e"></div><div id="g"></div><div id="h"></div>)",
+        "#e { color: #000; background: none currentcolor 0 0; transition: color 1s linear }\n"
+        "#e.on { color: #fff }\n"
+        "#g { color: #000; transition: color 1s linear; "
+        "background: linear-gradient(currentcolor, red) #00f }\n"
+        "#g.on { color: #fff }\n"
+        "#h { background: #000 0 0; transition: background 1s linear }\n"
+        "#h.on { background: #fff 10px 20px }");
+    REQUIRE(screen.ok());
+    for (const std::string_view element : {"e", "g", "h"}) {
+        set_class(screen, element, "on", true);
+    }
+    step(screen, 0.0F);
+
+    step(screen, 0.5F);
+
+    CHECK(screen.computed("e", "background-color") == "rgb(128, 128, 128)");
+    // currentcolor in the gradient is not the color of the background.
+    CHECK(screen.computed("g", "background-color") == "rgb(0, 0, 255)");
+    CHECK(screen.computed("h", "background-color") == "rgb(128, 128, 128)");
+    CHECK(screen.computed("h", "background-position") == "5px 10px");
+}
+
 TEST_CASE("background-color and accent-color of currentcolor follow a color transition") {
     TestHost host;
     const InputFixture screen(host, R"(<div id="e"><div id="child"></div></div>)",

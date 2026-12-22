@@ -75,6 +75,21 @@ bool same_shape(const rkui_command_clip& first, const rkui_command_clip& second)
            std::ranges::equal(first.to_shape, second.to_shape);
 }
 
+// False for a shadow that draws nothing: it has no color, or the box covers
+// all of it. CSS frameworks give each box such shadows as placeholders.
+bool is_visible(const BoxShadow& shadow, Color current) noexcept {
+    const Color color = shadow.color.is_current ? current : shadow.color.color;
+    return color.alpha != 0 &&
+           (shadow.x != 0.0F || shadow.y != 0.0F || shadow.blur > 0.0F || shadow.spread > 0.0F);
+}
+
+bool has_visible_inset_shadow(const Style& style) noexcept {
+    return std::ranges::any_of(std::span(style.box_shadows).first(style.box_shadow_count),
+                               [&style](const BoxShadow& shadow) noexcept {
+                                   return shadow.inset && is_visible(shadow, style.color);
+                               });
+}
+
 // A corner radius of a shadow whose spread is `spread`: the radius grows by
 // the spread, but a radius smaller than the spread grows less, so that a
 // square corner stays square (CSS Backgrounds 3, section 7.1.1).
@@ -5470,9 +5485,7 @@ std::expected<void, Error> Context::paint_background(const LayoutBox& box, const
     for (std::size_t side = 0; side < side_count; ++side) {
         has_border = has_border || (style.border_width(side) > 0.0F && !has_frame);
     }
-    const auto shadows = std::span(style.box_shadows).first(style.box_shadow_count);
-    const bool has_inset =
-        std::ranges::any_of(shadows, [](const BoxShadow& shadow) noexcept { return shadow.inset; });
+    const bool has_inset = has_visible_inset_shadow(style);
     const ImageType image = style.background_image.type;
     const bool has_gradient =
         image == ImageType::linear_gradient || image == ImageType::radial_gradient;
@@ -5599,7 +5612,7 @@ std::expected<void, Error> Context::paint_box_shadows(const LayoutBox& box, cons
     // The first shadow is on top, so the last one comes first.
     for (std::size_t index = style.box_shadow_count; index > 0; --index) {
         const BoxShadow& shadow = std::span(style.box_shadows)[index - 1];
-        if (shadow.inset != inset) {
+        if (shadow.inset != inset || !is_visible(shadow, style.color)) {
             continue;
         }
         if (const std::expected<void, Error> painted = paint_box_shadow(box, style, radii, shadow);

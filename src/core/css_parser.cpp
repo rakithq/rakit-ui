@@ -2299,6 +2299,39 @@ CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept {
     return CssWideKeyword::none;
 }
 
+namespace {
+
+// Says which part of the value of `property`, a background or a
+// background-image, has no effect.
+void append_background_warning(MessageBuilder& message, std::span<const Token> value,
+                               std::string_view name, Property property,
+                               ValueResult result) noexcept {
+    if (result == ValueResult::background_layers) {
+        message.append("the value of '")
+            .append(name)
+            .append(property == Property::background
+                        ? "' has more than 1 layer: the library uses only the first one and the "
+                          "color"
+                        : "' has more than 1 image: the library uses only the first one");
+        return;
+    }
+    // border-box is last, because it can be the initial value of the clip.
+    constexpr std::array<std::string_view, 7> words = {
+        "text", "border-area", "content-box", "padding-box", "fixed", "local", "border-box",
+    };
+    for (const std::string_view word : words) {
+        if (has_word(value, word)) {
+            message.append("'").append(word).append("' in the value of '").append(name);
+            message.append("' is not supported yet: ");
+            message.append(word == "text" ? "the background fills the box and not the letters"
+                                          : "the library uses the other parts of the value");
+            return;
+        }
+    }
+}
+
+} // namespace
+
 void append_value_warning(MessageBuilder& message, std::span<const Token> value,
                           std::string_view name, Property property, ValueResult result) noexcept {
     if (result == ValueResult::display_as_block) {
@@ -2361,10 +2394,8 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         message.append(" color stops: the library uses only the first ones");
         return;
     }
-    if (result == ValueResult::image_layers) {
-        message.append("the value of '")
-            .append(name)
-            .append("' has more than 1 image: the library uses only the first one");
+    if (result == ValueResult::background_layers || result == ValueResult::background_word) {
+        append_background_warning(message, value, name, property, result);
         return;
     }
     message.append("the value '");

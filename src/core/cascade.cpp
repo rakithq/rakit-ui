@@ -2002,7 +2002,7 @@ class Cascader {
             const Candidate* winner = winners[static_cast<std::size_t>(property)];
             const std::span<const Token> value =
                 winner == nullptr ? std::span<const Token>() : trim_white_space(value_of(*winner));
-            return value.size() == 1 && is_ident(value[0], "currentcolor");
+            return has_word(value, "currentcolor");
         };
         style.current_colors = static_cast<std::uint8_t>(
             (is_current(Property::background_color) ? current_background : 0U) |
