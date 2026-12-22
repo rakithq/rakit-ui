@@ -5,10 +5,9 @@ HUD of a game. This page tells what is the same in Rakit UI, what is
 different, and what takes the place of JavaScript. You do not need C or C++
 for it.
 
-This page describes the `develop` branch. Release 0.2.0 does not have grid,
-`calc()`, nested rules, `:not()`, `:nth-child()`, `inline-flex` and
-`aspect-ratio` yet. [CHANGELOG.md](../CHANGELOG.md) tells what is in each
-release.
+This page is for release 0.3.0 and later. Older releases do not have grid,
+`calc()`, nested rules and many of the selectors on this page.
+[CHANGELOG.md](../CHANGELOG.md) tells what is in each release.
 
 ## The short version
 
