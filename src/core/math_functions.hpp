@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/host_allocator.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/style.hpp"
 #include "rakit_ui.h"

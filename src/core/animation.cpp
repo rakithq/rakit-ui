@@ -4,6 +4,7 @@
 #include "core/color_mixes.hpp"
 #include "core/color_space.hpp"
 #include "core/error.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"

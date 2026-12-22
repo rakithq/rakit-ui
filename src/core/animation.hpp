@@ -3,6 +3,7 @@
 #include "core/color.hpp"
 #include "core/dom.hpp"
 #include "core/error.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/style.hpp"
 

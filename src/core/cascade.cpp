@@ -652,10 +652,10 @@ class Cascader {
         // Text has no declarations: it inherits each value.
         style.from_parent = std::numeric_limits<std::uint8_t>::max();
         style.display =
-            is_flex_container(styles_[parent].display) ? Display::block : Display::inline_level;
+            is_item_container(styles_[parent].display) ? Display::block : Display::inline_level;
     }
 
-    // A flex item, a top-level element and an absolute box are block-level:
+    // A flex or grid item, a top-level element and an absolute box are block-level:
     // inline and inline-block compute to block, and inline-flex to flex (CSS
     // Display 3, section 2.7).
     void blockify(NodeIndex index) noexcept {
@@ -664,7 +664,7 @@ class Cascader {
             return;
         }
         const NodeIndex parent = node(index).parent;
-        if (parent == no_node || is_flex_container(styles_[parent].display) ||
+        if (parent == no_node || is_item_container(styles_[parent].display) ||
             style.position == Positioning::absolute) {
             style.display = is_flex_container(style.display) ? Display::flex : Display::block;
         }
@@ -1720,7 +1720,8 @@ class Cascader {
             }
             // The parser checked each value with no var() and gave its
             // warning, but it does not know the table of the formulas.
-            if (declaration.has_var || applied.error() == ValueResult::too_many_formulas) {
+            if (declaration.has_var || applied.error() == ValueResult::too_many_formulas ||
+                applied.error() == ValueResult::too_many_track_lists) {
                 MessageBuilder message;
                 append_value_warning(message, value, declaration.name, declaration.property,
                                      applied.error());

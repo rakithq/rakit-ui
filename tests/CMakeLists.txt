@@ -175,6 +175,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/expression_tests.cpp
         unit/context_tests.cpp
         unit/font_tests.cpp
+        unit/grid_tests.cpp
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp
         unit/layout_tests.cpp
@@ -182,6 +183,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/math_operations_tests.cpp
         unit/scissor_tests.cpp
         unit/spatial_navigation_tests.cpp
+        unit/track_lists_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host
         rakit_ui_scissor)
 # The bits that rkui_get_build_options() must give for the CMake options of

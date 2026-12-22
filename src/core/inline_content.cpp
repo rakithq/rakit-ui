@@ -8,6 +8,7 @@
 #include "core/form_controls.hpp"
 #include "core/host_allocator.hpp"
 #include "core/layout.hpp"
+#include "core/length.hpp"
 #include "core/shape_cache.hpp"
 #include "core/style.hpp"
 #include "core/utf8.hpp"
@@ -466,7 +467,7 @@ class InlineBuilder {
         return {};
     }
 
-    // A text node in a flex container is a flex item with one run of its own,
+    // A text node in a flex or grid container is an item with one run of its own,
     // when it has text that does not collapse away.
     std::expected<void, Error> build_text_item(NodeIndex text) noexcept {
         const std::string_view content = dom_->nodes()[text].name_or_text;

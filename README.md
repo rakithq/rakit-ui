@@ -78,6 +78,11 @@ sample (right).*
   `z-index`, which also sets the order of hit tests. The logical names of
   sides and sizes, such as `margin-inline`, `padding-block-start` and
   `inline-size`, for text from left to right.
+- CSS grid: columns and rows with `fr`, `minmax()`, `fit-content()` and
+  `repeat()` with a number, items with line numbers and spans, gaps and
+  alignment, for inventories and skill screens. A binding can give the place
+  of an item, as in `style="grid-column: {{item.x}} / span {{item.width}}"`
+  ([ADR 0024](docs/adr/0024-css-grid-layout.md)).
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.

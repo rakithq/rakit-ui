@@ -294,6 +294,22 @@ TEST_CASE("aspect-ratio on boxes, images and flex items gives the boxes of Chrom
     CHECK(matches_browser_text("aspect_ratio"));
 }
 
+TEST_CASE("the column and row sizes of a grid give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_tracks"));
+}
+
+TEST_CASE("the placement of the items of a grid gives the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_placement"));
+}
+
+TEST_CASE("the alignment of grid items, columns and rows gives the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_alignment"));
+}
+
+TEST_CASE("grid items with other layouts, images, ratios and margins give the boxes of Chrome") {
+    CHECK(matches_browser_text("grid_items"));
+}
+
 TEST_CASE("logical margins, paddings, borders, insets and sizes give the boxes of Chrome") {
     CHECK(matches_browser("logical_sides"));
 }

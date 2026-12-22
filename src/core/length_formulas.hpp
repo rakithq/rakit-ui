@@ -4,6 +4,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/math_operations.hpp"
+#include "core/track_lists.hpp"
 #include "rakit_ui.h"
 
 #include <cstddef>
@@ -84,6 +85,9 @@ enum class FormulaFailure : std::uint8_t {
 // A length has the number of its formula (1 or more). The number stays until
 // a sweep finds no length that uses it, so the styles before and after a
 // change, and the transitions between them, can use the same table.
+//
+// The table also has the column and row lists of the grids of the document:
+// they live as long as the formulas of their lengths.
 class LengthFormulas {
   public:
     // The limits of the formula of a value: they keep the stack of resolve()
@@ -96,7 +100,10 @@ class LengthFormulas {
           formulas_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           scratch_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           terms_(allocator, RKUI_MEMORY_TAG_DOCUMENT), values_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          order_(allocator, RKUI_MEMORY_TAG_DOCUMENT) {}
+          order_(allocator, RKUI_MEMORY_TAG_DOCUMENT), track_lists_(allocator) {}
+
+    [[nodiscard]] TrackLists& track_lists() noexcept { return track_lists_; }
+    [[nodiscard]] const TrackLists& track_lists() const noexcept { return track_lists_; }
 
     // True when `steps` is in the limits of one formula.
     static bool fits(std::span<const FormulaStep> steps) noexcept;
@@ -142,7 +149,8 @@ class LengthFormulas {
     // useful. The time of the sweeps is then a small part of the time of the
     // changes.
     [[nodiscard]] bool wants_sweep() const noexcept {
-        return used_ >= next_sweep_ || steps_.size() >= next_sweep_steps_;
+        return used_ >= next_sweep_ || steps_.size() >= next_sweep_steps_ ||
+               track_lists_.wants_sweep();
     }
 
     // A sweep: start_sweep(), then keep() with the number of each length
@@ -150,6 +158,8 @@ class LengthFormulas {
     // lengths keep their numbers.
     void start_sweep() noexcept;
     void keep(std::uint16_t number) noexcept;
+    // Keeps the list `number` of track_lists() and the formulas of its sizes.
+    void keep_tracks(std::uint16_t number) noexcept;
     void finish_sweep() noexcept;
 
     // The number of formulas in the table.
@@ -216,6 +226,7 @@ class LengthFormulas {
     Array<FormulaStep> values_;
     // During a sweep: the places of the formulas that stay.
     Array<std::uint16_t> order_;
+    TrackLists track_lists_;
     std::size_t used_ = 0;
     std::size_t next_sweep_ = min_sweep;
     std::size_t next_sweep_steps_ = min_sweep_steps;
