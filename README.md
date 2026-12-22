@@ -107,7 +107,8 @@ sample (right).*
 - Data binding: the game gives named data models by pointer, and the UI
   reads them with `{{ }}` in text and attributes, `data-if`, `data-for`
   and `data-class-NAME`. Expressions have comparisons, `&&`, `||`, `!` and
-  calls of game functions.
+  calls of game functions. `disabled="{{locked}}"` disables a button only
+  while the value is true.
 - Localization: `data-l10n="key"` gets its text from a lookup function of
   the game, and `rkui_set_language` changes all texts at run time.
 - Hot reload: a saved HTML or CSS file shows at once with the same bound

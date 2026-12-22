@@ -205,6 +205,9 @@ class BindingPlan {
         std::uint32_t attribute;
         std::uint32_t first_part;
         std::uint32_t part_count;
+        // For disabled="{{expression}}": the one part is the expression, and
+        // the element has the attribute only when it is true.
+        bool is_condition;
     };
 
     struct ClassToggle {
