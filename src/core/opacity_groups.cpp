@@ -34,11 +34,6 @@ std::uint64_t picture_bytes(float width, float height) noexcept {
 
 } // namespace
 
-std::uint8_t Context::faded_alpha(std::uint8_t alpha, float opacity) noexcept {
-    constexpr float half = 0.5F;
-    return static_cast<std::uint8_t>((static_cast<float>(alpha) * opacity) + half);
-}
-
 void Context::GroupPart::include(const GroupPart& other) noexcept {
     left = std::min(left, other.left);
     top = std::min(top, other.top);
@@ -116,8 +111,9 @@ std::expected<void, Error> Context::close_inline(std::size_t depth) noexcept {
     return close_group(group);
 }
 
-void Context::add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners,
-                             rkui_material material, const rkui_material_data* data) noexcept {
+std::expected<void, Error>
+Context::add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners,
+                        rkui_material material, const rkui_material_data* data) noexcept {
     GroupPart part{
         .left = corners[0].x,
         .top = corners[0].y,
@@ -138,7 +134,7 @@ void Context::add_group_part(std::span<const rkui_vertex, vertices_per_quad> cor
         part.bottom = std::min(part.bottom, clip_.y + clip_.height);
     }
     if (part.left >= part.right || part.top >= part.bottom) {
-        return;
+        return {};
     }
     if (material == RKUI_MATERIAL_ROUNDED_BOX && data != nullptr && corners[0].color[3] != 0) {
         // The border goes over the background of the same box.
@@ -153,11 +149,10 @@ void Context::add_group_part(std::span<const rkui_vertex, vertices_per_quad> cor
         material == RKUI_MATERIAL_GLYPH || material == RKUI_MATERIAL_GLYPH_COVERAGE;
     if (is_glyph && text_part_open_) {
         group_parts_[group_parts_.size() - 1].include(part);
-        return;
+        return {};
     }
     text_part_open_ = is_glyph;
-    // add_quad() reserved the room.
-    group_parts_.push_back_within_capacity(part);
+    return group_parts_.push_back(part);
 }
 
 bool Context::parts_overlap(const OpenGroup& group) const noexcept {

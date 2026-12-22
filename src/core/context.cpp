@@ -6321,11 +6321,10 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         return reserved;
     }
     if (open_groups_ > 0) {
-        if (const std::expected<void, Error> reserved = group_parts_.reserve_one_more();
-            !reserved) {
-            return reserved;
+        if (const std::expected<void, Error> added = add_group_part(corners, material, data);
+            !added) {
+            return added;
         }
-        add_group_part(corners, material, data);
     }
     for (const rkui_vertex& corner : corners) {
         vertices_.push_back_within_capacity(corner);

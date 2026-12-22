@@ -598,8 +598,9 @@ class Context {
     std::expected<void, Error> open_inline(std::size_t depth, float opacity) noexcept;
     std::expected<void, Error> close_inline(std::size_t depth) noexcept;
     // Keeps the place of a quad of the content of an open group.
-    void add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners,
-                        rkui_material material, const rkui_material_data* data) noexcept;
+    std::expected<void, Error>
+    add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners, rkui_material material,
+                   const rkui_material_data* data) noexcept;
     [[nodiscard]] bool parts_overlap(const OpenGroup& group) const noexcept;
     [[nodiscard]] PictureArea picture_area(const OpenGroup& group) const noexcept;
     std::expected<void, Error> add_group(const OpenGroup& group, const PictureArea& area) noexcept;
@@ -649,8 +650,12 @@ class Context {
     // `color` with its alpha multiplied by the opacity of the box that
     // build_draw_list() paints.
     [[nodiscard]] Color faded(Color color) const noexcept;
-    // `alpha` multiplied by `opacity`.
-    [[nodiscard]] static std::uint8_t faded_alpha(std::uint8_t alpha, float opacity) noexcept;
+    // `alpha` multiplied by `opacity`. It is here because each quad needs it:
+    // a call of a function in another file makes a long list slower.
+    [[nodiscard]] static std::uint8_t faded_alpha(std::uint8_t alpha, float opacity) noexcept {
+        constexpr float half = 0.5F;
+        return static_cast<std::uint8_t>((static_cast<float>(alpha) * opacity) + half);
+    }
     // Adds a quad to the last command when it has the same material and
     // texture, else to a new command. A quad with material data always gets
     // a new command, because each command has one material data.
