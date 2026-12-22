@@ -6335,19 +6335,18 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
 }
 
 void Context::push_triangles(std::uint32_t first) noexcept {
-    if (host_.index_size == 2) {
-        const auto corner = static_cast<std::uint16_t>(first);
-        const std::array<std::uint16_t, indices_per_quad> indices = {
-            corner, static_cast<std::uint16_t>(corner + 1), static_cast<std::uint16_t>(corner + 2),
-            corner, static_cast<std::uint16_t>(corner + 2), static_cast<std::uint16_t>(corner + 3),
-        };
-        indices16_.append_within_capacity(indices);
-        return;
-    }
     const std::array<std::uint32_t, indices_per_quad> indices = {
         first, first + 1, first + 2, first, first + 2, first + 3,
     };
-    indices32_.append_within_capacity(indices);
+    if (host_.index_size == 2) {
+        for (const std::uint32_t index : indices) {
+            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(index));
+        }
+        return;
+    }
+    for (const std::uint32_t index : indices) {
+        indices32_.push_back_within_capacity(index);
+    }
 }
 
 bool Context::join_first_command(const OpenGroup& group) noexcept {
