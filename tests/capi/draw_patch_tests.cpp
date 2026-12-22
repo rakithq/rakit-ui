@@ -375,8 +375,7 @@ TEST_CASE("a text change next to, in and under opacity groups gives the draw lis
     for (
         const char* html : {
             // Before, after and in a group.
-            R"(<p class="slot">{{first}}</p><div class="faded"><p class="slot">A</p></div>)"
-            R"(<p class="slot">{{second}}</p>)",
+            R"(<p class="slot">{{first}}</p><div class="faded"><p class="slot">A</p></div><p class="slot">{{second}}</p>)",
             R"(<div class="faded"><p class="slot">{{first}}</p></div><p class="slot">{{second}}</p>)",
             // A faded element with only the text.
             R"(<div class="slot"><p class="faded">{{first}}</p></div><p class="slot">{{second}}</p>)",

@@ -9,13 +9,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <span>
 #include <string>
 #include <string_view>
-#include <utility>
 
 using rakit::test::draw_list_text;
 using rakit::test::read_browser_file;
@@ -42,6 +42,7 @@ std::uint32_t index_at(const rkui_draw_list& list, std::uint32_t position) {
                                 : static_cast<const std::uint32_t*>(list.indices)[position];
 }
 
+// NOLINTBEGIN(misc-no-recursion): the groups of the tests are a few levels deep.
 // Draws the color of the commands from `first` to `last` at one point, as a
 // renderer does that follows the comment of rkui_draw_group. It knows only
 // solid boxes, rounded boxes with no radius and groups.
@@ -67,9 +68,12 @@ Pixel draw_point(const rkui_draw_list& list, std::uint32_t first, std::uint32_t 
                 continue;
             }
             const float alpha = static_cast<float>(start.color[3]) / 255.0F;
-            Pixel source = {static_cast<float>(start.color[0]) / 255.0F,
-                            static_cast<float>(start.color[1]) / 255.0F,
-                            static_cast<float>(start.color[2]) / 255.0F, 1.0F};
+            Pixel source = {
+                static_cast<float>(start.color[0]) / 255.0F,
+                static_cast<float>(start.color[1]) / 255.0F,
+                static_cast<float>(start.color[2]) / 255.0F,
+                1.0F,
+            };
             if (is_group) {
                 source = draw_point(list, index + 1,
                                     index + 1 + list.groups[command.texture - 1].command_count,
@@ -86,6 +90,7 @@ Pixel draw_point(const rkui_draw_list& list, std::uint32_t first, std::uint32_t 
     }
     return out;
 }
+// NOLINTEND(misc-no-recursion)
 
 // A screen with groups of at most `limit` bytes.
 struct Screen {
@@ -130,7 +135,7 @@ struct Screen {
         const Pixel pixel = draw_point(drawn, 0, drawn.command_count, left, top);
         std::array<int, 3> out{};
         for (std::size_t channel = 0; channel < out.size(); ++channel) {
-            out.at(channel) = static_cast<int>((pixel.at(channel) * 255.0F) + 0.5F);
+            out.at(channel) = static_cast<int>(std::lround(pixel.at(channel) * 255.0F));
         }
         return out;
     }
@@ -229,7 +234,14 @@ TEST_CASE("a group has the bounds of its content in whole device pixels, in the 
     CHECK(bounds.x + bounds.width == viewport_width);
     CHECK(bounds.y + bounds.height >= 30.4F);
     CHECK(bounds.y + bounds.height <= 32.0F);
-    // The command of the picture has the same rectangle and the opacity.
+}
+
+TEST_CASE("the command of a group has the rectangle and the opacity of its picture") {
+    const Screen screen(overlap_panel);
+    REQUIRE(screen.ok);
+    const rkui_draw_list list = screen.list();
+    REQUIRE(list.group_count == 1);
+    const rkui_rect& bounds = list.groups[0].bounds;
     const rkui_draw_command& command = list.commands[list.groups[0].command];
     CHECK(command.material == RKUI_MATERIAL_GROUP);
     CHECK(command.texture == 1);
@@ -411,12 +423,41 @@ TEST_CASE("each failed allocation of a frame with groups gives an error, and the
         const rkui_result result = rkui_update(screen.context.get(), 0.0F);
         complete = result == RKUI_OK;
         CHECK((complete || result == RKUI_ERROR_OUT_OF_MEMORY));
-        if (!complete) {
-            CHECK(screen.list().group_count == 0);
-        }
+        CHECK((complete || screen.list().group_count == 0));
         screen.host.allocator.fail_after(1000000);
         REQUIRE(rkui_update(screen.context.get(), 0.0F) == RKUI_OK);
         CHECK(all_but_changed(screen.list()) == text);
     }
     CHECK(complete);
+}
+
+TEST_CASE("an inline block in a faded inline element fades") {
+    // With and without groups.
+    for (const std::size_t limit : {std::size_t{0}, large_limit}) {
+        const Screen screen(
+            R"html(<p style="margin: 0"><span style="opacity: 0.5"><span style=")html"
+            R"html(display: inline-block; width: 50px; height: 40px; )html"
+            R"html(background-color: #ff0000"></span></span></p>)html",
+            limit);
+        REQUIRE(screen.ok);
+        CHECK(near(screen.color(20.0F, 20.0F), {128, 0, 0}));
+    }
+}
+
+TEST_CASE("faded inline elements in each other, deeper than the layout goes, end their groups") {
+    std::string html = "<p>";
+    for (int depth = 0; depth < 300; ++depth) {
+        html += R"html(<span style="opacity: 0.99; background-color: #ff0000">a)html";
+    }
+    for (int depth = 0; depth < 300; ++depth) {
+        html += "</span>";
+    }
+    const Screen screen(html + "</p>" + R"html(<div style="background-color: #00ff00"></div>)html");
+    REQUIRE(screen.ok);
+    // The box after the text is in no group.
+    CHECK(near(screen.color(50.0F, 90.0F), {0, 255, 0}));
+    for (const rkui_draw_group& group :
+         std::span(screen.list().groups, screen.list().group_count)) {
+        CHECK(group.command + group.command_count < screen.list().command_count);
+    }
 }

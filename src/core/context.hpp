@@ -560,7 +560,7 @@ class Context {
     // The open group of an inline element. `depth`: the number of inline
     // elements that were open in the run, with this one.
     struct InlineGroup {
-        std::size_t depth;
+        std::size_t depth = 0;
         OpenGroup group;
     };
     // The rectangle in px of a part of the content of an open group: a quad,
@@ -589,6 +589,10 @@ class Context {
     // Ends the content: makes a group when parts of it overlap and its
     // picture fits in the memory limit, else fades each part.
     std::expected<void, Error> close_group(const OpenGroup& group) noexcept;
+    // Starts and ends an inline element with `opacity`, which is the number
+    // `depth` of the open ones in its run: a group, or an opacity for each part.
+    std::expected<void, Error> open_inline(std::size_t depth, float opacity) noexcept;
+    std::expected<void, Error> close_inline(std::size_t depth) noexcept;
     // Keeps the place of a quad of the content of an open group.
     void add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners,
                         rkui_material material, const rkui_material_data* data) noexcept;

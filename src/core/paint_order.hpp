@@ -126,8 +126,10 @@ struct ClipAxes {
 //   end_box(node)              after the flow of the box, in its clip
 //   enter_clip(node) -> Saved  the content of the box is in its clip
 //   enter_layer(node) -> Saved the state of a layer, from its parents
+//   enter_atomic(node) -> Saved the state of an atomic box on a line, which can be in
+//                        inline elements with their own opacity
 //   enter_context(node) -> Saved the transform and opacity of a context
-//   leave(Saved)               ends any of the three above
+//   leave(Saved)               ends any of the four above
 //
 // Paint and hit tests use the same walk, so that the pointer hits the box
 // that paint draws on top.
@@ -281,7 +283,9 @@ template <class Visitor> class PaintWalk {
                 visitor_->run(run);
                 for (const InlineItem& item : content_->items(content_->runs()[run])) {
                     if (item.kind == InlineItemKind::atomic && !is_layer(item.node)) {
+                        const auto atomic = visitor_->enter_atomic(item.node);
                         walk_box(item.node);
+                        visitor_->leave(atomic);
                     }
                 }
                 child = content_->runs()[run].last_node;

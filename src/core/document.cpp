@@ -1454,6 +1454,7 @@ class HitVisitor {
     void end_box(NodeIndex /*node*/) noexcept {}
     static Saved enter_clip(NodeIndex /*node*/) noexcept { return {}; }
     static Saved enter_layer(NodeIndex /*node*/) noexcept { return {}; }
+    static Saved enter_atomic(NodeIndex /*node*/) noexcept { return {}; }
     static Saved enter_context(NodeIndex /*node*/) noexcept { return {}; }
     static void leave(const Saved& /*saved*/) noexcept {}
     [[nodiscard]] NodeIndex found() const noexcept { return found_; }

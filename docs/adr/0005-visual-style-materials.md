@@ -52,6 +52,7 @@ starts with `struct_size`, so it can get new members at its end.
 8. opacity multiplies the alpha of the vertex colors and border colors of
    the element and its children, also of inline elements. A gradient gets
    it through its vertex alpha only. There are no offscreen layers.
+   [ADR 0026](0026-opacity-groups.md) adds them for hosts that ask for them.
 9. transform: the library multiplies the vertex positions by the 2D matrix of
    the element and its parents; u and v stay. Text under a scale or rotation
    gets SDF glyphs. Under a rotation that is not a multiple of 90 degrees,
@@ -86,7 +87,8 @@ starts with `struct_size`, so it can get new members at its end.
   skips the commands: such a host shows no borders, rounded boxes, shadows,
   gradients or images.
 - Opacity on children that overlap differs from a browser: the parts below
-  show through the parts above.
+  show through the parts above. With opacity groups
+  ([ADR 0026](0026-opacity-groups.md)) it is the same as in a browser.
 - Each styled box is one draw call, also when many boxes have the same
   material. A later version can put the material data in a storage buffer
   and merge commands.

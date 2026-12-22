@@ -3,7 +3,6 @@
 
 #include "core/context.hpp"
 #include "core/diagnostics.hpp"
-#include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/pixels.hpp"
 #include "core/style.hpp"
@@ -25,6 +24,8 @@ std::uint8_t faded_alpha(std::uint8_t alpha, float opacity) noexcept {
     constexpr float half = 0.5F;
     return static_cast<std::uint8_t>((static_cast<float>(alpha) * opacity) + half);
 }
+
+constexpr std::uint8_t opaque = 0xFF;
 
 // The bytes of the picture of a group, as rkui_context_desc.group_memory_limit
 // counts them. `width` and `height` are whole device px.
@@ -84,6 +85,31 @@ std::expected<void, Error> Context::close_group(const OpenGroup& group) noexcept
         keep_faded_run(group);
     }
     return {};
+}
+
+std::expected<void, Error> Context::open_inline(std::size_t depth, float opacity) noexcept {
+    // Deeper elements than the run keeps have no group: their end is not known.
+    const bool has_group =
+        !inline_groups_.empty() && inline_groups_[inline_groups_.size() - 1].depth == depth;
+    if (has_group || opacity_ == 0.0F || !fades_as_group(opacity)) {
+        opacity_ *= opacity;
+        return {};
+    }
+    if (const std::expected<void, Error> reserved = inline_groups_.reserve_one_more(); !reserved) {
+        return reserved;
+    }
+    inline_groups_.push_back_within_capacity(
+        InlineGroup{.depth = depth, .group = open_group(opacity)});
+    return {};
+}
+
+std::expected<void, Error> Context::close_inline(std::size_t depth) noexcept {
+    if (inline_groups_.empty() || inline_groups_[inline_groups_.size() - 1].depth != depth) {
+        return {};
+    }
+    const OpenGroup group = inline_groups_[inline_groups_.size() - 1].group;
+    inline_groups_.truncate(inline_groups_.size() - 1);
+    return close_group(group);
 }
 
 void Context::add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners,
@@ -198,7 +224,7 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
     data.geometry[3] = bounds.height;
     // The command goes before its content, but its quad goes after the quads
     // of the content, so that no quad moves.
-    const std::array<rkui_draw_command, 1> command = {rkui_draw_command{
+    const rkui_draw_command command{
         .material = RKUI_MATERIAL_GROUP,
         .use_scissor = 0,
         .texture = draw_groups_.size() + 1,
@@ -207,13 +233,13 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
                                                                          : indices32_.size()),
         .index_count = static_cast<std::uint32_t>(quad_triangles.size()),
         .vertex_offset = static_cast<std::uint32_t>(vertices_.size()),
-    }};
+    };
+    const rkui_command_clip no_clip{};
     const auto content = static_cast<std::uint32_t>(commands_.size() - group.first_command);
     const std::array<std::expected<void, Error>, 6> added = {
-        commands_.replace(group.first_command, group.first_command, command),
+        commands_.replace(group.first_command, group.first_command, std::span(&command, 1)),
         material_data_.replace(group.first_command, group.first_command, std::span(&data, 1)),
-        clips_.replace(group.first_command, group.first_command,
-                       std::array<rkui_command_clip, 1>{}),
+        clips_.replace(group.first_command, group.first_command, std::span(&no_clip, 1)),
         draw_groups_.reserve_one_more(),
         vertices_.reserve_more(vertices_per_quad),
         host_.index_size == 2 ? indices16_.reserve_more(quad_triangles.size())
@@ -224,25 +250,23 @@ std::expected<void, Error> Context::add_group(const OpenGroup& group,
             return result;
         }
     }
-    constexpr std::uint8_t opaque = 0xFF;
     const std::uint8_t alpha = faded_alpha(opaque, group.opacity);
     const float right = bounds.x + bounds.width;
     const float bottom = bounds.y + bounds.height;
-    const std::array<std::array<float, 2>, vertices_per_quad> corners = {{
-        {bounds.x, bounds.y},
-        {right, bounds.y},
-        {right, bottom},
-        {bounds.x, bottom},
-    }};
-    for (const std::array<float, 2>& corner : corners) {
-        vertices_.push_back_within_capacity(rkui_vertex{
-            .x = corner[0],
-            .y = corner[1],
-            .u = corner[0],
-            .v = corner[1],
-            .color = {opaque, opaque, opaque, alpha},
-        });
-    }
+    const auto add_corner = [this, alpha](float x_position, float y_position) noexcept {
+        rkui_vertex corner{};
+        corner.x = x_position;
+        corner.y = y_position;
+        corner.u = x_position;
+        corner.v = y_position;
+        std::ranges::fill(corner.color, opaque);
+        corner.color[3] = alpha;
+        vertices_.push_back_within_capacity(corner);
+    };
+    add_corner(bounds.x, bounds.y);
+    add_corner(right, bounds.y);
+    add_corner(right, bottom);
+    add_corner(bounds.x, bottom);
     push_triangles(0);
     // The groups in this one moved with their commands.
     for (rkui_draw_group& inner : draw_groups_.span().subspan(group.first_group)) {
