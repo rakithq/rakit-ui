@@ -17,7 +17,7 @@ draws the draw list that the library returns, with its own renderer.
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.3.0.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.4.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
