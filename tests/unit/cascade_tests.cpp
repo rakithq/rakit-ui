@@ -2152,14 +2152,14 @@ TEST_CASE("cascade expands the flex, flex-flow and gap shorthands") {
 TEST_CASE("cascade gives a warning for a display value that it does not support, and uses "
           "block") {
     const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
-                          {"#a { display: inline-grid } #b { display: table; display: flex }"});
+                          {"#a { display: list-item } #b { display: table; display: flex }"});
 
     CHECK(cascade.value("a", "display") == "block");
     CHECK(cascade.value("b", "display") == "flex");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:15 the display value 'inline-grid' is not supported yet: the "
+          "warning a.css 1:15 the display value 'list-item' is not supported yet: the "
           "element is a block\n"
-          "warning a.css 1:43 the display value 'table' is not supported yet: the element is a "
+          "warning a.css 1:41 the display value 'table' is not supported yet: the element is a "
           "block\n");
 }
 
@@ -3361,9 +3361,9 @@ TEST_CASE("cascade applies @supports when the library supports the declaration")
 }
 
 TEST_CASE("cascade makes @supports false for a value that the library uses only in part") {
-    // The library has a warning for these values: inline-grid is a block, and
-    // dashed is solid.
-    CHECK(supports("(display: inline-grid)") == "no");
+    // The library has a warning for these values: table is a block, and dashed
+    // is solid.
+    CHECK(supports("(display: table)") == "no");
     CHECK(supports("(border-style: dashed)") == "no");
     CHECK(supports("(transition: width 1s)") == "yes");
 }
@@ -3996,6 +3996,43 @@ TEST_CASE("cascade reads the columns and rows of a grid with each kind of size")
     CHECK(cascade.diagnostics().empty());
 }
 
+TEST_CASE("cascade reads auto-fill, auto-fit, grid-auto-flow and inline-grid") {
+    const Cascade cascade(
+        R"(<body><div id="a"><i id="c"></i></div><div id="b"></div></body>)",
+        {
+            "#a { display: inline-grid; grid-auto-flow: dense column;"
+            " grid-template-columns: repeat(AUTO-FILL, minmax(1em, 1fr) 20%);"
+            " grid-template-rows: 10px repeat(auto-fit, minmax(auto, 5px)) repeat(2, 1px) }\n"
+            "#b { grid-auto-flow: column; grid-auto-flow: row column; grid-auto-flow: none;"
+            " grid-auto-flow: dense dense }\n"
+            "#c { display: inline-grid; grid-auto-flow: inherit }",
+        });
+
+    CHECK(cascade.value("a", "display") == "inline-grid");
+    CHECK(cascade.value("a", "grid-auto-flow") == "column dense");
+    CHECK(cascade.value("a", "grid-template-columns") ==
+          "repeat(auto-fill, minmax(16px, 1fr) 20%)");
+    CHECK(cascade.value("a", "grid-template-rows") ==
+          "10px repeat(auto-fit, minmax(auto, 5px)) repeat(2, 1px)");
+    CHECK(cascade.value("b", "grid-auto-flow") == "column");
+    // An item of a grid is not inline.
+    CHECK(cascade.value("c", "display") == "grid");
+    CHECK(cascade.value("c", "grid-auto-flow") == "column dense");
+    for (const auto& [value, computed] : {
+             std::pair("row", "row"),
+             std::pair("dense", "dense"),
+             std::pair("row dense", "dense"),
+             std::pair("Dense Row", "dense"),
+         }) {
+        CHECK(Cascade(R"(<div id="a"></div>)",
+                      {"#a { grid-auto-flow: column; grid-auto-flow: " + std::string(value) + " }"})
+                  .value("a", "grid-auto-flow") == computed);
+    }
+    CHECK(supports("(display: inline-grid)") == "yes");
+    CHECK(supports("(grid-template-columns: repeat(auto-fit, minmax(0, 1fr)))") == "yes");
+    CHECK(supports("(grid-auto-columns: repeat(auto-fill, 1px))") == "no");
+}
+
 TEST_CASE("cascade keeps the columns of a grid when a later value is not valid") {
     for (const std::string_view value : {
              "0fr -1fr",
@@ -4007,7 +4044,17 @@ TEST_CASE("cascade keeps the columns of a grid when a later value is not valid")
              "repeat(2)",
              "repeat(2, )",
              "repeat(2, repeat(2, 1px))",
-             "repeat(auto-fill, 10px)",
+             "repeat(auto-fill, 1fr)",
+             "repeat(auto-fill, auto)",
+             "repeat(auto-fit, 10px max-content)",
+             "repeat(auto-fit, fit-content(10px))",
+             "repeat(auto-fill, minmax(auto, 1fr))",
+             "repeat(auto-fill, 10px) 1fr",
+             "auto repeat(auto-fit, 10px)",
+             "repeat(auto-fill, 10px) repeat(auto-fit, 10px)",
+             "repeat(auto-fill)",
+             "repeat(auto, 10px)",
+             "repeat(auto-fill, 10px) repeat(1000, 1px)",
              "repeat(1001, 1px)",
              "repeat(500, 1px 1px) 1px",
              "none 1px",

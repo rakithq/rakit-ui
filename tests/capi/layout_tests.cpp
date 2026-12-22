@@ -525,6 +525,21 @@ grid-template-columns: repeat(3, 1fr); grid-auto-rows: 10px"><i id="a"></i><i id
     CHECK(screen.computed("grid", "grid-template-columns") == "20px 1fr");
 }
 
+TEST_CASE("the width of a grid changes the number of its auto-fill columns") {
+    const Screen screen(R"(<body style="margin: 0"><div id="grid" style="display: grid;
+grid-template-columns: repeat(auto-fill, 30px); grid-auto-rows: 10px"><i id="a"></i><i id="b"></i>
+<i id="c"></i></div></body>)");
+    CHECK(screen.box("c") == "60 0 30 10");
+    const std::string_view narrow = "display: grid; width: 80px; grid-auto-rows: 10px;"
+                                    " grid-template-columns: repeat(auto-fill, 30px)";
+    CHECK(rkui_element_set_attribute(screen.context(), screen.element("grid"), "style", 5,
+                                     narrow.data(), narrow.size()) == RKUI_OK);
+    CHECK(rkui_update(screen.context(), 0.0F) == RKUI_OK);
+    CHECK(screen.box("b") == "30 0 30 10");
+    CHECK(screen.box("c") == "0 10 30 10");
+    CHECK(screen.computed("grid", "grid-template-columns") == "repeat(auto-fill, 30px)");
+}
+
 TEST_CASE("a change of the content of a grid item changes the size of its column") {
     const Screen screen(R"(<body style="margin: 0"><div style="display: grid; width: 90px;
 grid-template-columns: auto 1fr"><i id="a"><b id="c" style="display: block; width: 10px"></b></i>

@@ -57,7 +57,8 @@ enum class InlineItemKind : std::uint8_t {
     open,
     // The end of an inline element: its right margin, border and padding.
     close,
-    // An inline-block or an inline-flex, which a line holds as one box.
+    // An inline-block, inline-flex or inline-grid, which a line holds as one
+    // box.
     atomic,
     // A forced line break: a br element or a newline that white-space keeps.
     line_break,

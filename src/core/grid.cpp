@@ -9,25 +9,49 @@
 #include "core/track_lists.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-#include <limits>
 #include <span>
 
 namespace rakit::ui {
 namespace {
 
+// How many times the sizes of a list item repeat, where auto-fill and auto-fit
+// repeat `repeats` times. 1 for an item that is not in a repeat().
+std::int32_t times_of(const TrackListItem& item, std::int32_t repeats) noexcept {
+    if (item.repeats_to_fit()) {
+        return repeats;
+    }
+    return std::max<std::int32_t>(item.repeat_count, 1);
+}
+
 // The number of columns or rows that a list makes.
-std::int32_t count_tracks(std::span<const TrackListItem> list) noexcept {
+std::int32_t count_tracks(std::span<const TrackListItem> list, std::int32_t repeats) noexcept {
     std::int32_t count = 0;
     for (std::size_t index = 0; index < list.size();) {
-        const TrackListItem& item = list[index];
-        const std::int32_t size = std::max<std::int32_t>(item.repeat_size, 1);
-        count += item.repeat_size == 0 ? 1 : item.repeat_count * size;
+        const std::int32_t size = std::max<std::int32_t>(list[index].repeat_size, 1);
+        count += times_of(list[index], repeats) * size;
         index += static_cast<std::size_t>(size);
     }
     return count;
+}
+
+bool has_repeat_to_fit(std::span<const TrackListItem> list) noexcept {
+    return std::ranges::any_of(
+        list, [](const TrackListItem& item) noexcept { return item.repeats_to_fit(); });
+}
+
+Property template_of(GridAxis axis) noexcept {
+    return axis == GridAxis::columns ? Property::grid_template_columns
+                                     : Property::grid_template_rows;
+}
+
+// True when the items with no place fill the columns first.
+bool flows_in_columns(const Style& style) noexcept {
+    return style.grid_auto_flow == GridAutoFlow::column ||
+           style.grid_auto_flow == GridAutoFlow::column_dense;
 }
 
 // True for a child of a grid container that has a place in the grid. A text is
@@ -42,12 +66,62 @@ bool is_grid_item(NodeIndex child, std::span<const Node> nodes, std::span<const 
     return run != no_run && content->runs()[run].container == child;
 }
 
-bool overlap(std::int32_t first, std::int32_t end, std::int32_t other_first,
-             std::int32_t other_end) noexcept {
-    return first < other_end && other_first < end;
+template <class Lines> bool overlap(const Lines& first, const Lines& second) noexcept {
+    return first.first < second.end() && second.first < first.end();
 }
 
 } // namespace
+
+std::int32_t max_repeats(std::span<const TrackListItem> list) noexcept {
+    const auto item = std::ranges::find_if(
+        list, [](const TrackListItem& other) noexcept { return other.repeats_to_fit(); });
+    if (item == list.end()) {
+        return 1;
+    }
+    const std::int32_t others = count_tracks(list, 0);
+    return (static_cast<std::int32_t>(max_grid_number) - others) / item->repeat_size;
+}
+
+// The places where the search for a cell starts with dense, for the last sizes
+// of items. Without them, each item starts at the first cell of the grid.
+class GridPlan::DenseStarts {
+  public:
+    // The place for an item. Where a smaller item has no space, this one has
+    // none.
+    [[nodiscard]] Cursor start_for(const Area& area) const noexcept {
+        Cursor start;
+        for (const DenseStart& other : starts_) {
+            const bool same_line =
+                !other.minor.fixed || (area.minor.fixed && other.minor.first == area.minor.first);
+            if (same_line && other.minor.count <= area.minor.count &&
+                other.major_count <= area.major.count) {
+                start = std::max(start, other.cursor);
+            }
+        }
+        return start;
+    }
+
+    // Keeps the end of an item that has its place now.
+    void set_start(const Area& area, const Cursor& cursor) noexcept {
+        const auto same_size = [&area](const DenseStart& other) noexcept {
+            return other.major_count == area.major.count && other.minor.count == area.minor.count &&
+                   other.minor.fixed == area.minor.fixed &&
+                   (!area.minor.fixed || other.minor.first == area.minor.first);
+        };
+        const std::span<DenseStart> starts = starts_;
+        auto place = std::ranges::find_if(starts, same_size);
+        if (place == starts.end()) {
+            place = starts.begin() + next_;
+            next_ = (next_ + 1) % start_count;
+        }
+        *place = DenseStart{.minor = area.minor, .major_count = area.major.count, .cursor = cursor};
+    }
+
+  private:
+    static constexpr std::ptrdiff_t start_count = 32;
+    std::array<DenseStart, start_count> starts_{};
+    std::ptrdiff_t next_ = 0;
+};
 
 std::expected<void, Error> GridPlan::build(std::span<const Node> nodes,
                                            std::span<const Style> styles,
@@ -55,6 +129,7 @@ std::expected<void, Error> GridPlan::build(std::span<const Node> nodes,
     grids_.clear();
     items_.clear();
     tracks_.clear();
+    shared_tracks_.clear();
     for (NodeIndex node = 0; node < nodes.size(); ++node) {
         if (nodes[node].kind != NodeKind::element || !is_grid_container(styles[node].display)) {
             continue;
@@ -80,88 +155,54 @@ std::expected<void, Error> GridPlan::add_grid(NodeIndex node, std::span<const No
                                               std::span<const Style> styles,
                                               const InlineContent* content) noexcept {
     const Style& style = styles[node];
-    const std::int32_t explicit_columns =
-        count_tracks(track_list(Property::grid_template_columns, style));
-    const std::int32_t explicit_rows =
-        count_tracks(track_list(Property::grid_template_rows, style));
     Grid grid;
     grid.node = node;
+    grid.repeats_to_fit = has_repeat_to_fit(track_list(Property::grid_template_columns, style)) ||
+                          has_repeat_to_fit(track_list(Property::grid_template_rows, style));
     grid.items.first = static_cast<std::uint32_t>(items_.size());
-    if (const std::expected<void, Error> added =
-            add_items(node, nodes, styles, content, explicit_columns, explicit_rows);
-        !added) {
+    if (const std::expected<void, Error> added = add_items(node, nodes, styles, content); !added) {
         return added;
     }
     grid.items.count = static_cast<std::uint32_t>(items_.size()) - grid.items.first;
-
-    // The items that give a line on both axes have their place. Then those
-    // that give their row, then the others (CSS Grid 1, section 8.5).
-    Extent rows = extent_of(areas_.span(), &Area::rows, explicit_rows);
-    const std::int32_t columns_before =
-        extent_of(areas_.span(), &Area::columns, explicit_columns).before;
-    if (const std::expected<void, Error> placed = place_in_rows(rows.count); !placed) {
-        return placed;
+    const std::expected<Capacity, Error> capacity = reserve_for(grid, nodes, styles);
+    if (!capacity) {
+        return std::unexpected(capacity.error());
     }
-    Extent columns = extent_of(areas_.span(), &Area::columns, explicit_columns + columns_before);
-    columns.before = columns_before;
-    if (const std::expected<void, Error> placed = place_others(columns.count); !placed) {
-        return placed;
+    if (grid.repeats_to_fit) {
+        if (const std::expected<void, Error> shared = share_tracks(grid, *capacity, nodes);
+            !shared) {
+            return shared;
+        }
+        return grids_.push_back(grid);
     }
-    // With no explicit track, the grid ends after its last item, as in Chrome.
-    columns.count = explicit_columns == 0 ? 0 : columns.count;
-    rows.count = explicit_rows == 0 ? 0 : rows.count;
-    for (std::size_t index = 0; index < areas_.size(); ++index) {
-        const Area& area = areas_[index];
-        GridItem& item = items_[grid.items.first + index];
-        item.columns = GridRange{
-            .first = static_cast<std::uint32_t>(area.columns.first),
-            .count = static_cast<std::uint32_t>(area.columns.count),
-        };
-        item.rows = GridRange{
-            .first = static_cast<std::uint32_t>(area.rows.first),
-            .count = static_cast<std::uint32_t>(area.rows.count),
-        };
-        columns.count = std::max(columns.count, area.columns.end());
-        rows.count = std::max(rows.count, area.rows.end());
+    const Extents extents = place_items(grid, GridRepeats(), nodes, styles);
+    grid.columns = GridSlice{
+        .first = static_cast<std::uint32_t>(tracks_.size()),
+        .count = static_cast<std::uint32_t>(extents.columns.count),
+    };
+    grid.rows = GridSlice{
+        .first = grid.columns.first + grid.columns.count,
+        .count = static_cast<std::uint32_t>(extents.rows.count),
+    };
+    const std::size_t count = std::size_t{grid.columns.count} + grid.rows.count;
+    if (const std::expected<void, Error> reserved = tracks_.reserve_more(count); !reserved) {
+        return reserved;
     }
-    const std::expected<GridSlice, Error> column_tracks =
-        add_tracks(style, Property::grid_template_columns, Property::grid_auto_columns, columns);
-    if (!column_tracks) {
-        return std::unexpected(column_tracks.error());
+    for (std::size_t index = 0; index < count; ++index) {
+        tracks_.push_back_within_capacity(GridTrack());
     }
-    const std::expected<GridSlice, Error> row_tracks =
-        add_tracks(style, Property::grid_template_rows, Property::grid_auto_rows, rows);
-    if (!row_tracks) {
-        return std::unexpected(row_tracks.error());
-    }
-    grid.columns = *column_tracks;
-    grid.rows = *row_tracks;
+    fill_tracks(tracks(grid, GridAxis::columns), style, GridAxis::columns, extents.columns, 1);
+    fill_tracks(tracks(grid, GridAxis::rows), style, GridAxis::rows, extents.rows, 1);
     return grids_.push_back(grid);
 }
 
-// Adds the items of a grid with the lines from their styles.
 std::expected<void, Error> GridPlan::add_items(NodeIndex node, std::span<const Node> nodes,
                                                std::span<const Style> styles,
-                                               const InlineContent* content,
-                                               std::int32_t explicit_columns,
-                                               std::int32_t explicit_rows) noexcept {
-    areas_.clear();
+                                               const InlineContent* content) noexcept {
     for (NodeIndex child = nodes[node].first_child; child != no_node;
          child = nodes[child].next_sibling) {
         if (!is_grid_item(child, nodes, styles, content)) {
             continue;
-        }
-        Area area;
-        // The style of a text is the one of its parent.
-        if (nodes[child].kind == NodeKind::element) {
-            const Style& style = styles[child];
-            area.columns = lines_of(grid_line(style, Property::grid_column_start),
-                                    grid_line(style, Property::grid_column_end), explicit_columns);
-            area.rows = lines_of(grid_line(style, Property::grid_row_start),
-                                 grid_line(style, Property::grid_row_end), explicit_rows);
-        }
-        if (const std::expected<void, Error> added = areas_.push_back(area); !added) {
-            return added;
         }
         GridItem item;
         item.node = child;
@@ -170,6 +211,195 @@ std::expected<void, Error> GridPlan::add_items(NodeIndex node, std::span<const N
         }
     }
     return {};
+}
+
+// Reserves the work space for the placement of a grid with any number of
+// repeats, and gives the most tracks that the grid can have.
+std::expected<GridPlan::Capacity, Error>
+GridPlan::reserve_for(const Grid& grid, std::span<const Node> nodes,
+                      std::span<const Style> styles) noexcept {
+    const Style& style = styles[grid.node];
+    const GridRepeats most{
+        .columns = max_repeats(track_list(Property::grid_template_columns, style)),
+        .rows = max_repeats(track_list(Property::grid_template_rows, style)),
+    };
+    if (const std::expected<void, Error> reserved = areas_.reserve(grid.items.count); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    // An axis needs the tracks before the explicit grid, those up to the last
+    // given line, and those of the items with no line, one after the other. With
+    // more repeats, a negative line moves to the end, so the two limits have
+    // the largest numbers.
+    struct Needs {
+        std::int32_t before = 0;
+        std::int32_t end = 0;
+        std::int32_t others = 0;
+
+        void add(const Lines& lines) noexcept {
+            if (lines.fixed) {
+                before = std::max(before, -lines.first);
+                end = std::max(end, lines.end());
+            } else {
+                others += lines.count;
+            }
+        }
+        [[nodiscard]] std::size_t count() const noexcept {
+            return static_cast<std::size_t>(before) + static_cast<std::size_t>(end) +
+                   static_cast<std::size_t>(others);
+        }
+    };
+    Needs minor;
+    Needs major;
+    std::size_t blockers = 0;
+    for (const GridRepeats& repeats : {GridRepeats(), most}) {
+        read_areas(grid, repeats, nodes, styles);
+        minor.others = 0;
+        major.others = 0;
+        std::size_t parts = 0;
+        for (const Area& area : areas_.span()) {
+            minor.add(area.minor);
+            major.add(area.major);
+            parts += blocker_count(area);
+        }
+        blockers = std::max(blockers, parts);
+    }
+    const bool in_columns = flows_in_columns(style);
+    Needs& columns = in_columns ? major : minor;
+    Needs& rows = in_columns ? minor : major;
+    columns.end =
+        std::max(columns.end,
+                 count_tracks(track_list(Property::grid_template_columns, style), most.columns));
+    rows.end = std::max(rows.end,
+                        count_tracks(track_list(Property::grid_template_rows, style), most.rows));
+    const Capacity capacity{.columns = columns.count(), .rows = rows.count()};
+    if (const std::expected<void, Error> reserved = blockers_.reserve(blockers); !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    if (const std::expected<void, Error> reserved =
+            line_numbers_.reserve(std::max(capacity.columns, capacity.rows));
+        !reserved) {
+        return std::unexpected(reserved.error());
+    }
+    return capacity;
+}
+
+// Gives a grid with `repeats_to_fit` its part of shared_tracks_: after the one
+// of the nearest such grid around it.
+std::expected<void, Error> GridPlan::share_tracks(Grid& grid, const Capacity& capacity,
+                                                  std::span<const Node> nodes) noexcept {
+    std::uint32_t first = 0;
+    for (NodeIndex node = nodes[grid.node].parent; node != no_node && first == 0;
+         node = nodes[node].parent) {
+        // A parent comes before its children in the nodes, so the grids are in
+        // the order of their nodes.
+        const std::span<const Grid> grids = grids_.span();
+        const auto around = std::ranges::lower_bound(grids, node, {}, &Grid::node);
+        if (around != grids.end() && around->node == node && around->repeats_to_fit) {
+            first = around->shared_end;
+        }
+    }
+    grid.columns.first = first;
+    grid.rows.first = first + static_cast<std::uint32_t>(capacity.columns);
+    grid.shared_end = grid.rows.first + static_cast<std::uint32_t>(capacity.rows);
+    if (grid.shared_end <= shared_tracks_.size()) {
+        return {};
+    }
+    if (const std::expected<void, Error> reserved =
+            shared_tracks_.reserve_more(grid.shared_end - shared_tracks_.size());
+        !reserved) {
+        return reserved;
+    }
+    while (shared_tracks_.size() < grid.shared_end) {
+        shared_tracks_.push_back_within_capacity(GridTrack());
+    }
+    return {};
+}
+
+void GridPlan::place(Grid& grid, GridRepeats repeats, std::span<const Node> nodes,
+                     std::span<const Style> styles) noexcept {
+    const Style& style = styles[grid.node];
+    const Extents extents = place_items(grid, repeats, nodes, styles);
+    grid.columns.count = static_cast<std::uint32_t>(extents.columns.count);
+    grid.rows.count = static_cast<std::uint32_t>(extents.rows.count);
+    fill_tracks(tracks(grid, GridAxis::columns), style, GridAxis::columns, extents.columns,
+                repeats.columns);
+    fill_tracks(tracks(grid, GridAxis::rows), style, GridAxis::rows, extents.rows, repeats.rows);
+    remove_empty_tracks(grid, GridAxis::columns, style, extents.columns, repeats.columns);
+    remove_empty_tracks(grid, GridAxis::rows, style, extents.rows, repeats.rows);
+}
+
+// Fills areas_ with the lines that the styles of the items give.
+void GridPlan::read_areas(const Grid& grid, GridRepeats repeats, std::span<const Node> nodes,
+                          std::span<const Style> styles) noexcept {
+    const Style& container = styles[grid.node];
+    const std::int32_t columns =
+        count_tracks(track_list(Property::grid_template_columns, container), repeats.columns);
+    const std::int32_t rows =
+        count_tracks(track_list(Property::grid_template_rows, container), repeats.rows);
+    const bool in_columns = flows_in_columns(container);
+    areas_.clear();
+    for (const GridItem& item : items(grid)) {
+        Area area;
+        // The style of a text is the one of its parent.
+        if (nodes[item.node].kind == NodeKind::element) {
+            const Style& style = styles[item.node];
+            (in_columns ? area.major : area.minor) =
+                lines_of(grid_line(style, Property::grid_column_start),
+                         grid_line(style, Property::grid_column_end), columns);
+            (in_columns ? area.minor : area.major) =
+                lines_of(grid_line(style, Property::grid_row_start),
+                         grid_line(style, Property::grid_row_end), rows);
+        }
+        areas_.push_back_within_capacity(area);
+    }
+}
+
+// Finds the cells of the items (CSS Grid 1, section 8.5), and gives the number
+// of columns and rows.
+GridPlan::Extents GridPlan::place_items(const Grid& grid, GridRepeats repeats,
+                                        std::span<const Node> nodes,
+                                        std::span<const Style> styles) noexcept {
+    const Style& style = styles[grid.node];
+    const std::int32_t explicit_columns =
+        count_tracks(track_list(Property::grid_template_columns, style), repeats.columns);
+    const std::int32_t explicit_rows =
+        count_tracks(track_list(Property::grid_template_rows, style), repeats.rows);
+    const bool in_columns = flows_in_columns(style);
+    const bool dense = style.grid_auto_flow == GridAutoFlow::row_dense ||
+                       style.grid_auto_flow == GridAutoFlow::column_dense;
+    const std::int32_t explicit_minor = in_columns ? explicit_rows : explicit_columns;
+    const std::int32_t explicit_major = in_columns ? explicit_columns : explicit_rows;
+    read_areas(grid, repeats, nodes, styles);
+
+    // The items that give a line on both axes have their place. Then those
+    // that give their major line, then the others.
+    Extent major = extent_of(areas_.span(), &Area::major, explicit_major);
+    const std::int32_t minor_before = extent_of(areas_.span(), &Area::minor, explicit_minor).before;
+    place_in_major(major.count, dense);
+    Extent minor = extent_of(areas_.span(), &Area::minor, explicit_minor + minor_before);
+    minor.before = minor_before;
+    place_others(minor.count, dense);
+
+    // With no explicit track, the grid ends after its last item, as in Chrome.
+    minor.count = explicit_minor == 0 ? 0 : minor.count;
+    major.count = explicit_major == 0 ? 0 : major.count;
+    const std::span<GridItem> placed = items(grid);
+    for (std::size_t index = 0; index < areas_.size(); ++index) {
+        const Area& area = areas_[index];
+        const GridRange minor_range{
+            .first = static_cast<std::uint32_t>(area.minor.first),
+            .count = static_cast<std::uint32_t>(area.minor.count),
+        };
+        const GridRange major_range{
+            .first = static_cast<std::uint32_t>(area.major.first),
+            .count = static_cast<std::uint32_t>(area.major.count),
+        };
+        placed[index].columns = in_columns ? major_range : minor_range;
+        placed[index].rows = in_columns ? minor_range : major_range;
+        minor.count = std::max(minor.count, area.minor.end());
+        major.count = std::max(major.count, area.major.end());
+    }
+    return Extents{.columns = in_columns ? major : minor, .rows = in_columns ? minor : major};
 }
 
 // The lines of an item from its two properties for an axis (CSS Grid 1,
@@ -215,235 +445,224 @@ GridPlan::Extent GridPlan::extent_of(std::span<Area> areas, Lines Area::* lines,
     return extent;
 }
 
-// The first column from `start` where `area` covers no cell of blockers_, which
-// are in the order of their first column.
-std::int32_t GridPlan::first_free_column(const Area& area, std::int32_t start) const noexcept {
-    std::int32_t column = start;
-    for (const Area& blocker : blockers_.span()) {
-        if (blocker.columns.first >= column + area.columns.count) {
-            break;
-        }
-        if (blocker.columns.end() > column &&
-            overlap(area.rows.first, area.rows.end(), blocker.rows.first, blocker.rows.end())) {
-            column = blocker.columns.end();
-        }
-    }
-    return column;
+// The number of parts of an item in blockers_.
+std::size_t GridPlan::blocker_count(const Area& area) noexcept {
+    return static_cast<std::size_t>((area.major.count + blocker_size - 1) / blocker_size);
 }
 
-// Places the items that give only their row: each one after the last such item
-// of its row, in the first free cells. Fills blockers_ with all items that have
-// their place, when other items need it.
-std::expected<void, Error> GridPlan::place_in_rows(std::int32_t row_count) noexcept {
+// Adds the parts of an item to blockers_, by their first major line.
+void GridPlan::add_blocker(const Area& area) noexcept {
+    Area part = area;
+    for (std::int32_t first = area.major.first; first < area.major.end(); first += blocker_size) {
+        part.major.first = first;
+        part.major.count = std::min(blocker_size, area.major.end() - first);
+        const std::span<const Area> blockers = blockers_.span();
+        const auto place =
+            std::ranges::upper_bound(blockers, first, {},
+                                     [](const Area& other) noexcept { return other.major.first; }) -
+            blockers.begin();
+        // reserve_for() made the room, so this cannot fail.
+        [[maybe_unused]] const std::expected<void, Error> added =
+            blockers_.replace(static_cast<std::size_t>(place), static_cast<std::size_t>(place),
+                              std::span<const Area>(&part, 1));
+    }
+}
+
+// The blockers that can cover the major lines of `area`.
+std::span<const GridPlan::Area> GridPlan::blockers_near(const Area& area) const noexcept {
+    const std::span<const Area> blockers = blockers_.span();
+    const auto first_major = [](const Area& other) noexcept { return other.major.first; };
+    const auto begin =
+        std::ranges::upper_bound(blockers, area.major.first - blocker_size, {}, first_major);
+    const auto end =
+        std::ranges::lower_bound(begin, blockers.end(), area.major.end(), {}, first_major);
+    return {begin, end};
+}
+
+// Moves an item along the minor axis to the first free cells from its place.
+void GridPlan::move_to_free_minor(Area& area) const noexcept {
+    const std::span<const Area> blockers = blockers_near(area);
+    for (bool moved = true; moved;) {
+        moved = false;
+        for (const Area& blocker : blockers) {
+            if (overlap(area.major, blocker.major) && overlap(area.minor, blocker.minor)) {
+                area.minor.first = blocker.minor.end();
+                moved = true;
+            }
+        }
+    }
+}
+
+// Moves an item along the major axis to the first free cells from its place.
+void GridPlan::move_to_free_major(Area& area) const noexcept {
+    for (bool moved = true; moved;) {
+        moved = false;
+        for (const Area& blocker : blockers_near(area)) {
+            if (overlap(area.major, blocker.major) && overlap(area.minor, blocker.minor)) {
+                area.major.first = blocker.major.end();
+                moved = true;
+            }
+        }
+    }
+}
+
+// Places the items that give only their major line: each one after the last
+// such item of its line, or from the start with dense, in the first free cells.
+// Fills blockers_ with all items that have their place, when other items need
+// it.
+void GridPlan::place_in_major(std::int32_t major_count, bool dense) noexcept {
     blockers_.clear();
+    line_numbers_.clear();
     const std::span<Area> areas = areas_.span();
-    const auto gives_only_row = [](const Area& area) noexcept {
-        return area.rows.fixed && !area.columns.fixed;
-    };
     const auto gives_both = [](const Area& area) noexcept {
-        return area.rows.fixed && area.columns.fixed;
+        return area.major.fixed && area.minor.fixed;
     };
     if (std::ranges::all_of(areas, gives_both)) {
-        return {};
+        return;
     }
     for (const Area& area : areas) {
         if (gives_both(area)) {
-            if (const std::expected<void, Error> added = blockers_.push_back(area); !added) {
-                return added;
-            }
+            add_blocker(area);
         }
-    }
-    if (std::ranges::none_of(areas, gives_only_row)) {
-        return {};
-    }
-    const auto first_column = [](const Area& area) noexcept { return area.columns.first; };
-    std::ranges::sort(blockers_.span(), {}, first_column);
-    row_ends_.clear();
-    if (const std::expected<void, Error> reserved =
-            row_ends_.reserve(static_cast<std::size_t>(row_count));
-        !reserved) {
-        return reserved;
-    }
-    for (std::int32_t row = 0; row < row_count; ++row) {
-        row_ends_.push_back_within_capacity(0);
     }
     for (Area& area : areas) {
-        if (!gives_only_row(area)) {
+        if (!area.major.fixed || area.minor.fixed) {
             continue;
         }
-        std::int32_t& row_end = row_ends_[static_cast<std::size_t>(area.rows.first)];
-        area.columns.first = first_free_column(area, row_end);
-        row_end = area.columns.end();
-        const auto place =
-            std::ranges::upper_bound(blockers_.span(), area.columns.first, {}, first_column) -
-            blockers_.span().begin();
-        if (const std::expected<void, Error> added =
-                blockers_.replace(static_cast<std::size_t>(place), static_cast<std::size_t>(place),
-                                  std::span<const Area>(&area, 1));
-            !added) {
-            return added;
+        // Where the last item of each major line ends.
+        while (line_numbers_.size() < static_cast<std::size_t>(major_count)) {
+            line_numbers_.push_back_within_capacity(0);
         }
+        std::int32_t& line_end = line_numbers_[static_cast<std::size_t>(area.major.first)];
+        area.minor.first = dense ? 0 : line_end;
+        move_to_free_minor(area);
+        line_end = area.minor.end();
+        add_blocker(area);
     }
-    return {};
 }
 
-// Places the items that do not give their row, in document order. The cursor
-// never goes back, so an empty cell can stay (grid-auto-flow: row).
-std::expected<void, Error> GridPlan::place_others(std::int32_t column_count) noexcept {
-    std::ranges::sort(blockers_.span(), {},
-                      [](const Area& area) noexcept { return area.rows.first; });
-    active_.clear();
+// Places the items that do not give their major line, in document order. With
+// dense, each one goes into the first free cells of the grid. Without it, the
+// cursor never goes back, so an empty cell can stay.
+void GridPlan::place_others(std::int32_t minor_count, bool dense) noexcept {
+    DenseStarts starts;
     Cursor cursor;
     for (Area& area : areas_.span()) {
-        if (area.rows.fixed) {
+        if (area.major.fixed) {
             continue;
         }
-        if (!area.columns.fixed) {
-            area.columns.first = cursor.column;
-        } else if (area.columns.first < cursor.column) {
-            ++cursor.row;
+        find_place(area, dense ? starts.start_for(area) : cursor, minor_count);
+        cursor = Cursor{.major = area.major.first, .minor = area.minor.end()};
+        if (dense) {
+            starts.set_start(area, cursor);
         }
-        area.rows.first = cursor.row;
-        if (!area.columns.fixed && area.columns.end() > column_count) {
-            area.columns.first = 0;
-            ++area.rows.first;
-        }
-        while (true) {
-            if (const std::expected<void, Error> updated = update_active(cursor, area); !updated) {
-                return updated;
-            }
-            const std::int32_t row = next_row(area, column_count);
-            if (row == area.rows.first) {
-                break;
-            }
-            area.rows.first = row;
-            area.columns.first = area.columns.fixed ? area.columns.first : 0;
-        }
-        cursor.row = area.rows.first;
-        cursor.column = area.columns.end();
-        if (area.rows.count > 1) {
-            if (const std::expected<void, Error> added = add_active(area); !added) {
-                return added;
-            }
+        // Without dense, an item in one major line is always behind the cursor.
+        if (dense || area.major.count > 1) {
+            add_blocker(area);
         }
     }
-    return {};
 }
 
-// Adds an item to active_, by its first column.
-std::expected<void, Error> GridPlan::add_active(const Area& area) noexcept {
-    const std::span<const Area> active = active_.span();
-    const auto place =
-        std::ranges::upper_bound(active, area.columns.first, {},
-                                 [](const Area& other) noexcept { return other.columns.first; });
-    const auto index = static_cast<std::size_t>(place - active.begin());
-    return active_.replace(index, index, std::span<const Area>(&area, 1));
+// Gives an item the first free cells from `start`.
+void GridPlan::find_place(Area& area, const Cursor& start,
+                          std::int32_t minor_count) const noexcept {
+    area.major.first = start.major;
+    if (area.minor.fixed) {
+        area.major.first += area.minor.first < start.minor ? 1 : 0;
+        move_to_free_major(area);
+        return;
+    }
+    area.minor.first = start.minor;
+    move_to_free_minor(area);
+    // The grid has at least the size of its largest item, so a line with no
+    // blocker has a place.
+    while (area.minor.end() > minor_count) {
+        area.minor.first = 0;
+        ++area.major.first;
+        move_to_free_minor(area);
+    }
 }
 
-// Takes the items that end before the rows of `area` out of active_, and adds
-// those that start before its last row.
-std::expected<void, Error> GridPlan::update_active(Cursor& cursor, const Area& area) noexcept {
-    const auto is_past = [&area](const Area& other) noexcept {
-        return other.rows.end() <= area.rows.first;
-    };
-    const std::span<Area> active = active_.span();
-    active_.truncate(active.size() - std::ranges::remove_if(active, is_past).size());
-    for (; cursor.next_blocker < blockers_.size(); ++cursor.next_blocker) {
-        const Area& blocker = blockers_[cursor.next_blocker];
-        if (blocker.rows.first >= area.rows.end()) {
-            break;
-        }
-        if (!is_past(blocker)) {
-            if (const std::expected<void, Error> added = add_active(blocker); !added) {
-                return added;
-            }
-        }
-    }
-    return {};
-}
-
-// Moves an item to the first free cells of its rows. Gives its row, or the next
-// row to try when the item has no space here.
-std::int32_t GridPlan::next_row(Area& area, std::int32_t column_count) const noexcept {
-    const std::int32_t start = area.columns.first;
-    std::int32_t first_end = std::numeric_limits<std::int32_t>::max();
-    std::int32_t last_end = area.rows.first;
-    for (const Area& other : active_.span()) {
-        if (!overlap(area.rows.first, area.rows.end(), other.rows.first, other.rows.end())) {
-            continue;
-        }
-        first_end = std::min(first_end, other.rows.end());
-        // The items are in the order of their first column, so one pass is
-        // enough.
-        if (!overlap(area.columns.first, area.columns.end(), other.columns.first,
-                     other.columns.end())) {
-            continue;
-        }
-        if (area.columns.fixed) {
-            last_end = std::max(last_end, other.rows.end());
-        } else {
-            area.columns.first = other.columns.end();
-        }
-    }
-    if (area.columns.fixed) {
-        return last_end;
-    }
-    if (area.columns.end() <= column_count) {
-        return area.rows.first;
-    }
-    // Without a free place in the full width, no row is free before the first
-    // of these items ends.
-    return start > 0 ? area.rows.first + 1 : first_end;
-}
-
-// Adds the tracks of one axis: the explicit ones from their list, and the
-// others from the list for automatic tracks, which starts again at its end.
-std::expected<GridSlice, Error> GridPlan::add_tracks(const Style& style, Property explicit_list,
-                                                     Property automatic_list,
-                                                     Extent extent) noexcept {
-    const std::span<const TrackListItem> sizes = track_list(explicit_list, style);
-    const std::span<const TrackListItem> automatic = track_list(automatic_list, style);
+// Sets the sizes of the tracks of one axis: the explicit ones from their list,
+// and the others from the list for automatic tracks, which starts again at its
+// end.
+void GridPlan::fill_tracks(std::span<GridTrack> tracks, const Style& style, GridAxis axis,
+                           const Extent& extent, std::int32_t repeats) noexcept {
+    const std::span<const TrackListItem> sizes = track_list(template_of(axis), style);
+    const std::span<const TrackListItem> automatic = track_list(
+        axis == GridAxis::columns ? Property::grid_auto_columns : Property::grid_auto_rows, style);
     const auto automatic_count = static_cast<std::int32_t>(automatic.size());
-    const std::int32_t explicit_count = count_tracks(sizes);
-    if (const std::expected<void, Error> reserved =
-            tracks_.reserve_more(static_cast<std::size_t>(extent.count));
-        !reserved) {
-        return std::unexpected(reserved.error());
-    }
-    const GridSlice slice{
-        .first = static_cast<std::uint32_t>(tracks_.size()),
-        .count = static_cast<std::uint32_t>(extent.count),
+    std::size_t next = 0;
+    const auto add = [&](const TrackSize& size) noexcept {
+        tracks[next] = GridTrack();
+        tracks[next].size = size;
+        ++next;
     };
     // The automatic track `place` after the explicit ones, or before them for a
     // negative number: the last size of the list is next to the explicit grid.
     const auto add_automatic = [&](std::int32_t place) noexcept {
-        GridTrack track;
-        if (automatic_count != 0) {
-            const std::int32_t index =
-                ((place % automatic_count) + automatic_count) % automatic_count;
-            track.size = automatic[static_cast<std::size_t>(index)].size;
+        if (automatic_count == 0) {
+            add(TrackSize());
+            return;
         }
-        tracks_.push_back_within_capacity(track);
+        const std::int32_t index = ((place % automatic_count) + automatic_count) % automatic_count;
+        add(automatic[static_cast<std::size_t>(index)].size);
     };
-    for (std::int32_t place = -extent.before; place < 0; ++place) {
+    // With no explicit track, the grid can end before the explicit grid.
+    for (std::int32_t place = -extent.before; place < 0 && next < tracks.size(); ++place) {
         add_automatic(place);
     }
     for (std::size_t index = 0; index < sizes.size();) {
         const std::size_t part = std::max<std::size_t>(sizes[index].repeat_size, 1);
-        const std::size_t times = std::max<std::size_t>(sizes[index].repeat_count, 1);
-        for (std::size_t time = 0; time < times; ++time) {
+        for (std::int32_t time = times_of(sizes[index], repeats); time > 0; --time) {
             for (const TrackListItem& item : sizes.subspan(index, part)) {
-                GridTrack track;
-                track.size = item.size;
-                tracks_.push_back_within_capacity(track);
+                add(item.size);
             }
         }
         index += part;
     }
-    for (std::int32_t place = 0; place < extent.count - extent.before - explicit_count; ++place) {
+    for (std::int32_t place = 0; next < tracks.size(); ++place) {
         add_automatic(place);
     }
-    return slice;
+}
+
+// Takes the tracks of an auto-fit that have no item out of the grid. The
+// specification gives them the size 0 with no gap (CSS Grid 1, section
+// 7.2.3.2). No item is in them, so that is the same.
+void GridPlan::remove_empty_tracks(Grid& grid, GridAxis axis, const Style& style,
+                                   const Extent& extent, std::int32_t repeats) noexcept {
+    const std::span<const TrackListItem> sizes = track_list(template_of(axis), style);
+    const auto repeat = std::ranges::find(sizes, repeat_auto_fit, &TrackListItem::repeat_count);
+    if (repeat == sizes.end()) {
+        return;
+    }
+    const auto index = static_cast<std::size_t>(repeat - sizes.begin());
+    const auto first = static_cast<std::size_t>(extent.before) +
+                       static_cast<std::size_t>(count_tracks(sizes.first(index), repeats));
+    const std::size_t end = first + (static_cast<std::size_t>(repeats) * repeat->repeat_size);
+    const std::span<GridTrack> all = tracks(grid, axis);
+    // 1 for a track that stays, then its new number.
+    line_numbers_.clear();
+    for (std::size_t track = 0; track < all.size(); ++track) {
+        line_numbers_.push_back_within_capacity(track >= first && track < end ? 0 : 1);
+    }
+    for (const GridItem& item : items(grid)) {
+        const GridRange& range = item.range(axis);
+        std::ranges::fill(line_numbers_.span().subspan(range.first, range.count), 1);
+    }
+    std::uint32_t count = 0;
+    for (std::size_t track = 0; track < all.size(); ++track) {
+        if (line_numbers_[track] != 0) {
+            all[count] = all[track];
+            line_numbers_[track] = static_cast<std::int32_t>(count);
+            ++count;
+        }
+    }
+    for (GridItem& item : items(grid)) {
+        GridRange& range = axis == GridAxis::columns ? item.columns : item.rows;
+        range.first = static_cast<std::uint32_t>(line_numbers_[range.first]);
+    }
+    (axis == GridAxis::columns ? grid.columns : grid.rows).count = count;
 }
 
 } // namespace rakit::ui

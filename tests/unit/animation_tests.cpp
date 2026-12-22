@@ -12,6 +12,7 @@ using rakit::ui::Alignment;
 using rakit::ui::AspectRatio;
 using rakit::ui::Color;
 using rakit::ui::Display;
+using rakit::ui::GridAutoFlow;
 using rakit::ui::GridLine;
 using rakit::ui::Length;
 using rakit::ui::LengthType;
@@ -53,6 +54,10 @@ TEST_CASE("a value that changes the size of a box does not give the same layout"
     Style columns;
     columns.tracks.front() = 1;
     CHECK(!same_layout(before, columns));
+
+    Style flow;
+    flow.grid_auto_flow = GridAutoFlow::column;
+    CHECK(!same_layout(before, flow));
 
     Style placed;
     placed.grid_lines.front() = GridLine{.line = 2, .span = 0};

@@ -40,6 +40,7 @@ enum class Display : std::uint8_t {
     flex,
     inline_flex,
     grid,
+    inline_grid,
     none,
 };
 
@@ -50,7 +51,7 @@ constexpr bool is_flex_container(Display display) noexcept {
 
 // True for a box that lays out its children as grid items.
 constexpr bool is_grid_container(Display display) noexcept {
-    return display == Display::grid;
+    return display == Display::grid || display == Display::inline_grid;
 }
 
 // True for a box whose children are flex items or grid items.
@@ -58,10 +59,11 @@ constexpr bool is_item_container(Display display) noexcept {
     return is_flex_container(display) || is_grid_container(display);
 }
 
-// True for a box that a line holds as one box: an inline-block or an
-// inline-flex.
+// True for a box that a line holds as one box: an inline-block, an inline-flex
+// or an inline-grid.
 constexpr bool is_atomic_inline(Display display) noexcept {
-    return display == Display::inline_block || display == Display::inline_flex;
+    return display == Display::inline_block || display == Display::inline_flex ||
+           display == Display::inline_grid;
 }
 
 enum class BoxSizing : std::uint8_t {
@@ -115,6 +117,15 @@ enum class Alignment : std::uint8_t {
     space_between,
     space_around,
     space_evenly,
+};
+
+// The value of grid-auto-flow: the axis that the items with no place fill
+// first. With dense, an item can go into an empty cell before the last item.
+enum class GridAutoFlow : std::uint8_t {
+    row,
+    column,
+    row_dense,
+    column_dense,
 };
 
 // The largest line number, span and repeat count of a grid that a style
@@ -500,6 +511,7 @@ enum class Property : std::uint8_t {
     grid_template_rows,
     grid_auto_columns,
     grid_auto_rows,
+    grid_auto_flow,
     grid_row_start,
     grid_row_end,
     grid_column_start,
@@ -880,6 +892,7 @@ struct Style {
     Alignment align_content = Alignment::normal;
     Alignment justify_items = Alignment::normal;
     Alignment justify_self = Alignment::auto_value;
+    GridAutoFlow grid_auto_flow = GridAutoFlow::row;
     // The numbers of the lists of grid-template-columns and the others, in
     // the order of Property, in the TrackLists of `formulas`. 0 for the
     // initial value.
@@ -1178,6 +1191,7 @@ std::string_view keyword_name(BorderStyle value) noexcept;
 std::string_view keyword_name(FlexDirection value) noexcept;
 std::string_view keyword_name(FlexWrap value) noexcept;
 std::string_view keyword_name(Alignment value) noexcept;
+std::string_view keyword_name(GridAutoFlow value) noexcept;
 std::string_view keyword_name(RadialSize value) noexcept;
 // The name of a background-repeat value from its two axes.
 std::string_view repeat_name(std::array<bool, 2> repeat) noexcept;
@@ -1593,7 +1607,11 @@ void write_tracks(Writer& writer, std::span<const TrackListItem> items, std::str
         writer.append(index != 0 ? " " : "");
         if (item.repeat_size != 0) {
             writer.append("repeat(");
-            write_decimal(writer, item.repeat_count, 0, 0);
+            if (item.repeats_to_fit()) {
+                writer.append(item.repeat_count == repeat_auto_fit ? "auto-fit" : "auto-fill");
+            } else {
+                write_decimal(writer, item.repeat_count, 0, 0);
+            }
             writer.append(", ");
             repeat_end = index + item.repeat_size;
         }
@@ -2207,6 +2225,9 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         detail::write_tracks(writer, track_list(property, style),
                              property <= Property::grid_template_rows ? "none" : "auto",
                              style.formulas);
+        return;
+    case Property::grid_auto_flow:
+        writer.append(keyword_name(style.grid_auto_flow));
         return;
     case Property::grid_row_start:
     case Property::grid_row_end:

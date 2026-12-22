@@ -15,6 +15,9 @@ namespace rakit::ui {
 // A growth limit or a room with no end.
 constexpr float endless = std::numeric_limits<float>::infinity();
 
+// The baselines of a track with no item that aligns to them.
+constexpr float no_track_baseline = std::numeric_limits<float>::lowest();
+
 // What the smallest size of a track comes from.
 enum class TrackMin : std::uint8_t { fixed, automatic, min_content, max_content };
 
@@ -53,6 +56,12 @@ struct GridTrack {
     // negative value when it does not grow, and how much it grows.
     float room = 0.0F;
     float increase = 0.0F;
+    // For a row: the largest distance from its top to the baseline of an item
+    // with align-self: baseline that starts in it, and from its bottom to the
+    // baseline of an item with last baseline that ends in it. A negative value
+    // is over the top or under the bottom.
+    float first_baseline = no_track_baseline;
+    float last_baseline = no_track_baseline;
     // True between two steps when the limit was endless before the first one.
     bool growable = false;
 
@@ -80,6 +89,11 @@ struct GridItem {
     float minimum = 0.0F;
     float min_content = 0.0F;
     float max_content = 0.0F;
+    // For an item that aligns its baseline: the distance from the top or the
+    // bottom of its margin box to the baseline.
+    float baseline = 0.0F;
+    // True when it aligns its baseline with the other items of its row.
+    bool aligns_baseline = false;
 
     [[nodiscard]] const GridRange& range(GridAxis axis) const noexcept {
         return axis == GridAxis::columns ? columns : rows;
