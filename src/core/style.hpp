@@ -1071,7 +1071,9 @@ parse_sound_name(std::span<const Token> value) noexcept;
 
 // Sets `property` of `style` from the tokens of a value: no white space at
 // the start or the end, no var() and no CSS-wide keyword. A shorthand sets
-// each of its longhands.
+// each of its longhands. The result does not depend on the values that `style`
+// has before. After an error that does not keep the value (keeps_value()), a
+// shorthand can have set only some of its longhands: do not use them.
 std::expected<void, ValueResult> apply_value(Property property, std::span<const Token> value,
                                              const ValueContext& context, Style& style) noexcept;
 
@@ -1082,6 +1084,11 @@ void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept;
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;
+
+// Copies the values of all properties that inherit (inherits()) from one style
+// to another. It does the same as copy_value() for each of them, in one step:
+// the cascade needs it for each node.
+void copy_inherited_values(const Style& from, Style& target) noexcept;
 
 // What one item of transition-property names.
 enum class TransitionTargetKind : std::uint8_t {

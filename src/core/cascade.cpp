@@ -33,26 +33,6 @@
 namespace rakit::ui {
 namespace {
 
-// The longhands that inherit, in order, so that a copy of the inherited
-// values tests no other longhand.
-constexpr std::size_t inherited_count = [] {
-    std::size_t count = 0;
-    for (std::size_t number = 0; number < longhand_count; ++number) {
-        count += inherits(static_cast<Property>(number)) ? std::size_t{1} : std::size_t{0};
-    }
-    return count;
-}();
-constexpr std::array<Property, inherited_count> inherited_properties = [] {
-    std::array<Property, inherited_count> properties{};
-    std::size_t count = 0;
-    for (std::size_t number = 0; number < longhand_count; ++number) {
-        if (inherits(static_cast<Property>(number))) {
-            properties.at(count++) = static_cast<Property>(number);
-        }
-    }
-    return properties;
-}();
-
 // The initial values of all properties: one copy, so that a default style
 // is not made again for each element and each property.
 const Style& initial_style() noexcept {
@@ -203,10 +183,12 @@ struct RuleKey {
     // The first rule of its chain.
     std::uint32_t rule;
     std::uint32_t selector;
-    // The ancestor bits (key_bit()) of the keys of the other compounds of the
+    // The bits (key_bits()) of the keys of the other compounds of the
     // selector: an element can match only when its ancestors have all of
     // them.
     std::uint64_t ancestors;
+    // The place in the index after the last key with this kind and text.
+    std::uint32_t end = 0;
 };
 
 // A rule that matched the element, and the highest specificity of its
@@ -259,12 +241,16 @@ std::uint64_t key_hash(KeyKind kind, std::string_view text) noexcept {
     return hash ^ (hash >> spread_shift);
 }
 
-// One of 64 bits for a key, from its hash. The bits of all ancestors of an element make a small
-// filter: a selector whose other compounds need a key that no ancestor has
-// cannot match, with no walk up the tree.
-std::uint64_t key_bit(KeyKind kind, std::string_view text) noexcept {
+// Two of 64 bits for a key, from its hash. The bits of all ancestors of an
+// element make a small filter: a selector whose other compounds need a key
+// that no ancestor has cannot match, with no walk up the tree. With two bits,
+// a key passes by chance less often than with one, also in a deep tree.
+std::uint64_t key_bits(KeyKind kind, std::string_view text) noexcept {
     constexpr unsigned bit_mask = 63;
-    return std::uint64_t{1} << (key_hash(kind, text) & bit_mask);
+    constexpr unsigned second_shift = 6;
+    const std::uint64_t hash = key_hash(kind, text);
+    return (std::uint64_t{1} << (hash & bit_mask)) |
+           (std::uint64_t{1} << ((hash >> second_shift) & bit_mask));
 }
 
 // The most selective part of a compound: an id, else a class, else an
@@ -312,7 +298,7 @@ RuleKey key_of(const StyleSheet& sheet, const Selector& selector, std::uint32_t 
         const auto [other_kind, other_text] = compound_key(sheet, compounds[left]);
         if (other_kind != KeyKind::universal &&
             (combinator == Combinator::child || combinator == Combinator::descendant)) {
-            ancestors |= key_bit(other_kind, other_text);
+            ancestors |= key_bits(other_kind, other_text);
         }
     }
     return RuleKey{
@@ -426,6 +412,7 @@ class Cascader {
           registered_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           candidates_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          needed_ancestors_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           first_keys_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           matches_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           chains_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
@@ -625,6 +612,9 @@ class Cascader {
     // The token list does not move any more: points each substituted
     // transition value at its tokens, also the inherited copies.
     void point_transitions() noexcept {
+        if (tokens_.empty()) {
+            return;
+        }
         for (Style& style : styles_.span()) {
             for (TransitionTokens& value : style.transitions) {
                 if (value.substituted) {
@@ -643,9 +633,7 @@ class Cascader {
             return;
         }
         Style& style = styles_[index];
-        for (const Property property : inherited_properties) {
-            copy_value(property, styles_[parent], style);
-        }
+        copy_inherited_values(styles_[parent], style);
         style.first_custom = styles_[parent].first_custom;
         style.inherited_custom_count = styles_[parent].inherited_custom_count;
         style.custom_count = styles_[parent].inherited_custom_count;
@@ -745,6 +733,10 @@ class Cascader {
         if (const std::expected<void, Error> reserved = keys_.reserve(selector_total); !reserved) {
             return reserved;
         }
+        if (const std::expected<void, Error> reserved = needed_ancestors_.reserve(selector_total);
+            !reserved) {
+            return reserved;
+        }
         if (const std::expected<void, Error> reserved = chains_.reserve(rule_total); !reserved) {
             return reserved;
         }
@@ -794,9 +786,25 @@ class Cascader {
                       [](const RuleKey& left, const RuleKey& right) noexcept {
                           return key_less(left.kind, left.text, right.kind, right.text);
                       });
+            note_key_ends(keys_.span().subspan(first));
+        }
+        for (const RuleKey& key : keys_.span()) {
+            needed_ancestors_.push_back_within_capacity(key.ancestors);
         }
         first_keys_.push_back_within_capacity(static_cast<std::uint32_t>(keys_.size()));
         return note_ancestors();
+    }
+
+    // Sets the end of each group of equal keys in the sorted `keys` of a
+    // sheet: many rules can have the same key, and a search for the end would
+    // compare the text of many keys for each element.
+    static void note_key_ends(std::span<RuleKey> keys) noexcept {
+        for (std::size_t number = keys.size(); number > 0; --number) {
+            RuleKey& key = keys[number - 1];
+            const bool is_last = number == keys.size() ||
+                                 key_less(key.kind, key.text, keys[number].kind, keys[number].text);
+            key.end = is_last ? static_cast<std::uint32_t>(number) : keys[number].end;
+        }
     }
 
     // Gives the matcher a table for its results when a sheet has a selector
@@ -843,14 +851,14 @@ class Cascader {
         if (element.kind != NodeKind::element) {
             return 0;
         }
-        std::uint64_t bits = key_bit(KeyKind::type, element.name_or_text);
+        std::uint64_t bits = key_bits(KeyKind::type, element.name_or_text);
         if (const Attribute* id_attribute = dom_->find_attribute(element, "id");
             id_attribute != nullptr) {
-            bits |= key_bit(KeyKind::id, id_attribute->value);
+            bits |= key_bits(KeyKind::id, id_attribute->value);
         }
         if (const Attribute* classes = dom_->find_attribute(element, "class"); classes != nullptr) {
             (void)any_word(classes->value, [&bits](std::string_view word) noexcept {
-                bits |= key_bit(KeyKind::class_name, word);
+                bits |= key_bits(KeyKind::class_name, word);
                 return false;
             });
         }
@@ -875,26 +883,24 @@ class Cascader {
                 high = middle;
             }
         }
-        // The first key that is greater than (kind, text): many rules can
-        // have the same key, so the loop below compares no text.
-        std::size_t end = low;
-        high = keys.size();
-        while (end < high) {
-            const std::size_t middle = end + ((high - end) / 2);
-            if (key_less(kind, text, keys[middle].kind, keys[middle].text)) {
-                high = middle;
-            } else {
-                end = middle + 1;
-            }
+        if (low == keys.size() || key_less(kind, text, keys[low].kind, keys[low].text)) {
+            return {};
         }
+        const std::span<const std::uint64_t> needed =
+            needed_ancestors_.span().subspan(first_keys_[source], keys.size());
+        const std::uint64_t missing = ~ancestor_bits_[index];
+        const std::size_t end = keys[low].end;
         for (std::size_t number = low; number < end; ++number) {
+            // Most keys of a group with many rules stop here.
+            if ((needed[number] & missing) != 0) {
+                continue;
+            }
             const RuleKey& key = keys[number];
             const Selector& selector = sheet.selectors()[key.selector];
             RuleChain& chain = chains_[first_chains_[source] + key.rule];
             // After a match, only a higher specificity changes the result.
             const bool matched = chain.round == round_;
-            if ((key.ancestors & ~ancestor_bits_[index]) != 0 ||
-                (matched && selector.specificity <= matches_[chain.match].specificity) ||
+            if ((matched && selector.specificity <= matches_[chain.match].specificity) ||
                 !matcher_.matches(sheet, selector, index)) {
                 continue;
             }
@@ -1663,7 +1669,11 @@ class Cascader {
         } else if (declaration.has_var || !overrides_.empty() ||
                    applied_declaration_ != &declaration ||
                    !same_value_context(applied_context_, context)) {
-            applied_style_ = style;
+            // A value reads no other value of the style, so the copy needs only
+            // the longhands of the shorthand.
+            for (const Property longhand : longhands_of(declaration.property)) {
+                copy_value(longhand, style, applied_style_);
+            }
             applied_result_ = apply(declaration.property, value, uses_math, context);
             applied_declaration_ = declaration.has_var ? nullptr : &declaration;
             applied_context_ = context;
@@ -1806,20 +1816,94 @@ class Cascader {
         return {};
     }
 
-    // Finds the winning declaration of each longhand. A shorthand takes part
-    // for each of its longhands.
-    void find_winners(std::span<const Candidate*> winners) const noexcept {
+    // A set of longhands, with one bit for each one.
+    static constexpr std::size_t set_word_bits = 64;
+    using LonghandSet =
+        std::array<std::uint64_t, (longhand_count + set_word_bits - 1) / set_word_bits>;
+
+    // Finds the winning declaration of each longhand, and gives the longhands
+    // that have one. A shorthand takes part for each of its longhands.
+    [[nodiscard]] LonghandSet find_winners(std::span<const Candidate*> winners) const noexcept {
+        LonghandSet found{};
         for (const Candidate& candidate : candidates_.span()) {
             if (candidate.declaration->is_custom) {
                 continue;
             }
             for (const Property longhand : longhands_of(candidate.declaration->property)) {
-                const Candidate*& winner = winners[static_cast<std::size_t>(longhand)];
+                const auto number = static_cast<std::size_t>(longhand);
+                const Candidate*& winner = winners[number];
                 if (winner == nullptr || candidate.key > winner->key) {
                     winner = &candidate;
                 }
+                std::span(found)[number / set_word_bits] |= std::uint64_t{1}
+                                                            << (number % set_word_bits);
             }
         }
+        return found;
+    }
+
+    // An element whose longhands the cascade computes.
+    struct Element {
+        NodeIndex index = no_node;
+        const Style* parent = nullptr;
+        // The winning declaration of each longhand, or null.
+        std::span<const Candidate*> winners;
+    };
+
+    // Sets the longhand `property` of `style` from its winning declaration and
+    // its running transition.
+    std::expected<void, Error> compute_longhand(const Element& element, Property property,
+                                                const ValueContext& context,
+                                                Style& style) noexcept {
+        const Candidate* winner = element.winners[static_cast<std::size_t>(property)];
+        if (winner != nullptr) {
+            if (const std::expected<void, Error> computed =
+                    compute_property(property, *winner, element.parent, context, style);
+                !computed) {
+                return computed;
+            }
+        }
+        if (!overrides_.empty()) {
+            apply_overrides(element.index, property, style);
+        }
+        return {};
+    }
+
+    // Computes the longhands after font-size and color, in order. Most elements
+    // have a declaration for only a few of them: `declared` has these.
+    std::expected<void, Error> compute_after_color(const Element& element,
+                                                   const LonghandSet& declared,
+                                                   const ValueContext& context,
+                                                   Style& style) noexcept {
+        constexpr std::size_t first = static_cast<std::size_t>(Property::color) + 1;
+        if (!overrides_.empty()) {
+            // A transition can give a value to a longhand with no declaration.
+            for (std::size_t number = first; number < longhand_count; ++number) {
+                if (const std::expected<void, Error> computed =
+                        compute_longhand(element, static_cast<Property>(number), context, style);
+                    !computed) {
+                    return computed;
+                }
+            }
+            return {};
+        }
+        // The bits of font-size and color are in the first word.
+        std::uint64_t skipped = (std::uint64_t{1} << first) - 1;
+        std::size_t word_start = 0;
+        for (const std::uint64_t word : declared) {
+            for (std::uint64_t left = word & ~skipped; left != 0; left &= left - 1) {
+                const std::size_t number =
+                    word_start + static_cast<std::size_t>(std::countr_zero(left));
+                if (const std::expected<void, Error> computed =
+                        compute_longhand(element, static_cast<Property>(number), context, style);
+                    !computed) {
+                    return computed;
+                }
+            }
+            skipped = 0;
+            word_start += set_word_bits;
+        }
+        return {};
     }
 
     std::expected<void, Error> compute(NodeIndex index) noexcept {
@@ -1841,13 +1925,11 @@ class Cascader {
 
         std::array<const Candidate*, longhand_count> winner_storage{};
         const std::span<const Candidate*> winners(winner_storage);
-        find_winners(winners);
+        const LonghandSet declared = find_winners(winners);
         // An inherited property with no declaration gets the value of the
         // parent. em in font-size is a part of the font size of the parent.
         if (parent != nullptr) {
-            for (const Property property : inherited_properties) {
-                copy_value(property, *parent, style);
-            }
+            copy_inherited_values(*parent, style);
         }
         ValueContext context{
             .font_size = parent == nullptr ? initial_font_size : parent->font_size,
@@ -1862,31 +1944,33 @@ class Cascader {
         };
         // font-size is the first longhand, so the other properties can use
         // it for em.
-        for (std::size_t number = 0; number < longhand_count; ++number) {
-            if (number == static_cast<std::size_t>(Property::font_size) + 1) {
-                context.font_size = style.font_size;
-                if (parent_index == no_node && !has_root_) {
-                    // rem in the root element is its own font size, after
-                    // the font size itself.
-                    has_root_ = true;
-                    root_font_size_ = style.font_size;
-                    context.root_font_size = root_font_size_;
-                }
-            }
-            if (number == static_cast<std::size_t>(Property::color) + 1) {
-                // currentcolor in the properties after color is its value.
-                context.color = style.color;
-            }
-            if (winners[number] != nullptr) {
-                if (const std::expected<void, Error> computed = compute_property(
-                        static_cast<Property>(number), *winners[number], parent, context, style);
-                    !computed) {
-                    return computed;
-                }
-            }
-            if (!overrides_.empty()) {
-                apply_overrides(index, static_cast<Property>(number), style);
-            }
+        static_assert(static_cast<std::size_t>(Property::font_size) == 0 &&
+                      static_cast<std::size_t>(Property::color) == 1);
+        const Element element{.index = index, .parent = parent, .winners = winners};
+        if (const std::expected<void, Error> computed =
+                compute_longhand(element, Property::font_size, context, style);
+            !computed) {
+            return computed;
+        }
+        context.font_size = style.font_size;
+        if (parent_index == no_node && !has_root_) {
+            // rem in the root element is its own font size, after the font
+            // size itself.
+            has_root_ = true;
+            root_font_size_ = style.font_size;
+            context.root_font_size = root_font_size_;
+        }
+        if (const std::expected<void, Error> computed =
+                compute_longhand(element, Property::color, context, style);
+            !computed) {
+            return computed;
+        }
+        // currentcolor in the properties after color is its value.
+        context.color = style.color;
+        if (const std::expected<void, Error> computed =
+                compute_after_color(element, declared, context, style);
+            !computed) {
+            return computed;
         }
         mark_from_parent(winners, parent != nullptr, style);
         // An inherited color-mix() still has the color for the parent.
@@ -1963,6 +2047,9 @@ class Cascader {
     // key_less(). The keys of sheet N are from first_keys_[N] to
     // first_keys_[N + 1].
     Array<RuleKey> keys_;
+    // RuleKey::ancestors of each key in keys_, close together: a group can have
+    // many keys, and each element of the group reads this value of all of them.
+    Array<std::uint64_t> needed_ancestors_;
     Array<std::uint32_t> first_keys_;
     // The rules that match the current element in the current sheet.
     Array<RuleMatch> matches_;
