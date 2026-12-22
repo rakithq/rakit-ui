@@ -80,6 +80,8 @@ struct AspectRatio {
     float height = 0.0F;
     bool is_auto = true;
     bool has_ratio = false;
+
+    bool operator==(const AspectRatio&) const = default;
 };
 
 enum class Display : std::uint8_t {
@@ -215,6 +217,8 @@ struct LineHeight {
     // The factor or the px. 0 for normal.
     float value;
     LineHeightType type;
+
+    bool operator==(const LineHeight&) const = default;
 };
 
 // The most identifiers of a family name with no quotes that the library
@@ -232,6 +236,8 @@ struct FontFamily {
     [[nodiscard]] std::span<const std::string_view> name_words() const noexcept {
         return std::span(words).first(word_count);
     }
+
+    bool operator==(const FontFamily&) const = default;
 };
 
 // The most names of a font-family list that the library keeps. A browser
@@ -243,6 +249,8 @@ struct TextShadow {
     float y = 0.0F;
     float blur = 0.0F;
     ColorValue color;
+
+    bool operator==(const TextShadow&) const = default;
 };
 
 // The most shadows of a text-shadow list that the library keeps.
@@ -255,6 +263,8 @@ struct BoxShadow {
     float spread = 0.0F;
     ColorValue color;
     bool inset = false;
+
+    bool operator==(const BoxShadow&) const = default;
 };
 
 // The most shadows of a box-shadow list that the library keeps.
@@ -295,6 +305,8 @@ struct GradientStop {
     bool has_position = false;
     // A color hint: a position with no color, between two color stops.
     bool hint = false;
+
+    bool operator==(const GradientStop&) const = default;
 };
 
 // The most color stops of a gradient that the library keeps.
@@ -310,6 +322,8 @@ constexpr float center_percent = 50.0F;
 struct Position {
     std::array<Length, 2> offsets;
     std::array<bool, 2> from_end{false, false};
+
+    bool operator==(const Position&) const = default;
 };
 
 // The default angle of a linear gradient: to the bottom.
@@ -347,6 +361,8 @@ struct Image {
     bool has_position = false;
     std::array<GradientStop, max_gradient_stops> stops{};
     std::uint8_t stop_count = 0;
+
+    bool operator==(const Image&) const = default;
 };
 
 enum class BackgroundSizeKind : std::uint8_t {
@@ -364,6 +380,8 @@ struct BackgroundSize {
         Length{.value = 0.0F, .type = LengthType::auto_value},
         Length{.value = 0.0F, .type = LengthType::auto_value},
     };
+
+    bool operator==(const BackgroundSize&) const = default;
 };
 
 // A -rk-nine-slice value: an image and the insets of its four sides in
@@ -376,6 +394,8 @@ struct NineSlice {
     // Top, right, bottom and left: the order of side_top and the other
     // indices below.
     std::array<float, 4> insets{};
+
+    bool operator==(const NineSlice&) const = default;
 };
 
 enum class TransformKind : std::uint8_t {
@@ -399,6 +419,8 @@ struct TransformFunction {
     float angle = 0.0F;
     // matrix: the shear factor.
     float shear = 0.0F;
+
+    bool operator==(const TransformFunction&) const = default;
 };
 
 // The most functions of a transform list that the library keeps.
@@ -409,6 +431,8 @@ constexpr std::size_t max_transform_functions = 8;
 struct CornerRadius {
     Length horizontal;
     Length vertical;
+
+    bool operator==(const CornerRadius&) const = default;
 };
 
 // The indices of the four corners in the arrays of a style, as in
@@ -777,6 +801,8 @@ struct TransitionTokens {
     [[nodiscard]] std::span<const Token> tokens() const noexcept {
         return data == nullptr ? std::span<const Token>() : std::span(data, size);
     }
+
+    bool operator==(const TransitionTokens&) const = default;
 };
 
 // The transition longhands, in the order of Property and of
@@ -915,8 +941,7 @@ struct Style {
     std::uint32_t custom_count = 0;
     // The sound of each event, in the order of rkui_sound_event: the number
     // of its name in the sound names of the computed styles (SoundNames), or
-    // 0 for none. A number, and not the name, keeps the style small. The
-    // fields after custom_count do not change the layout (same_layout()).
+    // 0 for none. A number, and not the name, keeps the style small.
     std::array<std::uint16_t, sound_event_count> sounds{};
     // The color-mix() with currentcolor of color, background-color and
     // accent-color, as ColorValue::mix. The mix of color uses the color of
@@ -932,6 +957,8 @@ struct Style {
                    ? 0.0F
                    : std::span(border_widths)[side];
     }
+
+    bool operator==(const Style&) const = default;
 };
 
 // Why the cascade does not use a value.

@@ -61,6 +61,11 @@ bool is_animatable(Property property) noexcept;
 // look of the boxes.
 bool changes_layout(Property property) noexcept;
 
+// True when two styles of a node give the same layout: they can differ only
+// in properties that change the look of the boxes, such as colors, opacity,
+// shadows and transforms, and in the sounds.
+bool same_layout(const Style& before, const Style& after) noexcept;
+
 // True for an animatable property that other values of the element and of
 // its children depend on, for example em on font-size: the cascade must
 // compute the styles again when it changes.

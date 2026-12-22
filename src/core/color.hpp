@@ -32,6 +32,8 @@ struct ColorValue {
     // the computed styles, and `color` is its color for this element. 0 for
     // all others.
     std::uint16_t mix = 0;
+
+    bool operator==(const ColorValue&) const = default;
 };
 
 class ColorMixes;
