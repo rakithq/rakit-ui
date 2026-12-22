@@ -633,6 +633,30 @@ bool changes_layout(Property property) noexcept {
     }
 }
 
+bool same_layout(const Style& before, const Style& after) noexcept {
+    Style looks = after;
+    for (std::size_t number = 0; number < longhand_count; ++number) {
+        const auto property = static_cast<Property>(number);
+        if (is_animatable(property) && !changes_layout(property)) {
+            copy_value(property, before, looks);
+        }
+    }
+    // The settings of the transitions and the custom properties point into
+    // the token and property lists of each cascade: the values that they give
+    // are in the other fields.
+    looks.transitions = before.transitions;
+    looks.first_custom = before.first_custom;
+    looks.inherited_custom_count = before.inherited_custom_count;
+    looks.custom_count = before.custom_count;
+    looks.sounds = before.sounds;
+    looks.color_mix = before.color_mix;
+    looks.background_mix = before.background_mix;
+    looks.accent_mix = before.accent_mix;
+    // This compares the values and not the bytes: the unused bytes between
+    // the fields can differ in two equal styles.
+    return looks == before;
+}
+
 bool needs_cascade(Property property) noexcept {
     return property == Property::font_size || property == Property::letter_spacing ||
            property == Property::line_height;

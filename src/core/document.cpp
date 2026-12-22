@@ -29,7 +29,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <expected>
 #include <span>
 #include <string_view>
@@ -347,31 +346,6 @@ bool same_attributes(const BoundTree& left, const BoundTree& right) noexcept {
         }
     }
     return true;
-}
-
-// True when two styles of a node give the same layout: they can differ
-// only in properties that change the look of the boxes, such as colors,
-// opacity, shadows and transforms.
-bool same_layout(const Style& before, const Style& after) noexcept {
-    Style looks = after;
-    for (std::size_t number = 0; number < longhand_count; ++number) {
-        const auto property = static_cast<Property>(number);
-        if (is_animatable(property) && !changes_layout(property)) {
-            copy_value(property, before, looks);
-        }
-    }
-    // The settings of the transitions and the custom properties point into
-    // the token and property lists of each cascade: the values that they give
-    // are in the other fields.
-    looks.transitions = before.transitions;
-    looks.first_custom = before.first_custom;
-    looks.inherited_custom_count = before.inherited_custom_count;
-    looks.custom_count = before.custom_count;
-    // The bytes after the last field are padding, which a copy need not
-    // keep. Bytes between fields can still differ: then this gives false,
-    // and the caller only lays out again.
-    constexpr std::size_t size = offsetof(Style, custom_count) + sizeof(Style::custom_count);
-    return std::memcmp(&looks, &before, size) == 0;
 }
 
 // Computes the styles of `dom` with `sheets` and the states `states`, and
