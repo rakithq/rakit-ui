@@ -2360,13 +2360,10 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
     }
     message.append("the value '");
     write_tokens(value, message);
-    message.append("' of '").append(name);
-    if (result == ValueResult::too_large) {
-        message.append("' is too large: the largest length is ");
-        detail::write_length(message, max_length);
-    } else {
-        message.append("' is not supported: use ").append(expected_value(property));
-    }
+    message.append("' of '")
+        .append(name)
+        .append("' is not supported: use ")
+        .append(expected_value(property));
 }
 
 StyleSheet::StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noexcept

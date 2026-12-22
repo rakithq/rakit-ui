@@ -1,6 +1,7 @@
 // Tests of the DOM functions of the C API: queries with selectors, changes of
 // classes, attributes and text from native code, and event listeners.
 #include "binding_fixture.hpp"
+#include "browser_boxes.hpp"
 #include "input_fixture.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -521,6 +522,34 @@ TEST_CASE("set text replaces all children of an element with one text, and the o
     CHECK(rkui_element_get_text(screen.get(), bold, nullptr, 0, &length) ==
           RKUI_ERROR_INVALID_HANDLE);
     CHECK(screen.element("b") == 0);
+}
+
+TEST_CASE("set text changes the width of a box and of its parents that comes from the content") {
+    TestHost host;
+    host.files.add("font.ttf", rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf"));
+    const InputFixture screen(host,
+                              R"x(<div id="a"><p id="b">Old</p></div><p id="c">Old</p>)x"
+                              R"x(<div id="d"><p id="e">Old</p></div>)x",
+                              "@font-face { font-family: F; src: url(font.ttf) } "
+                              "body { font-family: F } "
+                              "#a { width: fit-content } #c { min-width: max-content; width: 1px } "
+                              "#d { width: 500px; max-width: min-content }");
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+    const std::array ids = {"a", "b", "c", "d", "e"};
+    std::array<std::string, ids.size()> before;
+    for (std::size_t index = 0; index < ids.size(); ++index) {
+        before.at(index) = screen.computed(ids.at(index), "width");
+    }
+
+    for (const char* changed : {"b", "c", "e"}) {
+        CHECK(set_text(screen.get(), screen.element(changed), "New") == RKUI_OK);
+    }
+    REQUIRE(rkui_update(screen.get(), 0.0F) == RKUI_OK);
+
+    for (std::size_t index = 0; index < ids.size(); ++index) {
+        CHECK(screen.computed(ids.at(index), "width") != before.at(index));
+    }
 }
 
 TEST_CASE("after set text, the changes of the old children give invalid handle at once") {

@@ -87,10 +87,10 @@ comparison.
   writes, for example `calc(10px + min(100%, 300px))`. For a part that the
   library made simpler, the text can be shorter than in Chrome.
 - The tests compare the library with Chrome 158. These differences stay:
-  - The largest length is 16777216px, as for a written length. In Chrome it is
-    33554428px. The same limit holds for a percentage (`calc(10% * infinity)`),
-    and the numbers of a timing function go to 1000000. Those of Chrome are
-    much larger.
+  - The largest length is 16777216px. A larger written length, such as
+    `2147483647px`, becomes this length too. In Chrome it is 33554428px. The
+    same limit holds for a percentage (`calc(10% * infinity)`), and the numbers
+    of a timing function go to 1000000. Those of Chrome are much larger.
   - `sin()`, `cos()` and `tan()` of a number that comes from a percentage, such
     as `sin(10% / 40px)`, use radians, as CSS Values 4, section 10.4, says.
     Chrome uses degrees there.

@@ -28,6 +28,10 @@ enum class LengthType : std::uint8_t {
     none,
     normal,
     content,
+    // The sizes of the content (CSS Sizing 3, section 3.2).
+    min_content,
+    max_content,
+    fit_content,
     // Pixels plus a percentage, as calc(10% + 4px).
     mixed,
     // A formula with a percentage, as min(100%, 300px) (see LengthFormulas).
@@ -47,6 +51,12 @@ struct Length {
     float percent = 0.0F;
 
     [[nodiscard]] bool is_auto() const noexcept { return type == LengthType::auto_value; }
+    // True for a size that comes from the content: min-content, max-content
+    // or fit-content.
+    [[nodiscard]] bool is_content_size() const noexcept {
+        return type == LengthType::min_content || type == LengthType::max_content ||
+               type == LengthType::fit_content;
+    }
     // True when the length needs its percentage basis.
     [[nodiscard]] bool has_percent() const noexcept {
         return type == LengthType::percent || type == LengthType::mixed ||
@@ -64,13 +74,33 @@ constexpr Length keyword_length(LengthType type) noexcept {
     return Length{.value = 0.0F, .type = type};
 }
 
+// The value of aspect-ratio: auto, a ratio, or both.
+struct AspectRatio {
+    float width = 0.0F;
+    float height = 0.0F;
+    bool is_auto = true;
+    bool has_ratio = false;
+};
+
 enum class Display : std::uint8_t {
     inline_level,
     block,
     inline_block,
     flex,
+    inline_flex,
     none,
 };
+
+// True for a box that lays out its children as flex items.
+constexpr bool is_flex_container(Display display) noexcept {
+    return display == Display::flex || display == Display::inline_flex;
+}
+
+// True for a box that a line holds as one box: an inline-block or an
+// inline-flex.
+constexpr bool is_atomic_inline(Display display) noexcept {
+    return display == Display::inline_block || display == Display::inline_flex;
+}
 
 enum class BoxSizing : std::uint8_t {
     content_box,
@@ -433,6 +463,7 @@ enum class Property : std::uint8_t {
     min_height,
     max_width,
     max_height,
+    aspect_ratio,
     margin_top,
     margin_right,
     margin_bottom,
@@ -780,6 +811,7 @@ struct Style {
     Length min_height = keyword_length(LengthType::auto_value);
     Length max_width = keyword_length(LengthType::none);
     Length max_height = keyword_length(LengthType::none);
+    AspectRatio aspect_ratio;
     // Top, right, bottom and left (side_top and the other indices).
     std::array<Length, side_count> margin{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
     std::array<Length, side_count> padding{pixels(0.0F), pixels(0.0F), pixels(0.0F), pixels(0.0F)};
@@ -905,7 +937,6 @@ struct Style {
 // Why the cascade does not use a value.
 enum class ValueResult : std::uint8_t {
     invalid,
-    too_large,
     unknown_property,
     // A display value that the library does not support yet. The style gets
     // display: block, with a warning.
@@ -1418,6 +1449,15 @@ void write_length(Writer& writer, Length length, const LengthFormulas* formulas)
     case LengthType::content:
         writer.append("content");
         return;
+    case LengthType::min_content:
+        writer.append("min-content");
+        return;
+    case LengthType::max_content:
+        writer.append("max-content");
+        return;
+    case LengthType::fit_content:
+        writer.append("fit-content");
+        return;
     case LengthType::mixed:
         writer.append("calc(");
         write_number(writer, length.percent);
@@ -1430,6 +1470,18 @@ void write_length(Writer& writer, Length length, const LengthFormulas* formulas)
             FormulaWriter<Writer>(writer, *formulas, length).write();
         }
         return;
+    }
+}
+
+// Writes the value of aspect-ratio, such as "auto 16 / 9".
+template <class Writer> void write_aspect_ratio(Writer& writer, const AspectRatio& ratio) noexcept {
+    if (ratio.is_auto) {
+        writer.append(ratio.has_ratio ? "auto " : "auto");
+    }
+    if (ratio.has_ratio) {
+        write_number(writer, ratio.width);
+        writer.append(" / ");
+        write_number(writer, ratio.height);
     }
 }
 
@@ -2008,6 +2060,9 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::align_content:
         writer.append(keyword_name(style.align_content));
+        return;
+    case Property::aspect_ratio:
+        detail::write_aspect_ratio(writer, style.aspect_ratio);
         return;
     case Property::background_color:
         detail::write_color(writer, style.background_color);

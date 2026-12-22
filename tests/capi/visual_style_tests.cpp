@@ -106,6 +106,24 @@ TEST_CASE("radii that are too large for the box become smaller by the same facto
     CHECK(matches_golden("rounded_box_large_radii", frame_text(context.get())));
 }
 
+TEST_CASE("a radius over the largest length gives round corners") {
+    // Style sheets write the largest number of a browser for a round shape,
+    // as a number or as calc(infinity * 1px).
+    for (const char* radius : {"2147483647px", "1e40px", "9999em", "calc(infinity * 1px)"}) {
+        TestHost host;
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        const std::string html =
+            std::string("<div style=\"width: 100px; height: 50px; background-color: #ff8000; "
+                        "border-radius: ") +
+            radius + "\"></div>";
+        load_html(host, context.get(), html);
+
+        CHECK(host.diagnostics.text().empty());
+        CHECK(matches_golden("rounded_box_large_radii", frame_text(context.get())));
+    }
+}
+
 TEST_CASE("the radii on the left side alone can make all radii smaller") {
     TestHost host;
     const TestContext context(host);

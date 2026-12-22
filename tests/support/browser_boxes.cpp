@@ -64,13 +64,16 @@ void add_style_sheets(const std::filesystem::path& folder, TestHost& host) {
     }
 }
 
-// Adds the style sheets and the fonts of the fixtures to the files of a host.
+// Adds the style sheets, the fonts and the images of the fixtures to the
+// files of a host.
 void add_shared_files(const std::filesystem::path& folder, TestHost& host) {
     add_style_sheets(folder, host);
-    for (const auto& entry : std::filesystem::directory_iterator(folder / "fonts")) {
-        if (entry.path().extension() == ".ttf") {
-            host.files.add("fonts/" + entry.path().filename().string(),
-                           read_file(entry.path()).value_or(""));
+    for (const char* kind : {"fonts", "images"}) {
+        for (const auto& entry : std::filesystem::directory_iterator(folder / kind)) {
+            if (entry.path().extension() == ".ttf" || entry.path().extension() == ".png") {
+                host.files.add(std::string(kind) + "/" + entry.path().filename().string(),
+                               read_file(entry.path()).value_or(""));
+            }
         }
     }
 }

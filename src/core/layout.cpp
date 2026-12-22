@@ -22,6 +22,10 @@ constexpr float indefinite = -1.0F;
 constexpr float no_limit = std::numeric_limits<float>::infinity();
 constexpr float hundred = 100.0F;
 constexpr float half = 0.5F;
+// Text that is wider than its line by less than this still fits: a width
+// that comes from the width of the text can be smaller by a rounding error.
+// It is the unit of a length in Chrome.
+constexpr float line_slack = 1.0F / 64.0F;
 
 // The result of the layout of a block-level box, for its parent.
 struct BlockResult {
@@ -220,8 +224,9 @@ class LayoutEngine {
   private:
     // True when the lines of `container` can change with no change of its
     // size or of another box: it is a block in block flow up to the top,
-    // with no scroll container around or in it, and its children are only
-    // text and inline elements that are not relative.
+    // with no scroll container around or in it and no width that comes from
+    // its content, and its children are only text and inline elements that
+    // are not relative.
     [[nodiscard]] bool can_relayout(NodeIndex container) const noexcept {
         if (container >= nodes_.size() || nodes_[container].kind != NodeKind::element ||
             !boxes_[container].displayed || !scratch_[container].has_layout ||
@@ -231,7 +236,7 @@ class LayoutEngine {
         for (NodeIndex node = container; node != no_node; node = nodes_[node].parent) {
             const Style& style = styles_[node];
             if (style.display != Display::block || is_absolute(node) ||
-                (node != container && is_scroll_container(node))) {
+                width_needs_content(style) || (node != container && is_scroll_container(node))) {
                 return false;
             }
         }
@@ -243,6 +248,12 @@ class LayoutEngine {
             }
         }
         return true;
+    }
+
+    // True when the content of a block can change its width.
+    [[nodiscard]] static bool width_needs_content(const Style& style) noexcept {
+        return style.width.is_content_size() || style.min_width.is_content_size() ||
+               style.max_width.is_content_size() || style.aspect_ratio.has_ratio;
     }
 
     // True for an inline element whose children are all text or such
@@ -476,20 +487,39 @@ class LayoutEngine {
         box.margin = margin_of(style, width);
         const float horizontal_edges = horizontal(box.border) + horizontal(box.padding);
         const float vertical_edges = vertical(box.border) + vertical(box.padding);
-        const float content_width =
-            std::max(limits_of(style.min_width, style.max_width, width, horizontal_edges, style)
-                         .clamp(absolute_size(
-                             style.width, style.inset[side_left], style.inset[side_right], width,
-                             horizontal(box.margin), horizontal_edges, style, index)),
-                     0.0F);
+        const bool fills_width =
+            !style.inset[side_left].is_auto() && !style.inset[side_right].is_auto();
+        // Without a height, two insets give the height (CSS 2, section
+        // 10.6.4).
+        const bool fills_height = !style.inset[side_top].is_auto() &&
+                                  !style.inset[side_bottom].is_auto() &&
+                                  !is_definite(style.height, height) &&
+                                  !style.height.is_content_size() && !is_replaced(index);
+        const float filled_height =
+            fills_height
+                ? std::max(absolute_space(style.inset[side_top], style.inset[side_bottom], height,
+                                          vertical(box.margin), vertical_edges, style),
+                           0.0F)
+                : indefinite;
+        const float content_width = used_width(
+            index,
+            WidthSpace{
+                .width = width,
+                .height = height,
+                .available = absolute_space(style.inset[side_left], style.inset[side_right], width,
+                                            horizontal(box.margin), horizontal_edges, style),
+                .auto_width = fills_width ? AutoWidth::fill : AutoWidth::fit,
+                .horizontal_edges = horizontal_edges,
+                .vertical_edges = vertical_edges,
+                // A box that fills its width gets its height from it.
+                .filled_height = fills_width && style.width.is_auto() ? indefinite : filled_height,
+            });
         box.width = content_width + horizontal_edges;
-        const SizeLimits limits =
-            limits_of(style.min_height, style.max_height, height, vertical_edges, style);
-        float content_height =
-            absolute_size(style.height, style.inset[side_top], style.inset[side_bottom], height,
-                          vertical(box.margin), vertical_edges, style, no_node);
-        if (content_height >= 0.0F) {
-            content_height = limits.clamp(content_height);
+        const HeightSizes sizes = height_sizes(index, content_width, height);
+        const SizeLimits limits = sizes.limits;
+        float content_height = sizes.definite;
+        if (content_height < 0.0F && fills_height) {
+            content_height = limits.clamp(filled_height);
         }
         const ContentResult content = layout_content(index, content_width, content_height, limits);
         box.height =
@@ -503,7 +533,7 @@ class LayoutEngine {
                          box.margin.bottom);
         Offset static_place = static_place_of(index);
         if (const NodeIndex parent = nodes_[index].parent;
-            parent != no_node && styles_[parent].display == Display::flex) {
+            parent != no_node && is_flex_container(styles_[parent].display)) {
             const Offset offset = flex_static_offset(parent, index);
             static_place.x += offset.x;
             static_place.y += offset.y;
@@ -518,29 +548,13 @@ class LayoutEngine {
         scratch_[index].viewport_offset = scratch_[index].positioned_parent == no_node;
     }
 
-    // The content size of an absolute box on one axis before its min and max
-    // sizes, in a holder of `size`: its size, the space between its two
-    // insets (CSS 2, sections 10.3.7 and 10.6.4), or on the horizontal axis
-    // (`index` is not no_node) shrink to fit. An auto height that is not
-    // between two insets is indefinite.
-    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    float absolute_size(const Length& length, const Length& start, const Length& end, float size,
-                        float margins, float edges, const Style& style, NodeIndex index) noexcept {
-        if (is_definite(length, size)) {
-            return specified_content(length, size, edges, style);
-        }
-        // The available space is the holder less the insets that are not
-        // auto.
-        const float available =
-            size - resolve(start, size, style) - resolve(end, size, style) - margins - edges;
-        if (!start.is_auto() && !end.is_auto()) {
-            return std::max(available, 0.0F);
-        }
-        if (index == no_node) {
-            return indefinite;
-        }
-        return std::min(intrinsic_width(index, true),
-                        std::max(intrinsic_width(index, false), available));
+    // The space for the content of an absolute box on one axis, in a holder
+    // of `size`: the holder less the insets that are not auto and the edges
+    // of the box.
+    [[nodiscard]] static float absolute_space(const Length& start, const Length& end, float size,
+                                              float margins, float edges,
+                                              const Style& style) noexcept {
+        return size - resolve(start, size, style) - resolve(end, size, style) - margins - edges;
     }
 
     // With both insets, auto margins take the free space (CSS Position 3,
@@ -935,12 +949,12 @@ class LayoutEngine {
         return run != no_run && content_->runs()[run].container == container ? run : no_run;
     }
 
-    // True for a box that a line holds: an inline element, an inline-block
-    // or a br. With no inline content, these act as blocks.
+    // True for a box that a line holds: an inline element, an inline-block,
+    // an inline-flex or a br. With no inline content, these act as blocks.
     [[nodiscard]] bool is_inline_box(NodeIndex index) const noexcept {
         const Display display = styles_[index].display;
         return content_ != nullptr &&
-               (display == Display::inline_level || display == Display::inline_block);
+               (display == Display::inline_level || is_atomic_inline(display));
     }
 
     // True for a replaced element with a natural size.
@@ -949,22 +963,261 @@ class LayoutEngine {
                replaced_[index].height > 0.0F;
     }
 
-    // The content width of a replaced element with an auto width: its natural
-    // width, or the width of its aspect ratio at a height in px.
-    [[nodiscard]] float replaced_width(NodeIndex index) const noexcept {
-        const Style& style = styles_[index];
-        const ReplacedSize size = replaced_[index];
-        if (style.height.type != LengthType::pixels) {
-            return size.width;
+    // The aspect ratio of a box, which gives one of its content sizes from
+    // the other one (CSS Sizing 4, section 5.1).
+    struct BoxRatio {
+        // The width at a height of 1, or 0 for a box with no ratio.
+        float value = 0.0F;
+        // The edges in the sizes of the ratio: 0 for a ratio of the content
+        // box.
+        float horizontal_edges = 0.0F;
+        float vertical_edges = 0.0F;
+
+        [[nodiscard]] bool exists() const noexcept { return value > 0.0F; }
+        [[nodiscard]] float width_at(float content_height) const noexcept {
+            return std::clamp(((content_height + vertical_edges) * value) - horizontal_edges, 0.0F,
+                              max_length);
         }
-        // With border-box sizing, the height holds the vertical border and
-        // padding. A percentage of padding needs the containing width, which
-        // is not known here: it counts as 0.
-        const float edges = style.box_sizing == BoxSizing::border_box
-                                ? style.border_width(side_top) + style.border_width(side_bottom) +
-                                      vertical(padding_of(style, indefinite))
-                                : 0.0F;
-        return std::max(style.height.value - edges, 0.0F) * size.width / size.height;
+        [[nodiscard]] float height_at(float content_width) const noexcept {
+            return std::clamp(((content_width + horizontal_edges) / value) - vertical_edges, 0.0F,
+                              max_length);
+        }
+    };
+
+    // The ratio of aspect-ratio, or the natural ratio of a replaced element.
+    // With auto, a ratio is for the content box, and the natural one comes
+    // first. A ratio with a 0 acts as auto.
+    [[nodiscard]] BoxRatio ratio_of(NodeIndex index, float horizontal_edges,
+                                    float vertical_edges) const noexcept {
+        const Style& style = styles_[index];
+        const AspectRatio& ratio = style.aspect_ratio;
+        const bool has_ratio = ratio.has_ratio && ratio.width > 0.0F && ratio.height > 0.0F;
+        if (is_replaced(index) && (ratio.is_auto || !has_ratio)) {
+            return BoxRatio{.value = replaced_[index].width / replaced_[index].height};
+        }
+        if (!has_ratio) {
+            return BoxRatio{};
+        }
+        const bool border_box = !ratio.is_auto && style.box_sizing == BoxSizing::border_box;
+        return BoxRatio{
+            .value = ratio.width / ratio.height,
+            .horizontal_edges = border_box ? horizontal_edges : 0.0F,
+            .vertical_edges = border_box ? vertical_edges : 0.0F,
+        };
+    }
+
+    // What an auto width does.
+    enum class AutoWidth : std::uint8_t {
+        // It fills the available space, also when the box has a ratio.
+        stretch,
+        // It fills the available space, but a height with a ratio comes
+        // first.
+        fill,
+        // It is the width of the content in the available space.
+        fit,
+    };
+
+    // The space for the width of a box.
+    struct WidthSpace {
+        // The size of the containing block. A negative value is indefinite.
+        float width = indefinite;
+        float height = indefinite;
+        // The space for the content box.
+        float available = 0.0F;
+        AutoWidth auto_width = AutoWidth::fill;
+        // The borders and paddings of the box.
+        float horizontal_edges = 0.0F;
+        float vertical_edges = 0.0F;
+        // The content height that a box has from its container and not from
+        // its height property, or indefinite.
+        float filled_height = indefinite;
+    };
+
+    // The width of the content for min-content, max-content or fit-content,
+    // where fit-content also stands for auto. `ratio_width` is the width
+    // that a height gives, or indefinite.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float content_width_for(NodeIndex index, LengthType type, float available,
+                            float ratio_width) noexcept {
+        if (ratio_width >= 0.0F) {
+            return ratio_width;
+        }
+        if (type == LengthType::min_content) {
+            return intrinsic_width(index, false);
+        }
+        const float widest = intrinsic_width(index, true);
+        return type == LengthType::max_content
+                   ? widest
+                   : std::min(widest, std::max(intrinsic_width(index, false), available));
+    }
+
+    // The width that the height of a box gives through its ratio, or
+    // indefinite: the height of its property, or the one that it fills.
+    [[nodiscard]] static float width_from_height(const Style& style, const BoxRatio& ratio,
+                                                 const WidthSpace& space) noexcept {
+        float height = space.filled_height;
+        if (height < 0.0F && is_definite(style.height, space.height)) {
+            height = specified_content(style.height, space.height, space.vertical_edges, style);
+        }
+        if (!ratio.exists() || height < 0.0F) {
+            return indefinite;
+        }
+        return ratio.width_at(
+            limits_of(style.min_height, style.max_height, space.height, space.vertical_edges, style)
+                .clamp(height));
+    }
+
+    // The limits of the content width of a box from its min and max widths.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    SizeLimits width_limits(NodeIndex index, const WidthSpace& space, float ratio_width) noexcept {
+        const Style& style = styles_[index];
+        SizeLimits limits =
+            limits_of(style.min_width, style.max_width, space.width, space.horizontal_edges, style);
+        if (style.max_width.is_content_size()) {
+            limits.max =
+                content_width_for(index, style.max_width.type, space.available, ratio_width);
+        }
+        if (style.min_width.is_content_size()) {
+            limits.min =
+                content_width_for(index, style.min_width.type, space.available, ratio_width);
+        }
+        return limits;
+    }
+
+    // The limits of a content width that does not come from the width
+    // property: `limits`, and the min and max heights through the ratio of
+    // the box (CSS Sizing 4, section 5.1).
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    SizeLimits ratio_limits(NodeIndex index, const WidthSpace& space, const BoxRatio& ratio,
+                            float ratio_width, SizeLimits limits) noexcept {
+        const Style& style = styles_[index];
+        if (!ratio.exists()) {
+            return limits;
+        }
+        // The content makes a width from the ratio larger, unless it
+        // scrolls.
+        if (ratio_width >= 0.0F && style.min_width.is_auto() && !is_replaced(index) &&
+            !is_scroll_container(index)) {
+            limits.min = std::min(intrinsic_width(index, false), limits.max);
+        }
+        const SizeLimits heights = limits_of(style.min_height, style.max_height, space.height,
+                                             space.vertical_edges, style);
+        limits.min = std::max(limits.min, std::min(ratio.width_at(heights.min), limits.max));
+        if (heights.max < no_limit) {
+            limits.max = std::min(limits.max, ratio.width_at(heights.max));
+        }
+        return limits;
+    }
+
+    // The content width of a box inside its min and max widths.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float used_width(NodeIndex index, const WidthSpace& space) noexcept {
+        const Style& style = styles_[index];
+        const BoxRatio ratio = ratio_of(index, space.horizontal_edges, space.vertical_edges);
+        const bool stretches = style.width.is_auto() && space.auto_width == AutoWidth::stretch;
+        const float ratio_width = stretches ? indefinite : width_from_height(style, ratio, space);
+        const SizeLimits limits = width_limits(index, space, ratio_width);
+        if (is_definite(style.width, space.width)) {
+            return std::max(limits.clamp(specified_content(style.width, space.width,
+                                                           space.horizontal_edges, style)),
+                            0.0F);
+        }
+        // A block fills the available space, but not an image, or a box whose
+        // height gives its width.
+        const bool fills =
+            stretches || (space.auto_width == AutoWidth::fill && !style.width.is_content_size() &&
+                          ratio_width < 0.0F && !is_replaced(index));
+        const LengthType type =
+            style.width.is_content_size() ? style.width.type : LengthType::fit_content;
+        const float content =
+            fills ? space.available : content_width_for(index, type, space.available, ratio_width);
+        return std::max(ratio_limits(index, space, ratio, ratio_width, limits).clamp(content),
+                        0.0F);
+    }
+
+    // The sizes of a box on the vertical axis at its content width.
+    struct HeightSizes {
+        // The limits of the content height.
+        SizeLimits limits;
+        // The content height inside the limits from the height property or
+        // the ratio of the box, or indefinite.
+        float definite;
+    };
+
+    // The height of the content of a box with the content height `height`. In
+    // a row of flex items with a single line, the stretched items have the
+    // height of the container (CSS Flexbox 1, section 9.4), so their content
+    // does not count, as in Chrome.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float content_height_in(NodeIndex index, float content_width, float height) noexcept {
+        const Style& style = styles_[index];
+        if (height >= 0.0F && is_flex_container(style.display) && is_row(style.flex_direction) &&
+            style.flex_wrap == FlexWrap::nowrap) {
+            return std::max(height, measure_content(index, content_width).fixed_height);
+        }
+        return content_height_at(index, content_width);
+    }
+
+    // The content height of a box for min-content, max-content and
+    // fit-content: the height of its ratio, else of its content.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float natural_height(NodeIndex index, float content_width, float height) noexcept {
+        const LayoutBox& box = boxes_[index];
+        const BoxRatio ratio = ratio_of(index, horizontal(box.border) + horizontal(box.padding),
+                                        vertical(box.border) + vertical(box.padding));
+        return ratio.exists() ? ratio.height_at(content_width)
+                              : content_height_in(index, content_width, height);
+    }
+
+    // The limits of the content height of a box from its min and max
+    // heights. `height` is its content height, or indefinite.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    SizeLimits height_limits(NodeIndex index, float content_width, float containing_height,
+                             float height) noexcept {
+        const Style& style = styles_[index];
+        const LayoutBox& box = boxes_[index];
+        SizeLimits limits = limits_of(style.min_height, style.max_height, containing_height,
+                                      vertical(box.border) + vertical(box.padding), style);
+        if (style.min_height.is_content_size()) {
+            limits.min = natural_height(index, content_width, height);
+        }
+        if (style.max_height.is_content_size()) {
+            limits.max = natural_height(index, content_width, height);
+        }
+        return limits;
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    HeightSizes height_sizes(NodeIndex index, float content_width,
+                             float containing_height) noexcept {
+        const Style& style = styles_[index];
+        const LayoutBox& box = boxes_[index];
+        const float edges = vertical(box.border) + vertical(box.padding);
+        const bool has_height = is_definite(style.height, containing_height);
+        const BoxRatio ratio =
+            ratio_of(index, horizontal(box.border) + horizontal(box.padding), edges);
+        float height = indefinite;
+        if (has_height) {
+            height = specified_content(style.height, containing_height, edges, style);
+        } else if (ratio.exists()) {
+            height = ratio.height_at(content_width);
+        }
+        HeightSizes sizes{
+            .limits = height_limits(index, content_width, containing_height, height),
+            .definite = indefinite,
+        };
+        if (height < 0.0F) {
+            return sizes;
+        }
+        // The content makes a height from the ratio larger, unless it
+        // scrolls.
+        if (!has_height && style.min_height.is_auto() && !is_replaced(index) &&
+            !is_scroll_container(index)) {
+            sizes.limits.min =
+                std::min(content_height_in(index, content_width, height), sizes.limits.max);
+        }
+        sizes.definite = sizes.limits.clamp(height);
+        return sizes;
     }
 
     [[nodiscard]] static Edges border_of(const Style& style) noexcept {
@@ -1030,8 +1283,8 @@ class LayoutEngine {
     // its margins do not collapse with the margins of its children.
     [[nodiscard]] bool is_formatting_root(NodeIndex index) const noexcept {
         const NodeIndex parent = nodes_[index].parent;
-        return parent == no_node || styles_[parent].display == Display::flex ||
-               styles_[index].display == Display::flex ||
+        return parent == no_node || is_flex_container(styles_[parent].display) ||
+               is_flex_container(styles_[index].display) ||
                styles_[index].display == Display::inline_block || is_scroll_container(index) ||
                is_absolute(index);
     }
@@ -1042,27 +1295,23 @@ class LayoutEngine {
 
     // Sets the width and the horizontal margins of a block in block flow
     // (CSS 2, section 10.3.3). Gives the content width.
-    float block_width(NodeIndex index, float containing_width) noexcept {
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float block_width(NodeIndex index, float containing_width, float containing_height) noexcept {
         const Style& style = styles_[index];
         LayoutBox& box = boxes_[index];
         const float edges = horizontal(box.border) + horizontal(box.padding);
         const bool auto_left = style.margin[side_left].is_auto();
         const bool auto_right = style.margin[side_right].is_auto();
-        bool has_width = is_definite(style.width, containing_width);
-        float content = has_width ? specified_content(style.width, containing_width, edges, style)
-                                  : containing_width - horizontal(box.margin) - edges;
-        // A replaced element with an auto width has the width of its image.
-        if (!has_width && is_replaced(index)) {
-            content = replaced_width(index);
-            has_width = true;
-        }
-        const float limited =
-            limits_of(style.min_width, style.max_width, containing_width, edges, style)
-                .clamp(content);
-        // A min or max size that changes an auto width acts as a width.
-        has_width = has_width || limited != std::max(content, 0.0F);
-        content = std::max(limited, 0.0F);
-        if (has_width && (auto_left || auto_right)) {
+        const float content =
+            used_width(index, WidthSpace{
+                                  .width = containing_width,
+                                  .height = containing_height,
+                                  .available = containing_width - horizontal(box.margin) - edges,
+                                  .auto_width = AutoWidth::fill,
+                                  .horizontal_edges = edges,
+                                  .vertical_edges = vertical(box.border) + vertical(box.padding),
+                              });
+        if (auto_left || auto_right) {
             const float free = containing_width - content - edges - horizontal(box.margin);
             if (free > 0.0F) {
                 if (auto_left && auto_right) {
@@ -1091,6 +1340,7 @@ class LayoutEngine {
     // Sets the edges of a block-level box and gives its sizes. A function of
     // its own, so that its temporaries are not on the stack of the
     // recursive layout_block_level() (a debug build keeps them there).
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     BlockSizes block_sizes(NodeIndex index, float containing_width,
                            float containing_height) noexcept {
         const Style& style = styles_[index];
@@ -1098,20 +1348,14 @@ class LayoutEngine {
         box.border = border_of(style);
         box.padding = padding_of(style, containing_width);
         box.margin = margin_of(style, containing_width);
-        const float content_width = block_width(index, containing_width);
-        const float vertical_edges = vertical(box.border) + vertical(box.padding);
-        const SizeLimits limits =
-            limits_of(style.min_height, style.max_height, containing_height, vertical_edges, style);
-        const bool has_height = is_definite(style.height, containing_height);
+        const float content_width = block_width(index, containing_width, containing_height);
+        const HeightSizes heights = height_sizes(index, content_width, containing_height);
         return BlockSizes{
             .content_width = content_width,
-            .vertical_edges = vertical_edges,
-            .limits = limits,
-            .has_height = has_height,
-            .definite_height = has_height
-                                   ? limits.clamp(specified_content(style.height, containing_height,
-                                                                    vertical_edges, style))
-                                   : indefinite,
+            .vertical_edges = vertical(box.border) + vertical(box.padding),
+            .limits = heights.limits,
+            .has_height = heights.definite >= 0.0F,
+            .definite_height = heights.definite,
         };
     }
 
@@ -1223,8 +1467,9 @@ class LayoutEngine {
                 content_height >= 0.0F ? content_height : content_width * size.height / size.width;
             result.top = strut_of(box.margin.top);
             result.has_content = true;
-        } else if (styles_[index].display == Display::flex) {
-            result.content_height = layout_flex(index, content_width, content_height, limits);
+        } else if (is_flex_container(styles_[index].display)) {
+            result.content_height =
+                layout_flex(index, content_width, content_height, limits, result.fixed_height);
             result.top = strut_of(box.margin.top);
             result.has_content = true;
             set_flex_baselines(index, result);
@@ -1277,15 +1522,16 @@ class LayoutEngine {
         const float offset_y = container.border.top + container.padding.top;
         ContentResult result{
             .content_height = 0.0F,
-            .first_baseline = -1.0F,
-            .last_baseline = -1.0F,
+            .first_baseline = no_baseline,
+            .last_baseline = no_baseline,
             .top = strut_of(container.margin.top),
             .bottom = MarginStrut(),
             .has_content = false,
         };
         // A text node that is a flex item holds only its own run.
         if (nodes_[index].kind == NodeKind::text) {
-            const RunResult run = layout_run(own_run(index), content_width, offset_x, offset_y);
+            const RunResult run =
+                layout_run(own_run(index), content_width, content_height, offset_x, offset_y);
             result.content_height = run.height;
             result.has_content = run.has_lines;
             result.first_baseline = run.first_baseline;
@@ -1302,7 +1548,7 @@ class LayoutEngine {
         for (NodeIndex child = nodes_[index].first_child; child != no_node;
              child = nodes_[child].next_sibling) {
             if (const std::uint32_t run = run_from(index, child); run != no_run) {
-                child = place_run(run, child, content_width, flow, result);
+                child = place_run(run, child, content_width, content_height, flow, result);
                 continue;
             }
             if (!boxes_[child].displayed || is_inline_box(child)) {
@@ -1342,10 +1588,11 @@ class LayoutEngine {
     // block box: margins do not collapse through it, and it has none of its
     // own. Gives the last node of the run.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    NodeIndex place_run(std::uint32_t run, NodeIndex child, float content_width, Flow& flow,
-                        ContentResult& result) noexcept {
+    NodeIndex place_run(std::uint32_t run, NodeIndex child, float content_width,
+                        float content_height, Flow& flow, ContentResult& result) noexcept {
         const float top = flow_top(flow, result);
-        const RunResult lines = layout_run(run, content_width, flow.offset_x, flow.offset_y + top);
+        const RunResult lines =
+            layout_run(run, content_width, content_height, flow.offset_x, flow.offset_y + top);
         const bool has_lines = add_lines(lines, result);
         if (has_lines) {
             flow.cursor = top + lines.height;
@@ -1397,11 +1644,14 @@ class LayoutEngine {
         }
         box.y = flow.offset_y + top;
         const ContentResult& inner = scratch_[child].layout_result;
-        if (inner.first_baseline >= 0.0F) {
-            if (result.first_baseline < 0.0F) {
+        if (inner.first_baseline != no_baseline) {
+            if (result.first_baseline == no_baseline) {
                 result.first_baseline = box.y + inner.first_baseline;
             }
-            result.last_baseline = box.y + inner.last_baseline;
+            // Chrome uses the first baseline of a flex container here too.
+            result.last_baseline = box.y + (is_flex_container(styles_[child].display)
+                                                ? inner_baseline(child, inner.first_baseline)
+                                                : inner.last_baseline);
         }
     }
 
@@ -1409,8 +1659,8 @@ class LayoutEngine {
     // container.
     struct RunResult {
         float height = 0.0F;
-        float first_baseline = -1.0F;
-        float last_baseline = -1.0F;
+        float first_baseline = no_baseline;
+        float last_baseline = no_baseline;
         bool has_lines = false;
     };
 
@@ -1420,7 +1670,7 @@ class LayoutEngine {
         if (!lines.has_lines) {
             return false;
         }
-        if (result.first_baseline < 0.0F) {
+        if (result.first_baseline == no_baseline) {
             result.first_baseline = lines.first_baseline;
         }
         result.last_baseline = lines.last_baseline;
@@ -1586,21 +1836,27 @@ class LayoutEngine {
 
     // The baseline of an inline-block from the top of its border box: the
     // last line in it, else the bottom margin edge (CSS 2, section 10.8.1).
+    // An inline-flex has its first baseline (CSS Flexbox 1, section 8.5).
     [[nodiscard]] float atomic_baseline(NodeIndex atomic) const noexcept {
         const LayoutBox& box = boxes_[atomic];
         const ContentResult& inner = scratch_[atomic].layout_result;
+        if (is_flex_container(styles_[atomic].display)) {
+            return inner.first_baseline != no_baseline
+                       ? inner_baseline(atomic, inner.first_baseline)
+                       : box.height + box.margin.bottom;
+        }
         const OverflowAxes overflow = computed_overflow(styles_[atomic]);
-        if (inner.last_baseline >= 0.0F && overflow.x == Overflow::visible &&
+        if (inner.last_baseline != no_baseline && overflow.x == Overflow::visible &&
             overflow.y == Overflow::visible) {
             return inner.last_baseline;
         }
         return box.height + box.margin.bottom;
     }
 
-    // Lays out the inline-blocks of a run, so that their sizes are known
+    // Lays out the atomic boxes of a run, so that their sizes are known
     // before the lines.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    void prepare_run(const InlineRun& run, float content_width) noexcept {
+    void prepare_run(const InlineRun& run, float content_width, float content_height) noexcept {
         for (const InlineItem& item : content_->items(run)) {
             if (!boxes_[item.node].displayed) {
                 continue;
@@ -1614,7 +1870,7 @@ class LayoutEngine {
                 box.margin = margin_of(style, content_width);
                 break;
             case InlineItemKind::atomic:
-                layout_atomic(item.node, content_width);
+                layout_atomic(item.node, content_width, content_height);
                 break;
             case InlineItemKind::line_break:
                 box.border = Edges{};
@@ -1632,38 +1888,33 @@ class LayoutEngine {
         }
     }
 
-    // Lays out an inline-block: its width is its width property, else the
+    // Lays out an inline-block or an inline-flex: its width is its width property, else the
     // fit-content width (CSS 2, section 10.3.9).
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    void layout_atomic(NodeIndex index, float containing_width) noexcept {
+    void layout_atomic(NodeIndex index, float containing_width, float containing_height) noexcept {
         const Style& style = styles_[index];
         LayoutBox& box = boxes_[index];
         box.border = border_of(style);
         box.padding = padding_of(style, containing_width);
         box.margin = margin_of(style, containing_width);
         const float edges = horizontal(box.border) + horizontal(box.padding);
-        const SizeLimits width_limits =
-            limits_of(style.min_width, style.max_width, containing_width, edges, style);
-        float content_width = 0.0F;
-        if (is_definite(style.width, containing_width)) {
-            content_width = specified_content(style.width, containing_width, edges, style);
-        } else {
-            const float available = containing_width - horizontal(box.margin) - edges;
-            content_width = std::min(intrinsic_width(index, true),
-                                     std::max(intrinsic_width(index, false), available));
-        }
-        content_width = std::max(width_limits.clamp(content_width), 0.0F);
-        box.width = content_width + edges;
         const float vertical_edges = vertical(box.border) + vertical(box.padding);
-        const SizeLimits limits =
-            limits_of(style.min_height, style.max_height, indefinite, vertical_edges, style);
-        const bool has_height = is_definite(style.height, indefinite);
-        const float height =
-            has_height
-                ? limits.clamp(specified_content(style.height, indefinite, vertical_edges, style))
-                : indefinite;
-        const ContentResult content = layout_content(index, content_width, height, limits);
-        box.height = (has_height ? height : limits.clamp(content.content_height)) + vertical_edges;
+        const float content_width =
+            used_width(index, WidthSpace{
+                                  .width = containing_width,
+                                  .height = containing_height,
+                                  .available = containing_width - horizontal(box.margin) - edges,
+                                  .auto_width = AutoWidth::fit,
+                                  .horizontal_edges = edges,
+                                  .vertical_edges = vertical_edges,
+                              });
+        box.width = content_width + edges;
+        const HeightSizes sizes = height_sizes(index, content_width, containing_height);
+        const ContentResult content =
+            layout_content(index, content_width, sizes.definite, sizes.limits);
+        box.height =
+            (sizes.definite >= 0.0F ? sizes.definite : sizes.limits.clamp(content.content_height)) +
+            vertical_edges;
     }
 
     // The state of the line breaking of a run.
@@ -1709,7 +1960,7 @@ class LayoutEngine {
             } else if (role == LineEnd::edge) {
                 solid_width += size;
             }
-            if (role == LineEnd::solid && solid_width > available && has_break) {
+            if (role == LineEnd::solid && solid_width > available + line_slack && has_break) {
                 return best;
             }
             const std::uint8_t flags = unit_flags(unit);
@@ -1772,18 +2023,19 @@ class LayoutEngine {
     }
 
     // Lays out the lines of a run in `content_width`, from (offset_x,
-    // offset_y) in the border box of the container. Sets the boxes of its
-    // inline elements, inline-blocks and br elements, and the places of its
+    // offset_y) in the border box of the container. `content_height` is the
+    // definite content height of the container, or indefinite. Sets the boxes of its
+    // inline elements, atomic boxes and br elements, and the places of its
     // glyphs.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    RunResult layout_run(std::uint32_t run_index, float content_width, float offset_x,
-                         float offset_y) noexcept {
+    RunResult layout_run(std::uint32_t run_index, float content_width, float content_height,
+                         float offset_x, float offset_y) noexcept {
         RunResult result;
         if (run_index == no_run) {
             return result;
         }
         const InlineRun& run = content_->runs()[run_index];
-        prepare_run(run, content_width);
+        prepare_run(run, content_width, content_height);
         for (const InlineItem& item : content_->items(run)) {
             if (item.kind == InlineItemKind::open || item.kind == InlineItemKind::line_break) {
                 boxes_[item.node].width = -1.0F;
@@ -1981,7 +2233,7 @@ class LayoutEngine {
             }
         }
         if (has_content) {
-            if (result.first_baseline < 0.0F) {
+            if (result.first_baseline == no_baseline) {
                 result.first_baseline = baseline;
             }
             result.last_baseline = baseline;
@@ -2215,10 +2467,10 @@ class LayoutEngine {
         const Style& style = styles_[index];
         float result = 0.0F;
         if (is_replaced(index)) {
-            result = replaced_width(index);
+            result = replaced_[index].width;
         } else if (nodes_[index].kind == NodeKind::text) {
             result = run_intrinsic_width(own_run(index), max_content);
-        } else if (style.display == Display::flex) {
+        } else if (is_flex_container(style.display)) {
             const bool side_by_side = is_row(style.flex_direction) &&
                                       (max_content || style.flex_wrap == FlexWrap::nowrap);
             std::uint32_t count = 0;
@@ -2344,11 +2596,27 @@ class LayoutEngine {
         const Edges padding = padding_of(style, indefinite);
         const Edges margin = margin_of(style, indefinite);
         const float edges = horizontal(border) + horizontal(padding);
-        const float content = style.width.type == LengthType::pixels
-                                  ? specified_content(style.width, indefinite, edges, style)
-                                  : intrinsic_width(index, max_content);
-        return limits_of(style.min_width, style.max_width, indefinite, edges, style)
-                   .clamp(content) +
+        // An image whose width or max width has a percentage can become as
+        // small as its container (CSS Sizing 3, section 5.2.2).
+        if (!max_content && is_replaced(index) &&
+            (style.width.has_percent() || style.max_width.has_percent())) {
+            return std::max(limits_of(style.min_width, keyword_length(LengthType::none), indefinite,
+                                      edges, style)
+                                .min,
+                            0.0F) +
+                   edges + horizontal(margin);
+        }
+        // With no space, the content has its min-content width, and with
+        // endless space its max-content width.
+        return used_width(index,
+                          WidthSpace{
+                              .width = indefinite,
+                              .height = indefinite,
+                              .available = max_content ? no_limit : 0.0F,
+                              .auto_width = AutoWidth::fit,
+                              .horizontal_edges = edges,
+                              .vertical_edges = vertical(border) + vertical(padding),
+                          }) +
                edges + horizontal(margin);
     }
 
@@ -2370,24 +2638,23 @@ class LayoutEngine {
         float cross_gap;
     };
 
-    [[nodiscard]] Alignment item_alignment(const FlexContext& flex, NodeIndex item) const noexcept {
+    [[nodiscard]] Alignment item_alignment(NodeIndex container, NodeIndex item) const noexcept {
         const Alignment self = styles_[item].align_self;
-        return self == Alignment::auto_value ? styles_[flex.container].align_items : self;
+        return self == Alignment::auto_value ? styles_[container].align_items : self;
     }
 
     // True when an item takes the cross size of its line (CSS Flexbox 1,
     // section 9.4, step 11).
     [[nodiscard]] bool stretches(const FlexContext& flex, NodeIndex item) const noexcept {
         const Style& style = styles_[item];
-        const Alignment alignment = item_alignment(flex, item);
+        const Alignment alignment = item_alignment(flex.container, item);
         if (alignment != Alignment::normal && alignment != Alignment::stretch) {
             return false;
         }
         const Length cross = flex.row ? style.height : style.width;
-        const float basis = flex.row ? flex.content_height : flex.content_width;
         const std::size_t start = flex.row ? side_top : side_left;
         const std::size_t end = flex.row ? side_bottom : side_right;
-        return !is_definite(cross, basis) && !style.margin.at(start).is_auto() &&
+        return cross.is_auto() && !style.margin.at(start).is_auto() &&
                !style.margin.at(end).is_auto();
     }
 
@@ -2395,36 +2662,64 @@ class LayoutEngine {
     // that have `alignment`. An item with no text has no baseline, so it
     // gets one at the bottom of its border box (CSS Flexbox 1, section 8.5).
     // Only a row aligns baselines; in a column, they act as flex-start.
-    [[nodiscard]] bool aligns_baseline(const FlexContext& flex, NodeIndex item,
+    [[nodiscard]] bool aligns_baseline(NodeIndex container, NodeIndex item,
                                        Alignment alignment) const noexcept {
         const Style& style = styles_[item];
-        return flex.row && item_alignment(flex, item) == alignment &&
-               !style.margin[side_top].is_auto() && !style.margin[side_bottom].is_auto();
+        return is_row(styles_[container].flex_direction) &&
+               item_alignment(container, item) == alignment && !style.margin[side_top].is_auto() &&
+               !style.margin[side_bottom].is_auto();
     }
 
-    // The baselines of a flex container: the first baseline of its first
-    // item and the last baseline of its last item, from the top of its
-    // border box (CSS Flexbox 1, section 8.5).
+    // The baselines of a flex container from the top of its border box (CSS
+    // Flexbox 1, section 8.5).
     void set_flex_baselines(NodeIndex container, ContentResult& result) const noexcept {
-        // In a column, the first item is the top one and the last item is
-        // the bottom one, also in column-reverse, as in Chrome.
-        const FlexDirection direction = styles_[container].flex_direction;
-        const bool column =
-            direction == FlexDirection::column || direction == FlexDirection::column_reverse;
-        NodeIndex first = no_node;
-        NodeIndex last = no_node;
-        for (NodeIndex item = first_box(container); item != no_node; item = following_box(item)) {
-            if (first == no_node || (column && boxes_[item].y < boxes_[first].y)) {
-                first = item;
-            }
-            if (last == no_node || !column || boxes_[item].y >= boxes_[last].y) {
-                last = item;
-            }
+        const NodeIndex first = first_box(container);
+        if (first == no_node) {
+            return;
         }
-        if (first != no_node) {
-            result.first_baseline = boxes_[first].y + first_baseline_of(first);
-            result.last_baseline = boxes_[last].y + last_baseline_of(last);
+        NodeIndex last_line = first;
+        while (scratch_[last_line].line_end != no_node) {
+            last_line = scratch_[last_line].line_end;
         }
+        result.first_baseline = baseline_of_line(container, first, Alignment::baseline);
+        result.last_baseline = baseline_of_line(container, last_line, Alignment::last_baseline);
+    }
+
+    // The baseline that a line gives to its container: the one of the items
+    // that align their baselines with `alignment`, else the one of the items
+    // that align the other baselines. Else, for Alignment::baseline, the
+    // first baseline of the item at the left or the top, and for
+    // Alignment::last_baseline the last baseline of the item at the right or
+    // the bottom, also in a reverse direction, as in Chrome.
+    [[nodiscard]] float baseline_of_line(NodeIndex container, NodeIndex line,
+                                         Alignment alignment) const noexcept {
+        const bool wants_first = alignment == Alignment::baseline;
+        const bool takes_line_start = wants_first != is_reverse(styles_[container].flex_direction);
+        const Alignment other = wants_first ? Alignment::last_baseline : Alignment::baseline;
+        NodeIndex aligned = no_node;
+        NodeIndex other_aligned = no_node;
+        NodeIndex edge = line;
+        for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
+            if (aligns_baseline(container, item, alignment)) {
+                aligned = item;
+            } else if (aligns_baseline(container, item, other)) {
+                other_aligned = item;
+            }
+            edge = takes_line_start ? edge : item;
+        }
+        const bool uses_other = aligned == no_node && other_aligned != no_node;
+        const NodeIndex fallback_item = uses_other ? other_aligned : edge;
+        const NodeIndex item = aligned != no_node ? aligned : fallback_item;
+        return boxes_[item].y +
+               (wants_first != uses_other ? first_baseline_of(item) : last_baseline_of(item));
+    }
+
+    // A baseline of the content of a box, as the box gives it to the boxes
+    // around it: the one of a scroll container stays in its border box (CSS
+    // Align 3, section 9.1).
+    [[nodiscard]] float inner_baseline(NodeIndex index, float baseline) const noexcept {
+        return is_scroll_container(index) ? std::clamp(baseline, 0.0F, boxes_[index].height)
+                                          : baseline;
     }
 
     // The first and the last baseline of a flex item from the top of its
@@ -2432,12 +2727,12 @@ class LayoutEngine {
     // box (CSS Flexbox 1, section 8.5).
     [[nodiscard]] float first_baseline_of(NodeIndex item) const noexcept {
         const float baseline = scratch_[item].layout_result.first_baseline;
-        return baseline >= 0.0F ? baseline : boxes_[item].height;
+        return baseline != no_baseline ? inner_baseline(item, baseline) : boxes_[item].height;
     }
 
     [[nodiscard]] float last_baseline_of(NodeIndex item) const noexcept {
         const float baseline = scratch_[item].layout_result.last_baseline;
-        return baseline >= 0.0F ? baseline : boxes_[item].height;
+        return baseline != no_baseline ? inner_baseline(item, baseline) : boxes_[item].height;
     }
 
     // The edges of a box on the main and the cross axis.
@@ -2460,30 +2755,151 @@ class LayoutEngine {
     // for a stretched item of a single line, or else the fit-content width.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     float column_item_width(const FlexContext& flex, NodeIndex item) noexcept {
-        const Style& style = styles_[item];
+        return used_width(item,
+                          item_space(flex, item,
+                                     flex.single_line && stretches(flex, item) ? AutoWidth::stretch
+                                                                               : AutoWidth::fit));
+    }
+
+    // The space for the width of an item whose edges are known.
+    [[nodiscard]] WidthSpace item_space(const FlexContext& flex, NodeIndex item,
+                                        AutoWidth auto_width) const noexcept {
         const LayoutBox& box = boxes_[item];
         const float edges = horizontal(box.border) + horizontal(box.padding);
-        const SizeLimits limits =
-            limits_of(style.min_width, style.max_width, flex.content_width, edges, style);
-        const float available = flex.content_width - horizontal(box.margin) - edges;
-        if (is_definite(style.width, flex.content_width)) {
-            return limits.clamp(specified_content(style.width, flex.content_width, edges, style));
+        const float vertical_edges = vertical(box.border) + vertical(box.padding);
+        // An item of a row with a single line can fill the height of its
+        // container (CSS Flexbox 1, section 9.8).
+        const bool fills_height =
+            flex.row && flex.single_line && flex.content_height >= 0.0F && stretches(flex, item);
+        return WidthSpace{
+            .width = flex.content_width,
+            .height = flex.content_height,
+            .available = flex.content_width - horizontal(box.margin) - edges,
+            .auto_width = auto_width,
+            .horizontal_edges = edges,
+            .vertical_edges = vertical_edges,
+            .filled_height =
+                fills_height
+                    ? std::max(flex.content_height - vertical(box.margin) - vertical_edges, 0.0F)
+                    : indefinite,
+        };
+    }
+
+    // The sizes of an item on the main axis, in px of the content box: its
+    // flex base size, and its min and max sizes.
+    struct MainSizes {
+        float base = 0.0F;
+        SizeLimits limits;
+    };
+
+    // True when an item has an automatic minimum size, for `min_property` on
+    // the main axis. A scroll container has none: its minimum is 0 (CSS
+    // Flexbox 1, section 4.5).
+    [[nodiscard]] bool has_automatic_min(NodeIndex item,
+                                         const Length& min_property) const noexcept {
+        return min_property.is_auto() && !is_scroll_container(item);
+    }
+
+    // The main sizes of an item in a row.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    MainSizes row_main_sizes(const FlexContext& flex, NodeIndex item,
+                             const Length& basis) noexcept {
+        const Style& style = styles_[item];
+        const WidthSpace space = item_space(flex, item, AutoWidth::fit);
+        const BoxRatio ratio = ratio_of(item, space.horizontal_edges, space.vertical_edges);
+        const float ratio_width = width_from_height(style, ratio, space);
+        // The min and max heights limit the sizes of the content, and not
+        // the size that the item gets from its line.
+        const SizeLimits content_limits =
+            ratio_limits(item, space, ratio, ratio_width, SizeLimits{.min = 0.0F, .max = no_limit});
+        MainSizes sizes{.base = 0.0F, .limits = width_limits(item, space, ratio_width)};
+        if (is_definite(basis, space.width)) {
+            sizes.base = specified_content(basis, space.width, space.horizontal_edges, style);
+        } else {
+            const LengthType type = basis.is_content_size() ? basis.type : LengthType::max_content;
+            sizes.base =
+                content_limits.clamp(content_width_for(item, type, space.available, ratio_width));
         }
-        if (flex.single_line && stretches(flex, item)) {
-            return limits.clamp(std::max(available, 0.0F));
+        if (has_automatic_min(item, style.min_width)) {
+            // The min-content size, but not more than a width that the item
+            // has.
+            float smallest = content_limits.clamp(
+                content_width_for(item, LengthType::min_content, space.available, ratio_width));
+            if (is_definite(style.width, space.width)) {
+                smallest = std::min(smallest, specified_content(style.width, space.width,
+                                                                space.horizontal_edges, style));
+            }
+            sizes.limits.min = std::min(smallest, sizes.limits.max);
         }
-        const float fit = std::min(intrinsic_width(item, true),
-                                   std::max(intrinsic_width(item, false), available));
-        return limits.clamp(fit);
+        return sizes;
+    }
+
+    // The main sizes of an item in a column, at its width `scratch.cross`.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    MainSizes column_main_sizes(const FlexContext& flex, NodeIndex item,
+                                const Length& basis) noexcept {
+        const Style& style = styles_[item];
+        const LayoutBox& box = boxes_[item];
+        const float width = scratch_[item].cross;
+        const float edges = vertical(box.border) + vertical(box.padding);
+        const BoxRatio ratio =
+            ratio_of(item, horizontal(box.border) + horizontal(box.padding), edges);
+        MainSizes sizes{
+            .base = 0.0F,
+            .limits = height_limits(item, width, flex.content_height, indefinite),
+        };
+        if (is_definite(basis, flex.content_height)) {
+            sizes.base = specified_content(basis, flex.content_height, edges, style);
+        } else {
+            sizes.base = ratio.exists() ? ratio.height_at(width) : content_height_at(item, width);
+        }
+        if (has_automatic_min(item, style.min_height)) {
+            // The height of the content, but not more than a height that the
+            // item has.
+            float smallest = ratio.exists() ? smallest_ratio_height(flex, item, ratio)
+                                            : content_height_at(item, width);
+            if (is_definite(style.height, flex.content_height)) {
+                smallest = std::min(
+                    smallest, specified_content(style.height, flex.content_height, edges, style));
+            }
+            sizes.limits.min = std::min(smallest, sizes.limits.max);
+        }
+        return sizes;
+    }
+
+    // The automatic minimum height of an item with a ratio in a column. The
+    // min and max widths limit it through the ratio (CSS Flexbox 1, section
+    // 4.5).
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float smallest_ratio_height(const FlexContext& flex, NodeIndex item,
+                                const BoxRatio& ratio) noexcept {
+        const float width = scratch_[item].cross;
+        const float natural = ratio.height_at(width);
+        const float content =
+            is_replaced(item) ? natural : std::max(natural, content_height_at(item, width));
+        const SizeLimits widths =
+            width_limits(item, item_space(flex, item, AutoWidth::fit), indefinite);
+        const float lowest = widths.min > 0.0F ? ratio.height_at(widths.min) : 0.0F;
+        const float highest = widths.max < no_limit ? ratio.height_at(widths.max) : no_limit;
+        return std::max(std::min(content, highest), lowest);
     }
 
     // The content height of an item at its content width, with no definite
     // height.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     float content_height_at(NodeIndex item, float width) noexcept {
-        return layout_content(item, width, indefinite, SizeLimits{.min = 0.0F, .max = no_limit},
-                              Pass::measure)
-            .content_height;
+        const LayoutBox& box = boxes_[item];
+        const ContentResult content = measure_content(item, width);
+        // The margins of the last children are inside a box that has an edge
+        // under them.
+        const bool has_edge = box.border.bottom > 0.0F || box.padding.bottom > 0.0F;
+        return content.content_height + (has_edge ? content.bottom.size() : 0.0F);
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    ContentResult measure_content(NodeIndex index, float width) noexcept {
+        return layout_content(index, width, indefinite, SizeLimits{.min = 0.0F, .max = no_limit},
+                              Pass::measure);
     }
 
     // Sets the edges, the flex base size, the hypothetical main size and
@@ -2505,33 +2921,12 @@ class LayoutEngine {
         }
         const Length main_property = flex.row ? style.width : style.height;
         const Length basis = style.flex_basis.is_auto() ? main_property : style.flex_basis;
-        const float basis_reference = flex.row ? flex.content_width : flex.content_height;
-        float base = 0.0F;
-        if (is_definite(basis, basis_reference)) {
-            base = specified_content(basis, basis_reference, edges, style);
-        } else {
-            base = flex.row ? intrinsic_width(item, true) : content_height_at(item, scratch.cross);
-        }
-        SizeLimits limits =
-            flex.row ? limits_of(style.min_width, style.max_width, basis_reference, edges, style)
-                     : limits_of(style.min_height, style.max_height, basis_reference, edges, style);
-        const Length min_property = flex.row ? style.min_width : style.min_height;
-        if (min_property.is_auto() && !is_scroll_container(item)) {
-            // The automatic minimum size: the min-content size, but not more
-            // than a main size that the item has (CSS Flexbox 1, section 4.5).
-            // A scroll container has none: its minimum is 0.
-            float minimum =
-                flex.row ? intrinsic_width(item, false) : content_height_at(item, scratch.cross);
-            if (is_definite(main_property, basis_reference)) {
-                minimum = std::min(minimum,
-                                   specified_content(main_property, basis_reference, edges, style));
-            }
-            limits.min = std::min(minimum, limits.max);
-        }
-        scratch.flex_base = base;
-        scratch.min_main = limits.min;
-        scratch.max_main = limits.max;
-        scratch.hypothetical_main = limits.clamp(base);
+        const MainSizes sizes =
+            flex.row ? row_main_sizes(flex, item, basis) : column_main_sizes(flex, item, basis);
+        scratch.flex_base = sizes.base;
+        scratch.min_main = sizes.limits.min;
+        scratch.max_main = sizes.limits.max;
+        scratch.hypothetical_main = sizes.limits.clamp(sizes.base);
         scratch.target_main = scratch.hypothetical_main;
     }
 
@@ -2656,10 +3051,11 @@ class LayoutEngine {
     }
 
     // Lays out the content of a flex container (CSS Flexbox 1, section 9).
-    // Gives the content height of the container.
+    // Gives the content height of the container, and sets `fixed_height` as
+    // ContentResult has it.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    float layout_flex(NodeIndex index, float content_width, float content_height,
-                      SizeLimits limits) noexcept {
+    float layout_flex(NodeIndex index, float content_width, float content_height, SizeLimits limits,
+                      float& fixed_height) noexcept {
         const Style& style = styles_[index];
         const bool row = is_row(style.flex_direction);
         FlexContext flex{
@@ -2703,6 +3099,9 @@ class LayoutEngine {
             size_cross(flex, item, definite_main);
         }
         const float container_cross = place_lines(flex, first, limits);
+        if (row && flex.single_line && first != no_node) {
+            fixed_height = scratch_[first].fixed_cross;
+        }
         for (NodeIndex line = first; line != no_node; line = scratch_[line].line_end) {
             for (NodeIndex item = line; item != scratch_[line].line_end;
                  item = following_box(item)) {
@@ -2731,20 +3130,15 @@ class LayoutEngine {
     // size (CSS Flexbox 1, section 9.4, step 7).
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
     void size_cross(const FlexContext& flex, NodeIndex item, bool definite_main) noexcept {
-        const Style& style = styles_[item];
         LayoutBox& box = boxes_[item];
         LayoutScratch& scratch = scratch_[item];
         const float vertical_edges = vertical(box.border) + vertical(box.padding);
         const float horizontal_edges = horizontal(box.border) + horizontal(box.padding);
         const float target = scratch.target_main;
         if (flex.row) {
-            const SizeLimits limits = limits_of(style.min_height, style.max_height,
-                                                flex.content_height, vertical_edges, style);
-            const float height =
-                is_definite(style.height, flex.content_height)
-                    ? limits.clamp(specified_content(style.height, flex.content_height,
-                                                     vertical_edges, style))
-                    : indefinite;
+            const HeightSizes sizes = height_sizes(item, target, flex.content_height);
+            const SizeLimits limits = sizes.limits;
+            const float height = sizes.definite;
             // A stretched item gets its final layout after the lines.
             const ContentResult content =
                 layout_content(item, target, height, limits,
@@ -2757,6 +3151,13 @@ class LayoutEngine {
         // The main size of an item is definite when the main size of the
         // container is definite. Else the limits keep the content of the
         // item, such as a nested flex column, at the target size.
+        if (!stretches(flex, item) || !flex.single_line) {
+            // The main size is the height that gives a width through the
+            // ratio of the item (CSS Flexbox 1, section 9.8).
+            WidthSpace space = item_space(flex, item, AutoWidth::fit);
+            space.filled_height = target;
+            scratch.cross = used_width(item, space);
+        }
         layout_content(item, scratch.cross, definite_main ? target : indefinite,
                        SizeLimits{.min = target, .max = target},
                        stretches(flex, item) && !flex.single_line ? Pass::measure
@@ -2770,23 +3171,38 @@ class LayoutEngine {
     // of the line.
     float line_cross_size(const FlexContext& flex, NodeIndex line, SizeLimits limits) noexcept {
         float cross = 0.0F;
+        // The same for the items that do not stretch, and the smallest sizes
+        // of the items that stretch.
+        float fixed = 0.0F;
         // The largest distances from the baseline to the top and to the
-        // bottom of the items that align their baselines.
-        float ascent = 0.0F;
-        float descent = 0.0F;
+        // bottom of the items that align their baselines. They can be
+        // negative.
+        float ascent = no_baseline;
+        float descent = no_baseline;
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
             const LayoutBox& box = boxes_[item];
-            if (aligns_baseline(flex, item, Alignment::baseline)) {
+            if (aligns_baseline(flex.container, item, Alignment::baseline)) {
                 const float baseline = first_baseline_of(item);
                 ascent = std::max(ascent, box.margin.top + baseline);
                 descent = std::max(descent, box.height - baseline + box.margin.bottom);
                 continue;
             }
-            cross = std::max(cross, scratch_[item].cross + cross_edges(flex, box) +
-                                        cross_margins(flex, box));
+            const float outside = cross_edges(flex, box) + cross_margins(flex, box);
+            cross = std::max(cross, scratch_[item].cross + outside);
+            const float smallest =
+                stretches(flex, item)
+                    ? limits_of(styles_[item].min_height, styles_[item].max_height,
+                                flex.content_height, cross_edges(flex, box), styles_[item])
+                          .min
+                    : scratch_[item].cross;
+            fixed = std::max(fixed, smallest + outside);
         }
-        scratch_[line].line_baseline = ascent;
-        cross = std::max(cross, ascent + descent);
+        if (ascent != no_baseline) {
+            scratch_[line].line_baseline = ascent;
+            cross = std::max(cross, ascent + descent);
+            fixed = std::max(fixed, ascent + descent);
+        }
+        scratch_[line].fixed_cross = fixed;
         if (!flex.single_line) {
             return cross;
         }
@@ -2865,14 +3281,13 @@ class LayoutEngine {
         if (!stretches(flex, item)) {
             return;
         }
-        const Style& style = styles_[item];
         LayoutBox& box = boxes_[item];
         LayoutScratch& scratch = scratch_[item];
         const float edges = cross_edges(flex, box);
+        const WidthSpace space = item_space(flex, item, AutoWidth::stretch);
         const SizeLimits limits =
-            flex.row
-                ? limits_of(style.min_height, style.max_height, flex.content_height, edges, style)
-                : limits_of(style.min_width, style.max_width, flex.content_width, edges, style);
+            flex.row ? height_limits(item, scratch.target_main, flex.content_height, indefinite)
+                     : width_limits(item, space, indefinite);
         const float cross =
             std::max(limits.clamp(line_cross - cross_margins(flex, box) - edges), 0.0F);
         scratch.cross = cross;
@@ -2982,15 +3397,15 @@ class LayoutEngine {
             *margins.end += margins.end_auto ? share : 0.0F;
             return 0.0F;
         }
-        if (aligns_baseline(flex, item, Alignment::baseline)) {
+        if (aligns_baseline(flex.container, item, Alignment::baseline)) {
             return scratch_[line].line_baseline - box.margin.top - first_baseline_of(item);
         }
-        if (aligns_baseline(flex, item, Alignment::last_baseline)) {
+        if (aligns_baseline(flex.container, item, Alignment::last_baseline)) {
             return line_cross - last_descent - box.margin.top - last_baseline_of(item);
         }
         // start, end, self-start and self-end follow the writing mode, so
         // wrap-reverse does not change their side.
-        switch (item_alignment(flex, item)) {
+        switch (item_alignment(flex.container, item)) {
         // A column has no baselines to align, so last baseline falls back
         // to flex-end, as in Chrome.
         case Alignment::flex_end:
@@ -3018,7 +3433,7 @@ class LayoutEngine {
         // The last baselines are at the bottom of the border boxes.
         float last_descent = 0.0F;
         for (NodeIndex item = line; item != scratch_[line].line_end; item = following_box(item)) {
-            if (aligns_baseline(flex, item, Alignment::last_baseline)) {
+            if (aligns_baseline(flex.container, item, Alignment::last_baseline)) {
                 const LayoutBox& box = boxes_[item];
                 last_descent =
                     std::max(last_descent, box.height - last_baseline_of(item) + box.margin.bottom);

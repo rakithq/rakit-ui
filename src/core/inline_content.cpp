@@ -431,7 +431,7 @@ class InlineBuilder {
             return true;
         }
         const Display display = styles_[index].display;
-        return display == Display::inline_level || display == Display::inline_block;
+        return display == Display::inline_level || is_atomic_inline(display);
     }
 
     // Makes a run for each group of inline-level children of a block
@@ -537,9 +537,8 @@ class InlineBuilder {
         }
         const Display display = styles_[index].display;
         const bool replaced = is_replaced(node);
-        if (display == Display::inline_block || display == Display::block ||
-            display == Display::flex || replaced) {
-            if (display != Display::inline_block && !replaced && !warned_block_) {
+        if (display != Display::inline_level || replaced) {
+            if (!is_atomic_inline(display) && !replaced && !warned_block_) {
                 warned_block_ = true;
                 diagnostics_.report(Severity::warning, node.position,
                                     "a block inside an inline element is not supported yet: it "

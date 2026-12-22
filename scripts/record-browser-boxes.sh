@@ -285,6 +285,7 @@ for name in "$@"; do
         cp "$(dirname "$page")"/*.css "$work/page/" 2>/dev/null || true
     fi
     cp -R fonts "$work/page/" 2>/dev/null || true
+    cp -R images "$work/page/" 2>/dev/null || true
     : >"$work/bind.html"
     window=800,600
     if [ -f "$name.data.txt" ]; then

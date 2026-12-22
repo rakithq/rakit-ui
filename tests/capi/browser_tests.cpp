@@ -282,6 +282,18 @@ TEST_CASE("transitions of math functions give the values of Chrome") {
     CHECK(differences.empty());
 }
 
+TEST_CASE("inline-flex boxes on lines of text give the boxes of Chrome") {
+    CHECK(matches_browser_text("inline_flex"));
+}
+
+TEST_CASE("fit-content, min-content and max-content give the boxes of Chrome") {
+    CHECK(matches_browser_text("content_sizes"));
+}
+
+TEST_CASE("aspect-ratio on boxes, images and flex items gives the boxes of Chrome") {
+    CHECK(matches_browser_text("aspect_ratio"));
+}
+
 TEST_CASE("logical margins, paddings, borders, insets and sizes give the boxes of Chrome") {
     CHECK(matches_browser("logical_sides"));
 }

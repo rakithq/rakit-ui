@@ -652,20 +652,21 @@ class Cascader {
         // Text has no declarations: it inherits each value.
         style.from_parent = std::numeric_limits<std::uint8_t>::max();
         style.display =
-            styles_[parent].display == Display::flex ? Display::block : Display::inline_level;
+            is_flex_container(styles_[parent].display) ? Display::block : Display::inline_level;
     }
 
     // A flex item, a top-level element and an absolute box are block-level:
-    // inline and inline-block compute to block (CSS Display 3, section 2.7).
+    // inline and inline-block compute to block, and inline-flex to flex (CSS
+    // Display 3, section 2.7).
     void blockify(NodeIndex index) noexcept {
         Style& style = styles_[index];
-        if (style.display != Display::inline_level && style.display != Display::inline_block) {
+        if (style.display != Display::inline_level && !is_atomic_inline(style.display)) {
             return;
         }
         const NodeIndex parent = node(index).parent;
-        if (parent == no_node || styles_[parent].display == Display::flex ||
+        if (parent == no_node || is_flex_container(styles_[parent].display) ||
             style.position == Positioning::absolute) {
-            style.display = Display::block;
+            style.display = is_flex_container(style.display) ? Display::flex : Display::block;
         }
     }
 
