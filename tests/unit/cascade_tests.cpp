@@ -3449,6 +3449,9 @@ TEST_CASE("cascade makes @supports false for a value that the library uses only 
     // is solid.
     CHECK(supports("(display: table)") == "no");
     CHECK(supports("(border-style: dashed)") == "no");
+    CHECK(supports("(background: none, red)") == "no");
+    CHECK(supports("(background: red text)") == "no");
+    CHECK(supports("(background: red center / cover no-repeat)") == "yes");
     CHECK(supports("(transition: width 1s)") == "yes");
 }
 

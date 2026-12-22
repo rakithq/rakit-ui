@@ -223,18 +223,48 @@ TEST_CASE("the spread of a shadow changes its corner radii, less for a radius be
     CHECK(matches_golden("shadow_spread_radii", frame_text(context.get())));
 }
 
-TEST_CASE("box-shadow keeps the first 4 shadows, with a warning") {
+TEST_CASE("box-shadow keeps the first 8 shadows, with a warning") {
     TestHost host;
     const TestContext context(host);
     REQUIRE(context.ok());
     const std::string html =
-        R"(<div id="box" style="box-shadow: 1px 1px, 2px 2px, 3px 3px, 4px 4px, 5px 5px"></div>)";
+        R"(<div id="box" style="box-shadow: 1px 1px, 2px 2px, 3px 3px, 4px 4px, 5px 5px, )"
+        R"(6px 6px, 7px 7px, 8px 8px, 9px 9px"></div>)";
 
     CHECK(computed(host, context.get(), html, "box-shadow") ==
           "rgb(0, 0, 0) 1px 1px 0px 0px, rgb(0, 0, 0) 2px 2px 0px 0px, rgb(0, 0, 0) 3px 3px 0px "
-          "0px, rgb(0, 0, 0) 4px 4px 0px 0px");
+          "0px, rgb(0, 0, 0) 4px 4px 0px 0px, rgb(0, 0, 0) 5px 5px 0px 0px, rgb(0, 0, 0) 6px 6px "
+          "0px 0px, rgb(0, 0, 0) 7px 7px 0px 0px, rgb(0, 0, 0) 8px 8px 0px 0px");
     CHECK(host.diagnostics.text() == "warning style.html:1:34 the value of 'box-shadow' has more "
-                                     "than 4 shadows: the library uses only the first ones\n");
+                                     "than 8 shadows: the library uses only the first ones\n");
+}
+
+TEST_CASE("a shadow with no color, or with no offset and no size, changes no command") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    const auto frame = [&](const std::string& shadows) {
+        rkui_document document = 0;
+        host.files.add("box.html",
+                       "<div style=\"width: 40px; height: 30px; border: 2px solid blue; "
+                       "border-radius: 8px; background-color: lime; box-shadow: " +
+                           shadows + "\"></div>");
+        CHECK(rkui_document_load(context.get(), "box.html", 8, &document) == RKUI_OK);
+        std::string text = frame_text(context.get());
+        CHECK(rkui_document_unload(context.get(), document) == RKUI_OK);
+        return text;
+    };
+    const std::string real = "0 10px 15px -3px rgb(0 0 0 / 0.1), 0 4px 6px -4px rgb(0 0 0 / 0.1)";
+
+    // The first frame of the context has other counters.
+    frame("none");
+    CHECK(frame("inset 0 0 #0000, inset 0 0 #0000, 0 0 #0000, 0 0 #0000") == frame("none"));
+    CHECK(frame("inset 0 0 red, 0 0 0 0 red, 0 0 0 -2px red") == frame("none"));
+    // The classes of Tailwind give a list such as this one.
+    CHECK(frame("inset 0 0 #0000, inset 0 0 #0000, 0 0 #0000, 0 0 #0000, " + real) == frame(real));
+    CHECK(frame("0 0 0 1px red") != frame("none"));
+    CHECK(frame("inset 0 0 1px red") != frame("none"));
+    CHECK(host.diagnostics.text().empty());
 }
 
 TEST_CASE("box-shadow is not valid with lengths apart, a negative blur, two insets or one length") {
@@ -264,12 +294,13 @@ TEST_CASE("a transparent shadow gives no command, and a radius does not go below
     // The spread of -4px takes 3.5px from the radius of 2px: 0px is left.
     // The inset radii use the top border for the top corners and the bottom
     // border for the bottom corners.
-    load_html(host, context.get(),
-              "<div style=\"width: 20px; height: 10px; border-radius: 2px; "
-              "box-shadow: 0 0 transparent, 0 0 0 -4px red, inset 0 0 transparent\"></div>"
-              "<div style=\"width: 40px; height: 30px; border-top: 2px solid blue; "
-              "border-bottom: 6px solid blue; border-radius: 10px; "
-              "box-shadow: inset 0 0 red\"></div>");
+    load_html(
+        host, context.get(),
+        "<div style=\"width: 20px; height: 10px; border-radius: 2px; "
+        "box-shadow: 1px 1px transparent, 0 1px 0 -4px red, inset 1px 1px transparent\"></div>"
+        "<div style=\"width: 40px; height: 30px; border-top: 2px solid blue; "
+        "border-bottom: 6px solid blue; border-radius: 10px; "
+        "box-shadow: inset 0 1px red\"></div>");
 
     CHECK(matches_golden("shadow_edge_cases", frame_text(context.get())));
 }
@@ -904,11 +935,282 @@ TEST_CASE("background-size, background-position and background-repeat keep their
     CHECK(value("background-size: 10px 50%", "background-size") == "10px 50%");
     CHECK(value("background-size: 10px", "background-size") == "10px auto");
     CHECK(value("", "background-position") == "0% 0%");
-    CHECK(value("background-position: bottom 10px", "background-position") == "10px 100%");
+    CHECK(value("background-position: 10px bottom", "background-position") == "10px 100%");
+    CHECK(value("background-position: bottom left", "background-position") == "0% 100%");
+    CHECK(value("background-position: center left", "background-position") == "0% 50%");
     CHECK(value("", "background-repeat") == "repeat");
     CHECK(value("background-repeat: repeat-x", "background-repeat") == "repeat-x");
     CHECK(value("background-repeat: no-repeat repeat", "background-repeat") == "repeat-y");
     CHECK(value("background-repeat: repeat-y", "background-repeat") == "repeat-y");
+    CHECK(host.diagnostics.text().empty());
+}
+
+namespace {
+
+// The computed values of background-color, background-image,
+// background-position, background-size and background-repeat of a box with
+// the declarations `style`.
+std::string background_values(TestHost& host, rkui_context* context, const std::string& style) {
+    const std::string html =
+        R"(<div style="color: #010203"><div id="box" style=")" + style + R"("></div></div>)";
+    std::string values;
+    for (const std::string_view property : {
+             "background-color",
+             "background-image",
+             "background-position",
+             "background-size",
+             "background-repeat",
+         }) {
+        values += values.empty() ? "" : " | ";
+        values += computed(host, context, html, property);
+    }
+    return values;
+}
+
+} // namespace
+
+TEST_CASE("a position with a length has x first") {
+    for (const std::string value : {"bottom 10px", "10px left", "top 20%", "20% right"}) {
+        TestHost host;
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        std::string html = R"(<div id="box" style="width: 9px; height: 9px; )"
+                           "background-position: 1px 2px; transform-origin: 3px 4px; "
+                           "background-position: ";
+        html += value;
+        html += "; transform-origin: ";
+        html += value;
+        html += R"("></div>)";
+
+        CHECK(computed(host, context.get(), html, "background-position") == "1px 2px");
+        CHECK(computed(host, context.get(), html, "transform-origin") == "3px 4px");
+        const std::string warnings = host.diagnostics.text();
+        CHECK(warnings.contains("the value '" + value + "' of 'background-position'"));
+        CHECK(warnings.contains("the value '" + value + "' of 'transform-origin'"));
+    }
+}
+
+// The expected values come from Chrome 158.
+TEST_CASE("background sets its longhands, and the others get their initial values") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    constexpr std::array<std::array<std::string_view, 2>, 20> cases = {
+        {
+            {
+                "red",
+                "rgb(255, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "none",
+                "rgba(0, 0, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "none TRANSPARENT",
+                "rgba(0, 0, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "0 0",
+                "rgba(0, 0, 0, 0) | none | 0px 0px | auto | repeat",
+            },
+            {
+                "center / cover",
+                "rgba(0, 0, 0, 0) | none | 50% 50% | cover | repeat",
+            },
+            {
+                "10px/20px",
+                "rgba(0, 0, 0, 0) | none | 10px 50% | 20px auto | repeat",
+            },
+            {
+                "10px / contain no-repeat",
+                "rgba(0, 0, 0, 0) | none | 10px 50% | contain | no-repeat",
+            },
+            {
+                "left 10px top 5px / 10px 20px repeat-x red",
+                "rgb(255, 0, 0) | none | 10px 5px | 10px 20px | repeat-x",
+            },
+            {
+                "center left 10px",
+                "rgba(0, 0, 0, 0) | none | 10px 50% | auto | repeat",
+            },
+            {
+                "no-repeat repeat",
+                "rgba(0, 0, 0, 0) | none | 0% 0% | auto | repeat-y",
+            },
+            {
+                "currentcolor none",
+                "rgb(1, 2, 3) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "rgb(0 0 0 / 50%) 5px / 6px",
+                "rgba(0, 0, 0, 0.5) | none | 5px 50% | 6px auto | repeat",
+            },
+            {
+                "linear-gradient(red, blue) no-repeat currentcolor",
+                "rgb(1, 2, 3) | linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) | 0% 0% | auto | "
+                "no-repeat",
+            },
+            // Unlike background-position, the shorthand gives a percentage.
+            {
+                "min(10%, 20%) 0 / min(10%, 20%) red",
+                "rgb(255, 0, 0) | none | 10% 0px | 10% auto | repeat",
+            },
+            {
+                "calc(10% + 5px) 0 / calc(-5px)",
+                "rgba(0, 0, 0, 0) | none | calc(10% + 5px) 0px | 0px auto | repeat",
+            },
+            {
+                "var(--none, red) none",
+                "rgb(255, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            // These words set the initial values, or they change nothing with
+            // no image.
+            {
+                "red scroll padding-box border-box",
+                "rgb(255, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "red border-box fixed",
+                "rgb(255, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "inherit",
+                "rgba(0, 0, 0, 0) | none | 0% 0% | auto | repeat",
+            },
+            {
+                "red; background-size: 5px",
+                "rgb(255, 0, 0) | none | 0% 0% | 5px auto | repeat",
+            },
+        },
+    };
+
+    for (const auto& [value, expected] : cases) {
+        CHECK(background_values(host, context.get(),
+                                "background: url(a.png) lime bottom right / 9px no-repeat; "
+                                "background: " +
+                                    std::string(value)) == expected);
+    }
+    CHECK(host.diagnostics.text().empty());
+}
+
+// Chrome 158 also ignores each of these values.
+TEST_CASE("background is not valid with a part two times, a wrong order or an empty layer") {
+    for (const std::string_view value : {
+             "red blue",
+             "/ cover",
+             "5px red / 6px",
+             "left 10px no-repeat top",
+             "10px 20px / 10px 20px 30px",
+             "10px / cover contain",
+             "10px / -5px",
+             "10px left",
+             "5px 5px 5px",
+             "5",
+             "repeat-x repeat",
+             "no-repeat red repeat",
+             "none none none",
+             "url(a.png) none",
+             "scroll scroll",
+             "text text",
+             "content-box padding-box border-box",
+             "content-box text border-box",
+             "text border-box border-area",
+             "inherit red",
+             "red, blue",
+             "red, none",
+             "none,",
+             ", red",
+             "none,, red",
+             "none, foo",
+         }) {
+        TestHost host;
+        const TestContext context(host);
+        REQUIRE(context.ok());
+        const std::string html = R"(<div id="box" style="background-color: lime; background: )" +
+                                 std::string(value) + R"("></div>)";
+
+        CHECK(computed(host, context.get(), html, "background-color") == "rgb(0, 255, 0)");
+        CHECK(host.diagnostics.text() ==
+              "warning style.html:1:58 the value '" + std::string(value) +
+                  "' of 'background' is not supported: use a color, an image such as url() or "
+                  "linear-gradient(), a position, '/' and a size, and a repeat such as no-repeat, "
+                  "each one at most once\n");
+    }
+}
+
+TEST_CASE("background uses the first of its layers and the color, with a warning") {
+    TestHost host;
+    const TestContext context(host);
+    REQUIRE(context.ok());
+
+    CHECK(background_values(host, context.get(),
+                            "background: linear-gradient(red, blue) 5px 6px no-repeat fixed, "
+                            "url(b.png) 7px 8px / 9px, none lime") ==
+          "rgb(0, 255, 0) | linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255)) | 5px 6px | auto | "
+          "no-repeat");
+    const std::string warning = "warning style.html:1:62 the value of 'background' has more than "
+                                "1 layer: the library uses only the first one and the color\n";
+    CHECK(host.diagnostics.text() == warning + warning + warning + warning + warning);
+}
+
+TEST_CASE("background uses its other parts next to a word that is not supported, with a warning") {
+    const auto warning = [](const std::string& value) {
+        TestHost host;
+        const TestContext context(host);
+        CHECK(context.ok());
+        CHECK(computed(host, context.get(),
+                       R"(<div id="box" style="background: )" + value + R"("></div>)",
+                       "background-color") == "rgb(255, 0, 0)");
+        const std::string text = host.diagnostics.text();
+        const std::size_t start = text.find('\'');
+        return start == std::string::npos ? text : text.substr(start);
+    };
+    const std::string other_parts =
+        " in the value of 'background' is not supported yet: the library uses the other parts of "
+        "the value\n";
+    const std::string gradient = "linear-gradient(red, blue) red ";
+
+    CHECK(warning(gradient + "fixed") == "'fixed'" + other_parts);
+    CHECK(warning(gradient + "local") == "'local'" + other_parts);
+    CHECK(warning(gradient + "border-box") == "'border-box'" + other_parts);
+    CHECK(warning(gradient + "content-box border-box") == "'content-box'" + other_parts);
+    CHECK(warning("red border-box PADDING-BOX") == "'padding-box'" + other_parts);
+    CHECK(warning("red text border-area").starts_with("'text'"));
+    CHECK(warning("red border-area") == "'border-area'" + other_parts);
+    CHECK(warning(gradient + "border-box text") ==
+          "'text' in the value of 'background' is not supported yet: the background fills the box "
+          "and not the letters\n");
+}
+
+TEST_CASE("background draws the same as its longhands") {
+    TestHost host;
+    host.files.add("images/check.png", rakit::test::read_browser_file("images/check.png"));
+    const TestContext context(host);
+    REQUIRE(context.ok());
+    // The url is relative to the folder of the style sheet.
+    host.files.add("css/short.css", "div { width: 40px; height: 20px; background: "
+                                    "url(../images/check.png) right 5px bottom / 10px repeat-x "
+                                    "#ff8000 }");
+    host.files.add("css/long.css", "div { width: 40px; height: 20px; background-color: #ff8000; "
+                                   "background-image: url(../images/check.png); "
+                                   "background-position: right 5px bottom; background-size: 10px; "
+                                   "background-repeat: repeat-x }");
+    // This document keeps the texture.
+    load_html(host, context.get(), R"(<img src="images/check.png">)");
+    frame_text(context.get());
+    const auto frame = [&](std::string_view name) {
+        host.files.add("box.html", R"(<link rel="stylesheet" href="css/)" + std::string(name) +
+                                       R"(.css"><div></div>)");
+        rkui_document document = 0;
+        CHECK(rkui_document_load(context.get(), "box.html", 8, &document) == RKUI_OK);
+        std::string text = frame_text(context.get());
+        CHECK(rkui_document_unload(context.get(), document) == RKUI_OK);
+        return text;
+    };
+
+    const std::string expected = frame("long");
+    CHECK(expected.contains("textured"));
+    CHECK(frame("short") == expected);
     CHECK(host.diagnostics.text().empty());
 }
 

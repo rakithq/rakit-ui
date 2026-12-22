@@ -5,8 +5,9 @@ HUD of a game. This page tells what is the same in Rakit UI, what is
 different, and what takes the place of JavaScript. You do not need C or C++
 for it.
 
-This page is for release 0.3.0 and later. Older releases do not have grid,
-`calc()`, nested rules and many of the selectors on this page.
+This page is for the releases after 0.3.0. Release 0.3.0 does not have the
+`background` shorthand. Older releases also do not have grid, `calc()`, nested
+rules and many of the selectors on this page.
 [CHANGELOG.md](../CHANGELOG.md) tells what is in each release.
 
 ## The short version
@@ -246,8 +247,10 @@ Each of these gives a warning, unless the table says something else.
 
 | Missing | Use |
 | --- | --- |
-| `background` | `background-color`, `background-image`, `background-size` and so on |
-| More than one background image, `conic-gradient()` | One image, `linear-gradient()` or `radial-gradient()`, or a PNG file |
+| More than one background layer, `conic-gradient()` | One image, `linear-gradient()` or `radial-gradient()`, or a PNG file |
+| `background-attachment`, `background-clip`, `background-origin`, and their words in `background`, such as `fixed` and `text` | The background scrolls with its element and fills the box |
+| A gradient that repeats, or that fills only a part of its box | An element with the size of the gradient, or a PNG file. There is no warning. |
+| More than 8 shadows in one `box-shadow` | The first 8 |
 | `@keyframes`, `animation` | `transition` with a class from `data-class-NAME` |
 | `::before`, `::after` | An element in the HTML |
 | `position: fixed` | `position: absolute` on an element with no positioned parent |

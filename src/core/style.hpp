@@ -254,7 +254,7 @@ struct BoxShadow {
 };
 
 // The most shadows of a box-shadow list that the library keeps.
-constexpr std::size_t max_box_shadows = 4;
+constexpr std::size_t max_box_shadows = 8;
 
 enum class ImageType : std::uint8_t {
     none,
@@ -311,6 +311,18 @@ struct Position {
 
     bool operator==(const Position&) const = default;
 };
+
+// The initial background position.
+constexpr Position top_left{
+    .offsets =
+        {
+            Length{.value = 0.0F, .type = LengthType::percent},
+            Length{.value = 0.0F, .type = LengthType::percent},
+        },
+};
+
+// The initial background color.
+constexpr Color transparent{.red = 0, .green = 0, .blue = 0, .alpha = 0};
 
 // The default angle of a linear gradient: to the bottom.
 constexpr float default_gradient_angle = 180.0F;
@@ -575,6 +587,7 @@ enum class Property : std::uint8_t {
     grid_row,
     grid_column,
     grid_area,
+    background,
     place_items,
     place_self,
     place_content,
@@ -899,7 +912,7 @@ struct Style {
     std::array<std::uint16_t, track_property_count> tracks{};
     // grid-row-start and the others, in the order of Property.
     std::array<GridLine, grid_line_count> grid_lines{};
-    Color background_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
+    Color background_color = transparent;
     // The fill color of the look of checkboxes and ranges, when
     // accent_color_auto is false.
     Color accent_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
@@ -923,13 +936,7 @@ struct Style {
     BackgroundSize background_size{};
     // The x and y of the background image in the background positioning
     // area: px, or a percentage of the area less the image.
-    Position background_position{
-        .offsets =
-            {
-                Length{.value = 0.0F, .type = LengthType::percent},
-                Length{.value = 0.0F, .type = LengthType::percent},
-            },
-    };
+    Position background_position = top_left;
     // Whether the background image repeats horizontally and vertically.
     std::array<bool, 2> background_repeat{true, true};
     NineSlice nine_slice{};
@@ -1001,9 +1008,12 @@ enum class ValueResult : std::uint8_t {
     // A gradient with more than max_gradient_stops color stops. The style
     // keeps the first stops, with a warning.
     too_many_stops,
-    // A background-image with more than one image. The style keeps the first
-    // one, with a warning.
-    image_layers,
+    // A background-image or a background with more than one layer. The style
+    // keeps the first one, and the color, with a warning.
+    background_layers,
+    // A background with a word that the library does not support, such as
+    // fixed. The style keeps the other parts, with a warning.
+    background_word,
     // The document has no number left for the length formula of the value.
     too_many_formulas,
     // The document has no number left for the columns or rows of the value.
@@ -1016,7 +1026,7 @@ enum class ValueResult : std::uint8_t {
 constexpr bool keeps_value(ValueResult result) noexcept {
     return result == ValueResult::display_as_block || result == ValueResult::list_too_long ||
            result == ValueResult::border_style_as_solid || result == ValueResult::too_many_stops ||
-           result == ValueResult::image_layers;
+           result == ValueResult::background_layers || result == ValueResult::background_word;
 }
 
 // True for a border style that the library draws as it is.
@@ -1081,6 +1091,10 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
 // the color property, its color for the color of the style. `mixes` has the
 // mixes of the style.
 void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept;
+
+// True when `value` has the identifier `word`, in any ASCII case, and not in a
+// function or a block.
+bool has_word(std::span<const Token> value, std::string_view word) noexcept;
 
 // Copies the value of the longhand `property` from one style to another.
 void copy_value(Property property, const Style& from, Style& target) noexcept;
