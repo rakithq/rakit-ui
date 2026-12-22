@@ -52,6 +52,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "min-height", .property = Property::min_height},
     PropertyInfo{.name = "max-width", .property = Property::max_width},
     PropertyInfo{.name = "max-height", .property = Property::max_height},
+    PropertyInfo{.name = "aspect-ratio", .property = Property::aspect_ratio},
     PropertyInfo{.name = "margin-top", .property = Property::margin_top},
     PropertyInfo{.name = "margin-right", .property = Property::margin_right},
     PropertyInfo{.name = "margin-bottom", .property = Property::margin_bottom},
@@ -475,22 +476,12 @@ struct LengthRules {
     bool allow_percent;
 };
 
-// Gives ValueResult::too_large for a value whose size is more than
-// max_length. A NaN or an infinite value is too large too.
-std::expected<float, ValueResult> limited(double value) noexcept {
-    const double size = value < 0.0 ? -value : value;
-    if (!(size <= static_cast<double>(max_length))) {
-        return std::unexpected(ValueResult::too_large);
-    }
-    return static_cast<float>(value);
-}
-
-// `value` as limited() gives it, from `token` or a part of it. The result of
-// a math function goes to the nearest value in the range (CSS Values 4,
-// section 10.12).
-std::expected<float, ValueResult> limited(const Token& token, double value) noexcept {
+// The nearest value from -max_length to max_length (CSS Values 4, sections
+// 5.1 and 10.12): style sheets use a very large length for "as much as
+// possible", such as the radius of a round button.
+float limited(double value) noexcept {
     constexpr auto limit = static_cast<double>(max_length);
-    return limited(token.computed ? std::clamp(value, -limit, limit) : value);
+    return static_cast<float>(std::clamp(value, -limit, limit));
 }
 
 // The number of `token` for a value of 0 or more. A negative number is not
@@ -542,29 +533,42 @@ LengthResult parse_length(const Token& token, const ValueContext& context,
     if (!number || (!rules.allow_negative && token.number < 0.0 && !token.computed)) {
         return std::unexpected(ValueResult::invalid);
     }
-    const std::expected<float, ValueResult> value =
-        limited(token, rules.allow_negative ? *number : std::max(*number, 0.0));
-    if (!value) {
-        return std::unexpected(value.error());
-    }
-    return Length{.value = *value, .type = percent ? LengthType::percent : LengthType::pixels};
+    return Length{
+        .value = limited(rules.allow_negative ? *number : std::max(*number, 0.0)),
+        .type = percent ? LengthType::percent : LengthType::pixels,
+    };
 }
 
-// A width or a height: auto, or a length or percentage of 0 or more.
-LengthResult parse_size(const Token& token, const ValueContext& context) noexcept {
-    if (is_ident(token, "auto")) {
-        return keyword_length(LengthType::auto_value);
+// A length or percentage of 0 or more, or the keyword `word`, which gives
+// `type`.
+LengthResult parse_length_or(const Token& token, std::string_view word, LengthType type,
+                             const ValueContext& context) noexcept {
+    if (is_ident(token, word)) {
+        return keyword_length(type);
     }
     return parse_length(token, context,
                         LengthRules{.allow_negative = false, .allow_percent = true});
 }
 
-LengthResult parse_max_size(const Token& token, const ValueContext& context) noexcept {
-    if (is_ident(token, "none")) {
-        return keyword_length(LengthType::none);
+// A width, a height or one of their limits: a length or percentage of 0 or
+// more, a size of the content, or the keyword `word`, which gives `type`.
+LengthResult parse_size(const Token& token, std::string_view word, LengthType type,
+                        const ValueContext& context) noexcept {
+    constexpr std::array<std::pair<std::string_view, LengthType>, 6> content_sizes = {
+        std::pair<std::string_view, LengthType>{"min-content", LengthType::min_content},
+        {"max-content", LengthType::max_content},
+        {"fit-content", LengthType::fit_content},
+        // The older names, which Chrome reads too.
+        {"-webkit-min-content", LengthType::min_content},
+        {"-webkit-max-content", LengthType::max_content},
+        {"-webkit-fit-content", LengthType::fit_content},
+    };
+    for (const auto& [name, size] : content_sizes) {
+        if (is_ident(token, name)) {
+            return keyword_length(size);
+        }
     }
-    return parse_length(token, context,
-                        LengthRules{.allow_negative = false, .allow_percent = true});
+    return parse_length_or(token, word, type, context);
 }
 
 LengthResult parse_margin(const Token& token, const ValueContext& context) noexcept {
@@ -580,18 +584,14 @@ LengthResult parse_padding(const Token& token, const ValueContext& context) noex
 }
 
 LengthResult parse_gap(const Token& token, const ValueContext& context) noexcept {
-    if (is_ident(token, "normal")) {
-        return keyword_length(LengthType::normal);
-    }
-    return parse_length(token, context,
-                        LengthRules{.allow_negative = false, .allow_percent = true});
+    return parse_length_or(token, "normal", LengthType::normal, context);
 }
 
 LengthResult parse_flex_basis(const Token& token, const ValueContext& context) noexcept {
     if (is_ident(token, "content")) {
         return keyword_length(LengthType::content);
     }
-    return parse_size(token, context);
+    return parse_length_or(token, "auto", LengthType::auto_value, context);
 }
 
 // A radius of a corner: a length or percentage of 0 or more.
@@ -653,11 +653,10 @@ double rounded_up_at_half(double value) noexcept {
 
 // The px of a length of 0 or more whose percentage is a part of the font
 // size.
-std::expected<float, ValueResult> length_of_font_size(const Token& token, const Length& length,
-                                                      const ValueContext& context) noexcept {
+float length_of_font_size(const Length& length, const ValueContext& context) noexcept {
     const double size =
         resolve_length(length, static_cast<double>(context.font_size), context.formulas);
-    return limited(token, std::max(size, 0.0));
+    return limited(std::max(size, 0.0));
 }
 
 // The font size: em and percentages are parts of the font size of the
@@ -680,7 +679,7 @@ std::expected<float, ValueResult> parse_font_size(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    return length_of_font_size(token, *length, context);
+    return length_of_font_size(*length, context);
 }
 
 // An alpha value: a number or a percentage, clamped to the range from 0 to 1.
@@ -733,7 +732,52 @@ std::expected<float, ValueResult> parse_factor(const Token& token) noexcept {
     if (!number) {
         return std::unexpected(number.error());
     }
-    return limited(token, *number);
+    return limited(*number);
+}
+
+// aspect-ratio: auto || <number> [ / <number> ]? (CSS Sizing 4, section 5.1).
+std::expected<AspectRatio, ValueResult> parse_aspect_ratio(const Components& parts) noexcept {
+    AspectRatio result{.width = 0.0F, .height = 1.0F, .is_auto = false, .has_ratio = false};
+    std::size_t index = 0;
+    // Reads auto, which can be before or after the ratio.
+    const auto read_auto = [&] noexcept {
+        if (!result.is_auto && index < parts.size() && parts.single(index) != nullptr &&
+            is_ident(*parts.single(index), "auto")) {
+            result.is_auto = true;
+            ++index;
+        }
+    };
+    const auto read_number = [&] noexcept -> std::expected<float, ValueResult> {
+        const Token* token = index < parts.size() ? parts.single(index) : nullptr;
+        ++index;
+        return token != nullptr ? parse_factor(*token) : std::unexpected(ValueResult::invalid);
+    };
+    const auto at_slash = [&] noexcept {
+        const Token* token = index < parts.size() ? parts.single(index) : nullptr;
+        return token != nullptr && token->type == TokenType::delim && token->value == "/";
+    };
+    read_auto();
+    if (index < parts.size()) {
+        const std::expected<float, ValueResult> width = read_number();
+        if (!width) {
+            return std::unexpected(width.error());
+        }
+        result.width = *width;
+        if (at_slash()) {
+            ++index;
+            const std::expected<float, ValueResult> height = read_number();
+            if (!height) {
+                return std::unexpected(height.error());
+            }
+            result.height = *height;
+        }
+        result.has_ratio = true;
+        read_auto();
+    }
+    if (index < parts.size() || (!result.is_auto && !result.has_ratio)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return result;
 }
 
 // Why a component is not a color, as the result of its value.
@@ -888,8 +932,7 @@ constexpr std::array<std::pair<std::string_view, Alignment>, 11> align_content_w
 
 // The display values of CSS Display 3 that the library does not support
 // yet. They give display: block with a warning.
-constexpr std::array<std::string_view, 19> block_display_words = {
-    "inline-flex",
+constexpr std::array<std::string_view, 18> block_display_words = {
     "grid",
     "inline-grid",
     "flow-root",
@@ -925,6 +968,9 @@ std::expected<Display, ValueResult> parse_display(const Token& token) noexcept {
     }
     if (is_ident(token, "inline-block")) {
         return Display::inline_block;
+    }
+    if (is_ident(token, "inline-flex")) {
+        return Display::inline_flex;
     }
     if (std::ranges::any_of(block_display_words, [&](std::string_view word) noexcept {
             return is_ident(token, word);
@@ -1099,11 +1145,10 @@ std::expected<LineHeight, ValueResult> parse_line_height(const Token& token,
     if (!length) {
         return std::unexpected(length.error());
     }
-    const std::expected<float, ValueResult> pixels = length_of_font_size(token, *length, context);
-    if (!pixels) {
-        return std::unexpected(pixels.error());
-    }
-    return LineHeight{.value = *pixels, .type = LineHeightType::pixels};
+    return LineHeight{
+        .value = length_of_font_size(*length, context),
+        .type = LineHeightType::pixels,
+    };
 }
 
 // A letter spacing: normal or a length, which can be negative.
@@ -1455,7 +1500,7 @@ std::expected<float, ValueResult> parse_angle(const Token& token) noexcept {
     if (!degrees) {
         return std::unexpected(degrees.error());
     }
-    return limited(token, *degrees);
+    return limited(*degrees);
 }
 
 // The direction of a linear gradient: an angle, or "to" and one or two sides.
@@ -2024,7 +2069,8 @@ std::expected<void, ValueResult> read_transform_argument(const Token& token, std
         if (token.type != TokenType::number) {
             return std::unexpected(ValueResult::invalid);
         }
-        return use_value(limited(token, token.number), function.factor.at(axis));
+        function.factor.at(axis) = limited(token.number);
+        return {};
     case TransformKind::rotate:
         return use_value(parse_angle(token), function.angle);
     case TransformKind::matrix:
@@ -2294,9 +2340,6 @@ std::expected<BorderParts, ValueResult> parse_border(const Components& parts,
             has_width = true;
             continue;
         }
-        if (width.error() == ValueResult::too_large) {
-            return std::unexpected(ValueResult::too_large);
-        }
         if (const auto line = parse_keyword(token, border_style_words); line) {
             if (has_style) {
                 return std::unexpected(ValueResult::invalid);
@@ -2530,7 +2573,8 @@ parse_background_size(const Components& parts, const ValueContext& context) noex
         if (token == nullptr) {
             return std::unexpected(ValueResult::invalid);
         }
-        const LengthResult length = parse_size(*token, context);
+        const LengthResult length =
+            parse_length_or(*token, "auto", LengthType::auto_value, context);
         if (!length) {
             return std::unexpected(length.error());
         }
@@ -2618,7 +2662,7 @@ std::expected<float, ValueResult> parse_time(const Token& token) noexcept {
     if (!seconds) {
         return std::unexpected(seconds.error());
     }
-    return limited(token, *seconds);
+    return limited(*seconds);
 }
 
 // A time of 0 or more, for a duration.
@@ -2924,6 +2968,8 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_items_words, true), style.align_self);
     case Property::align_content:
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
+    case Property::aspect_ratio:
+        return use_value(parse_aspect_ratio(parts), style.aspect_ratio);
     case Property::font_style:
         return use_value(parse_font_style(parts), style.font_style);
     case Property::transform_origin: {
@@ -3031,10 +3077,12 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
     case Property::height:
     case Property::min_width:
     case Property::min_height:
-        return use_value(parse_size(*token, context), *length_slot(property, style));
+        return use_value(parse_size(*token, "auto", LengthType::auto_value, context),
+                         *length_slot(property, style));
     case Property::max_width:
     case Property::max_height:
-        return use_value(parse_max_size(*token, context), *length_slot(property, style));
+        return use_value(parse_size(*token, "none", LengthType::none, context),
+                         *length_slot(property, style));
     case Property::margin_top:
     case Property::margin_right:
     case Property::margin_bottom:
@@ -3219,7 +3267,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::overflow:
         return "1 or 2 values of visible, hidden, clip, scroll or auto";
     case Property::display:
-        return "inline, block, inline-block, flex or none";
+        return "inline, block, inline-block, flex, inline-flex or none";
     case Property::box_sizing:
         return "content-box or border-box";
     case Property::width:
@@ -3230,12 +3278,16 @@ std::string_view expected_value(Property property) noexcept {
     case Property::block_size:
     case Property::min_inline_size:
     case Property::min_block_size:
-        return "auto, or a length or percentage of 0 or more";
+        return "auto, min-content, max-content, fit-content, or a length or percentage of 0 or "
+               "more";
     case Property::max_width:
     case Property::max_height:
     case Property::max_inline_size:
     case Property::max_block_size:
-        return "none, or a length or percentage of 0 or more";
+        return "none, min-content, max-content, fit-content, or a length or percentage of 0 or "
+               "more";
+    case Property::aspect_ratio:
+        return "auto, a ratio such as 16 / 9, or both";
     case Property::margin_top:
     case Property::margin_right:
     case Property::margin_bottom:
@@ -3688,6 +3740,9 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::align_content:
         target.align_content = from.align_content;
         return;
+    case Property::aspect_ratio:
+        target.aspect_ratio = from.aspect_ratio;
+        return;
     case Property::background_color:
         target.background_color = from.background_color;
         target.background_mix = from.background_mix;
@@ -3773,6 +3828,8 @@ std::string_view keyword_name(Display value) noexcept {
         return "block";
     case Display::flex:
         return "flex";
+    case Display::inline_flex:
+        return "inline-flex";
     case Display::none:
         return "none";
     }

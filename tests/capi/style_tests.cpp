@@ -186,8 +186,9 @@ TEST_CASE("style sheet warnings give the file, line and column in the style shee
 
     CHECK(load(context.get(), "menu.html", &document) == RKUI_OK);
     CHECK(host.diagnostics.text() ==
-          "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
+          "warning menu.css:2:10 the value '10deg' of 'width' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
           "warning menu.css:3:3 the property 'float' is not supported\n"
           "warning menu.css:5:1 the selector 'p:has(b)' is not supported: the rule has no "
           "effect\n");

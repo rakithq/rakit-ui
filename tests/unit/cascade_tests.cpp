@@ -700,12 +700,13 @@ TEST_CASE("cascade gives a warning for each declaration that it does not support
 
     CHECK(cascade.value("a", "width") == "auto");
     CHECK(cascade.value("a", "background-color") == "rgb(255, 0, 0)");
-    CHECK(cascade.diagnostics() ==
-          "warning a.css 2:10 the value '10dpi' of 'width' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n"
-          "warning a.css 3:3 the property 'colour' is not supported\n"
-          "warning a.css 4:3 the property '-rk-glow' is not supported\n"
-          "warning a.css 5:3 expected ':' after 'height 4px'\n");
+    CHECK(
+        cascade.diagnostics() ==
+        "warning a.css 2:10 the value '10dpi' of 'width' is not supported: use auto, min-content, "
+        "max-content, fit-content, or a length or percentage of 0 or more\n"
+        "warning a.css 3:3 the property 'colour' is not supported\n"
+        "warning a.css 4:3 the property '-rk-glow' is not supported\n"
+        "warning a.css 5:3 expected ':' after 'height 4px'\n");
 }
 
 TEST_CASE("cascade skips at-rules with a warning, and a charset rule with no warning") {
@@ -915,13 +916,12 @@ TEST_CASE("cascade checks the value of a property after var() substitution") {
         "<div id=\"a\"></div>",
         {"div { --big: 99999999px; --two: 1px 2px; width: var(--big); height: var(--two) }"});
 
-    CHECK(cascade.value("a", "width") == "auto");
+    CHECK(cascade.value("a", "width") == "16777216px");
     CHECK(cascade.value("a", "height") == "auto");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:49 the value '99999999px' of 'width' is too large: the largest length "
-          "is 16777216px\n"
-          "warning a.css 1:69 the value '1px 2px' of 'height' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n");
+          "warning a.css 1:69 the value '1px 2px' of 'height' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n");
 }
 
 TEST_CASE("cascade puts in the variables of a custom property that the element has") {
@@ -1828,10 +1828,12 @@ TEST_CASE("cascade accepts important only after a '!' and rejects a negative len
     CHECK(cascade.value("a", "width") == "1px");
     CHECK(cascade.value("a", "height") == "1px");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:14 the value '2px important' of 'width' is not supported: use auto, or "
-          "a length or percentage of 0 or more\n"
-          "warning a.css 1:37 the value '-0.5px' of 'height' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n");
+          "warning a.css 1:14 the value '2px important' of 'width' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n"
+          "warning a.css 1:37 the value '-0.5px' of 'height' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n");
 }
 
 TEST_CASE("cascade removes an inherited custom property for initial") {
@@ -2144,15 +2146,106 @@ TEST_CASE("cascade expands the flex, flex-flow and gap shorthands") {
 TEST_CASE("cascade gives a warning for a display value that it does not support, and uses "
           "block") {
     const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
-                          {"#a { display: inline-flex } #b { display: grid; display: flex }"});
+                          {"#a { display: inline-grid } #b { display: grid; display: flex }"});
 
     CHECK(cascade.value("a", "display") == "block");
     CHECK(cascade.value("b", "display") == "flex");
     CHECK(cascade.diagnostics() ==
-          "warning a.css 1:15 the display value 'inline-flex' is not supported yet: the "
+          "warning a.css 1:15 the display value 'inline-grid' is not supported yet: the "
           "element is a block\n"
           "warning a.css 1:43 the display value 'grid' is not supported yet: the element is a "
           "block\n");
+}
+
+TEST_CASE("cascade reads inline-flex, and makes it flex for a flex item or an absolute box") {
+    const Cascade cascade(
+        R"(<body><i id="a"></i><i id="b"><b id="c"></b></i><i id="d"></i></body>)",
+        {"#a, #b, #c, #d { display: inline-flex } #d { position: absolute }"});
+
+    CHECK(cascade.value("a", "display") == "inline-flex");
+    CHECK(cascade.value("b", "display") == "inline-flex");
+    CHECK(cascade.value("c", "display") == "flex");
+    CHECK(cascade.value("d", "display") == "flex");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade reads the sizes of the content for widths, heights and their limits") {
+    const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
+                          {
+                              "#a { width: fit-content; min-width: MIN-CONTENT; max-width: "
+                              "max-content; height: -webkit-fit-content; min-height: "
+                              "-webkit-max-content; max-height: -webkit-min-content }"
+                              "#b { inline-size: min-content; max-block-size: fit-content }",
+                          });
+
+    CHECK(cascade.value("a", "width") == "fit-content");
+    CHECK(cascade.value("a", "min-width") == "min-content");
+    CHECK(cascade.value("a", "max-width") == "max-content");
+    CHECK(cascade.value("a", "height") == "fit-content");
+    CHECK(cascade.value("a", "min-height") == "max-content");
+    CHECK(cascade.value("a", "max-height") == "min-content");
+    CHECK(cascade.value("b", "width") == "min-content");
+    CHECK(cascade.value("b", "max-height") == "fit-content");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade rejects a size of the content where a property has none, with a warning") {
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {"#a { margin-left: fit-content; max-width: fit-content(10px) }"});
+
+    CHECK(cascade.value("a", "margin-left") == "0px");
+    CHECK(cascade.value("a", "max-width") == "none");
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:19 the value 'fit-content' of 'margin-left' is not supported: use "
+          "a length, a percentage or auto\n"
+          "warning a.css 1:43 the value 'fit-content(10px)' of 'max-width' is not supported: "
+          "use none, min-content, max-content, fit-content, or a length or percentage of 0 or "
+          "more\n");
+}
+
+TEST_CASE("cascade reads aspect-ratio and writes it as Chrome does") {
+    struct Case {
+        const char* text;
+        const char* computed;
+    };
+    constexpr std::array cases = {
+        Case{.text = "auto", .computed = "auto"},
+        Case{.text = "1", .computed = "1 / 1"},
+        Case{.text = "16/9", .computed = "16 / 9"},
+        Case{.text = "1.5", .computed = "1.5 / 1"},
+        Case{.text = "auto 16 / 9", .computed = "auto 16 / 9"},
+        Case{.text = "16 / 9 AUTO", .computed = "auto 16 / 9"},
+        Case{.text = "0", .computed = "0 / 1"},
+        Case{.text = "1 / 0", .computed = "1 / 0"},
+        Case{.text = "calc(-3)", .computed = "0 / 1"},
+        Case{.text = "calc(8 * 2) / 9", .computed = "16 / 9"},
+        // A value that is not valid keeps the earlier one.
+        Case{.text = "-1", .computed = "3 / 1"},
+        Case{.text = "1 1", .computed = "3 / 1"},
+        Case{.text = "1 / 2 / 3", .computed = "3 / 1"},
+        Case{.text = "1 /", .computed = "3 / 1"},
+        Case{.text = "auto auto", .computed = "3 / 1"},
+        Case{.text = "auto 1 auto", .computed = "3 / 1"},
+        Case{.text = "auto / 2", .computed = "3 / 1"},
+        Case{.text = "1px", .computed = "3 / 1"},
+        Case{.text = "none", .computed = "3 / 1"},
+    };
+    for (const Case& test : cases) {
+        const Cascade cascade(
+            R"(<div id="a"></div>)",
+            {std::string("#a { aspect-ratio: 3; aspect-ratio: ") + test.text + " }"});
+
+        CHECK(cascade.value("a", "aspect-ratio") == test.computed);
+        CHECK(cascade.diagnostics().empty() == (std::string_view(test.computed) != "3 / 1"));
+    }
+}
+
+TEST_CASE("cascade gives a warning for an aspect-ratio that is not valid") {
+    const Cascade cascade(R"(<div id="a"></div>)", {"#a { aspect-ratio: 16px }"});
+
+    CHECK(cascade.diagnostics() ==
+          "warning a.css 1:20 the value '16px' of 'aspect-ratio' is not supported: use auto, a "
+          "ratio such as 16 / 9, or both\n");
 }
 
 TEST_CASE("cascade rejects shorthand and box model values that are not valid, with a warning") {
@@ -2177,8 +2270,9 @@ TEST_CASE("cascade rejects shorthand and box model values that are not valid, wi
           "or more\n"
           "warning a.css 1:102 the value 'auto' of 'gap' is not supported: use normal, or 1 or 2 "
           "lengths or percentages of 0 or more\n"
-          "warning a.css 1:115 the value '10% 10%' of 'width' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n");
+          "warning a.css 1:115 the value '10% 10%' of 'width' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n");
 }
 
 TEST_CASE("cascade uses a shorthand and a longhand in the order of the cascade") {
@@ -2454,8 +2548,9 @@ TEST_CASE("cascade rejects logical values that are not valid, with a warning") {
           "1 or 2 border widths\n"
           "warning a.css 1:270 the value '1px / 2px' of 'border-start-start-radius' is not "
           "supported: use 1 or 2 lengths or percentages of 0 or more\n"
-          "warning a.css 1:294 the value 'none' of 'inline-size' is not supported: use auto, or a "
-          "length or percentage of 0 or more\n");
+          "warning a.css 1:294 the value 'none' of 'inline-size' is not supported: use auto, "
+          "min-content, "
+          "max-content, fit-content, or a length or percentage of 0 or more\n");
 }
 
 TEST_CASE("cascade puts var() values into a shorthand before it reads the parts") {

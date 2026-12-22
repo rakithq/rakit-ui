@@ -77,7 +77,7 @@ struct PaintLayer {
 // (CSS 2, section 9.9.1, and CSS Flexbox 1, section 4.3). 0 for auto and for
 // another box.
 [[nodiscard]] inline std::int32_t used_z_index(const Style& style, const Style* parent) noexcept {
-    const bool flex_item = parent != nullptr && parent->display == Display::flex;
+    const bool flex_item = parent != nullptr && is_flex_container(parent->display);
     return !style.z_index_auto && (style.position != Positioning::static_value || flex_item)
                ? style.z_index
                : 0;
@@ -88,7 +88,7 @@ struct PaintLayer {
 // transform (CSS 2, Appendix E, and the specs of those properties).
 [[nodiscard]] inline bool makes_stacking_context(const Node& node, const Style& style,
                                                  const Style* parent) noexcept {
-    const bool flex_item = parent != nullptr && parent->display == Display::flex;
+    const bool flex_item = parent != nullptr && is_flex_container(parent->display);
     return (!style.z_index_auto && (style.position != Positioning::static_value || flex_item)) ||
            style.opacity < 1.0F || takes_transform(node, style);
 }
@@ -289,7 +289,7 @@ template <class Visitor> class PaintWalk {
             }
             const Display display = styles_[child].display;
             if (!boxes_[child].displayed || display == Display::inline_level ||
-                display == Display::inline_block || is_layer(child)) {
+                is_atomic_inline(display) || is_layer(child)) {
                 continue;
             }
             walk_box(child);

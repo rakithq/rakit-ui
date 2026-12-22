@@ -266,8 +266,7 @@ enum class CssWideKeyword : std::uint8_t {
 
 CssWideKeyword css_wide_keyword(std::span<const Token> value) noexcept;
 
-// Writes the warning for a value that `property` does not accept, or that is
-// too large.
+// Writes the warning for a value that `property` does not accept.
 void append_value_warning(MessageBuilder& message, std::span<const Token> value,
                           std::string_view name, Property property, ValueResult result) noexcept;
 

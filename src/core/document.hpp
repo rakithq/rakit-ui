@@ -273,7 +273,7 @@ class Document {
     // True when the node is an element with a box in a flex container.
     [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
         const NodeIndex parent = tree_.dom.nodes()[node].parent;
-        return parent != no_node && styles()[parent].display == Display::flex &&
+        return parent != no_node && is_flex_container(styles()[parent].display) &&
                styles()[node].display != Display::none;
     }
 

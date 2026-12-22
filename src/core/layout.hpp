@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <span>
 
 namespace rakit::ui {
@@ -80,13 +81,20 @@ struct GlyphPlace {
     float y;
 };
 
+// The baseline of content with no line. A baseline can be negative: it can be
+// over the top of the box.
+constexpr float no_baseline = std::numeric_limits<float>::lowest();
+
 // The result of the layout of the content of a box.
 struct ContentResult {
     float content_height = 0.0F;
+    // For a row of flex items with a single line, the content height with
+    // stretched items that have no content. Else 0.
+    float fixed_height = 0.0F;
     // The first and the last baseline of the content, from the top of the
-    // border box, or a negative value when the content has no line.
-    float first_baseline = -1.0F;
-    float last_baseline = -1.0F;
+    // border box, or no_baseline when the content has no line.
+    float first_baseline = no_baseline;
+    float last_baseline = no_baseline;
     // The top margin of the box, with the margins at the top of its first
     // children that collapse with it in a block container; and the bottom
     // margins of the last children of a block container.
@@ -191,6 +199,8 @@ struct LayoutScratch {
     // The distance from the top of the line to the baseline of its items
     // with align-self: baseline.
     float line_baseline = 0.0F;
+    // The cross size of the line with stretched items that have no content.
+    float fixed_cross = 0.0F;
 };
 
 // The deepest element that gets a box. The layout calls itself for each
