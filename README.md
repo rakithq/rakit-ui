@@ -92,6 +92,9 @@ sample (right).*
   The game gives the time, so it can pause them, and
   `data-on-animationend` calls it at the end of an animation
   ([ADR 0025](docs/adr/0025-css-keyframe-animations.md)).
+- Fades: a panel with `opacity` fades as one picture, so its parts do not
+  show through each other, when the host gives memory for it
+  ([ADR 0026](docs/adr/0026-opacity-groups.md)).
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.

@@ -242,19 +242,31 @@ TEST_CASE("a group has the bounds of its content in whole device pixels, in the 
     CHECK(bounds.x + bounds.width == viewport_width);
     CHECK(bounds.y + bounds.height >= 30.4F);
     CHECK(bounds.y + bounds.height <= 32.0F);
+}
 
-    // A transform can put the content between two pixels. Its soft edge goes
-    // 1 px out of the box.
+TEST_CASE("a group that a transform puts between two pixels has whole bounds") {
     const Screen moved(
         R"html(<div style="opacity: 0.5; transform: translate(20.4px, 10.4px); )html"
         R"html(background-color: #ff0000"><div style="background-color: #0000ff"></div></div>)html");
     REQUIRE(moved.ok);
     REQUIRE(moved.list().group_count == 1);
     const rkui_rect& whole = moved.list().groups[0].bounds;
+    // The soft edge goes 1 px out of the box on each side.
     CHECK(whole.x == 19.0F);
     CHECK(whole.y == 9.0F);
     CHECK(whole.width == 103.0F);
     CHECK(whole.height == 103.0F);
+}
+
+TEST_CASE("a group has the bounds of all its parts") {
+    // The second part goes out of the first one.
+    const Screen wider(R"html(<div style="opacity: 0.5; background-color: #ff0000">)html"
+                       R"html(<div style="background-color: #0000ff; left: 60px; top: 50px">)html"
+                       R"html(</div></div>)html");
+    REQUIRE(wider.ok);
+    REQUIRE(wider.list().group_count == 1);
+    CHECK(wider.list().groups[0].bounds.width == 160.0F);
+    CHECK(wider.list().groups[0].bounds.height == 150.0F);
 }
 
 TEST_CASE("the command of a group has the rectangle and the opacity of its picture") {
@@ -502,20 +514,31 @@ TEST_CASE("an inline block in a faded inline element fades") {
     }
 }
 
+TEST_CASE("an inline element in a faded inline element does not end its group") {
+    const Screen screen(
+        R"html(<p style="margin: 0; font-size: 40px"><span style="opacity: 0.5; )html"
+        R"html(background-color: #ff0000">a<span>b</span><span style=")html"
+        R"html(background-color: #0000ff">wwww</span></span></p>)html");
+    REQUIRE(screen.ok);
+    CHECK(screen.list().group_count == 1);
+    CHECK(screen.list().groups[0].command_count + 1 == screen.list().command_count);
+}
+
 TEST_CASE("faded inline elements in each other, deeper than the layout goes, end their groups") {
     std::string html = "<p>";
     for (int depth = 0; depth < 300; ++depth) {
-        html += R"html(<span style="opacity: 0.99; background-color: #ff0000">a)html";
+        html += R"html(<span style="opacity: 0.99; background-color: #ff0000">a )html";
     }
     for (int depth = 0; depth < 300; ++depth) {
         html += "</span>";
     }
-    const Screen screen(html + "</p>" + R"html(<div style="background-color: #00ff00"></div>)html");
+    const Screen screen(html + "</p>" + R"html(<div style="background-color: #00ff00"></div>)html",
+                        large_limit * 16);
     REQUIRE(screen.ok);
     // The box after the text is in no group.
     CHECK(near(screen.color(50.0F, 90.0F), {0, 255, 0}));
     // The elements that the layout keeps end their groups, too.
-    CHECK(screen.list().group_count > 40);
+    CHECK(screen.list().group_count > 250);
     for (const rkui_draw_group& group :
          std::span(screen.list().groups, screen.list().group_count)) {
         CHECK(group.command + group.command_count < screen.list().command_count);

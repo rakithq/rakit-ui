@@ -95,10 +95,7 @@ std::expected<void, Error> Context::close_group(const OpenGroup& group) noexcept
 }
 
 std::expected<void, Error> Context::open_inline(std::size_t depth, float opacity) noexcept {
-    // Deeper elements than the run keeps have no group: their end is not known.
-    const bool has_group =
-        !inline_groups_.empty() && inline_groups_[inline_groups_.size() - 1].depth == depth;
-    if (has_group || opacity_ == 0.0F || !fades_as_group(opacity)) {
+    if (opacity_ == 0.0F || !fades_as_group(opacity)) {
         opacity_ *= opacity;
         return {};
     }

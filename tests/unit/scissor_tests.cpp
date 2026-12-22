@@ -1,5 +1,7 @@
-// Tests of the scissor rules and the picture sizes of the SDL3 GPU backend (backends/sdl3_gpu).
+// Tests of the scissor rules and the picture sizes of the SDL3 GPU backend
+// (backends/sdl3_gpu).
 #include "rakit_test.hpp"
+#include "rakit_ui.h"
 #include "scissor.h"
 
 #include <initializer_list>
@@ -64,10 +66,13 @@ TEST_CASE("the scissor of a command starts at the corner of the picture") {
 TEST_CASE("a command with its scissor out of the picture draws nothing") {
     const rkui_sdl3_gpu_area area = {.left = 100, .top = 40, .right = 300, .bottom = 140};
     rkui_sdl3_gpu_area out{};
-    for (const rkui_draw_command& command :
-         {clipped_command(0.0F, 0.0F, 100.0F, 200.0F), clipped_command(300.0F, 40.0F, 50.0F, 50.0F),
-          clipped_command(100.0F, 0.0F, 50.0F, 40.0F), clipped_command(100.0F, 140.0F, 50.0F, 9.0F),
-          clipped_command(120.0F, 50.0F, 0.0F, 20.0F)}) {
+    for (const rkui_draw_command& command : {
+             clipped_command(0.0F, 0.0F, 100.0F, 200.0F),
+             clipped_command(300.0F, 40.0F, 50.0F, 50.0F),
+             clipped_command(100.0F, 0.0F, 50.0F, 40.0F),
+             clipped_command(100.0F, 140.0F, 50.0F, 9.0F),
+             clipped_command(120.0F, 50.0F, 0.0F, 20.0F),
+         }) {
         CHECK(rkui_sdl3_gpu_scissor(&command, &area, &out) == 0);
     }
 }
