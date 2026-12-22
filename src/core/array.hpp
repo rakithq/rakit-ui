@@ -120,12 +120,11 @@ template <class T> class Array {
         }
     }
 
-    // Adds `count` items when the capacity has room for them, with no
-    // allocation, and gives them. They have no value: the caller writes each
-    // of them. Gives an empty span when it has no room.
-    [[nodiscard]] std::span<T> add_within_capacity(std::size_t count) noexcept {
-        if (count > capacity_ - size_) {
-            return {};
+    // Adds `count` items at the end, and gives them. They have no value: the
+    // caller writes each of them.
+    [[nodiscard]] std::expected<std::span<T>, Error> add(std::size_t count) noexcept {
+        if (const std::expected<void, Error> reserved = reserve_more(count); !reserved) {
+            return std::unexpected(reserved.error());
         }
         const std::span<T> items(items_ + size_, count);
         size_ += count;

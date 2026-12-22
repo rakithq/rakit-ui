@@ -6289,10 +6289,6 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     const Quad area = data != nullptr && (!moves_whole_pixels() || !on_device_pixels(quad))
                           ? widened(quad)
                           : quad;
-    if (const std::expected<void, Error> reserved = vertices_.reserve_more(vertices_per_quad);
-        !reserved) {
-        return reserved;
-    }
     if (const std::expected<void, Error> reserved = host_.index_size == 2
                                                         ? indices16_.reserve_more(indices_per_quad)
                                                         : indices32_.reserve_more(indices_per_quad);
@@ -6302,7 +6298,11 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     // The vertices are written in their place. A copy of them reads each
     // color, just written as four bytes, as one value, and processors wait
     // for that: it made a long list up to 20% slower.
-    const std::span<rkui_vertex> corners = vertices_.add_within_capacity(vertices_per_quad);
+    const std::expected<std::span<rkui_vertex>, Error> added = vertices_.add(vertices_per_quad);
+    if (!added) {
+        return std::unexpected(added.error());
+    }
+    const auto corners = added->first<vertices_per_quad>();
     const auto write_vertex = [&color](rkui_vertex& vertex, float x_position, float y_position,
                                        float u_coordinate, float v_coordinate) noexcept {
         vertex.x = x_position;
@@ -6319,12 +6319,11 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     write_vertex(corners[2], area.right, area.bottom, area.u1, area.v1);
     write_vertex(corners[3], area.left, area.bottom, area.u0, area.v1);
     // The transform moves the positions only: u and v stay in local space.
-    transform_corners(material, corners.first<vertices_per_quad>());
+    transform_corners(material, corners);
     if (open_groups_ > 0) {
-        if (const std::expected<void, Error> added =
-                add_group_part(corners.first<vertices_per_quad>(), material, data);
-            !added) {
-            return added;
+        if (const std::expected<void, Error> part = add_group_part(corners, material, data);
+            !part) {
+            return part;
         }
     }
     add_triangles(vertex_count - command.vertex_offset);
@@ -6335,15 +6334,14 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
 void Context::add_triangles(std::uint32_t first) noexcept {
     // The corners of the two triangles.
     static constexpr std::array<std::uint32_t, indices_per_quad> triangles = {0, 1, 2, 0, 2, 3};
-    const auto write = [first]<class Index>(std::span<Index> indices) noexcept {
-        for (std::size_t index = 0; index < indices.size(); ++index) {
-            indices[index] = static_cast<Index>(first + triangles.at(index));
-        }
-    };
     if (host_.index_size == 2) {
-        write(indices16_.add_within_capacity(indices_per_quad));
-    } else {
-        write(indices32_.add_within_capacity(indices_per_quad));
+        for (const std::uint32_t corner : triangles) {
+            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(first + corner));
+        }
+        return;
+    }
+    for (const std::uint32_t corner : triangles) {
+        indices32_.push_back_within_capacity(first + corner);
     }
 }
 
