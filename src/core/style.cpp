@@ -3126,6 +3126,15 @@ struct BackgroundLayer {
     }
 };
 
+// The result of a background that applies. `warning` is a result that keeps
+// the value, or invalid for no warning.
+std::expected<void, ValueResult> background_result(ValueResult warning) noexcept {
+    if (warning == ValueResult::invalid) {
+        return {};
+    }
+    return std::unexpected(warning);
+}
+
 // Reads the parts of one layer of the background shorthand: each one at most
 // once, in any order, but the size comes after the position and a '/'.
 class BackgroundLayerReader {
@@ -3139,17 +3148,17 @@ class BackgroundLayerReader {
         if (cursor.done()) {
             return std::unexpected(ValueResult::invalid);
         }
-        std::expected<void, ValueResult> result;
+        ValueResult warning = ValueResult::invalid;
         while (!cursor.done()) {
             const std::expected<void, ValueResult> part = read_part(cursor);
-            if (!part && !keeps_value(part.error())) {
-                return part;
-            }
             if (!part) {
-                result = part;
+                if (!keeps_value(part.error())) {
+                    return part;
+                }
+                warning = part.error();
             }
         }
-        return set_clip_words().and_then([&] noexcept { return result; });
+        return set_clip_words().and_then([warning] noexcept { return background_result(warning); });
     }
 
   private:
@@ -3287,7 +3296,7 @@ class BackgroundLayerReader {
 // the value does not give get their initial values.
 std::expected<void, ValueResult>
 apply_background(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
-    std::expected<void, ValueResult> result;
+    ValueResult warning = ValueResult::invalid;
     std::size_t position = 0;
     bool is_last = false;
     for (bool is_first = true; !is_last; is_first = false) {
@@ -3319,15 +3328,16 @@ apply_background(std::span<const Token> value, const ValueContext& context, Styl
             style.background_position = layer.position;
             style.background_size = layer.size;
             style.background_repeat = layer.repeat;
-            result = read;
-            if (read && layer.has_active_word()) {
-                result = std::unexpected(ValueResult::background_word);
+            if (!read) {
+                warning = read.error();
+            } else if (layer.has_active_word()) {
+                warning = ValueResult::background_word;
             }
         } else {
-            result = std::unexpected(ValueResult::background_layers);
+            warning = ValueResult::background_layers;
         }
     }
-    return result;
+    return background_result(warning);
 }
 
 // A -rk-nine-slice value: none, or url() and 1 to 4 numbers of 0 or more, in
