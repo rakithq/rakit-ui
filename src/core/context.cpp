@@ -1,5 +1,6 @@
 #include "core/context.hpp"
 
+#include "core/animations.hpp"
 #include "core/array.hpp"
 #include "core/binding.hpp"
 #include "core/box_transform.hpp"
@@ -1782,7 +1783,7 @@ std::expected<std::uint64_t, Error> Context::add_listener(std::uint64_t element,
                                                           rkui_event_type type,
                                                           rkui_listener_function function,
                                                           void* user_data) noexcept {
-    if (function == nullptr || type > RKUI_EVENT_TRANSITION_END) {
+    if (function == nullptr || type > RKUI_EVENT_ANIMATION_END) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<ElementRef, Error> found = find_source_element(element);
@@ -1807,7 +1808,7 @@ std::expected<void, Error> Context::remove_listener(std::uint64_t listener) noex
 }
 
 bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
-                       std::uint64_t target, std::string_view property, float elapsed) noexcept {
+                       std::uint64_t target, const EndDetails& details) noexcept {
     // A listener that the event adds gets only the next events.
     const std::uint64_t before = listeners_.next_serial();
     const std::uint32_t generation = documents_[slot].element_generation;
@@ -1828,9 +1829,11 @@ bool Context::dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node,
                 .document = make_handle(slot, context_tag(this), documents_[slot].generation),
                 .target = target,
                 .current_element = source_element_handle(slot, current),
-                .property_name = property.empty() ? nullptr : property.data(),
-                .property_name_length = property.size(),
-                .elapsed_time = elapsed,
+                .property_name = details.property.empty() ? nullptr : details.property.data(),
+                .property_name_length = details.property.size(),
+                .elapsed_time = details.elapsed,
+                .animation_name = details.animation.empty() ? nullptr : details.animation.data(),
+                .animation_name_length = details.animation.size(),
             };
             called = true;
             listener->function(listener->user_data, &event);
@@ -1903,31 +1906,99 @@ void Context::dispatch_pending() noexcept {
             continue;
         }
         dispatch(event.type, event.slot, event.source, event.target,
-                 event.type == RKUI_EVENT_TRANSITION_END ? property_name(event.property)
-                                                         : std::string_view(),
-                 event.elapsed);
+                 EndDetails{
+                     .property = event.type == RKUI_EVENT_TRANSITION_END
+                                     ? property_name(event.property)
+                                     : std::string_view(),
+                     .animation = {},
+                     .elapsed = event.elapsed,
+                 });
         // The change of a text input at a blur runs its data-on-change too.
         // The handle finds the input also in a data-for copy.
-        const Document* now = documents_[event.slot].document;
-        if (event.type != RKUI_EVENT_CHANGE || now == nullptr ||
-            documents_[event.slot].element_generation != event.generation) {
-            continue;
-        }
-        const std::expected<ElementRef, Error> input = find_element(event.target);
-        if (!input || input->document != now) {
-            continue;
-        }
-        for (NodeIndex node = input->node; node != no_node;
-             node = now->dom().nodes()[node].parent) {
-            if (const BindingPlan::HandlerCall* call = now->find_call(node, HandlerEvent::change);
-                call != nullptr) {
-                call_function(event.slot, node, *call);
-                break;
-            }
+        if (event.type == RKUI_EVENT_CHANGE) {
+            run_handler(event.slot, event.generation, event.target, HandlerEvent::change);
         }
     }
     pending_events_.clear();
     pending_head_ = 0;
+}
+
+void Context::run_handler(std::uint32_t slot, std::uint32_t generation, std::uint64_t target,
+                          HandlerEvent event) noexcept {
+    const Document* now = documents_[slot].document;
+    if (now == nullptr || documents_[slot].element_generation != generation) {
+        return;
+    }
+    const std::expected<ElementRef, Error> element = find_element(target);
+    if (!element || element->document != now) {
+        return;
+    }
+    for (NodeIndex node = element->node; node != no_node; node = now->dom().nodes()[node].parent) {
+        if (const BindingPlan::HandlerCall* call = now->find_call(node, event); call != nullptr) {
+            call_function(slot, node, *call);
+            return;
+        }
+    }
+}
+
+std::expected<void, Error> Context::dispatch_animation_ends() noexcept {
+    struct End {
+        std::uint32_t slot;
+        std::uint32_t generation;
+        NodeIndex source;
+        std::uint64_t target;
+        std::size_t first_character;
+        std::size_t name_length;
+        float elapsed;
+    };
+    // Copies, because a function can change the documents and their styles, or
+    // call rkui_update.
+    Array<End> ends(allocator_, RKUI_MEMORY_TAG_CONTEXT);
+    Array<char> names(allocator_, RKUI_MEMORY_TAG_CONTEXT);
+    for (const std::uint32_t slot : draw_order_.span()) {
+        const Document& document = *documents_[slot].document;
+        if (!listeners_.has_type(slot, RKUI_EVENT_ANIMATION_END) &&
+            !document.plan().has_call(HandlerEvent::animation_end)) {
+            continue;
+        }
+        for (const EndedAnimation& ended : document.ended_animations()) {
+            const std::string_view name = document.ended_name(ended);
+            const std::size_t first = names.size();
+            if (const std::expected<void, Error> added = names.append(name); !added) {
+                return added;
+            }
+            if (const std::expected<void, Error> added = ends.push_back(End{
+                    .slot = slot,
+                    .generation = documents_[slot].element_generation,
+                    .source = document.source_of(ended.node),
+                    .target = element_handle(slot, ended.node),
+                    .first_character = first,
+                    .name_length = name.size(),
+                    .elapsed = ended.elapsed,
+                });
+                !added) {
+                return added;
+            }
+        }
+    }
+    for (const std::uint32_t slot : draw_order_.span()) {
+        documents_[slot].document->clear_ended_animations();
+    }
+    for (const End& end : ends.span()) {
+        const DocumentSlot& slot = documents_[end.slot];
+        if (slot.document == nullptr || slot.element_generation != end.generation) {
+            continue;
+        }
+        dispatch(RKUI_EVENT_ANIMATION_END, end.slot, end.source, end.target,
+                 EndDetails{
+                     .property = {},
+                     .animation = std::string_view(names.data(), names.size())
+                                      .substr(end.first_character, end.name_length),
+                     .elapsed = end.elapsed,
+                 });
+        run_handler(end.slot, end.generation, end.target, HandlerEvent::animation_end);
+    }
+    return {};
 }
 
 // The items of one list are the item scopes with the same parent scope and
@@ -1972,7 +2043,8 @@ NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, Node
         .outer = events_,
     };
     events_ = &frame;
-    const bool heard = dispatch(type, slot, document.source_of(node), element_handle(slot, node));
+    const bool heard =
+        dispatch(type, slot, document.source_of(node), element_handle(slot, node), EndDetails{});
     events_ = frame.outer;
     if (out_heard != nullptr) {
         *out_heard = heard;
@@ -2578,6 +2650,11 @@ std::expected<void, Error> Context::update(float delta_time) noexcept {
             dirty_ = true;
             full_paint_ = true;
         }
+    }
+    // A function for an ended animation often removes its element: it runs
+    // before the bindings, so that no frame shows the element after its end.
+    if (const std::expected<void, Error> dispatched = dispatch_animation_ends(); !dispatched) {
+        return dispatched;
     }
     // The events know their elements before the bindings change the nodes.
     if (const std::expected<void, Error> added = add_transition_ends(); !added) {

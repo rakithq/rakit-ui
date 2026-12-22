@@ -826,13 +826,27 @@ class Context {
     std::expected<void, Error> visit_matches(std::uint64_t document, std::string_view selector,
                                              Visit visit) noexcept;
 
+    // The details of a transition end or animation end event.
+    struct EndDetails {
+        std::string_view property;
+        std::string_view animation;
+        float elapsed = 0.0F;
+    };
     // Calls the listeners of `type` of the source node `node` of the
     // document in `slot` and of its parents, for an event of the element
     // `target`. Gives true when it called a listener. Stops when a listener
     // unloads the document.
-    // `property` and `elapsed` are the details of a transition end event.
     bool dispatch(rkui_event_type type, std::uint32_t slot, NodeIndex node, std::uint64_t target,
-                  std::string_view property = {}, float elapsed = 0.0F) noexcept;
+                  const EndDetails& details) noexcept;
+    // Runs the function of the handler attribute for `event` of the element
+    // with the handle `target` or of its nearest parent that has one, when the
+    // document of the slot still has the element generation `generation`.
+    void run_handler(std::uint32_t slot, std::uint32_t generation, std::uint64_t target,
+                     HandlerEvent event) noexcept;
+    // Calls the listeners and the functions for each animation that came to
+    // its end. When the host has no memory, it calls none and gives
+    // Error::out_of_memory: the next update tries again.
+    std::expected<void, Error> dispatch_animation_ends() noexcept;
     // Keeps a focus or blur event of the focused element for
     // dispatch_pending(). When the host has no memory, the event is lost.
     void add_pending(rkui_event_type type, std::uint32_t slot) noexcept;

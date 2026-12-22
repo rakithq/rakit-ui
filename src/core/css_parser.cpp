@@ -1,5 +1,6 @@
 #include "core/css_parser.hpp"
 
+#include "core/animation.hpp"
 #include "core/array.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/diagnostics.hpp"
@@ -99,7 +100,26 @@ bool has_var(std::span<const Token> value) noexcept {
 enum class DeclarationSource : std::uint8_t {
     style_rule,
     style_attribute,
+    keyframe,
 };
+
+// True for a property that a keyframe can have: a property that an animation
+// can change, a shorthand with one, or the timing function to the next
+// keyframe.
+bool has_keyframe_effect(Property property) noexcept {
+    return property == Property::animation_timing_function ||
+           std::ranges::any_of(longhands_of(property), is_animatable);
+}
+
+// The part of a shorthand in a keyframe that has no effect, or nothing.
+// `style` has its value. The style of a border and the family of a font are
+// always a part of the value, so they have no warning.
+std::string_view lost_keyframe_part(Property property, const Style& style) noexcept {
+    if (property == Property::background && style.background_image.type != ImageType::none) {
+        return "background-image";
+    }
+    return property == Property::font && style.font_style != FontStyle::normal ? "font-style" : "";
+}
 
 // Reads the declarations of a declaration list (a style attribute or the
 // block of a rule) into `out`. `range` is a range of `tokens`.
@@ -206,32 +226,28 @@ class DeclarationParser {
             single_ident ? name_tokens[0].value : source_text(name_tokens);
         const bool is_custom = single_ident && name.starts_with("--");
         const std::expected<Property, ValueResult> found = find_property(name);
-        if (!is_custom && (!single_ident || !found)) {
+        const Property property = found.value_or(Property::width);
+        const std::string_view problem =
+            name_problem(is_custom, single_ident && found.has_value(), property);
+        if (!problem.empty()) {
             warn(name_tokens[0].position, MessageBuilder()
                                               .append("the property '")
                                               .append(source_text(name_tokens))
-                                              .append("' is not supported")
+                                              .append(problem)
                                               .view());
             return {};
         }
-        const Property property = found.value_or(Property::width);
 
         TokenRange value_range = trim(tokens_, TokenRange{.begin = colon + 1, .end = range.end});
-        bool important = false;
-        if (value_range.end - value_range.begin >= 2 &&
-            is_ident(tokens_[value_range.end - 1], "important")) {
-            const TokenRange before =
-                trim(tokens_, TokenRange{.begin = value_range.begin, .end = value_range.end - 1});
-            if (!before.empty() && is_delim(tokens_[before.end - 1], '!')) {
-                important = true;
-                value_range =
-                    trim(tokens_, TokenRange{.begin = value_range.begin, .end = before.end - 1});
-            }
-        }
+        const bool important = take_important(value_range);
         const std::span<const Token> value =
             tokens_.subspan(value_range.begin, value_range.end - value_range.begin);
         const SourcePosition position =
             value.empty() ? tokens_[colon].position : value.front().position;
+        if (important && source_ == DeclarationSource::keyframe) {
+            warn(position, "a declaration with !important has no effect in a keyframe");
+            return {};
+        }
         const bool uses_var = has_var(value);
         if (!is_custom && !uses_var && css_wide_keyword(value) == CssWideKeyword::none) {
             if (const std::expected<void, ValueResult> applied = check(property, value); !applied) {
@@ -246,6 +262,8 @@ class DeclarationParser {
                 if (!keeps_value(applied.error())) {
                     return {};
                 }
+            } else if (source_ == DeclarationSource::keyframe) {
+                warn_lost_part(name_tokens, property);
             }
         }
         return out_->push_back(Declaration{
@@ -264,6 +282,48 @@ class DeclarationParser {
   private:
     void warn(SourcePosition position, std::string_view message) const noexcept {
         diagnostics_.report(Severity::warning, position, message);
+    }
+
+    // Warns when a part of a shorthand that check() read has no effect in a
+    // keyframe.
+    void warn_lost_part(std::span<const Token> name, Property property) const noexcept {
+        const std::string_view part = lost_keyframe_part(property, checked_style_);
+        if (!part.empty()) {
+            warn(name.front().position, MessageBuilder()
+                                            .append("the ")
+                                            .append(part)
+                                            .append(" of '")
+                                            .append(source_text(name))
+                                            .append("' has no effect in a keyframe")
+                                            .view());
+        }
+    }
+
+    // Removes a !important from the end of a value. Gives true when it had one.
+    [[nodiscard]] bool take_important(TokenRange& value) const noexcept {
+        if (value.end - value.begin < 2 || !is_ident(tokens_[value.end - 1], "important")) {
+            return false;
+        }
+        const TokenRange before =
+            trim(tokens_, TokenRange{.begin = value.begin, .end = value.end - 1});
+        if (before.empty() || !is_delim(tokens_[before.end - 1], '!')) {
+            return false;
+        }
+        value = trim(tokens_, TokenRange{.begin = value.begin, .end = before.end - 1});
+        return true;
+    }
+
+    // The end of the warning for a property that cannot be here, or nothing.
+    [[nodiscard]] std::string_view name_problem(bool is_custom, bool is_known,
+                                                Property property) const noexcept {
+        if (!is_custom && !is_known) {
+            return "' is not supported";
+        }
+        if (source_ == DeclarationSource::keyframe &&
+            (is_custom || !has_keyframe_effect(property))) {
+            return "' has no effect in a keyframe";
+        }
+        return {};
     }
 
     // True when the item at the start of `range`, with its first '{' at
@@ -692,6 +752,7 @@ class StyleSheetParser {
         const Token& keyword = tokens_[range.begin];
         const bool is_font_face = equals_ignoring_ascii_case(keyword.value, "font-face");
         const bool is_property = equals_ignoring_ascii_case(keyword.value, "property");
+        const bool is_keyframes = equals_ignoring_ascii_case(keyword.value, "keyframes");
         if (equals_ignoring_ascii_case(keyword.value, "media")) {
             return parse_media_rule(range, context);
         }
@@ -701,7 +762,7 @@ class StyleSheetParser {
         if (equals_ignoring_ascii_case(keyword.value, "supports")) {
             return parse_supports_rule(range, context);
         }
-        if (context.in_style_rule && (is_font_face || is_property)) {
+        if (context.in_style_rule && (is_font_face || is_property || is_keyframes)) {
             warn(keyword.position, MessageBuilder()
                                        .append("the at-rule '")
                                        .append(keyword.text)
@@ -711,6 +772,9 @@ class StyleSheetParser {
         }
         if (is_property) {
             return parse_property_rule(range, context);
+        }
+        if (is_keyframes) {
+            return parse_keyframes_rule(range, context);
         }
         if (!is_font_face) {
             return declarations.skip_at_rule(range);
@@ -947,6 +1011,132 @@ class StyleSheetParser {
                 .layer = context.layer,
             })
             .transform([&rule] noexcept { return rule.end; });
+    }
+
+    // Reads an @keyframes rule at the start of `range`, and gives the index
+    // after it. A keyframe that is not valid does not go into the rule.
+    std::expected<std::size_t, Error> parse_keyframes_rule(TokenRange range,
+                                                           const BlockContext& context) noexcept {
+        const Token& keyword = tokens_[range.begin];
+        const AtRule rule = read_at_rule(range);
+        if (!rule.has_block) {
+            warn(keyword.position, "the @keyframes rule has no block: it has no effect");
+            return rule.end;
+        }
+        const std::string_view name = rule.prelude.end == rule.prelude.begin + 1
+                                          ? keyframes_name(tokens_[rule.prelude.begin])
+                                          : std::string_view();
+        if (name.empty()) {
+            warn(keyword.position, "the @keyframes rule needs one name that is not a keyword such "
+                                   "as none or inherit: it has no effect");
+            return rule.end;
+        }
+        DeclarationParser declarations(DeclarationSource::keyframe, tokens_, diagnostics_,
+                                       sheet_->declarations_, math_);
+        const auto first = static_cast<std::uint32_t>(sheet_->keyframes_.size());
+        for (std::size_t index = rule.block.begin; index < rule.block.end;) {
+            const TokenRange rest =
+                trim(tokens_, TokenRange{.begin = index, .end = rule.block.end});
+            if (rest.empty()) {
+                break;
+            }
+            if (tokens_[rest.begin].type == TokenType::at_keyword) {
+                index = declarations.skip_at_rule(rest);
+                continue;
+            }
+            const std::expected<std::size_t, Error> next = parse_keyframe(rest, declarations);
+            if (!next) {
+                return next;
+            }
+            index = *next;
+        }
+        return sheet_->keyframes_rules_
+            .push_back(KeyframesRule{
+                .name = name,
+                .first_keyframe = first,
+                .keyframe_count = static_cast<std::uint32_t>(sheet_->keyframes_.size()) - first,
+                .media_block = context.media_block,
+                .layer = context.layer,
+            })
+            .transform([&rule] noexcept { return rule.end; });
+    }
+
+    // Reads the keyframe at the start of `range`, such as "50% { width: 1px }",
+    // and gives the index after it.
+    std::expected<std::size_t, Error> parse_keyframe(TokenRange range,
+                                                     DeclarationParser& declarations) noexcept {
+        const std::size_t open = find_top_level(tokens_, range, TokenType::open_curly);
+        const std::size_t end =
+            open == range.end ? range.end : std::min(block_end(tokens_, open), range.end);
+        const std::span<const Token> selector =
+            tokens_of(trim(tokens_, TokenRange{.begin = range.begin, .end = open}));
+        const std::size_t first_keyframe = sheet_->keyframes_.size();
+        const std::expected<bool, Error> valid = parse_keyframe_selector(selector);
+        if (!valid) {
+            return std::unexpected(valid.error());
+        }
+        if (!*valid || open == range.end) {
+            sheet_->keyframes_.truncate(first_keyframe);
+            MessageBuilder message;
+            message.append("the keyframe selector '");
+            write_tokens(selector, message);
+            message.append("' is not valid: use from, to, or percentages from 0% to 100%, "
+                           "separated by commas");
+            warn(tokens_[range.begin].position, message.view());
+            return end;
+        }
+        const auto first = static_cast<std::uint32_t>(sheet_->declarations_.size());
+        if (const std::expected<std::size_t, Error> parsed =
+                declarations.parse(content_of(open, end));
+            !parsed) {
+            return parsed;
+        }
+        const auto count = static_cast<std::uint32_t>(sheet_->declarations_.size()) - first;
+        for (Keyframe& keyframe : sheet_->keyframes_.span().subspan(first_keyframe)) {
+            keyframe.first_declaration = first;
+            keyframe.declaration_count = count;
+        }
+        return end;
+    }
+
+    // Adds a keyframe with no declarations for each place of a keyframe
+    // selector. Gives false when the selector is not valid.
+    std::expected<bool, Error> parse_keyframe_selector(std::span<const Token> selector) noexcept {
+        constexpr double percent = 100.0;
+        bool needs_place = true;
+        for (const Token& token : selector) {
+            if (token.type == TokenType::whitespace) {
+                continue;
+            }
+            if (!needs_place) {
+                if (token.type != TokenType::comma) {
+                    return false;
+                }
+                needs_place = true;
+                continue;
+            }
+            double place = 0.0;
+            if (is_ident(token, "to")) {
+                place = percent;
+            } else if (token.type == TokenType::percentage) {
+                place = token.number;
+            } else if (!is_ident(token, "from")) {
+                return false;
+            }
+            if (place < 0.0 || place > percent) {
+                return false;
+            }
+            if (const std::expected<void, Error> added = sheet_->keyframes_.push_back(Keyframe{
+                    .offset = static_cast<float>(place / percent),
+                    .first_declaration = 0,
+                    .declaration_count = 0,
+                });
+                !added) {
+                return std::unexpected(added.error());
+            }
+            needs_place = false;
+        }
+        return !needs_place;
     }
 
     // The descriptors of an @property rule.
@@ -2411,7 +2601,8 @@ StyleSheet::StyleSheet(const HostAllocator& allocator, rkui_memory_tag tag) noex
       simple_selectors_(allocator, tag), compounds_(allocator, tag), selectors_(allocator, tag),
       declarations_(allocator, tag), rules_(allocator, tag), media_nodes_(allocator, tag),
       media_blocks_(allocator, tag), layer_uses_(allocator, tag), property_rules_(allocator, tag),
-      font_faces_(allocator, tag), font_sources_(allocator, tag), link_media_text_(allocator, tag),
+      keyframes_rules_(allocator, tag), keyframes_(allocator, tag), font_faces_(allocator, tag),
+      font_sources_(allocator, tag), link_media_text_(allocator, tag),
       link_media_decoded_(allocator, tag), link_media_tokens_(allocator, tag) {}
 
 bool StyleSheet::block_matches(std::uint32_t block, const Viewport& viewport) const noexcept {

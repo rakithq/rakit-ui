@@ -87,6 +87,11 @@ sample (right).*
   screens. A binding can give the place of an item, as in
   `style="grid-column: {{item.x}} / span {{item.width}}"`
   ([ADR 0024](docs/adr/0024-css-grid-layout.md)).
+- Motion: `transition`, and `@keyframes` with `animation`, for colors,
+  `opacity`, `transform`, sizes and more, with `steps()` for sprite sheets.
+  The game gives the time, so it can pause them, and
+  `data-on-animationend` calls it at the end of an animation
+  ([ADR 0025](docs/adr/0025-css-keyframe-animations.md)).
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.

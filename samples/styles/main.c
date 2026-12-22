@@ -2,7 +2,8 @@
  * Styles: styles.html shows each visual style of the library (borders and
  * radii, shadows, gradients, images, nine-slice frames, opacity, transforms
  * and text shadows), drawn with the SDL3 GPU backend and its reference
- * shaders. A tile lifts with CSS transitions when the mouse is over it.
+ * shaders. A tile lifts with CSS transitions when the mouse is over it. A
+ * loading spinner and a damage number move with CSS animations.
  * F1 turns the debug overlay on and off: the outline of each element, the
  * margin, border, padding and content of the element under the mouse, and
  * the focus.
@@ -14,10 +15,10 @@
  *                                when FILE ends in ".png", else BMP);
  *                                with --overlay, the debug overlay is on;
  *                                with X Y SECONDS, the pointer is at X, Y
- *                                and the transitions ran for SECONDS; with
- *                                press, the primary button is down there;
- *                                with wheel DY, the wheel scrolled DY px
- *                                there
+ *                                and the transitions and animations ran for
+ *                                SECONDS; with press, the primary button is
+ *                                down there; with wheel DY, the wheel
+ *                                scrolled DY px there
  */
 #include "rakit_ui.h"
 #include "rakit_ui_debug.h"
@@ -31,7 +32,7 @@
 #include <string.h>
 
 #define WINDOW_WIDTH 800
-#define WINDOW_HEIGHT 450
+#define WINDOW_HEIGHT 544
 /* The px that one notch of the mouse wheel scrolls. */
 #define WHEEL_STEP 48.0f
 /* The key that turns the debug overlay on and off. */

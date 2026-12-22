@@ -141,6 +141,20 @@ constexpr std::array<PropertyInfo, property_count> properties = {
         .property = Property::transition_timing_function,
     },
     PropertyInfo{.name = "transition-delay", .property = Property::transition_delay},
+    PropertyInfo{.name = "animation-name", .property = Property::animation_name},
+    PropertyInfo{.name = "animation-duration", .property = Property::animation_duration},
+    PropertyInfo{
+        .name = "animation-timing-function",
+        .property = Property::animation_timing_function,
+    },
+    PropertyInfo{.name = "animation-delay", .property = Property::animation_delay},
+    PropertyInfo{
+        .name = "animation-iteration-count",
+        .property = Property::animation_iteration_count,
+    },
+    PropertyInfo{.name = "animation-direction", .property = Property::animation_direction},
+    PropertyInfo{.name = "animation-fill-mode", .property = Property::animation_fill_mode},
+    PropertyInfo{.name = "animation-play-state", .property = Property::animation_play_state},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -158,6 +172,7 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "overflow", .property = Property::overflow},
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
+    PropertyInfo{.name = "animation", .property = Property::animation},
     PropertyInfo{.name = "inset", .property = Property::inset},
     PropertyInfo{.name = "grid-template", .property = Property::grid_template},
     PropertyInfo{.name = "grid-row", .property = Property::grid_row},
@@ -420,6 +435,16 @@ constexpr std::array<Property, transition_longhand_count> transition_longhands =
     Property::transition_duration,
     Property::transition_timing_function,
     Property::transition_delay,
+};
+constexpr std::array<Property, animation_longhand_count> animation_longhands = {
+    Property::animation_name,
+    Property::animation_duration,
+    Property::animation_timing_function,
+    Property::animation_delay,
+    Property::animation_iteration_count,
+    Property::animation_direction,
+    Property::animation_fill_mode,
+    Property::animation_play_state,
 };
 constexpr std::array<Property, corner_count> radius_longhands = {
     Property::border_top_left_radius,
@@ -3400,6 +3425,16 @@ std::expected<float, ValueResult> parse_duration(const Token& token) noexcept {
     return time;
 }
 
+// True for a CSS-wide keyword or default: a <custom-ident> cannot be one.
+bool is_reserved_name(std::string_view name) noexcept {
+    constexpr std::array<std::string_view, 6> reserved = {
+        "inherit", "initial", "unset", "default", "revert", "revert-layer",
+    };
+    return std::ranges::any_of(reserved, [name](std::string_view word) noexcept {
+        return equals_ignoring_ascii_case(name, word);
+    });
+}
+
 // An item of transition-property: all, none, a property name, or a name that
 // the library does not know.
 std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token& token) noexcept {
@@ -3416,14 +3451,8 @@ std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token
             .name = {},
         };
     }
-    // A <custom-ident> cannot be a CSS-wide keyword or default.
-    constexpr std::array<std::string_view, 6> reserved = {
-        "inherit", "initial", "unset", "default", "revert", "revert-layer",
-    };
-    for (const std::string_view word : reserved) {
-        if (is_ident(token, word)) {
-            return std::unexpected(ValueResult::invalid);
-        }
+    if (is_reserved_name(token.value)) {
+        return std::unexpected(ValueResult::invalid);
     }
     const std::expected<Property, ValueResult> property = find_property(token.value);
     if (!property) {
@@ -3568,34 +3597,236 @@ read_any_item(Property property, std::span<const Token> item, LinearPoints* poin
                                             : read_longhand_item(property, item, points);
 }
 
-// Checks each item of a transition value, and keeps its tokens in the
-// style: the cascade reads the items when it needs them.
-std::expected<void, ValueResult> apply_transition(Property property, std::span<const Token> value,
-                                                  Style& style) noexcept {
-    std::size_t count = 0;
-    bool has_none = false;
-    for (std::size_t position = 0; position < value.size() || count == 0;) {
-        const std::span<const Token> item = next_item(value, position);
-        const std::expected<TransitionItem, ValueResult> read =
-            read_any_item(property, item, nullptr);
-        if (!read) {
-            return std::unexpected(read.error());
+constexpr std::array<std::pair<std::string_view, AnimationDirection>, 4> animation_direction_words =
+    {
+        {
+            {"normal", AnimationDirection::normal},
+            {"reverse", AnimationDirection::reverse},
+            {"alternate", AnimationDirection::alternate},
+            {"alternate-reverse", AnimationDirection::alternate_reverse},
+        },
+};
+
+constexpr std::array<std::pair<std::string_view, AnimationFill>, 4> animation_fill_words = {
+    {
+        {"none", AnimationFill::none},
+        {"forwards", AnimationFill::forwards},
+        {"backwards", AnimationFill::backwards},
+        {"both", AnimationFill::both},
+    },
+};
+
+// The words of animation-play-state: true for paused.
+constexpr std::array<std::pair<std::string_view, bool>, 2> play_state_words = {
+    {
+        {"running", false},
+        {"paused", true},
+    },
+};
+
+// animation-iteration-count: infinite, or a number of 0 or more.
+std::expected<float, ValueResult> parse_iterations(const Token& token) noexcept {
+    return is_ident(token, "infinite") ? std::numeric_limits<float>::infinity()
+                                       : parse_factor(token);
+}
+
+// An item of animation-name: none (an empty name), or the name of an
+// @keyframes rule.
+std::expected<std::string_view, ValueResult> parse_animation_name(const Token& token) noexcept {
+    if (is_ident(token, "none")) {
+        return std::string_view();
+    }
+    const std::string_view name = keyframes_name(token);
+    if (name.empty()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return name;
+}
+
+// Sets the part of the animation longhand `longhand` in `result` from one
+// token.
+std::expected<void, ValueResult> read_animation_part(Property longhand, const Token& token,
+                                                     AnimationItem& result) noexcept {
+    switch (longhand) {
+    case Property::animation_name:
+        return use_value(parse_animation_name(token), result.name);
+    case Property::animation_duration:
+        return use_value(parse_duration(token), result.duration);
+    case Property::animation_delay:
+        return use_value(parse_time(token), result.delay);
+    case Property::animation_iteration_count:
+        return use_value(parse_iterations(token), result.iterations);
+    case Property::animation_direction:
+        return use_value(parse_keyword(token, animation_direction_words), result.direction);
+    case Property::animation_fill_mode:
+        return use_value(parse_keyword(token, animation_fill_words), result.fill);
+    case Property::animation_play_state:
+        return use_value(parse_keyword(token, play_state_words), result.paused);
+    default:
+        return std::unexpected(ValueResult::invalid);
+    }
+}
+
+// Reads one item of the animation shorthand: its parts in any order. Each
+// token goes to the first longhand that accepts it and has no value yet, and
+// the name comes last (CSS Animations 1, section 3.9).
+std::expected<AnimationItem, ValueResult> read_animation_shorthand(std::span<const Token> item,
+                                                                   LinearPoints* points) noexcept {
+    constexpr std::array<Property, 7> order = {
+        Property::animation_duration,
+        Property::animation_delay,
+        Property::animation_iteration_count,
+        Property::animation_direction,
+        Property::animation_fill_mode,
+        Property::animation_play_state,
+        Property::animation_name,
+    };
+    Components parts;
+    if (!parts.split(item) || parts.size() == 0) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    AnimationItem result;
+    std::array<bool, order.size()> used{};
+    bool has_easing = false;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        if (!has_easing) {
+            if (const std::expected<Easing, ValueResult> easing =
+                    parse_timing(parts[index], points);
+                easing) {
+                result.easing = *easing;
+                has_easing = true;
+                continue;
+            }
         }
-        has_none = has_none || read->target.kind == TransitionTargetKind::none;
+        const Token* single = parts.single(index);
+        // auto is a keyword of a scroll animation in the shorthand, so a
+        // browser does not take it as a name.
+        if (single == nullptr || is_ident(*single, "auto")) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        std::size_t place = 0;
+        while (place < order.size() &&
+               (used.at(place) || !read_animation_part(order.at(place), *single, result))) {
+            // A first time that is negative is no delay.
+            place = order.at(place) == Property::animation_duration && !used.at(place) &&
+                            single->type == TokenType::dimension
+                        ? order.size()
+                        : place + 1;
+        }
+        if (place == order.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        used.at(place) = true;
+    }
+    return result;
+}
+
+// Reads one item of the value of the animation shorthand (`property` is
+// Property::animation) or of a longhand.
+std::expected<AnimationItem, ValueResult> read_any_animation_item(Property property,
+                                                                  std::span<const Token> item,
+                                                                  LinearPoints* points) noexcept {
+    if (property == Property::animation) {
+        return read_animation_shorthand(item, points);
+    }
+    AnimationItem result;
+    if (property == Property::animation_timing_function) {
+        Components parts;
+        if (!parts.split(item) || parts.size() != 1) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<Easing, ValueResult> easing = parse_timing(parts[0], points);
+        if (!easing) {
+            return std::unexpected(easing.error());
+        }
+        result.easing = *easing;
+        return result;
+    }
+    if (item.size() != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (const std::expected<void, ValueResult> read =
+            read_animation_part(property, item[0], result);
+        !read) {
+        return std::unexpected(read.error());
+    }
+    return result;
+}
+
+// Calls `check` with each item of a list with commas, until it gives an
+// error. Gives the number of items.
+template <class Check>
+std::expected<std::size_t, ValueResult> check_items(std::span<const Token> value,
+                                                    Check check) noexcept {
+    std::size_t count = 0;
+    for (std::size_t position = 0; position < value.size() || count == 0;) {
+        const std::expected<void, ValueResult> checked = check(next_item(value, position));
+        if (!checked) {
+            return std::unexpected(checked.error());
+        }
         ++count;
         // A comma at the end leaves an empty item.
         if (position == value.size() && value.back().type == TokenType::comma) {
             return std::unexpected(ValueResult::invalid);
         }
     }
-    // none is a value of its own, not an item of a list.
-    if (has_none && count > 1) {
-        return std::unexpected(ValueResult::invalid);
+    return count;
+}
+
+// Checks each item of an animation value, and keeps its tokens in the style,
+// as apply_transition() does.
+std::expected<void, ValueResult> apply_animation(Property property, std::span<const Token> value,
+                                                 Style& style) noexcept {
+    const std::expected<std::size_t, ValueResult> count = check_items(
+        value,
+        [property](std::span<const Token> item) noexcept -> std::expected<void, ValueResult> {
+            const std::expected<AnimationItem, ValueResult> read =
+                read_any_animation_item(property, item, nullptr);
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            return {};
+        });
+    if (!count) {
+        return std::unexpected(count.error());
     }
-    const TransitionTokens tokens{
+    const ListTokens tokens{
         .data = value.data(),
         .size = static_cast<std::uint32_t>(value.size()),
-        .shorthand = property == Property::transition,
+        .shorthand = property == Property::animation ? 1U : 0U,
+    };
+    for (const Property longhand : longhands_of(property)) {
+        animation_tokens(style, longhand) = tokens;
+    }
+    return {};
+}
+
+// Checks each item of a transition value, and keeps its tokens in the
+// style: the cascade reads the items when it needs them.
+std::expected<void, ValueResult> apply_transition(Property property, std::span<const Token> value,
+                                                  Style& style) noexcept {
+    bool has_none = false;
+    const std::expected<std::size_t, ValueResult> count = check_items(
+        value, [&](std::span<const Token> item) noexcept -> std::expected<void, ValueResult> {
+            const std::expected<TransitionItem, ValueResult> read =
+                read_any_item(property, item, nullptr);
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            has_none = has_none || read->target.kind == TransitionTargetKind::none;
+            return {};
+        });
+    if (!count) {
+        return std::unexpected(count.error());
+    }
+    // none is a value of its own, not an item of a list.
+    if (has_none && *count > 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const ListTokens tokens{
+        .data = value.data(),
+        .size = static_cast<std::uint32_t>(value.size()),
+        .shorthand = property == Property::transition ? 1U : 0U,
     };
     for (const Property longhand : longhands_of(property)) {
         transition_tokens(style, longhand) = tokens;
@@ -3928,6 +4159,8 @@ std::span<const Property> longhands_of(Property property) noexcept {
         return radius_longhands;
     case Property::transition:
         return transition_longhands;
+    case Property::animation:
+        return animation_longhands;
     case Property::margin_inline:
         return margin_inline_longhands;
     case Property::margin_block:
@@ -4251,6 +4484,27 @@ std::string_view expected_value(Property property) noexcept {
     case Property::transition:
         return "transitions of a property, a duration, a timing function and a delay, "
                "separated by commas";
+    case Property::animation_name:
+        return "none, or names of @keyframes rules, separated by commas";
+    case Property::animation_duration:
+        return "times of 0 or more in s or ms, separated by commas";
+    case Property::animation_timing_function:
+        return "timing functions such as ease, linear, cubic-bezier(), steps() or linear() "
+               "with up to 128 points, separated by commas";
+    case Property::animation_delay:
+        return "times in s or ms, separated by commas";
+    case Property::animation_iteration_count:
+        return "infinite, or numbers of 0 or more, separated by commas";
+    case Property::animation_direction:
+        return "normal, reverse, alternate or alternate-reverse, separated by commas";
+    case Property::animation_fill_mode:
+        return "none, forwards, backwards or both, separated by commas";
+    case Property::animation_play_state:
+        return "running or paused, separated by commas";
+    case Property::animation:
+        return "animations of the name of an @keyframes rule, a duration, a timing function, a "
+               "delay, a count or infinite, a direction, a fill mode and a play state, "
+               "separated by commas";
     }
     return {};
 }
@@ -4343,6 +4597,16 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     case Property::transition_delay:
     case Property::transition:
         return apply_transition(property, value, style);
+    case Property::animation_name:
+    case Property::animation_duration:
+    case Property::animation_timing_function:
+    case Property::animation_delay:
+    case Property::animation_iteration_count:
+    case Property::animation_direction:
+    case Property::animation_fill_mode:
+    case Property::animation_play_state:
+    case Property::animation:
+        return apply_animation(property, value, style);
     case Property::grid_template_columns:
     case Property::grid_template_rows:
     case Property::grid_auto_columns:
@@ -4679,6 +4943,18 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
         std::span(target.transitions)[index] = std::span(from.transitions)[index];
         return;
     }
+    case Property::animation_name:
+    case Property::animation_duration:
+    case Property::animation_timing_function:
+    case Property::animation_delay:
+    case Property::animation_iteration_count:
+    case Property::animation_direction:
+    case Property::animation_fill_mode:
+    case Property::animation_play_state: {
+        const std::size_t index = side_of(Property::animation_name);
+        std::span(target.animations)[index] = std::span(from.animations)[index];
+        return;
+    }
     default:
         return;
     }
@@ -4898,7 +5174,7 @@ std::string_view keyword_name(Alignment value) noexcept {
     return "baseline";
 }
 
-std::size_t transition_item_count(const TransitionTokens& value) noexcept {
+std::size_t list_item_count(const ListTokens& value) noexcept {
     const std::span<const Token> tokens = value.tokens();
     std::size_t count = 0;
     for (std::size_t position = 0; position < tokens.size() || count == 0;) {
@@ -4908,17 +5184,48 @@ std::size_t transition_item_count(const TransitionTokens& value) noexcept {
     return count;
 }
 
-TransitionItem read_transition_item(const TransitionTokens& value, Property longhand,
-                                    std::size_t index, LinearPoints* points) noexcept {
-    const std::span<const Token> tokens = value.tokens();
-    if (tokens.empty()) {
-        return TransitionItem{};
-    }
+namespace {
+
+// The tokens of the item `index` of a value with tokens.
+std::span<const Token> item_at(const ListTokens& value, std::size_t index) noexcept {
     std::size_t position = 0;
     std::span<const Token> item;
     for (std::size_t number = 0; number <= index; ++number) {
-        item = next_item(tokens, position);
+        item = next_item(value.tokens(), position);
     }
+    return item;
+}
+
+} // namespace
+
+bool is_reserved_animation_name(std::string_view name) noexcept {
+    return is_reserved_name(name) || equals_ignoring_ascii_case(name, "none");
+}
+
+std::string_view keyframes_name(const Token& token) noexcept {
+    // The tokenizer keeps the escapes of a string, so a name with a
+    // backslash would not be the name that the author sees.
+    const bool is_string = token.type == TokenType::string && !token.value.contains('\\');
+    const bool is_name = token.type == TokenType::ident && !is_reserved_animation_name(token.value);
+    return is_string || is_name ? token.value : std::string_view();
+}
+
+AnimationItem read_animation_item(const ListTokens& value, Property longhand, std::size_t index,
+                                  LinearPoints* points) noexcept {
+    if (value.tokens().empty()) {
+        return AnimationItem{};
+    }
+    const std::expected<AnimationItem, ValueResult> read = read_any_animation_item(
+        value.shorthand ? Property::animation : longhand, item_at(value, index), points);
+    return read ? *read : AnimationItem{};
+}
+
+TransitionItem read_transition_item(const ListTokens& value, Property longhand, std::size_t index,
+                                    LinearPoints* points) noexcept {
+    if (value.tokens().empty()) {
+        return TransitionItem{};
+    }
+    const std::span<const Token> item = item_at(value, index);
     const std::expected<TransitionItem, ValueResult> read =
         read_any_item(value.shorthand ? Property::transition : longhand, item, points);
     if (!read) {

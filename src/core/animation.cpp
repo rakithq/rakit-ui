@@ -3,6 +3,7 @@
 #include "core/color.hpp"
 #include "core/color_mixes.hpp"
 #include "core/color_space.hpp"
+#include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/length.hpp"
 #include "core/length_formulas.hpp"
@@ -617,6 +618,15 @@ void read_color(Property property, const Style& style, AnimatedValue& value) noe
 
 } // namespace
 
+bool is_rendered(const Dom& dom, std::span<const Style> styles, NodeIndex node) noexcept {
+    for (NodeIndex index = node; index != no_node; index = dom.nodes()[index].parent) {
+        if (styles[index].display == Display::none) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool is_animatable(Property property) noexcept {
     return kind_of(property) != ValueKind::none;
 }
@@ -642,10 +652,11 @@ bool same_layout(const Style& before, const Style& after) noexcept {
             copy_value(property, before, looks);
         }
     }
-    // The settings of the transitions and the custom properties point into
-    // the token and property lists of each cascade: the values that they give
-    // are in the other fields.
+    // The settings of the transitions and animations and the custom properties
+    // point into the token and property lists of each cascade: the values that
+    // they give are in the other fields.
     looks.transitions = before.transitions;
+    looks.animations = before.animations;
     looks.first_custom = before.first_custom;
     looks.inherited_custom_count = before.inherited_custom_count;
     looks.custom_count = before.custom_count;

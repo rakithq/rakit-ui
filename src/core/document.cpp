@@ -487,12 +487,25 @@ Document::create(Dom source, StyleSheetList sheet_list, std::span<const StyleShe
     if (!bound_of_source) {
         return std::unexpected(bound_of_source.error());
     }
-    return allocator.create<Document>(
+    const std::expected<Document*, Error> document = allocator.create<Document>(
         RKUI_MEMORY_TAG_DOCUMENT, std::move(source), std::move(*plan), std::move(*tree),
         std::move(sheet_list), std::move(*quiet_sheets), std::move(*inline_styles),
         std::move(*computed), std::move(*content), std::move(*places), std::move(boxes),
         std::move(scratch), std::move(states), std::move(*controls), std::move(*bound_of_source),
         std::move(*formulas), allocator);
+    if (document) {
+        Document& self = **document;
+        if (const std::expected<void, Error> started =
+                self.change_motion({}, self.computed_, self.tree_.dom, {}, {}, {});
+            !started) {
+            allocator.destroy(*document, RKUI_MEMORY_TAG_DOCUMENT);
+            return std::unexpected(started.error());
+        }
+        self.styled_viewport_ = viewport;
+        self.animations_.start_at_next_advance();
+        self.needs_shown_ = !self.animations_.empty();
+    }
+    return document;
 }
 
 std::expected<Document::Presentation, Error>
@@ -543,6 +556,7 @@ void Document::take(Presentation presentation, const Viewport& viewport) noexcep
     content_from_shown_ = false;
     needs_layout_ = true;
     needs_restyle_ = false;
+    styled_viewport_ = viewport;
     note_styled_states();
     // The document has its new styles now. A failure only leaves the
     // values of the transitions out until the next advance(), which tries
@@ -552,23 +566,138 @@ void Document::take(Presentation presentation, const Viewport& viewport) noexcep
     }
 }
 
-std::expected<void, Error> Document::change_transitions(std::span<const Style> after,
-                                                        const Dom& dom,
-                                                        std::span<const NodeIndex> remap,
-                                                        std::span<const LayoutBox> boxes) noexcept {
+std::expected<void, Error>
+Document::change_motion_from_shown(const ComputedStyles& after, const Dom& dom,
+                                   std::span<const NodeIndex> remap,
+                                   std::span<const LayoutBox> boxes) noexcept {
+    Array<Style> copy(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    const std::expected<std::span<const Style>, Error> before = styles_before_change(copy);
+    if (!before) {
+        return std::unexpected(before.error());
+    }
+    return change_motion(*before, after, dom, remap, boxes, {});
+}
+
+std::expected<std::span<const Style>, Error>
+Document::styles_before_change(Array<Style>& copy) const noexcept {
+    if (animations_.values().empty()) {
+        return styles();
+    }
+    if (transitions_.any_property(needs_cascade)) {
+        // The values that depend on these transitions need a cascade too, with
+        // the states and the viewport of the last one.
+        const std::expected<Array<StyleOverride>, Error> overrides =
+            transitions_.overrides({}, allocator_);
+        if (!overrides) {
+            return std::unexpected(overrides.error());
+        }
+        const std::span<const std::uint8_t> states =
+            styled_states_.empty() ? states_.span() : styled_states_.span();
+        std::expected<ComputedStyles, Error> computed = compute_styles(
+            tree_.dom, inline_styles_, sheets_.span(), DiagnosticSink::none(), styled_viewport_,
+            allocator_, ElementStates{.bits = states, .all = 0, .tested = {}}, nullptr,
+            overrides->span(), &computed_.color_mixes(), formulas_.get());
+        if (!computed) {
+            return std::unexpected(computed.error());
+        }
+        copy = computed->release_styles();
+        point_lists(copy.span(), computed_.styles());
+        return copy.span();
+    }
+    if (const std::expected<void, Error> copied = copy.append(computed_.styles()); !copied) {
+        return std::unexpected(copied.error());
+    }
+    ColorMixResolver mixes(computed_.color_mixes());
+    transitions_.apply(copy.span(), tree_.dom.nodes(), mixes, styled_viewport_.pixel_ratio);
+    return copy.span();
+}
+
+std::expected<void, Error> Document::change_motion(std::span<const Style> before,
+                                                   const ComputedStyles& after, const Dom& dom,
+                                                   std::span<const NodeIndex> remap,
+                                                   std::span<const LayoutBox> boxes,
+                                                   std::span<const NodeIndex> nodes) noexcept {
+    std::expected<Array<Animations::Animation>, Error> animations =
+        animations_.after_change(after.keyframes(), after.styles(), dom, remap);
+    if (!animations) {
+        return std::unexpected(animations.error());
+    }
+    Array<NodeProperty> animated(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    for (const StyleOverride& value : animations_.values()) {
+        const NodeIndex node = remap.empty() ? value.node : remap[value.node];
+        if (const std::expected<void, Error> added =
+                animated.push_back(NodeProperty{.node = node, .property = value.property});
+            !added) {
+            return added;
+        }
+    }
+    if (const std::expected<void, Error> added =
+            Animations::add_properties(animations->span(), after.keyframes(), animated);
+        !added) {
+        return added;
+    }
+    std::ranges::sort(animated.span());
     const std::expected<bool, Error> changed = transitions_.change_styles(Transitions::StyleChange{
-        .before = styles(),
-        .after = after,
+        .before = before,
+        .after = after.styles(),
         .remap = remap,
         .dom = &dom,
         .boxes = boxes,
-        .nodes = {},
+        .nodes = nodes,
+        .animated = animated.span(),
         .formulas = formulas_.get(),
     });
     if (!changed) {
         return std::unexpected(changed.error());
     }
+    animations_.take(std::move(*animations));
     return {};
+}
+
+bool Document::any_motion(bool (*test)(Property) noexcept) const noexcept {
+    return transitions_.any_property(test) ||
+           std::ranges::any_of(animations_.values(), [test](const StyleOverride& value) noexcept {
+               return test(value.property);
+           });
+}
+
+std::expected<Document::Presentation, Error>
+Document::present_motion(const Viewport& viewport) noexcept {
+    // The keyframes can have values that depend on a value of an animation,
+    // for example em on an animated font size, also of a parent. The next
+    // round computes them again. More rounds are only for such values in
+    // elements inside each other.
+    constexpr int max_rounds = 4;
+    for (int round = 1;; ++round) {
+        std::expected<Array<StyleOverride>, Error> overrides =
+            transitions_.overrides(animations_.values(), allocator_);
+        if (!overrides) {
+            return std::unexpected(overrides.error());
+        }
+        std::expected<Presentation, Error> presentation =
+            present(tree_.dom, inline_styles_, states_.span(), viewport, overrides->span());
+        if (!presentation || animations_.values().empty() || round == max_rounds) {
+            return presentation;
+        }
+        Array<StyleOverride> old(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+        if (const std::expected<void, Error> copied = old.append(animations_.values()); !copied) {
+            return std::unexpected(copied.error());
+        }
+        if (const std::expected<void, Error> sampled = animations_.sample(
+                presentation->computed.keyframes(), boxes_.span(), *formulas_.get());
+            !sampled) {
+            return std::unexpected(sampled.error());
+        }
+        const bool same = std::ranges::equal(
+            old.span(), animations_.values(),
+            [](const StyleOverride& first, const StyleOverride& second) noexcept {
+                return first.node == second.node && first.property == second.property &&
+                       same_animated(first.property, first.value, second.value);
+            });
+        if (same) {
+            return presentation;
+        }
+    }
 }
 
 std::expected<void, Error> Document::rebuild_content(std::span<const Style> styles) noexcept {
@@ -590,33 +719,30 @@ std::expected<void, Error> Document::rebuild_content(std::span<const Style> styl
 
 std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noexcept {
     needs_shown_ = true;
-    const bool layout_animated = transitions_.any_property(changes_layout);
+    if (const std::expected<void, Error> sampled =
+            animations_.sample(computed_.keyframes(), boxes_.span(), *formulas_.get());
+        !sampled) {
+        shown_.clear();
+        return sampled;
+    }
+    const bool layout_animated = any_motion(changes_layout);
     if (layout_animated || layout_animated_) {
         needs_layout_ = true;
     }
     layout_animated_ = layout_animated;
-    if (transitions_.any_property(needs_cascade)) {
+    if (any_motion(needs_cascade)) {
         // Other values depend on these properties, for example em on
         // font-size: the cascade computes the styles with the values of the
-        // transitions.
-        std::expected<Array<StyleOverride>, Error> overrides = transitions_.overrides(allocator_);
-        if (!overrides) {
-            shown_.clear();
-            return std::unexpected(overrides.error());
-        }
-        std::expected<Presentation, Error> presentation =
-            present(tree_.dom, inline_styles_, states_.span(), viewport, overrides->span());
+        // transitions and animations.
+        std::expected<Presentation, Error> presentation = present_motion(viewport);
         if (!presentation) {
             shown_.clear();
             return std::unexpected(presentation.error());
         }
         shown_ = presentation->computed.release_styles();
-        // The transition values of the shown styles can point into the
-        // tokens of the other cascade, which goes away here.
-        const std::span<const Style> computed = computed_.styles();
-        for (std::size_t index = 0; index < shown_.size(); ++index) {
-            shown_[index].transitions = computed[index].transitions;
-        }
+        // The list values of the shown styles can point into the tokens of
+        // the other cascade, which goes away here.
+        point_lists(shown_.span(), computed_.styles());
         inline_content_ = std::move(presentation->content);
         places_ = std::move(presentation->places);
         relayout_.clear();
@@ -633,12 +759,13 @@ std::expected<void, Error> Document::refresh_shown(const Viewport& viewport) noe
         content_from_shown_ = false;
     }
     shown_.clear();
-    if (!transitions_.empty()) {
+    if (!transitions_.empty() || !animations_.values().empty()) {
         if (const std::expected<void, Error> copied = shown_.append(computed_.styles()); !copied) {
             return copied;
         }
         ColorMixResolver mixes(computed_.color_mixes());
-        transitions_.apply(shown_.span(), tree_.dom.nodes(), mixes, viewport.pixel_ratio);
+        transitions_.apply(shown_.span(), tree_.dom.nodes(), mixes, viewport.pixel_ratio,
+                           animations_.values());
     }
     needs_shown_ = false;
     return {};
@@ -650,7 +777,12 @@ std::expected<bool, Error> Document::advance(double seconds, const Viewport& vie
     if (!moved) {
         return std::unexpected(moved.error());
     }
-    if (!*moved && !needs_shown_) {
+    const std::expected<bool, Error> animated = animations_.advance(seconds, computed_.keyframes());
+    if (!animated) {
+        needs_shown_ = needs_shown_ || *moved;
+        return std::unexpected(animated.error());
+    }
+    if (!*moved && !*animated && !needs_shown_) {
         return false;
     }
     paint_full_ = true;
@@ -686,7 +818,7 @@ std::expected<void, Error> Document::replace_style_sheets(StyleSheetList& list,
         return std::unexpected(places.error());
     }
     if (const std::expected<void, Error> changed =
-            change_transitions(computed->styles(), tree_.dom, {}, boxes_.span());
+            change_motion_from_shown(*computed, tree_.dom, {}, boxes_.span());
         !changed) {
         return changed;
     }
@@ -718,6 +850,7 @@ void Document::sweep_formulas() noexcept {
         keep_formulas(style, formulas);
     }
     transitions_.keep_formulas(formulas);
+    computed_.keyframes().keep_formulas(formulas);
     formulas.finish_sweep();
 }
 
@@ -739,7 +872,7 @@ std::expected<void, Error> Document::restyle(const Viewport& viewport, bool all)
         return std::unexpected(presentation.error());
     }
     if (const std::expected<void, Error> changed =
-            change_transitions(presentation->computed.styles(), tree_.dom, {}, boxes_.span());
+            change_motion_from_shown(presentation->computed, tree_.dom, {}, boxes_.span());
         !changed) {
         return changed;
     }
@@ -777,32 +910,36 @@ std::expected<bool, Error> Document::restyle_changed(const Viewport& viewport) n
         finish_restyle(viewport);
         return true;
     }
-    std::expected<StyleBackup, Error> backup = back_up_styles(again.span(), count);
+    Array<Style> copy(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
+    const std::expected<std::span<const Style>, Error> before = styles_before_change(copy);
+    if (!before) {
+        return false;
+    }
+    std::expected<StyleBackup, Error> backup = back_up_styles(*before, again.span(), count);
     if (!backup) {
         return false;
     }
     Array<NodeIndex> changed(allocator_, RKUI_MEMORY_TAG_DOCUMENT);
-    if (!changed.reserve(count) ||
-        !recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport,
-                          allocator_, ElementStates{.bits = states_.span(), .all = 0, .tested = {}},
-                          roots.span(), changed, formulas_.get())) {
-        // The full cascade makes all styles again.
-        put_back(*backup);
+    if (!changed.reserve(count)) {
         return false;
     }
-    const std::expected<bool, Error> transitions =
-        transitions_.change_styles(Transitions::StyleChange{
-            .before = backup->shown.span(),
-            .after = computed_.styles(),
-            .remap = {},
-            .dom = &tree_.dom,
-            .boxes = boxes_.span(),
-            .nodes = backup->nodes.span(),
-            .formulas = formulas_.get(),
-        });
-    if (!transitions) {
-        put_back(*backup);
-        return std::unexpected(transitions.error());
+    std::expected<KeyframeSet, Error> old_keyframes =
+        recompute_styles(computed_, tree_.dom, inline_styles_, sheets_.span(), viewport, allocator_,
+                         ElementStates{.bits = states_.span(), .all = 0, .tested = {}},
+                         roots.span(), changed, formulas_.get());
+    if (!old_keyframes) {
+        // The full cascade makes all styles again.
+        put_back(*backup, nullptr);
+        return false;
+    }
+    // The tokens can have a new place, and a failure below keeps the shown
+    // styles.
+    point_lists(shown_.span(), computed_.styles());
+    if (const std::expected<void, Error> motion = change_motion(
+            backup->shown.span(), computed_, tree_.dom, {}, boxes_.span(), backup->nodes.span());
+        !motion) {
+        put_back(*backup, &*old_keyframes);
+        return std::unexpected(motion.error());
     }
     const std::span<const Style> after = computed_.styles();
     const auto same = [&](std::size_t number) noexcept {
@@ -846,7 +983,8 @@ std::size_t Document::mark_restyle(Array<std::uint8_t>& roots,
 }
 
 std::expected<Document::StyleBackup, Error>
-Document::back_up_styles(std::span<const std::uint8_t> again, std::size_t count) const noexcept {
+Document::back_up_styles(std::span<const Style> shown, std::span<const std::uint8_t> again,
+                         std::size_t count) const noexcept {
     StyleBackup backup{
         .shown = Array<Style>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
         .computed = Array<Style>(allocator_, RKUI_MEMORY_TAG_DOCUMENT),
@@ -856,7 +994,6 @@ Document::back_up_styles(std::span<const std::uint8_t> again, std::size_t count)
         !backup.nodes.reserve(count)) {
         return std::unexpected(Error::out_of_memory);
     }
-    const std::span<const Style> shown = styles();
     for (NodeIndex index = 0; index < again.size(); ++index) {
         if (again[index] != 0) {
             backup.shown.push_back_within_capacity(shown[index]);
@@ -867,18 +1004,31 @@ Document::back_up_styles(std::span<const std::uint8_t> again, std::size_t count)
     return backup;
 }
 
-void Document::put_back(const StyleBackup& backup) noexcept {
+void Document::put_back(const StyleBackup& backup, KeyframeSet* keyframes) noexcept {
     ComputedStyles::Parts parts = computed_.release_parts();
     for (std::size_t number = 0; number < backup.nodes.size(); ++number) {
         parts.styles[backup.nodes[number]] = backup.computed[number];
     }
+    if (keyframes != nullptr) {
+        parts.keyframes = std::move(*keyframes);
+    }
+    // The tokens can have a new place since the backup.
+    parts.point_lists();
     computed_ = ComputedStyles(std::move(parts));
+    point_lists(shown_.span(), computed_.styles());
 }
 
 void Document::finish_restyle(const Viewport& viewport) noexcept {
     note_styled_states();
     needs_restyle_ = false;
     show_after_change(viewport);
+}
+
+void Document::point_lists(std::span<Style> styles, std::span<const Style> computed) noexcept {
+    for (std::size_t index = 0; index < styles.size(); ++index) {
+        styles[index].transitions = computed[index].transitions;
+        styles[index].animations = computed[index].animations;
+    }
 }
 
 void Document::show_after_change(const Viewport& viewport) noexcept {
@@ -1029,10 +1179,9 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
     if (!presentation) {
         return std::unexpected(presentation.error());
     }
-    if (const std::expected<void, Error> changed =
-            change_transitions(presentation->computed.styles(), tree->dom,
-                               structure ? std::span<const NodeIndex>() : remap,
-                               structure ? boxes_.span() : nodes->boxes.span());
+    if (const std::expected<void, Error> changed = change_motion_from_shown(
+            presentation->computed, tree->dom, structure ? std::span<const NodeIndex>() : remap,
+            structure ? boxes_.span() : nodes->boxes.span());
         !changed) {
         return std::unexpected(changed.error());
     }
@@ -1604,6 +1753,21 @@ void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept 
     }
 }
 
+std::expected<void, Error> Document::follow_boxes(const Viewport& viewport) noexcept {
+    if (!animations_.uses_other_boxes(boxes_.span())) {
+        return {};
+    }
+    if (any_motion(needs_cascade)) {
+        // The shown styles come with new inline content, which needs a layout:
+        // the next update makes both.
+        needs_shown_ = true;
+        return {};
+    }
+    // Only the transforms change, and they do not change the layout.
+    paint_full_ = true;
+    return refresh_shown(viewport);
+}
+
 std::expected<void, Error> Document::layout(const Viewport& viewport) noexcept {
     // The natural sizes are for the nodes of the last image pass; after a
     // bind that changed the nodes, the next pass has them.
@@ -1629,6 +1793,10 @@ std::expected<void, Error> Document::layout(const Viewport& viewport) noexcept {
         paint_full_ = true;
     }
     relayout_.clear();
+    if (const std::expected<void, Error> followed = follow_boxes(viewport); !followed) {
+        needs_layout_ = true;
+        return followed;
+    }
     scroll_inputs();
     needs_layout_ = false;
     return {};

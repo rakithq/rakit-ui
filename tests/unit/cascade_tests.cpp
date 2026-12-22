@@ -8,6 +8,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
+#include "core/keyframes.hpp"
 #include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/style.hpp"
@@ -176,7 +177,7 @@ class Cascade {
             roots[node_of(element_id)] = 1;
         }
         rakit::ui::Array<NodeIndex> changed(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-        const std::expected<void, Error> done = rakit::ui::recompute_styles(
+        const std::expected<rakit::ui::KeyframeSet, Error> done = rakit::ui::recompute_styles(
             *computed_, *dom_, *inline_, inputs_,
             Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator,
             rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed,

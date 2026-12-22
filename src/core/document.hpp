@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/animation.hpp"
+#include "core/animations.hpp"
 #include "core/array.hpp"
 #include "core/binding.hpp"
 #include "core/cascade.hpp"
@@ -14,6 +15,7 @@
 #include "core/grid.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
+#include "core/keyframes.hpp"
 #include "core/layout.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math.hpp"
@@ -108,8 +110,8 @@ class Document {
           sheet_path_views_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           node_images_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
-          shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
-          relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          animations_(allocator), shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
+          styled_tree_(empty_tree(allocator)), relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
           paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), grids_(allocator),
           shape_cache_(allocator), allocator_(allocator) {
         // The styles of a new document are from these states. Without
@@ -383,7 +385,7 @@ class Document {
     // memory; on failure, the next update tries again.
     std::expected<void, Error> layout(const Viewport& viewport) noexcept;
 
-    // Moves the time of the running transitions forward by `seconds`, and
+    // Moves the time of the transitions and animations forward by `seconds`, and
     // computes the shown styles again. Gives true when the shown styles
     // changed. Gives Error::out_of_memory when the host has no memory.
     std::expected<bool, Error> advance(double seconds, const Viewport& viewport) noexcept;
@@ -393,6 +395,15 @@ class Document {
         return transitions_.ended();
     }
     void clear_ended_transitions() noexcept { transitions_.clear_ended(); }
+    // The animations that came to their end since the last call of
+    // clear_ended_animations().
+    [[nodiscard]] std::span<const EndedAnimation> ended_animations() const noexcept {
+        return animations_.ended();
+    }
+    [[nodiscard]] std::string_view ended_name(const EndedAnimation& ended) const noexcept {
+        return animations_.ended_name(ended);
+    }
+    void clear_ended_animations() noexcept { animations_.clear_ended(); }
     // Computes the shown styles again when the last try had no memory.
     // Gives Error::out_of_memory when the host still has none.
     std::expected<void, Error> show_transitions(const Viewport& viewport) noexcept {
@@ -431,13 +442,32 @@ class Document {
     // Uses a presentation: the document needs a layout. The shown styles
     // get the values of the running transitions.
     void take(Presentation presentation, const Viewport& viewport) noexcept;
-    // Starts and stops the transitions for new computed styles `after` of
+    // Starts and stops the transitions and animations for new computed styles `after` of
     // `dom`, before the document takes them. `remap` gives the new node of
     // each old node; it is empty when the nodes stay. `boxes` are the boxes
     // of the new nodes from the last layout.
-    std::expected<void, Error> change_transitions(std::span<const Style> after, const Dom& dom,
-                                                  std::span<const NodeIndex> remap,
-                                                  std::span<const LayoutBox> boxes) noexcept;
+    std::expected<void, Error> change_motion_from_shown(const ComputedStyles& after, const Dom& dom,
+                                                        std::span<const NodeIndex> remap,
+                                                        std::span<const LayoutBox> boxes) noexcept;
+    // The part of change_motion_from_shown() after the styles are known. `before`
+    // are the styles from before the change (see styles_before_change()), and
+    // `nodes` is as in Transitions::StyleChange.
+    std::expected<void, Error> change_motion(std::span<const Style> before,
+                                             const ComputedStyles& after, const Dom& dom,
+                                             std::span<const NodeIndex> remap,
+                                             std::span<const LayoutBox> boxes,
+                                             std::span<const NodeIndex> nodes) noexcept;
+    // Makes `copy` the shown styles without the values of the animations when
+    // there are such values: a transition starts from a value with no
+    // animation. Gives the styles to compare with new ones.
+    std::expected<std::span<const Style>, Error>
+    styles_before_change(Array<Style>& copy) const noexcept;
+    // The presentation with the values of the transitions and animations
+    // now, for values that other values depend on.
+    std::expected<Presentation, Error> present_motion(const Viewport& viewport) noexcept;
+    // True when a transition or an animation changes a property for which
+    // `test` is true.
+    [[nodiscard]] bool any_motion(bool (*test)(Property) noexcept) const noexcept;
     // Computes the shown styles from the computed styles and the running
     // transitions. On failure, the document shows the computed styles until
     // the next advance() tries again.
@@ -465,9 +495,17 @@ class Document {
     // them, and in `again` these and their children. Gives the
     // number of nodes in `again`. The arrays have room for all nodes.
     std::size_t mark_restyle(Array<std::uint8_t>& roots, Array<std::uint8_t>& again) const noexcept;
-    std::expected<StyleBackup, Error> back_up_styles(std::span<const std::uint8_t> again,
+    std::expected<StyleBackup, Error> back_up_styles(std::span<const Style> shown,
+                                                     std::span<const std::uint8_t> again,
                                                      std::size_t count) const noexcept;
-    void put_back(const StyleBackup& backup) noexcept;
+    // Puts the styles of the backup back, and `keyframes` when it is not null.
+    void put_back(const StyleBackup& backup, KeyframeSet* keyframes) noexcept;
+    // Points the transition and animation lists of `styles` at the tokens of
+    // the computed styles, which can move them.
+    static void point_lists(std::span<Style> styles, std::span<const Style> computed) noexcept;
+    // Computes the shown styles again when a layout changed the size of a box
+    // that an animation used.
+    std::expected<void, Error> follow_boxes(const Viewport& viewport) noexcept;
     // Ends a restyle: notes the states and shows the new styles.
     void finish_restyle(const Viewport& viewport) noexcept;
     // Frees the formulas that no style and no transition uses, when there can
@@ -569,6 +607,8 @@ class Document {
     Array<std::uint8_t> states_;
     // The state bits of the last cascade, or empty when it is not known.
     Array<std::uint8_t> styled_states_;
+    // The viewport of the last cascade.
+    Viewport styled_viewport_;
     // The state of each node that is a form control.
     Array<ControlState> controls_;
     Array<NodeIndex> bound_of_source_;
@@ -591,8 +631,9 @@ class Document {
     Array<NodeImages> node_images_;
     Array<ReplacedSize> replaced_;
     Transitions transitions_;
-    // The computed styles with the values of the running transitions, or
-    // empty when no transition runs.
+    Animations animations_;
+    // The computed styles with the values of the running transitions and
+    // animations, or empty when there are none.
     Array<Style> shown_;
     // True when the inline content came from shown styles with transition
     // values of text properties, such as font-size.
