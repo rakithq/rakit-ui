@@ -180,6 +180,9 @@ class TestHost {
     rkui_localization localization{};
     // The function that plays the sounds of -rk-sound-*. All zero: none.
     rkui_sound_callback sounds{};
+    // The most memory for the pictures of opacity groups. 0: no groups.
+    std::size_t group_memory_limit = 0;
+    std::uint32_t index_size = 0;
 
     // A valid context description that uses the objects of this host.
     rkui_context_desc context_desc() noexcept;

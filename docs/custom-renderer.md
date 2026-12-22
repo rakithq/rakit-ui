@@ -144,6 +144,7 @@ The table gives the use of each material, and the fields of
 | `RKUI_MATERIAL_SHADOW` (5) | A box shadow. | no | `shape`, `clip`, `blur`, `flags` |
 | `RKUI_MATERIAL_GRADIENT` (6) | A linear or radial gradient. | no | `shape`, `geometry`, `flags`, `first_stop`, `stop_count` |
 | `RKUI_MATERIAL_NINE_SLICE` (7) | A frame from an image in nine parts. | RGBA8 | `shape`, `slice`, `slice_widths` |
+| `RKUI_MATERIAL_GROUP` (8) | The picture of an [opacity group](#opacity-groups). Only when you ask for groups. | your own | `shape`, `geometry` |
 
 What each fragment shader does:
 
@@ -190,6 +191,61 @@ A scissor rectangle cannot give round corners. When `clips[i].kind` is
 
 The scissor of the same command holds the clip, so a renderer that does not
 read the clips shows square corners there.
+
+## Opacity groups
+
+When a panel with `opacity: 0.5` has parts over each other, a browser draws
+the panel as one picture, and then fades the picture. Your renderer can do
+the same. Without it, the parts below show through the parts above.
+
+This part is optional. The library gives groups only when you set the most
+memory that their pictures can use:
+
+```c
+desc.group_memory_limit = (size_t)64 * 1024 * 1024; /* before rkui_context_create */
+```
+
+Set it only when your renderer has these steps, because a renderer without
+them shows the panel with full opacity.
+
+`list.groups` has the groups, and each one is a range of commands:
+
+```text
+commands   0      1      2        3        4        5
+           solid  GROUP  content  content  content  solid
+                  |      `--- command_count = 3 -'
+                  `--- command = 1
+```
+
+1. Before the render pass of the UI, go over `list.groups` from the first to
+   the last. A group in another group comes first.
+2. For each group, start a render pass on a texture with alpha, with the size
+   of `bounds` in device pixels. Clear it to 0, 0, 0, 0.
+3. Draw the `command_count` commands after `command` into it. Move them, so
+   that the top left corner of `bounds` is at the corner of the texture. Use
+   the same shaders and the same blend state.
+4. Draw the UI as always. For a command with `RKUI_MATERIAL_GROUP`, use the
+   shader of `RKUI_MATERIAL_TEXTURED` with the texture of the group
+   `command->texture - 1`. Then go on after its content. Do the same when you
+   find such a command in step 3.
+
+Some rules:
+
+- `texture` of a group command is the number of the group plus 1, and not a
+  handle of your texture interface.
+- The picture has colors that are multiplied by alpha, as the images of the
+  library, so the textured shader works with no change. Use a sampler that
+  clamps.
+- Your texture can be larger than `bounds`. Then write the size of the full
+  texture in px to the third and the fourth number of `geometry`.
+- `bounds` is in CSS px, and its edges are on whole device pixels: multiply by
+  the pixel ratio and round to the nearest number.
+- When `changed` is 0, the pictures of the last frame are still correct. Keep
+  the textures and do steps 1 to 3 only for a new draw list.
+- Each group needs its own texture until the UI is drawn. The library counts
+  4 bytes for each pixel, with the width and the height rounded up to
+  `RKUI_GROUP_SIZE_STEP`. When you round in the same way, you can keep a
+  texture while a panel grows, and you never need more than the limit.
 
 ## The reference shaders
 
@@ -373,7 +429,8 @@ static void set_scissor(gpu_commands* gpu, const rkui_draw_command* command, flo
 }
 
 /* Draws the list to a color target of width x height device pixels.
- * `pixel_ratio` is the one of rkui_viewport. */
+ * `pixel_ratio` is the one of rkui_viewport. This renderer does not draw
+ * opacity groups, so group_memory_limit stays 0. */
 void ui_draw(gpu_commands* gpu, const rkui_draw_list* list, float pixel_ratio, uint32_t width,
              uint32_t height) {
     /* The size of the target in CSS px: the vertex shader divides by it. */
@@ -511,6 +568,8 @@ text shadows keep `RKUI_MATERIAL_GLYPH_COVERAGE`.
   premultiplied colors.
 - Boxes are missing: check that each material has a pipeline, and that face
   culling is off.
+- A faded panel shows with full opacity: `group_memory_limit` is not 0, but the
+  renderer skips `RKUI_MATERIAL_GROUP`.
 - Compare your picture with the [styles sample](../samples/styles/main.c),
   which shows each visual style. It saves a picture with
   `styles --screenshot styles.png`.
@@ -523,3 +582,4 @@ text shadows keep `RKUI_MATERIAL_GLYPH_COVERAGE`.
 - [ADR 0004](adr/0004-coverage-glyphs-for-small-text.md): the two kinds of
   glyphs.
 - [ADR 0015](adr/0015-shape-edges.md): the soft edges and the clips.
+- [ADR 0026](adr/0026-opacity-groups.md): the opacity groups.

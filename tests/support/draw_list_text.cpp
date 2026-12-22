@@ -39,6 +39,9 @@ std::string material_name(rkui_material material) {
     if (material == RKUI_MATERIAL_NINE_SLICE) {
         return "nine_slice";
     }
+    if (material == RKUI_MATERIAL_GROUP) {
+        return "group";
+    }
     return "material(" + std::to_string(material) + ")";
 }
 
@@ -128,6 +131,7 @@ std::string material_data_text(const rkui_draw_list& draw_list, const rkui_draw_
         return out;
     }
     case RKUI_MATERIAL_TEXTURED:
+    case RKUI_MATERIAL_GROUP:
         out += rounded_rect_text("shape", data.shape);
         out += "     flags " + to_string(data.flags) + " geometry " + numbers(data.geometry) + "\n";
         return out;
@@ -189,6 +193,15 @@ std::string draw_list_text(const rkui_draw_list& draw_list) {
         } else {
             out += material_data_text(draw_list, command, draw_list.material_data[i]);
         }
+    }
+    // Only a draw list with groups has this part.
+    for (std::uint32_t i = 0; i < draw_list.group_count; ++i) {
+        const rkui_draw_group& group = draw_list.groups[i];
+        out += (i == 0 ? "groups " + to_string(draw_list.group_count) + "\n" : "") + "  " +
+               to_string(i) + ": command " + to_string(group.command) + " content " +
+               to_string(group.command_count) + " bounds " + number(group.bounds.x) + " " +
+               number(group.bounds.y) + " " + number(group.bounds.width) + " " +
+               number(group.bounds.height) + "\n";
     }
     return out;
 }

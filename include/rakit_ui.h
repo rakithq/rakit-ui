@@ -462,6 +462,14 @@ typedef struct rkui_sound_callback {
 typedef struct rkui_context rkui_context;
 
 /**
+ * @brief The step of the picture sizes that rkui_context_desc.group_memory_limit
+ * counts, in device pixels. A renderer that also rounds the size of its
+ * pictures up to this step can use them again when a group changes its size a
+ * little.
+ */
+#define RKUI_GROUP_SIZE_STEP 64
+
+/**
  * @brief The settings for a new context.
  *
  * Set all fields to zero first, then set struct_size to
@@ -505,6 +513,22 @@ typedef struct rkui_context_desc {
      * properties. All zero: no sounds.
      */
     rkui_sound_callback sounds;
+    /**
+     * @brief The most memory, in bytes, that the pictures of the opacity
+     * groups of one draw list can use (see rkui_draw_group). 0: no groups.
+     *
+     * With groups, an element with `opacity` below 1 fades as one picture, as
+     * in a browser. Without groups, the opacity goes to each part of the
+     * element, so parts below show through parts above them.
+     *
+     * Set it only when the renderer draws groups: it must draw
+     * RKUI_MATERIAL_GROUP and read rkui_draw_list.groups. The library counts
+     * 4 bytes for each device pixel of a picture, with its width and its
+     * height rounded up to a multiple of RKUI_GROUP_SIZE_STEP. An element
+     * whose group does not fit fades as without groups, and the first one
+     * gives a warning.
+     */
+    size_t group_memory_limit;
 } rkui_context_desc;
 
 /**
@@ -1214,7 +1238,23 @@ enum {
      * both axes. A reference shader multiplies the texture by the vertex
      * color. See backends/sdl3_gpu/shaders/nine_slice.frag.
      */
-    RKUI_MATERIAL_NINE_SLICE = 7
+    RKUI_MATERIAL_NINE_SLICE = 7,
+    /**
+     * @brief The picture of an opacity group (see rkui_draw_group). A draw
+     * list has it only when rkui_context_desc.group_memory_limit is not 0.
+     *
+     * `texture` of the command is not a texture handle: it is the index of
+     * the group in rkui_draw_list.groups plus 1. The commands of the content
+     * of the group come right after this command.
+     *
+     * Draw it as RKUI_MATERIAL_TEXTURED, with the picture as the texture. The
+     * vertex color is white, and its alpha is the opacity of the group. The
+     * geometry of the material data is the rectangle of the picture in px, the
+     * same as the bounds of the group. When the picture of the renderer is
+     * larger than the bounds, give the width and the height of the full
+     * picture in px to the shader.
+     */
+    RKUI_MATERIAL_GROUP = 8
 };
 
 /** @brief The options of a draw command, in rkui_material_data.flags. */
@@ -1408,6 +1448,35 @@ typedef struct rkui_command_clip {
 } rkui_command_clip;
 
 /**
+ * @brief An opacity group: commands that a renderer draws into a picture of
+ * their own, so that they fade as one.
+ *
+ * Before the renderer draws the draw list, it draws the picture of each group,
+ * in the order of the array: a group comes after the groups in it. The picture
+ * starts with all pixels 0 and has the size of `bounds` in device pixels. The
+ * content of the group is `command_count` commands after `command`. Then the
+ * command `command` (RKUI_MATERIAL_GROUP) draws the picture. After it, the
+ * renderer skips the content: it goes on with the command
+ * `command` + 1 + `command_count`. This is also true in the picture of a
+ * group that has other groups in it.
+ *
+ * With `changed` 0, the pictures are the same as in the last frame.
+ *
+ * This struct is frozen: it never changes, so it has no struct_size.
+ */
+typedef struct rkui_draw_group {
+    /**
+     * @brief The rectangle of the picture in px. Its edges are on whole device
+     * pixels, and it is in the viewport.
+     */
+    rkui_rect bounds;
+    /** @brief The index of the command that draws the picture. */
+    uint32_t command;
+    /** @brief The number of commands of the content, with the groups in it. */
+    uint32_t command_count;
+} rkui_draw_group;
+
+/**
  * @brief The draw list of a frame: flat arrays that a host can copy to GPU
  * buffers with no change.
  *
@@ -1453,6 +1522,13 @@ typedef struct rkui_draw_list {
      * command, in the same order. Most are RKUI_CLIP_NONE.
      */
     const rkui_command_clip* clips;
+    /**
+     * @brief The opacity groups. None when rkui_context_desc.group_memory_limit
+     * is 0.
+     */
+    const rkui_draw_group* groups;
+    /** @brief The number of opacity groups. */
+    uint32_t group_count;
 } rkui_draw_list;
 
 /**

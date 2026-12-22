@@ -226,6 +226,10 @@ its animation:
   spinners cost little. Do not leave many of them on a large screen, and take
   them out with `data-if` when the player does not see them: `opacity: 0` does
   not stop them.
+- **A panel that fades** looks as in a browser when the game gives memory for
+  it (`group_memory_limit`). Without it, or when the limit is too small, the
+  parts of the panel show through each other. The log then has a warning for a
+  limit that is too small. Ask your programmer.
 
 ## Agree on the names
 

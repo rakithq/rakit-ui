@@ -120,6 +120,17 @@ template <class T> class Array {
         }
     }
 
+    // Adds `count` items at the end, and gives them. They have no value: the
+    // caller writes each of them.
+    [[nodiscard]] std::expected<std::span<T>, Error> add(std::size_t count) noexcept {
+        if (const std::expected<void, Error> reserved = reserve_more(count); !reserved) {
+            return std::unexpected(reserved.error());
+        }
+        const std::span<T> items(items_ + size_, count);
+        size_ += count;
+        return items;
+    }
+
     // Removes the first item that is equal to `item`, and moves the items
     // after it one place to the front. Does nothing when no item is equal.
     void erase_first(const T& item) noexcept {
