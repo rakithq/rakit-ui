@@ -30,8 +30,8 @@ struct Length {
     // Pixels, a percentage or the factor of fr. 0 for a keyword. The pixels of
     // a mixed length.
     // The progress of a formula that mixes two lengths in a transition.
-    float value;
-    LengthType type;
+    float value = 0.0F;
+    LengthType type = LengthType::pixels;
     // The number of a formula in the LengthFormulas of the style.
     std::uint16_t formula = 0;
     // The percentage of a mixed length.
