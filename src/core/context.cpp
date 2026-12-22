@@ -6109,8 +6109,7 @@ void Context::transform_corners(rkui_material material,
 }
 
 Color Context::faded(Color color) const noexcept {
-    constexpr float half = 0.5F;
-    color.alpha = static_cast<std::uint8_t>((static_cast<float>(color.alpha) * opacity_) + half);
+    color.alpha = faded_alpha(color.alpha, opacity_);
     return color;
 }
 
@@ -6269,7 +6268,6 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
                                              const rkui_material_data* data) noexcept {
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
-    constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
     if (data != nullptr || commands_.empty() || commands_.size() == command_barrier_ ||
         commands_[commands_.size() - 1].material != material ||
@@ -6362,7 +6360,6 @@ bool Context::join_first_command(const OpenGroup& group) noexcept {
     if (group.first_command <= command_barrier_) {
         return false;
     }
-    constexpr std::uint32_t max_vertices_16_bit = 65536;
     rkui_draw_command& previous = commands_[group.first_command - 1];
     const rkui_draw_command moved = commands_[group.first_command];
     const std::uint32_t shift = moved.vertex_offset - previous.vertex_offset;

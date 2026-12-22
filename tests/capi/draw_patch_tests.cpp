@@ -381,16 +381,25 @@ TEST_CASE("a text change next to, in and under opacity groups gives the draw lis
             R"(<div class="slot"><p class="faded">{{first}}</p></div><p class="slot">{{second}}</p>)",
             R"(<p class="faded">{{first}}</p><p class="faded">{{second}}</p>)",
             R"(<div class="faded"><p class="faded">{{first}}</p></div><p>{{second}}</p>)",
+            // Drawn last, so that the text has a command of its own.
+            R"(<div class="slot"><div class="faded"><p class="faded">{{first}}</p></div></div><div class="slot"></div>)",
             // An inline element with a group, next to changed text.
             R"(<p>{{first}} <span class="faded back">{{second}}</span> end</p>)",
             R"(<p class="slot">{{first}} <span class="faded">{{second}}</span> end</p>)",
+            // A text beside another part, which fades without a group.
+            R"(<div class="faded"><p class="slot icon"></p><p class="over right">{{first}}</p></div><p class="slot">{{second}}</p>)",
+            // The number of commands before a group changes. With the small
+            // limit, only the first of the two groups fits.
+            R"(<p class="slot">A <span class="back">{{first}}</span></p><div class="faded"><p class="slot">{{second}}</p></div>)",
+            R"(<p class="slot">A <span class="faded back">{{first}}</span></p><div class="faded"><p class="slot">{{second}}</p></div>)",
             // Two texts over each other when they are long.
             R"(<div class="faded"><p class="over">{{first}}</p><p class="over right">{{second}}</p></div>)",
         }) {
         for (const std::size_t limit : {std::size_t{64} * 1024 * 1024, one_picture}) {
             Screen screen(html,
                           ".faded { opacity: 0.5 } .back { background-color: #800 }"
-                          " .over { position: absolute; left: 0; top: 0 } .right { left: 100px }",
+                          " .over { position: absolute; left: 0; top: 0 } .right { left: 100px } "
+                          ".icon { width: 30px }",
                           limit);
             REQUIRE(screen.ok);
             for (const char* value : {"Gold 101", "", "A much longer text", "Gold 7", "Gold 8"}) {
@@ -405,10 +414,7 @@ TEST_CASE("a text change next to, in and under opacity groups gives the draw lis
     }
 }
 
-TEST_CASE("a text of its own under opacity is patched") {
-    // The patch keeps the draw list of the other parts, so a change of only
-    // the text makes no new allocation of a full build. The draw list has the
-    // same text with and without groups.
+TEST_CASE("a new text of its own under opacity draws the same with and without groups") {
     for (const std::size_t limit : {std::size_t{0}, std::size_t{64} * 1024 * 1024}) {
         Screen screen(R"(<div class="slot"><p class="faded">{{first}}</p></div>)",
                       ".faded { opacity: 0.5 }", limit);

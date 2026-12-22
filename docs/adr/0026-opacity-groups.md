@@ -25,8 +25,10 @@ must still show a correct screen.
 
 2. Only when it shows: the library compares the rectangles of the parts. When
    none of them overlap, the opacity goes to the colors as before, and the
-   draw list is the same as without groups. So one faded box, icon or text
-   costs nothing more. The glyphs of one text count as one part. An element
+   draw list is the same as without groups. (With faded elements in each other
+   that have no group, an alpha can differ by a rounding step.) So one faded
+   box, icon or text costs nothing more. A box with a border over its
+   background, or with a shadow, has parts that overlap. The glyphs of one text count as one part. An element
    with more than 16 parts gets a group with no comparison, because a group is
    always correct.
 
@@ -61,8 +63,10 @@ must still show a correct screen.
 
 8. A change of only text ([ADR 0014](0014-incremental-updates.md)): text in a
    group makes the library build the full draw list again, because the group
-   can get another size. Text outside of groups, and an element that is only
-   one faded text, keep the fast way.
+   can get another size. It does the same for text in a faded element with
+   more parts, also when they do not overlap, because the new text can be
+   longer. Text outside of faded elements, and an element that is only one
+   faded text, keep the fast way.
 
 ## Consequences
 
@@ -81,5 +85,8 @@ must still show a correct screen.
 ## Differences from Chrome
 
 - An inline element with `opacity` is a group with its background and its text.
-  An `inline-block` or an image in it fades as a part of its own, so the
-  background of the inline element shows through it.
+  An `inline-block`, an image or a positioned element in it fades as a part of
+  its own, so the background of the inline element shows through it.
+- The glyphs of one text count as one part. When they overlap, because of a
+  negative `letter-spacing` or a small `line-height`, and nothing else in the
+  element overlaps, the text is darker where they cross.

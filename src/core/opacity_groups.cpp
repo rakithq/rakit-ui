@@ -19,12 +19,6 @@ namespace rakit::ui {
 
 namespace {
 
-// `alpha` multiplied by `opacity`, as Context::faded() does it.
-std::uint8_t faded_alpha(std::uint8_t alpha, float opacity) noexcept {
-    constexpr float half = 0.5F;
-    return static_cast<std::uint8_t>((static_cast<float>(alpha) * opacity) + half);
-}
-
 constexpr std::uint8_t opaque = 0xFF;
 
 // The bytes of the picture of a group, as rkui_context_desc.group_memory_limit
@@ -39,6 +33,18 @@ std::uint64_t picture_bytes(float width, float height) noexcept {
 }
 
 } // namespace
+
+std::uint8_t Context::faded_alpha(std::uint8_t alpha, float opacity) noexcept {
+    constexpr float half = 0.5F;
+    return static_cast<std::uint8_t>((static_cast<float>(alpha) * opacity) + half);
+}
+
+void Context::GroupPart::include(const GroupPart& other) noexcept {
+    left = std::min(left, other.left);
+    top = std::min(top, other.top);
+    right = std::max(right, other.right);
+    bottom = std::max(bottom, other.bottom);
+}
 
 bool Context::fades_as_group(float opacity) const noexcept {
     return host_.group_memory_limit != 0 && opacity > 0.0F && opacity < 1.0F;
@@ -66,6 +72,7 @@ std::expected<void, Error> Context::close_group(const OpenGroup& group) noexcept
     --open_groups_;
     text_part_open_ = false;
     if (vertices_.size() == group.first_vertex) {
+        command_barrier_ = group.outer_barrier;
         return {};
     }
     // A group out of the viewport needs no picture.
@@ -148,11 +155,7 @@ void Context::add_group_part(std::span<const rkui_vertex, vertices_per_quad> cor
     const bool is_glyph =
         material == RKUI_MATERIAL_GLYPH || material == RKUI_MATERIAL_GLYPH_COVERAGE;
     if (is_glyph && text_part_open_) {
-        GroupPart& text = group_parts_[group_parts_.size() - 1];
-        text.left = std::min(text.left, part.left);
-        text.top = std::min(text.top, part.top);
-        text.right = std::max(text.right, part.right);
-        text.bottom = std::max(text.bottom, part.bottom);
+        group_parts_[group_parts_.size() - 1].include(part);
         return;
     }
     text_part_open_ = is_glyph;
@@ -188,10 +191,7 @@ Context::PictureArea Context::picture_area(const OpenGroup& group) const noexcep
     }
     GroupPart all = parts[0];
     for (const GroupPart& part : parts) {
-        all.left = std::min(all.left, part.left);
-        all.top = std::min(all.top, part.top);
-        all.right = std::max(all.right, part.right);
-        all.bottom = std::max(all.bottom, part.bottom);
+        all.include(part);
     }
     // Whole device px, in the viewport.
     const float ratio = device_pixel_ratio();
@@ -314,11 +314,18 @@ void Context::fade_parts(const OpenGroup& group) noexcept {
 void Context::keep_faded_run(const OpenGroup& group) noexcept {
     // patch_run() can fade the part of a run again only when the run is all
     // of the group, and no other group is around it.
-    if (open_groups_ != 0 || run_paint_sequence_ != group.first_sequence + 1 ||
-        last_run_paint_ >= run_paints_.size()) {
+    if (run_paint_sequence_ == group.first_sequence || last_run_paint_ >= run_paints_.size()) {
         return;
     }
     RunPaint& paint = run_paints_[last_run_paint_];
+    if (open_groups_ != 0) {
+        // The groups around this one do not know its opacity.
+        paint.whole_commands = false;
+        return;
+    }
+    if (run_paint_sequence_ != group.first_sequence + 1) {
+        return;
+    }
     if (paint.vertex_begin == group.first_vertex && paint.vertex_end == vertices_.size()) {
         paint.valid = paint.whole_commands;
         paint.group_opacity = group.opacity;

@@ -537,6 +537,8 @@ class Context {
     // The vertices of a quad of the draw list.
     static constexpr std::size_t vertices_per_quad = 4;
     static constexpr std::size_t indices_per_quad = 6;
+    // The most vertices that a command with 16-bit indices can use.
+    static constexpr std::size_t max_vertices_16_bit = 65536;
     // Adds the indices of the two triangles of a quad whose first vertex is
     // `first`: top left, top right, bottom right, and top left, bottom right,
     // bottom left. The caller reserved the room.
@@ -571,6 +573,9 @@ class Context {
         float right;
         float bottom;
         bool overlaps;
+
+        // Makes the rectangle large enough for `other` too.
+        void include(const GroupPart& other) noexcept;
     };
     // The rectangle of the picture of a group, in whole device px.
     struct PictureArea {
@@ -644,6 +649,8 @@ class Context {
     // `color` with its alpha multiplied by the opacity of the box that
     // build_draw_list() paints.
     [[nodiscard]] Color faded(Color color) const noexcept;
+    // `alpha` multiplied by `opacity`.
+    [[nodiscard]] static std::uint8_t faded_alpha(std::uint8_t alpha, float opacity) noexcept;
     // Adds a quad to the last command when it has the same material and
     // texture, else to a new command. A quad with material data always gets
     // a new command, because each command has one material data.

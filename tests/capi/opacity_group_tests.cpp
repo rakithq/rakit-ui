@@ -95,8 +95,8 @@ Pixel draw_point(const rkui_draw_list& list, std::uint32_t first, std::uint32_t 
 // A screen with groups of at most `limit` bytes.
 struct Screen {
     explicit Screen(std::string_view html, std::size_t limit = large_limit,
-                    float pixel_ratio = 1.0F, bool update = true)
-        : context(host_with(host, limit)) {
+                    float pixel_ratio = 1.0F, bool update = true, std::uint32_t index_size = 0)
+        : context(host_with(host, limit, index_size)) {
         host.files.add("fonts/NotoSans-Regular.ttf",
                        read_browser_file("fonts/NotoSans-Regular.ttf"));
         host.files.add("screen.css",
@@ -117,7 +117,8 @@ struct Screen {
              (!update || rkui_update(context.get(), 0.0F) == RKUI_OK);
     }
 
-    static TestHost& host_with(TestHost& host, std::size_t limit) {
+    static TestHost& host_with(TestHost& host, std::size_t limit, std::uint32_t index_size) {
+        host.index_size = index_size;
         host.group_memory_limit = limit;
         return host;
     }
@@ -161,10 +162,7 @@ bool near(const std::array<int, 3>& first, const std::array<int, 3>& second) {
 } // namespace
 
 TEST_CASE("the parts of a faded panel do not show through each other") {
-    const Screen screen(
-        R"html(<div style="opacity: 0.5; background-color: #ff0000">)html"
-        R"html(<div style="background-color: #0000ff; width: 60px"></div>)html"
-        R"html(<div style="background-color: #00ff00; width: 30px"></div></div>)html");
+    const Screen screen(overlap_panel);
     REQUIRE(screen.ok);
 
     // At each point, half of the color on top, and nothing of the colors
@@ -196,6 +194,16 @@ TEST_CASE("a faded element with no parts over each other draws the same as witho
             R"html(<div style="background-color: #0000ff; left: 100px"></div></div>)html",
             R"html(<div style="opacity: 0.5"><div style="opacity: 0.5; background-color: #ff0000">)html"
             R"html(</div></div>)html",
+            // The second box starts where the first one ends.
+            R"html(<div style="opacity: 0.5"><div style="background-color: #ff0000; left: 100px">)html"
+            R"html(</div><div style="background-color: #0000ff"></div></div>)html",
+            // Two boxes with a shape do not share a command.
+            R"html(<div style="border-radius: 8px; background-color: #00ff00"></div>)html"
+            R"html(<div style="opacity: 0.5; border-radius: 8px; background-color: #ff0000; )html"
+            R"html(left: 200px"></div>)html",
+            // A faded element that draws nothing, between two boxes.
+            R"html(<div style="background-color: #00ff00"></div><div style="opacity: 0.5"></div>)html"
+            R"html(<div style="background-color: #0000ff"></div>)html",
             R"html(<div style="opacity: 0.5; border-radius: 8px; border: 4px solid #ffffff"></div>)html",
             R"html(<div style="opacity: 0.5">AVAV</div>)html",
             R"html(<p>A <span style="opacity: 0.5">B</span> C</p>)html",
@@ -234,6 +242,19 @@ TEST_CASE("a group has the bounds of its content in whole device pixels, in the 
     CHECK(bounds.x + bounds.width == viewport_width);
     CHECK(bounds.y + bounds.height >= 30.4F);
     CHECK(bounds.y + bounds.height <= 32.0F);
+
+    // A transform can put the content between two pixels. Its soft edge goes
+    // 1 px out of the box.
+    const Screen moved(
+        R"html(<div style="opacity: 0.5; transform: translate(20.4px, 10.4px); )html"
+        R"html(background-color: #ff0000"><div style="background-color: #0000ff"></div></div>)html");
+    REQUIRE(moved.ok);
+    REQUIRE(moved.list().group_count == 1);
+    const rkui_rect& whole = moved.list().groups[0].bounds;
+    CHECK(whole.x == 19.0F);
+    CHECK(whole.y == 9.0F);
+    CHECK(whole.width == 103.0F);
+    CHECK(whole.height == 103.0F);
 }
 
 TEST_CASE("the command of a group has the rectangle and the opacity of its picture") {
@@ -302,11 +323,34 @@ TEST_CASE("a group in a group draws first and fades two times") {
     CHECK(near(screen.color(250.0F, 50.0F), {255, 255, 255}));
 }
 
+TEST_CASE("groups and joined commands draw the same with 4-byte indices") {
+    // A faded box that joins the command before it, and a group in a group.
+    const std::string html =
+        R"html(<div style="background-color: #00ff00; left: 300px"></div>)html"
+        R"html(<div style="opacity: 0.5; background-color: #ff0000; left: 200px"></div>)html"
+        R"html(<div style="opacity: 0.5; background-color: #ff0000">)html" +
+        std::string(overlap_panel) + "</div>";
+    const Screen screen(html, large_limit, 1.0F, true, 4);
+    REQUIRE(screen.ok);
+    const rkui_draw_list list = screen.list();
+    CHECK(list.index_size == 4);
+    CHECK(list.group_count == 2);
+    // The two boxes at the start share the first command.
+    CHECK(list.commands[0].index_count == 12);
+    CHECK(near(screen.color(350.0F, 50.0F), {0, 255, 0}));
+    CHECK(near(screen.color(250.0F, 50.0F), {128, 0, 0}));
+    CHECK(near(screen.color(10.0F, 50.0F), {64, 64, 0}));
+    CHECK(near(screen.color(45.0F, 50.0F), {64, 0, 64}));
+}
+
 TEST_CASE("an element with only a group in it fades the picture of that group") {
-    const Screen screen(R"html(<div style="opacity: 0.5">)html" + std::string(overlap_panel) +
-                        "</div>");
+    const Screen screen(
+        R"html(<div style="opacity: 0.5">)html" + std::string(overlap_panel) +
+        R"html(</div><div style="background-color: #00ff00; left: 200px"></div>)html");
     REQUIRE(screen.ok);
     CHECK(screen.list().group_count == 1);
+    // The next box is not in the picture.
+    CHECK(near(screen.color(250.0F, 50.0F), {0, 255, 0}));
     CHECK(near(screen.color(10.0F, 50.0F), {0, 64, 0}));
     CHECK(near(screen.color(80.0F, 50.0F), {64, 0, 0}));
 }
@@ -331,6 +375,12 @@ TEST_CASE("a group that does not fit in the memory limit fades part by part, wit
     const Screen small(overlap_panel, one_picture - 1);
     REQUIRE(small.ok);
     CHECK(small.list().group_count == 0);
+    // A size that is a multiple of 64 already is not rounded up.
+    const Screen exact(R"html(<div style="opacity: 0.5; width: 128px; height: 64px; )html"
+                       R"html(background-color: #ff0000">Text</div>)html",
+                       std::size_t{128} * 64 * 4);
+    REQUIRE(exact.ok);
+    CHECK(exact.list().group_count == 1);
     const Screen all(two, one_picture * 3);
     REQUIRE(all.ok);
     CHECK(all.list().group_count == 3);
@@ -365,6 +415,14 @@ TEST_CASE("the parts of a faded inline element do not show through each other") 
 TEST_CASE("a flex item with text over its background fades as one picture") {
     const Screen screen(R"html(<div style="display: flex"><span style="opacity: 0.5; )html"
                         R"html(background-color: #ff0000">Text</span></div>)html");
+    REQUIRE(screen.ok);
+    CHECK(screen.list().group_count == 1);
+}
+
+TEST_CASE("a text over a box after another text makes a group") {
+    const Screen screen(
+        R"html(<div style="opacity: 0.5">A<div style="background-color: #ff0000; left: 200px">)html"
+        R"html(B</div></div>)html");
     REQUIRE(screen.ok);
     CHECK(screen.list().group_count == 1);
 }
@@ -456,6 +514,8 @@ TEST_CASE("faded inline elements in each other, deeper than the layout goes, end
     REQUIRE(screen.ok);
     // The box after the text is in no group.
     CHECK(near(screen.color(50.0F, 90.0F), {0, 255, 0}));
+    // The elements that the layout keeps end their groups, too.
+    CHECK(screen.list().group_count > 40);
     for (const rkui_draw_group& group :
          std::span(screen.list().groups, screen.list().group_count)) {
         CHECK(group.command + group.command_count < screen.list().command_count);

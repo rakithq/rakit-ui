@@ -786,36 +786,6 @@ static void fill_uniform(const rkui_sdl3_gpu_renderer* renderer, const rkui_mate
     }
 }
 
-/* The part of the draw list px that a render pass draws, on whole px. The
- * color target starts at `left` and `top`. */
-typedef struct target_area {
-    Uint32 left;
-    Uint32 top;
-    Uint32 right;
-    Uint32 bottom;
-} target_area;
-
-/* The scissor rectangle of a command in the color target. Gives 0 when the
- * command draws nothing. */
-static int scissor_of(const rkui_draw_command* command, const target_area* area, SDL_Rect* out) {
-    int left = (int)area->left;
-    int top = (int)area->top;
-    int right = (int)area->right;
-    int bottom = (int)area->bottom;
-    if (command->use_scissor != 0) {
-        const rkui_rect* clip = &command->scissor;
-        left = SDL_max(left, rkui_sdl3_gpu_scissor_edge(clip->x, area->right));
-        top = SDL_max(top, rkui_sdl3_gpu_scissor_edge(clip->y, area->bottom));
-        right = rkui_sdl3_gpu_scissor_edge(clip->x + clip->width, area->right);
-        bottom = rkui_sdl3_gpu_scissor_edge(clip->y + clip->height, area->bottom);
-    }
-    out->x = left - (int)area->left;
-    out->y = top - (int)area->top;
-    out->w = right - left;
-    out->h = bottom - top;
-    return out->w > 0 && out->h > 0;
-}
-
 /* The group of a command of RKUI_MATERIAL_GROUP, or null for another command
  * or a group that the draw list does not have. */
 static const rkui_draw_group* group_of(const rkui_sdl3_gpu_renderer* renderer,
@@ -873,7 +843,7 @@ static void push_uniforms(const rkui_sdl3_gpu_renderer* renderer,
  * content of the groups between them: their pictures have it. */
 static void draw_commands(const rkui_sdl3_gpu_renderer* renderer, const pipeline_set* pipelines,
                           SDL_GPUCommandBuffer* command_buffer, SDL_GPURenderPass* render_pass,
-                          const target_area* area, Uint32 first, Uint32 last) {
+                          const rkui_sdl3_gpu_area* area, Uint32 first, Uint32 last) {
     target_uniform target;
     SDL_GPUBufferBinding binding;
     SDL_GPUGraphicsPipeline* bound = NULL;
@@ -892,11 +862,13 @@ static void draw_commands(const rkui_sdl3_gpu_renderer* renderer, const pipeline
         const rkui_draw_command* command = &renderer->commands[i];
         const rkui_draw_group* group = group_of(renderer, command);
         SDL_GPUGraphicsPipeline* pipeline = NULL;
-        SDL_Rect scissor;
+        rkui_sdl3_gpu_area scissor;
+        SDL_Rect rect;
         if (group != NULL || command->material != RKUI_MATERIAL_GROUP) {
             pipeline = pipeline_of(pipelines, command);
         }
-        if (pipeline != NULL && command->index_count != 0 && scissor_of(command, area, &scissor)) {
+        if (pipeline != NULL && command->index_count != 0 &&
+            rkui_sdl3_gpu_scissor(command, area, &scissor)) {
             if (pipeline != bound) {
                 SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
                 bound = pipeline;
@@ -905,7 +877,11 @@ static void draw_commands(const rkui_sdl3_gpu_renderer* renderer, const pipeline
                 bind_texture(renderer, render_pass, command);
             }
             push_uniforms(renderer, command_buffer, i);
-            SDL_SetGPUScissor(render_pass, &scissor);
+            rect.x = (int)scissor.left;
+            rect.y = (int)scissor.top;
+            rect.w = (int)(scissor.right - scissor.left);
+            rect.h = (int)(scissor.bottom - scissor.top);
+            SDL_SetGPUScissor(render_pass, &rect);
             SDL_DrawGPUIndexedPrimitives(render_pass, command->index_count, 1,
                                          command->index_offset, (Sint32)command->vertex_offset, 0);
         }
@@ -956,11 +932,6 @@ static int copy_groups(rkui_sdl3_gpu_renderer* renderer, const rkui_draw_list* d
     return 1;
 }
 
-static Uint32 picture_size(float size) {
-    const Uint32 whole = SDL_max((Uint32)SDL_ceilf(size), 1);
-    return (whole + RKUI_GROUP_SIZE_STEP - 1) / RKUI_GROUP_SIZE_STEP * RKUI_GROUP_SIZE_STEP;
-}
-
 /* Gives each group a texture: one of the last upload with the same size, or a
  * new one. Then releases the old ones that no group uses, so that the
  * textures never need more memory than the library counted. */
@@ -970,8 +941,8 @@ static int find_pictures(rkui_sdl3_gpu_renderer* renderer, Uint32 old_count) {
     int found_all = 1;
     for (i = 0; i < renderer->group_count; ++i) {
         group_picture* picture = &renderer->pictures[i];
-        picture->width = picture_size(renderer->groups[i].bounds.width);
-        picture->height = picture_size(renderer->groups[i].bounds.height);
+        picture->width = rkui_sdl3_gpu_picture_size(renderer->groups[i].bounds.width);
+        picture->height = rkui_sdl3_gpu_picture_size(renderer->groups[i].bounds.height);
         for (old = 0; old < old_count && picture->texture == NULL; ++old) {
             group_picture* candidate = &renderer->old_pictures[old];
             if (candidate->texture != NULL && candidate->width == picture->width &&
@@ -1014,7 +985,7 @@ static void draw_pictures(const rkui_sdl3_gpu_renderer* renderer,
         SDL_GPUColorTargetInfo target;
         SDL_GPUViewport viewport;
         SDL_GPURenderPass* render_pass;
-        target_area area;
+        rkui_sdl3_gpu_area area;
         area.left = (Uint32)group->bounds.x;
         area.top = (Uint32)group->bounds.y;
         area.right = area.left + (Uint32)SDL_ceilf(group->bounds.width);
@@ -1117,7 +1088,7 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
                                         SDL_GPUCommandBuffer* command_buffer,
                                         SDL_GPURenderPass* render_pass, uint32_t width,
                                         uint32_t height) {
-    target_area area;
+    rkui_sdl3_gpu_area area;
     if (renderer == NULL || command_buffer == NULL || render_pass == NULL || width == 0 ||
         height == 0) {
         return RKUI_ERROR_INVALID_ARGUMENT;
