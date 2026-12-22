@@ -2683,6 +2683,7 @@ std::expected<void, Error> Context::update_frame() noexcept {
     const auto fail = [this](Error error) noexcept {
         const bool had_draw_list = !commands_.empty();
         clear_draw_list();
+        draw_groups_.clear();
         runs_kept_ = false;
         full_paint_ = true;
         draw_list_changed_ = draw_list_changed_ || had_draw_list;
@@ -4241,6 +4242,8 @@ void Context::render(rkui_draw_list& out) noexcept {
     out.clips = clips_.data();
     out.gradient_stops = gradient_stops_.data();
     out.gradient_stop_count = static_cast<std::uint32_t>(gradient_stops_.size());
+    out.groups = draw_groups_.data();
+    out.group_count = static_cast<std::uint32_t>(draw_groups_.size());
 }
 
 void Context::clear_draw_list() noexcept {
@@ -4251,10 +4254,15 @@ void Context::clear_draw_list() noexcept {
     material_data_.clear();
     clips_.clear();
     gradient_stops_.clear();
+    command_barrier_ = 0;
 }
 
 std::expected<void, Error> Context::build_draw_list() noexcept {
     clear_draw_list();
+    draw_groups_.clear();
+    group_parts_.clear();
+    open_groups_ = 0;
+    group_bytes_ = 0;
     if (atlas_ == nullptr && host_.textures.create != nullptr) {
         const std::expected<GlyphAtlas*, Error> atlas =
             allocator_.create<GlyphAtlas>(RKUI_MEMORY_TAG_TEXT, allocator_, host_.textures);
@@ -4353,6 +4361,7 @@ std::expected<void, Error> Context::paint_run_kept(const Document& document,
         .shape_clip = shape_clip_,
         .canvas_node = canvas_node_,
     };
+    const std::size_t groups_before = draw_groups_.size();
     if (const std::expected<void, Error> painted = paint_run(document, run); !painted) {
         return painted;
     }
@@ -4366,6 +4375,14 @@ std::expected<void, Error> Context::paint_run_kept(const Document& document,
                         : paint.command_end > paint.command_begin &&
                               commands_[paint.command_begin].index_offset == paint.index_begin &&
                               commands_[paint.command_begin].vertex_offset == paint.vertex_begin;
+    // A run with a group in it, or in a group, is not painted alone again:
+    // its new parts can overlap others, and the group can get another size.
+    paint.valid = paint.valid && draw_groups_.size() == groups_before;
+    if (open_groups_ > 0) {
+        paint.whole_commands = paint.valid;
+        paint.valid = false;
+    }
+    last_run_paint_ = record;
     run_paints_[record] = paint;
     return {};
 }
@@ -4471,10 +4488,14 @@ std::expected<bool, Error> Context::patch_run(const Document& document, std::uin
             return false;
         }
     }
+    const std::size_t groups_before = draw_groups_.size();
     if (const std::expected<void, Error> painted = paint_patch(document, run, old); !painted) {
         return std::unexpected(painted.error());
     }
-    if (!patch_gradient_stops_.empty() || (atlas_ != nullptr && atlas_->full()) ||
+    // The new text can need a group: a full build makes it, or finds that it
+    // does not fit.
+    if (draw_groups_.size() != groups_before || group_over_limit_ ||
+        !patch_gradient_stops_.empty() || (atlas_ != nullptr && atlas_->full()) ||
         patch_shares_command(old)) {
         return false;
     }
@@ -4498,12 +4519,19 @@ std::expected<void, Error> Context::paint_patch(const Document& document, std::u
     const RestoreValue restore_canvas(canvas_node_);
     transform_ = old.transform;
     opacity_ = old.opacity;
+    group_over_limit_ = false;
     clipped_ = old.clipped;
     clip_ = old.clip;
     shape_clip_ = old.shape_clip;
     canvas_node_ = old.canvas_node;
-    const std::expected<void, Error> painted = paint_run(document, run);
+    const bool in_group = fades_as_group(old.group_opacity);
+    const OpenGroup group = in_group ? open_group(old.group_opacity) : OpenGroup{};
+    std::expected<void, Error> painted = paint_run(document, run);
+    if (in_group && painted) {
+        painted = close_group(group);
+    }
     swap_patch_arrays();
+    group_parts_.clear();
     return painted;
 }
 
@@ -4573,6 +4601,13 @@ std::expected<void, Error> Context::put_patch(const RunPaint& old) noexcept {
         commands_[command].index_offset = moved(commands_[command].index_offset, index_shift);
         commands_[command].vertex_offset = moved(commands_[command].vertex_offset, vertex_shift);
     }
+    // A run in a group is never patched, so each group is before or after
+    // the part.
+    for (rkui_draw_group& group : draw_groups_.span()) {
+        if (group.command >= old.command_end) {
+            group.command = moved(group.command, command_shift);
+        }
+    }
     // The parts of the runs that the last build painted after this one move,
     // and the part of this run gets its new end.
     for (RunPaint& paint : run_paints_.span()) {
@@ -4609,6 +4644,9 @@ class PaintVisitor {
         rkui_rect clip{};
         rkui_command_clip shape_clip{};
         float clip_margin = 0.0F;
+        // The box has a group, for enter_context().
+        bool grouped = false;
+        Context::OpenGroup group{};
     };
 
     PaintVisitor(Context& context, const Document& document) noexcept
@@ -4642,9 +4680,14 @@ class PaintVisitor {
         return saved;
     }
     Saved enter_context(NodeIndex node) noexcept {
-        const Saved saved = save();
+        Saved saved = save();
         const Style& style = document_->styles()[node];
-        context_->opacity_ *= style.opacity;
+        if (context_->opacity_ > 0.0F && context_->fades_as_group(style.opacity)) {
+            saved.grouped = true;
+            saved.group = context_->open_group(style.opacity);
+        } else {
+            context_->opacity_ *= style.opacity;
+        }
         if (takes_transform(document_->dom().nodes()[node], style)) {
             context_->transform_ =
                 context_->transform_ * box_transform(document_->boxes()[node], style);
@@ -4652,6 +4695,9 @@ class PaintVisitor {
         return saved;
     }
     void leave(const Saved& saved) noexcept {
+        if (saved.grouped && result_) {
+            result_ = context_->close_group(saved.group);
+        }
         context_->transform_ = saved.transform;
         context_->opacity_ = saved.opacity;
         context_->clipped_ = saved.clipped;
@@ -4670,6 +4716,8 @@ class PaintVisitor {
             .clip = context_->clip_,
             .shape_clip = context_->shape_clip_,
             .clip_margin = context_->clip_margin_,
+            .grouped = false,
+            .group = {},
         };
     }
 
@@ -4741,8 +4789,14 @@ void Context::add_layer_state(const Document& document, NodeIndex node) noexcept
         transform = static_cast<std::uint32_t>(transforms_.size() - 1);
     }
     node_transforms_.push_back_within_capacity(transform);
-    node_opacities_.push_back_within_capacity((parent != no_node ? node_opacities_[parent] : 1.0F) *
-                                              style.opacity);
+    // The content of a group paints with opacity 1: the group has the
+    // opacity of the parents.
+    const float outer_opacity = parent != no_node ? node_opacities_[parent] : 1.0F;
+    const bool in_line = style.display == Display::inline_level && !is_replaced(nodes[node]);
+    node_opacities_.push_back_within_capacity(displayed && !in_line && outer_opacity > 0.0F &&
+                                                      fades_as_group(style.opacity)
+                                                  ? 1.0F
+                                                  : outer_opacity * style.opacity);
     const Holders holders =
         holders_of(nodes[node], style, node, parent != no_node ? holder_selves_[parent] : no_node);
     node_holders_.push_back_within_capacity(holders.holder);
@@ -4859,13 +4913,25 @@ std::expected<void, Error> Context::paint_run(const Document& document,
     const RestoreValue restore_opacity(opacity_);
     std::array<float, max_layout_depth> outer_opacity{};
     std::size_t open_count = 0;
+    inline_groups_.clear();
     for (const InlineItem& item : content.items(run)) {
         switch (item.kind) {
         case InlineItemKind::open: {
-            if (open_count < outer_opacity.size()) {
+            const float opacity = document.styles()[item.node].opacity;
+            const bool has_room = open_count < outer_opacity.size();
+            if (has_room) {
                 outer_opacity.at(open_count++) = opacity_;
             }
-            opacity_ *= document.styles()[item.node].opacity;
+            if (has_room && opacity_ > 0.0F && fades_as_group(opacity)) {
+                if (const std::expected<void, Error> reserved = inline_groups_.reserve_one_more();
+                    !reserved) {
+                    return reserved;
+                }
+                inline_groups_.push_back_within_capacity(
+                    InlineGroup{.depth = open_count, .group = open_group(opacity)});
+            } else {
+                opacity_ *= opacity;
+            }
             if (const std::expected<void, Error> painted =
                     paint_background(snapped(document.boxes()[item.node]),
                                      document.styles()[item.node], images_of(document, item.node));
@@ -4876,7 +4942,16 @@ std::expected<void, Error> Context::paint_run(const Document& document,
         }
         case InlineItemKind::close:
             if (open_count > 0) {
+                const std::size_t depth = open_count;
                 opacity_ = outer_opacity.at(--open_count);
+                if (!inline_groups_.empty() &&
+                    inline_groups_[inline_groups_.size() - 1].depth == depth) {
+                    const OpenGroup group = inline_groups_[inline_groups_.size() - 1].group;
+                    inline_groups_.truncate(inline_groups_.size() - 1);
+                    if (const std::expected<void, Error> closed = close_group(group); !closed) {
+                        return closed;
+                    }
+                }
             }
             break;
         case InlineItemKind::text:
@@ -4919,6 +4994,7 @@ std::expected<void, Error> Context::paint_ellipses(const Document& document,
             continue;
         }
         float pen = cut.ellipsis_x;
+        text_part_open_ = false;
         for (const InlineGlyph& glyph : content.ellipsis(run)) {
             if (const std::expected<void, Error> painted =
                     paint_glyph(document, glyph, pen, cut.baseline, style.color, 0.0F);
@@ -5033,6 +5109,7 @@ std::expected<void, Error> Context::paint_glyphs(const Document& document, const
         return {};
     }
     const LayoutBox& container = document.boxes()[run.container];
+    text_part_open_ = false;
     for (std::uint32_t index = item.first_glyph; index < item.first_glyph + item.glyph_count;
          ++index) {
         const float x_position = container.x + places[index].x;
@@ -6200,7 +6277,7 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     // command starts at a vertex offset when the current one is full.
     constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
-    if (data != nullptr || commands_.empty() ||
+    if (data != nullptr || commands_.empty() || commands_.size() == command_barrier_ ||
         commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
         !same_clip(commands_[commands_.size() - 1]) ||
@@ -6241,34 +6318,79 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     };
     // The transform moves the positions only: u and v stay in local space.
     transform_corners(material, corners);
-    // Two triangles: top left, top right, bottom right, and top left, bottom
-    // right, bottom left.
-    const std::uint32_t first = vertex_count - command.vertex_offset;
-    const std::array<std::uint32_t, 6> triangles = {
-        first, first + 1, first + 2, first, first + 2, first + 3,
-    };
     if (const std::expected<void, Error> reserved = vertices_.reserve_more(corners.size());
         !reserved) {
         return reserved;
     }
-    if (const std::expected<void, Error> reserved = host_.index_size == 2
-                                                        ? indices16_.reserve_more(triangles.size())
-                                                        : indices32_.reserve_more(triangles.size());
+    if (const std::expected<void, Error> reserved =
+            host_.index_size == 2 ? indices16_.reserve_more(quad_triangles.size())
+                                  : indices32_.reserve_more(quad_triangles.size());
         !reserved) {
         return reserved;
+    }
+    if (open_groups_ > 0) {
+        if (const std::expected<void, Error> reserved = group_parts_.reserve_one_more();
+            !reserved) {
+            return reserved;
+        }
+        add_group_part(corners, material, data);
     }
     for (const rkui_vertex& corner : corners) {
         vertices_.push_back_within_capacity(corner);
     }
-    for (const std::uint32_t index : triangles) {
+    push_triangles(vertex_count - command.vertex_offset);
+    command.index_count += static_cast<std::uint32_t>(quad_triangles.size());
+    return {};
+}
+
+void Context::push_triangles(std::uint32_t first) noexcept {
+    for (const std::uint32_t corner : quad_triangles) {
         if (host_.index_size == 2) {
-            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(index));
+            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(first + corner));
         } else {
-            indices32_.push_back_within_capacity(index);
+            indices32_.push_back_within_capacity(first + corner);
         }
     }
-    command.index_count += static_cast<std::uint32_t>(triangles.size());
-    return {};
+}
+
+bool Context::join_first_command(const OpenGroup& group) noexcept {
+    if (draw_groups_.size() != group.first_group) {
+        return false;
+    }
+    command_barrier_ = group.outer_barrier;
+    // No command before it, or one that belongs to another group.
+    if (group.first_command <= command_barrier_) {
+        return false;
+    }
+    constexpr std::uint32_t max_vertices_16_bit = 65536;
+    rkui_draw_command& before = commands_[group.first_command - 1];
+    const rkui_draw_command first = commands_[group.first_command];
+    const std::uint32_t shift = first.vertex_offset - before.vertex_offset;
+    const auto vertex_count =
+        static_cast<std::uint32_t>(first.index_count / quad_triangles.size() * vertices_per_quad);
+    // Only the quads of these materials share a command (see add_quad()).
+    const bool shares = first.material == RKUI_MATERIAL_SOLID ||
+                        first.material == RKUI_MATERIAL_GLYPH ||
+                        first.material == RKUI_MATERIAL_GLYPH_COVERAGE;
+    if (!shares ||
+        !can_share(before, clips_[group.first_command - 1], first, clips_[group.first_command]) ||
+        (host_.index_size == 2 && shift + vertex_count > max_vertices_16_bit)) {
+        return false;
+    }
+    for (std::uint32_t index = first.index_offset; index < first.index_offset + first.index_count;
+         ++index) {
+        if (host_.index_size == 2) {
+            indices16_[index] = static_cast<std::uint16_t>(indices16_[index] + shift);
+        } else {
+            indices32_[index] += shift;
+        }
+    }
+    before.index_count += first.index_count;
+    // An array that gets smaller does not fail.
+    const std::size_t next = group.first_command + std::size_t{1};
+    return commands_.replace(group.first_command, next, {}) &&
+           material_data_.replace(group.first_command, next, {}) &&
+           clips_.replace(group.first_command, next, {});
 }
 
 Context::DocumentSlot* Context::find_slot(std::uint64_t handle) noexcept {
