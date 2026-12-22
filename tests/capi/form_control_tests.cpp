@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -1848,14 +1849,14 @@ TEST_CASE("a host change of a focused text gives no change event at Enter or blu
 TEST_CASE("an input type that the library does not support warns, and hidden has no box") {
     TestHost host;
     const InputFixture screen(host,
-                              R"(<body><input id="pin" type="password">)"
+                              R"(<body><input id="pin" type="number">)"
                               R"(<input id="secret" type="hidden"></body>)",
                               "");
     REQUIRE(screen.ok());
 
     CHECK(screen.computed("secret", "display") == "none");
     CHECK(rakit::test::same(host.diagnostics.text(),
-                            "warning menu.html:1:68 the input type 'password' is not supported: "
+                            "warning menu.html:1:68 the input type 'number' is not supported: "
                             "it acts as a text input\n"));
 }
 
@@ -1887,4 +1888,205 @@ TEST_CASE("a checkbox whose data-value is not bound does not toggle") {
     screen.click(15.0F, 15.0F);
 
     CHECK(screen.computed("box", "color") == "rgb(0, 0, 0)");
+}
+
+namespace {
+
+// The bytes of a bullet, the mask of a password character.
+constexpr std::string_view bullet = "\xE2\x80\xA2";
+
+std::string bullets(std::size_t count) {
+    std::string text;
+    for (std::size_t index = 0; index < count; ++index) {
+        text += bullet;
+    }
+    return text;
+}
+
+// Noto Sans Regular of the browser fixtures, which has no bullet, with its
+// ellipsis (U+2026) at the place of the bullet (U+2022) in its character map.
+std::string font_with_bullet() {
+    std::string font = rakit::test::read_browser_file("fonts/NotoSans-Regular.ttf");
+    const auto replace = [&](std::string_view before, std::string_view after) {
+        const std::size_t place = font.find(before);
+        CHECK(place != std::string::npos);
+        if (place != std::string::npos) {
+            font.replace(place, before.size(), after);
+        }
+    };
+    // The end, the start and the glyph offset of the segment, each with the
+    // values of the segments around it.
+    replace("\x20\x1D\x20\x26\xFF\xFD", "\x20\x1D\x20\x22\xFF\xFD");
+    replace("\x20\x18\x20\x26\xFF\xFD", "\x20\x18\x20\x22\xFF\xFD");
+    replace("\xE0\xB0\xE0\xA8", "\xE0\xB0\xE0\xAC");
+    return font;
+}
+
+// The frame of a focused input with the type and the value, after `keys`, in
+// a font with a bullet.
+std::string input_frame(std::string_view type, std::string_view value,
+                        std::initializer_list<rkui_key_id> keys = {}, std::string_view css = "") {
+    TestHost host;
+    host.files.add("fonts/NotoSans-Regular.ttf", font_with_bullet());
+    const InputFixture screen(host,
+                              R"(<body><input id="field" size="4" type=")" + std::string(type) +
+                                  R"(" value=")" + std::string(value) + R"("></body>)",
+                              std::string(noto_sans) + std::string(css));
+    CHECK(screen.ok());
+    CHECK(rkui_set_focus(screen.get(), screen.element("field")) == RKUI_OK);
+    for (const rkui_key_id key : keys) {
+        CHECK(rkui_key(screen.get(), key, nullptr) == RKUI_OK);
+    }
+    CHECK(rakit::test::same(host.diagnostics.text(), ""));
+    return frame_text(screen.get());
+}
+
+} // namespace
+
+TEST_CASE("a password input draws one bullet for each character, and nothing of its text") {
+    // The texture places are in the frame too, so no other glyph went into
+    // the atlas.
+    CHECK(rakit::test::same(input_frame("password", "Hi 5"), input_frame("text", bullets(4))));
+    CHECK(rakit::test::same(input_frame("PassWord", "Hi 5"), input_frame("text", bullets(4))));
+    // Characters of 2, 3 and 4 bytes, and one that the font does not have.
+    CHECK(rakit::test::same(input_frame("password", "\xC3\xA9\xE2\x82\xAC\xF0\x9F\x98\x80"),
+                            input_frame("text", bullets(3))));
+    CHECK(rakit::test::same(input_frame("password", ""), input_frame("text", "")));
+}
+
+TEST_CASE("the spaces of a password show as bullets with each white-space and display") {
+    for (const std::string_view css : {
+             "input { white-space: normal }",
+             "input { white-space: normal; display: flex }",
+             "input { white-space: pre-line; display: inline }",
+         }) {
+        CHECK(rakit::test::same(input_frame("password", "  a  ", {}, css),
+                                input_frame("text", bullets(5), {}, css)));
+        CHECK(rakit::test::same(input_frame("password", "   ", {}, css),
+                                input_frame("text", bullets(3), {}, css)));
+    }
+}
+
+TEST_CASE("the caret and the scroll of a password input follow its bullets") {
+    // The bullets are wider than the input.
+    const std::string text = "a\xC3\xA9 iiiiiiiiiiiiiiiiiii";
+    const std::string shown = bullets(22);
+    CHECK(rakit::test::same(input_frame("password", text), input_frame("text", shown)));
+    CHECK(rakit::test::same(
+        input_frame("password", text, {RKUI_KEY_HOME, RKUI_KEY_RIGHT, RKUI_KEY_RIGHT}),
+        input_frame("text", shown, {RKUI_KEY_HOME, RKUI_KEY_RIGHT, RKUI_KEY_RIGHT})));
+    CHECK(rakit::test::same(input_frame("password", text, {RKUI_KEY_LEFT, RKUI_KEY_BACKSPACE}),
+                            input_frame("text", shown, {RKUI_KEY_LEFT, RKUI_KEY_BACKSPACE})));
+}
+
+TEST_CASE("typed text in a password goes into the bound text, and shows as * with no bullet") {
+    TestHost host;
+    add_font(host);
+    std::array<char, 16> secret{"ab"};
+    const InputFixture screen(host,
+                              R"(<body data-model="m"><input id="pin" type="password" )"
+                              R"(data-value="secret"></body>)",
+                              noto_sans, [&](rkui_context* context) {
+                                  bind_text_buffer(context, model(context, "m"), "secret",
+                                                   secret.data(), secret.size());
+                              });
+    REQUIRE(screen.ok());
+    REQUIRE(rkui_set_focus(screen.get(), screen.element("pin")) == RKUI_OK);
+    const auto places = [](std::string_view value) {
+        TestHost other;
+        add_font(other);
+        const InputFixture text(
+            other, R"(<body><input value=")" + std::string(value) + R"("></body>)", noto_sans);
+        CHECK(text.ok());
+        return glyph_lefts(text.get());
+    };
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), places("**")));
+
+    CHECK(rkui_text_input(screen.get(), "\xC3\xA9 9", 4, nullptr) == RKUI_OK);
+    CHECK(std::string(secret.data()) == "ab\xC3\xA9 9");
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), places("*****")));
+    CHECK(rkui_key(screen.get(), RKUI_KEY_LEFT, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_LEFT, nullptr) == RKUI_OK);
+    CHECK(rkui_key(screen.get(), RKUI_KEY_BACKSPACE, nullptr) == RKUI_OK);
+
+    CHECK(std::string(secret.data()) == "ab 9");
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), places("****")));
+    CHECK(host.diagnostics.text().empty());
+}
+
+TEST_CASE("a change of the type from code hides and shows the text of an input") {
+    TestHost host;
+    add_font(host);
+    const InputFixture screen(host, R"(<body><input id="pin" type="password" value="HiH"></body>)",
+                              noto_sans);
+    REQUIRE(screen.ok());
+    const std::string hidden = glyph_lefts(screen.get());
+    const auto set_type = [&](std::string_view type) {
+        CHECK(rkui_element_set_attribute(screen.get(), screen.element("pin"), "type", 4,
+                                         type.data(), type.size()) == RKUI_OK);
+    };
+
+    set_type("text");
+    CHECK(glyph_lefts(screen.get()) != hidden);
+    set_type("password");
+    CHECK(rakit::test::same(glyph_lefts(screen.get()), hidden));
+}
+
+TEST_CASE("a password in a font with no bullet and no asterisk does not show its letters") {
+    const auto frame = [](std::string_view type, std::string_view value) {
+        TestHost host;
+        host.files.add("letters.ttf", rakit::test::read_browser_file("fonts/Letters-Italic.ttf"));
+        const InputFixture screen(host,
+                                  R"(<body><input type=")" + std::string(type) + R"(" value=")" +
+                                      std::string(value) + R"("></body>)",
+                                  "@font-face { font-family: Letters; src: url(letters.ttf) }\n"
+                                  "input { font-family: Letters }");
+        CHECK(screen.ok());
+        return frame_text(screen.get());
+    };
+    CHECK(rakit::test::same(frame("password", "abc"), frame("text", "***")));
+}
+
+TEST_CASE("disabled with one {{ }} expression follows its value at each update") {
+    TestHost host;
+    bool locked = false;
+    const InputFixture screen(
+        host,
+        R"html(<body data-model="m"><button id="buy" disabled="{{locked}}" )html"
+        R"html(data-on-click="buy()">Buy</button></body>)html",
+        "body { margin: 0 } button { width: 100px; height: 30px; color: #00f }\n"
+        "button:disabled { color: #f00 }",
+        [&](rkui_context* context) {
+            bind(context, model(context, "m"), "locked", RKUI_BINDING_BOOLEAN, &locked);
+        });
+    REQUIRE(screen.ok());
+    CallRecorder calls;
+    screen.record("buy", calls);
+    const auto takes_focus = [&] {
+        CHECK(rkui_set_focus(screen.get(), 0) == RKUI_OK);
+        (void)rkui_set_focus(screen.get(), screen.element("buy"));
+        rkui_element focused = 0;
+        CHECK(rkui_get_focus(screen.get(), &focused) == RKUI_OK);
+        return focused != 0;
+    };
+
+    screen.click(50.0F, 15.0F);
+    CHECK(calls.lines.size() == 1);
+    CHECK(takes_focus());
+    CHECK(screen.computed("buy", "color") == "rgb(0, 0, 255)");
+
+    // The focused button gets disabled.
+    locked = true;
+    CHECK(screen.computed("buy", "color") == "rgb(255, 0, 0)");
+    screen.click(50.0F, 15.0F);
+    CHECK(rkui_accept(screen.get(), 1, nullptr) == RKUI_OK);
+    CHECK(rkui_accept(screen.get(), 0, nullptr) == RKUI_OK);
+    CHECK(calls.lines.size() == 1);
+    CHECK(!takes_focus());
+
+    locked = false;
+    CHECK(screen.computed("buy", "color") == "rgb(0, 0, 255)");
+    screen.click(50.0F, 15.0F);
+    CHECK(calls.lines.size() == 2);
+    CHECK(takes_focus());
 }

@@ -777,6 +777,7 @@ TEST_CASE("a document with too many different math functions gives a warning") {
         html += std::to_string(number);
         html += "px)\"></i>";
     }
+    html += R"html(<i style="background: red min(10%, 0.5px) 0 / min(20%, 0.5px)"></i>)html";
     TestHost host;
     const InputFixture screen(host, html, "");
     REQUIRE(screen.ok());
@@ -784,6 +785,9 @@ TEST_CASE("a document with too many different math functions gives a warning") {
     CHECK(host.diagnostics.text().contains(
         "the document has too many different math functions with a percentage: the value "
         "'min(100%, 65599px)' of 'width' has no effect"));
+    CHECK(host.diagnostics.text().contains(
+        "the document has too many different math functions with a percentage: the value "
+        "'red min(10%, 0.5px) 0 / min(20%, 0.5px)' of 'background' has no effect"));
 }
 
 TEST_CASE("a percentage of background-position waits for the size, which can be negative") {

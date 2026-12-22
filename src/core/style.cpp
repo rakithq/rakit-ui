@@ -141,6 +141,20 @@ constexpr std::array<PropertyInfo, property_count> properties = {
         .property = Property::transition_timing_function,
     },
     PropertyInfo{.name = "transition-delay", .property = Property::transition_delay},
+    PropertyInfo{.name = "animation-name", .property = Property::animation_name},
+    PropertyInfo{.name = "animation-duration", .property = Property::animation_duration},
+    PropertyInfo{
+        .name = "animation-timing-function",
+        .property = Property::animation_timing_function,
+    },
+    PropertyInfo{.name = "animation-delay", .property = Property::animation_delay},
+    PropertyInfo{
+        .name = "animation-iteration-count",
+        .property = Property::animation_iteration_count,
+    },
+    PropertyInfo{.name = "animation-direction", .property = Property::animation_direction},
+    PropertyInfo{.name = "animation-fill-mode", .property = Property::animation_fill_mode},
+    PropertyInfo{.name = "animation-play-state", .property = Property::animation_play_state},
     PropertyInfo{.name = "margin", .property = Property::margin},
     PropertyInfo{.name = "padding", .property = Property::padding},
     PropertyInfo{.name = "border", .property = Property::border},
@@ -158,11 +172,13 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "overflow", .property = Property::overflow},
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
+    PropertyInfo{.name = "animation", .property = Property::animation},
     PropertyInfo{.name = "inset", .property = Property::inset},
     PropertyInfo{.name = "grid-template", .property = Property::grid_template},
     PropertyInfo{.name = "grid-row", .property = Property::grid_row},
     PropertyInfo{.name = "grid-column", .property = Property::grid_column},
     PropertyInfo{.name = "grid-area", .property = Property::grid_area},
+    PropertyInfo{.name = "background", .property = Property::background},
     PropertyInfo{.name = "place-items", .property = Property::place_items},
     PropertyInfo{.name = "place-self", .property = Property::place_self},
     PropertyInfo{.name = "place-content", .property = Property::place_content},
@@ -393,6 +409,10 @@ constexpr std::array<Property, 4> grid_area_longhands = {
     Property::grid_row_end,
     Property::grid_column_end,
 };
+constexpr std::array<Property, 5> background_longhands = {
+    Property::background_color,    Property::background_image,  Property::background_size,
+    Property::background_position, Property::background_repeat,
+};
 constexpr std::array<Property, 2> place_items_longhands = {
     Property::align_items,
     Property::justify_items,
@@ -415,6 +435,16 @@ constexpr std::array<Property, transition_longhand_count> transition_longhands =
     Property::transition_duration,
     Property::transition_timing_function,
     Property::transition_delay,
+};
+constexpr std::array<Property, animation_longhand_count> animation_longhands = {
+    Property::animation_name,
+    Property::animation_duration,
+    Property::animation_timing_function,
+    Property::animation_delay,
+    Property::animation_iteration_count,
+    Property::animation_direction,
+    Property::animation_fill_mode,
+    Property::animation_play_state,
 };
 constexpr std::array<Property, corner_count> radius_longhands = {
     Property::border_top_left_radius,
@@ -511,6 +541,9 @@ class Components {
     [[nodiscard]] const Token* single(std::size_t index) const noexcept {
         return parts_.at(index).size() == 1 ? parts_.at(index).data() : nullptr;
     }
+
+    // Adds one part. The value must have less than `capacity` parts.
+    void add(std::span<const Token> part) noexcept { parts_.at(count_++) = part; }
 
     // Only the `count` parts from `first`.
     [[nodiscard]] Components only(std::size_t first, std::size_t count = 1) const noexcept {
@@ -1803,6 +1836,7 @@ std::expected<Position, ValueResult> parse_position(const Components& parts, std
         return std::unexpected(ValueResult::invalid);
     }
     std::array<PositionPart, 2> values{};
+    bool are_keywords = true;
     for (std::size_t index = 0; index < count; ++index) {
         const Token* token = parts.single(first + index);
         if (token == nullptr) {
@@ -1813,6 +1847,7 @@ std::expected<Position, ValueResult> parse_position(const Components& parts, std
             return std::unexpected(part.error());
         }
         values.at(index) = *part;
+        are_keywords = are_keywords && token->type == TokenType::ident;
     }
     constexpr float center = 50.0F;
     if (count == 1) {
@@ -1822,7 +1857,8 @@ std::expected<Position, ValueResult> parse_position(const Components& parts, std
                                              : std::array<Length, 2>{values[0].length, middle},
         };
     }
-    if (values[0].axis == 'y' || values[1].axis == 'x') {
+    // Only two keywords can have the vertical one first.
+    if (are_keywords && (values[0].axis == 'y' || values[1].axis == 'x')) {
         std::swap(values[0], values[1]);
     }
     if (values[0].axis == 'y' || values[1].axis == 'x') {
@@ -2119,7 +2155,7 @@ std::expected<void, ValueResult> apply_background_image(std::span<const Token> v
         return parsed;
     }
     if (layer.size() != value.size()) {
-        return std::unexpected(ValueResult::image_layers);
+        return std::unexpected(ValueResult::background_layers);
     }
     return {};
 }
@@ -3054,6 +3090,281 @@ parse_background_repeat(const Components& parts) noexcept {
     return std::array<bool, 2>{*horizontal, *vertical};
 }
 
+// The next components of `cursor` for which `accepts` gives true: at most
+// `limit`.
+template <class Accepts>
+Components take_components(TokenCursor& cursor, std::size_t limit, Accepts accepts) noexcept {
+    Components parts;
+    while (parts.size() < limit && !cursor.done() && accepts(cursor.peek())) {
+        parts.add(cursor.next_component());
+    }
+    return parts;
+}
+
+// A word of the background shorthand that sets background-attachment,
+// background-origin or background-clip, which the library does not have.
+enum class BackgroundWord : std::uint8_t {
+    scroll,
+    fixed,
+    local,
+    border_box,
+    padding_box,
+    content_box,
+    // These two are only for the clip.
+    text,
+    border_area,
+};
+
+constexpr std::array<std::pair<std::string_view, BackgroundWord>, 8> background_words = {
+    {
+        {"scroll", BackgroundWord::scroll},
+        {"fixed", BackgroundWord::fixed},
+        {"local", BackgroundWord::local},
+        {"border-box", BackgroundWord::border_box},
+        {"padding-box", BackgroundWord::padding_box},
+        {"content-box", BackgroundWord::content_box},
+        {"text", BackgroundWord::text},
+        {"border-area", BackgroundWord::border_area},
+    },
+};
+
+// One layer of the background shorthand. A part that the author does not
+// write has its initial value.
+struct BackgroundLayer {
+    Image image{};
+    Position position = top_left;
+    BackgroundSize size;
+    std::array<bool, 2> repeat{true, true};
+    // The component of the color, or empty.
+    std::span<const Token> color;
+    BackgroundWord attachment = BackgroundWord::scroll;
+    // The boxes of the origin and the clip.
+    BackgroundWord origin = BackgroundWord::padding_box;
+    BackgroundWord clip = BackgroundWord::border_box;
+
+    // True when a word of the layer has an effect in a browser. With no
+    // image, only the clip has one.
+    [[nodiscard]] bool has_active_word() const noexcept {
+        return clip != BackgroundWord::border_box ||
+               (image.type != ImageType::none &&
+                (attachment != BackgroundWord::scroll || origin != BackgroundWord::padding_box));
+    }
+};
+
+// The result of a background that applies. `warning` is a result that keeps
+// the value, or invalid for no warning.
+std::expected<void, ValueResult> background_result(ValueResult warning) noexcept {
+    if (warning == ValueResult::invalid) {
+        return {};
+    }
+    return std::unexpected(warning);
+}
+
+// Reads the parts of one layer of the background shorthand: each one at most
+// once, in any order, but the size comes after the position and a '/'.
+class BackgroundLayerReader {
+  public:
+    BackgroundLayerReader(const ValueContext& context, BackgroundLayer& layer) noexcept
+        : context_(&context), layer_(&layer) {}
+
+    // The result can be a warning that keeps the layer.
+    std::expected<void, ValueResult> read(std::span<const Token> tokens) noexcept {
+        TokenCursor cursor(tokens);
+        if (cursor.done()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        ValueResult warning = ValueResult::invalid;
+        while (!cursor.done()) {
+            const std::expected<void, ValueResult> part = read_part(cursor);
+            if (!part) {
+                if (!keeps_value(part.error())) {
+                    return part;
+                }
+                warning = part.error();
+            }
+        }
+        return set_clip_words().and_then([warning] noexcept { return background_result(warning); });
+    }
+
+  private:
+    // Notes a part of the layer. Gives an error for the second one.
+    static std::expected<void, ValueResult> once(bool& given) noexcept {
+        if (given) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        given = true;
+        return {};
+    }
+
+    std::expected<void, ValueResult> read_part(TokenCursor& cursor) noexcept {
+        const Token& token = cursor.peek();
+        const auto is_position = [this](const Token& part) noexcept {
+            return is_read(parse_position_part(part, *context_));
+        };
+        if (is_position(token)) {
+            return once(has_position_).and_then([&] noexcept {
+                return read_position(cursor, take_components(cursor, 4, is_position));
+            });
+        }
+        if (const std::expected<BackgroundWord, ValueResult> word =
+                parse_keyword(token, background_words);
+            word) {
+            cursor.next();
+            return add_word(cursor, *word);
+        }
+        if (is_repeat(token)) {
+            return once(has_repeat_).and_then([&] noexcept {
+                return use_value(parse_background_repeat(take_components(cursor, 2, is_repeat)),
+                                 layer_->repeat);
+            });
+        }
+        const std::span<const Token> component = cursor.next_component();
+        // A component that is no image and no color makes the value not
+        // valid, so the image of the layer does not matter after it.
+        const std::expected<void, ValueResult> read =
+            parse_image(component, 0, *context_, layer_->image);
+        if (read || read.error() != ValueResult::invalid) {
+            return once(has_image_).and_then([&] noexcept { return read; });
+        }
+        // The caller reads the color, because only the last layer can have one.
+        layer_->color = component;
+        return once(has_color_);
+    }
+
+    // True for a value of the correct type, also when the document has no
+    // room for it.
+    template <class Value>
+    static bool is_read(const std::expected<Value, ValueResult>& value) noexcept {
+        return value || value.error() != ValueResult::invalid;
+    }
+
+    static bool is_repeat(const Token& token) noexcept {
+        return is_ident(token, "repeat") || is_ident(token, "no-repeat") ||
+               is_ident(token, "repeat-x") || is_ident(token, "repeat-y");
+    }
+
+    // Reads a position, and the size after it.
+    std::expected<void, ValueResult> read_position(TokenCursor& cursor,
+                                                   const Components& parts) noexcept {
+        const std::expected<void, ValueResult> read =
+            use_value(parse_position(parts, 0, *context_), layer_->position);
+        if (!read || cursor.done() || cursor.peek().type != TokenType::delim ||
+            cursor.peek().value != "/") {
+            return read;
+        }
+        cursor.next();
+        const auto is_size = [this](const Token& token) noexcept {
+            return is_ident(token, "cover") || is_ident(token, "contain") ||
+                   is_read(parse_length_or(token, "auto", LengthType::auto_value, *context_));
+        };
+        return use_value(parse_background_size(take_components(cursor, 2, is_size), *context_),
+                         layer_->size);
+    }
+
+    // Reads what comes after `word`, which the cursor has read.
+    std::expected<void, ValueResult> add_word(TokenCursor& cursor, BackgroundWord word) noexcept {
+        switch (word) {
+        case BackgroundWord::scroll:
+        case BackgroundWord::fixed:
+        case BackgroundWord::local:
+            layer_->attachment = word;
+            return once(has_attachment_);
+        case BackgroundWord::text:
+        case BackgroundWord::border_area:
+            return read_clip_words(cursor, word);
+        default:
+            // The first box is for the origin and the clip, and the second one
+            // is for the clip.
+            layer_->clip = word;
+            if (!has_origin_) {
+                layer_->origin = word;
+                return once(has_origin_);
+            }
+            return once(has_clip_);
+        }
+    }
+
+    // text and border-area are for the clip, and one can come directly after
+    // the other.
+    std::expected<void, ValueResult> read_clip_words(TokenCursor& cursor,
+                                                     BackgroundWord word) noexcept {
+        const bool is_text = word == BackgroundWord::text;
+        if (!cursor.done() && is_ident(cursor.peek(), is_text ? "border-area" : "text")) {
+            cursor.next();
+        }
+        return once(has_clip_words_);
+    }
+
+    // The words take the place of the box of the clip.
+    std::expected<void, ValueResult> set_clip_words() noexcept {
+        if (!has_clip_words_) {
+            return {};
+        }
+        layer_->clip = BackgroundWord::text;
+        return once(has_clip_);
+    }
+
+    const ValueContext* context_;
+    BackgroundLayer* layer_;
+    bool has_image_ = false;
+    bool has_position_ = false;
+    bool has_repeat_ = false;
+    bool has_attachment_ = false;
+    bool has_origin_ = false;
+    bool has_clip_ = false;
+    bool has_clip_words_ = false;
+    bool has_color_ = false;
+};
+
+// The background shorthand: layers separated by commas, and a color in the
+// last one. The style gets the first layer and the color. The longhands that
+// the value does not give get their initial values.
+std::expected<void, ValueResult>
+apply_background(std::span<const Token> value, const ValueContext& context, Style& style) noexcept {
+    ValueResult warning = ValueResult::invalid;
+    std::size_t position = 0;
+    bool is_last = false;
+    for (bool is_first = true; !is_last; is_first = false) {
+        BackgroundLayer layer;
+        const std::expected<void, ValueResult> read =
+            BackgroundLayerReader(context, layer).read(next_argument(value, position));
+        if (!read && !keeps_value(read.error())) {
+            return read;
+        }
+        // After a comma at the end of the value comes an empty layer.
+        is_last = position == value.size() && value.back().type != TokenType::comma;
+        if (!layer.color.empty() && !is_last) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        if (is_last) {
+            style.background_color = transparent;
+            style.background_mix = 0;
+            if (!layer.color.empty()) {
+                if (const std::expected<void, ValueResult> color =
+                        read_resolved_color(layer.color, context.color, context,
+                                            style.background_color, style.background_mix);
+                    !color) {
+                    return color;
+                }
+            }
+        }
+        if (is_first) {
+            style.background_image = layer.image;
+            style.background_position = layer.position;
+            style.background_size = layer.size;
+            style.background_repeat = layer.repeat;
+            if (!read) {
+                warning = read.error();
+            } else if (layer.has_active_word()) {
+                warning = ValueResult::background_word;
+            }
+        } else {
+            warning = ValueResult::background_layers;
+        }
+    }
+    return background_result(warning);
+}
+
 // A -rk-nine-slice value: none, or url() and 1 to 4 numbers of 0 or more, in
 // the order of CSS sides.
 std::expected<void, ValueResult>
@@ -3114,6 +3425,16 @@ std::expected<float, ValueResult> parse_duration(const Token& token) noexcept {
     return time;
 }
 
+// True for a CSS-wide keyword or default: a <custom-ident> cannot be one.
+bool is_reserved_name(std::string_view name) noexcept {
+    constexpr std::array<std::string_view, 6> reserved = {
+        "inherit", "initial", "unset", "default", "revert", "revert-layer",
+    };
+    return std::ranges::any_of(reserved, [name](std::string_view word) noexcept {
+        return equals_ignoring_ascii_case(name, word);
+    });
+}
+
 // An item of transition-property: all, none, a property name, or a name that
 // the library does not know.
 std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token& token) noexcept {
@@ -3130,14 +3451,8 @@ std::expected<TransitionTarget, ValueResult> parse_transition_target(const Token
             .name = {},
         };
     }
-    // A <custom-ident> cannot be a CSS-wide keyword or default.
-    constexpr std::array<std::string_view, 6> reserved = {
-        "inherit", "initial", "unset", "default", "revert", "revert-layer",
-    };
-    for (const std::string_view word : reserved) {
-        if (is_ident(token, word)) {
-            return std::unexpected(ValueResult::invalid);
-        }
+    if (is_reserved_name(token.value)) {
+        return std::unexpected(ValueResult::invalid);
     }
     const std::expected<Property, ValueResult> property = find_property(token.value);
     if (!property) {
@@ -3282,34 +3597,236 @@ read_any_item(Property property, std::span<const Token> item, LinearPoints* poin
                                             : read_longhand_item(property, item, points);
 }
 
-// Checks each item of a transition value, and keeps its tokens in the
-// style: the cascade reads the items when it needs them.
-std::expected<void, ValueResult> apply_transition(Property property, std::span<const Token> value,
-                                                  Style& style) noexcept {
-    std::size_t count = 0;
-    bool has_none = false;
-    for (std::size_t position = 0; position < value.size() || count == 0;) {
-        const std::span<const Token> item = next_item(value, position);
-        const std::expected<TransitionItem, ValueResult> read =
-            read_any_item(property, item, nullptr);
-        if (!read) {
-            return std::unexpected(read.error());
+constexpr std::array<std::pair<std::string_view, AnimationDirection>, 4> animation_direction_words =
+    {
+        {
+            {"normal", AnimationDirection::normal},
+            {"reverse", AnimationDirection::reverse},
+            {"alternate", AnimationDirection::alternate},
+            {"alternate-reverse", AnimationDirection::alternate_reverse},
+        },
+};
+
+constexpr std::array<std::pair<std::string_view, AnimationFill>, 4> animation_fill_words = {
+    {
+        {"none", AnimationFill::none},
+        {"forwards", AnimationFill::forwards},
+        {"backwards", AnimationFill::backwards},
+        {"both", AnimationFill::both},
+    },
+};
+
+// The words of animation-play-state: true for paused.
+constexpr std::array<std::pair<std::string_view, bool>, 2> play_state_words = {
+    {
+        {"running", false},
+        {"paused", true},
+    },
+};
+
+// animation-iteration-count: infinite, or a number of 0 or more.
+std::expected<float, ValueResult> parse_iterations(const Token& token) noexcept {
+    return is_ident(token, "infinite") ? std::numeric_limits<float>::infinity()
+                                       : parse_factor(token);
+}
+
+// An item of animation-name: none (an empty name), or the name of an
+// @keyframes rule.
+std::expected<std::string_view, ValueResult> parse_animation_name(const Token& token) noexcept {
+    if (is_ident(token, "none")) {
+        return std::string_view();
+    }
+    const std::string_view name = keyframes_name(token);
+    if (name.empty()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return name;
+}
+
+// Sets the part of the animation longhand `longhand` in `result` from one
+// token.
+std::expected<void, ValueResult> read_animation_part(Property longhand, const Token& token,
+                                                     AnimationItem& result) noexcept {
+    switch (longhand) {
+    case Property::animation_name:
+        return use_value(parse_animation_name(token), result.name);
+    case Property::animation_duration:
+        return use_value(parse_duration(token), result.duration);
+    case Property::animation_delay:
+        return use_value(parse_time(token), result.delay);
+    case Property::animation_iteration_count:
+        return use_value(parse_iterations(token), result.iterations);
+    case Property::animation_direction:
+        return use_value(parse_keyword(token, animation_direction_words), result.direction);
+    case Property::animation_fill_mode:
+        return use_value(parse_keyword(token, animation_fill_words), result.fill);
+    case Property::animation_play_state:
+        return use_value(parse_keyword(token, play_state_words), result.paused);
+    default:
+        return std::unexpected(ValueResult::invalid);
+    }
+}
+
+// Reads one item of the animation shorthand: its parts in any order. Each
+// token goes to the first longhand that accepts it and has no value yet, and
+// the name comes last (CSS Animations 1, section 3.9).
+std::expected<AnimationItem, ValueResult> read_animation_shorthand(std::span<const Token> item,
+                                                                   LinearPoints* points) noexcept {
+    constexpr std::array<Property, 7> order = {
+        Property::animation_duration,
+        Property::animation_delay,
+        Property::animation_iteration_count,
+        Property::animation_direction,
+        Property::animation_fill_mode,
+        Property::animation_play_state,
+        Property::animation_name,
+    };
+    Components parts;
+    if (!parts.split(item) || parts.size() == 0) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    AnimationItem result;
+    std::array<bool, order.size()> used{};
+    bool has_easing = false;
+    for (std::size_t index = 0; index < parts.size(); ++index) {
+        if (!has_easing) {
+            if (const std::expected<Easing, ValueResult> easing =
+                    parse_timing(parts[index], points);
+                easing) {
+                result.easing = *easing;
+                has_easing = true;
+                continue;
+            }
         }
-        has_none = has_none || read->target.kind == TransitionTargetKind::none;
+        const Token* single = parts.single(index);
+        // auto is a keyword of a scroll animation in the shorthand, so a
+        // browser does not take it as a name.
+        if (single == nullptr || is_ident(*single, "auto")) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        std::size_t place = 0;
+        while (place < order.size() &&
+               (used.at(place) || !read_animation_part(order.at(place), *single, result))) {
+            // A first time that is negative is no delay.
+            place = order.at(place) == Property::animation_duration && !used.at(place) &&
+                            single->type == TokenType::dimension
+                        ? order.size()
+                        : place + 1;
+        }
+        if (place == order.size()) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        used.at(place) = true;
+    }
+    return result;
+}
+
+// Reads one item of the value of the animation shorthand (`property` is
+// Property::animation) or of a longhand.
+std::expected<AnimationItem, ValueResult> read_any_animation_item(Property property,
+                                                                  std::span<const Token> item,
+                                                                  LinearPoints* points) noexcept {
+    if (property == Property::animation) {
+        return read_animation_shorthand(item, points);
+    }
+    AnimationItem result;
+    if (property == Property::animation_timing_function) {
+        Components parts;
+        if (!parts.split(item) || parts.size() != 1) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::expected<Easing, ValueResult> easing = parse_timing(parts[0], points);
+        if (!easing) {
+            return std::unexpected(easing.error());
+        }
+        result.easing = *easing;
+        return result;
+    }
+    if (item.size() != 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (const std::expected<void, ValueResult> read =
+            read_animation_part(property, item[0], result);
+        !read) {
+        return std::unexpected(read.error());
+    }
+    return result;
+}
+
+// Calls `check` with each item of a list with commas, until it gives an
+// error. Gives the number of items.
+template <class Check>
+std::expected<std::size_t, ValueResult> check_items(std::span<const Token> value,
+                                                    Check check) noexcept {
+    std::size_t count = 0;
+    for (std::size_t position = 0; position < value.size() || count == 0;) {
+        const std::expected<void, ValueResult> checked = check(next_item(value, position));
+        if (!checked) {
+            return std::unexpected(checked.error());
+        }
         ++count;
         // A comma at the end leaves an empty item.
         if (position == value.size() && value.back().type == TokenType::comma) {
             return std::unexpected(ValueResult::invalid);
         }
     }
-    // none is a value of its own, not an item of a list.
-    if (has_none && count > 1) {
-        return std::unexpected(ValueResult::invalid);
+    return count;
+}
+
+// Checks each item of an animation value, and keeps its tokens in the style,
+// as apply_transition() does.
+std::expected<void, ValueResult> apply_animation(Property property, std::span<const Token> value,
+                                                 Style& style) noexcept {
+    const std::expected<std::size_t, ValueResult> count = check_items(
+        value,
+        [property](std::span<const Token> item) noexcept -> std::expected<void, ValueResult> {
+            const std::expected<AnimationItem, ValueResult> read =
+                read_any_animation_item(property, item, nullptr);
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            return {};
+        });
+    if (!count) {
+        return std::unexpected(count.error());
     }
-    const TransitionTokens tokens{
+    const ListTokens tokens{
         .data = value.data(),
         .size = static_cast<std::uint32_t>(value.size()),
-        .shorthand = property == Property::transition,
+        .shorthand = property == Property::animation ? 1U : 0U,
+    };
+    for (const Property longhand : longhands_of(property)) {
+        animation_tokens(style, longhand) = tokens;
+    }
+    return {};
+}
+
+// Checks each item of a transition value, and keeps its tokens in the
+// style: the cascade reads the items when it needs them.
+std::expected<void, ValueResult> apply_transition(Property property, std::span<const Token> value,
+                                                  Style& style) noexcept {
+    bool has_none = false;
+    const std::expected<std::size_t, ValueResult> count = check_items(
+        value, [&](std::span<const Token> item) noexcept -> std::expected<void, ValueResult> {
+            const std::expected<TransitionItem, ValueResult> read =
+                read_any_item(property, item, nullptr);
+            if (!read) {
+                return std::unexpected(read.error());
+            }
+            has_none = has_none || read->target.kind == TransitionTargetKind::none;
+            return {};
+        });
+    if (!count) {
+        return std::unexpected(count.error());
+    }
+    // none is a value of its own, not an item of a list.
+    if (has_none && *count > 1) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const ListTokens tokens{
+        .data = value.data(),
+        .size = static_cast<std::uint32_t>(value.size()),
+        .shorthand = property == Property::transition ? 1U : 0U,
     };
     for (const Property longhand : longhands_of(property)) {
         transition_tokens(style, longhand) = tokens;
@@ -3632,6 +4149,8 @@ std::span<const Property> longhands_of(Property property) noexcept {
         return place_self_longhands;
     case Property::place_content:
         return place_content_longhands;
+    case Property::background:
+        return background_longhands;
     case Property::font:
         return font_longhands;
     case Property::overflow:
@@ -3640,6 +4159,8 @@ std::span<const Property> longhands_of(Property property) noexcept {
         return radius_longhands;
     case Property::transition:
         return transition_longhands;
+    case Property::animation:
+        return animation_longhands;
     case Property::margin_inline:
         return margin_inline_longhands;
     case Property::margin_block:
@@ -3892,6 +4413,9 @@ std::string_view expected_value(Property property) noexcept {
         return "1 or 2 lengths, percentages or keywords such as left and top";
     case Property::background_repeat:
         return "repeat, no-repeat, repeat-x or repeat-y";
+    case Property::background:
+        return "a color, an image such as url() or linear-gradient(), a position, '/' and a size, "
+               "and a repeat such as no-repeat, each one at most once";
     case Property::rk_nine_slice:
         return "none, or url() and 1 to 4 numbers of 0 or more";
     case Property::rk_sound_hover:
@@ -3959,6 +4483,27 @@ std::string_view expected_value(Property property) noexcept {
         return "times in s or ms, separated by commas";
     case Property::transition:
         return "transitions of a property, a duration, a timing function and a delay, "
+               "separated by commas";
+    case Property::animation_name:
+        return "none, or names of @keyframes rules, separated by commas";
+    case Property::animation_duration:
+        return "times of 0 or more in s or ms, separated by commas";
+    case Property::animation_timing_function:
+        return "timing functions such as ease, linear, cubic-bezier(), steps() or linear() "
+               "with up to 128 points, separated by commas";
+    case Property::animation_delay:
+        return "times in s or ms, separated by commas";
+    case Property::animation_iteration_count:
+        return "infinite, or numbers of 0 or more, separated by commas";
+    case Property::animation_direction:
+        return "normal, reverse, alternate or alternate-reverse, separated by commas";
+    case Property::animation_fill_mode:
+        return "none, forwards, backwards or both, separated by commas";
+    case Property::animation_play_state:
+        return "running or paused, separated by commas";
+    case Property::animation:
+        return "animations of the name of an @keyframes rule, a duration, a timing function, a "
+               "delay, a count or infinite, a direction, a fill mode and a play state, "
                "separated by commas";
     }
     return {};
@@ -4052,6 +4597,16 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     case Property::transition_delay:
     case Property::transition:
         return apply_transition(property, value, style);
+    case Property::animation_name:
+    case Property::animation_duration:
+    case Property::animation_timing_function:
+    case Property::animation_delay:
+    case Property::animation_iteration_count:
+    case Property::animation_direction:
+    case Property::animation_fill_mode:
+    case Property::animation_play_state:
+    case Property::animation:
+        return apply_animation(property, value, style);
     case Property::grid_template_columns:
     case Property::grid_template_rows:
     case Property::grid_auto_columns:
@@ -4066,35 +4621,14 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     case Property::grid_column:
     case Property::grid_area:
         return apply_grid_lines(property, value, style);
-    case Property::grid_template: {
-        // A shorthand sets all of its longhands or none of them.
-        Style result = style;
-        const std::expected<void, ValueResult> applied =
-            apply_grid_template(value, context, result);
-        if (applied) {
-            style = result;
-        }
-        return applied;
-    }
-    case Property::border_radius: {
-        // A shorthand sets all of its longhands or none of them.
-        Style result = style;
-        const std::expected<void, ValueResult> applied =
-            apply_border_radius(value, context, result);
-        if (applied) {
-            style = result;
-        }
-        return applied;
-    }
-    case Property::font: {
-        // A shorthand sets all of its longhands or none of them.
-        Style result = style;
-        const std::expected<void, ValueResult> applied = apply_font(value, context, result);
-        if (applied || applied.error() == ValueResult::list_too_long) {
-            style = result;
-        }
-        return applied;
-    }
+    case Property::grid_template:
+        return apply_grid_template(value, context, style);
+    case Property::border_radius:
+        return apply_border_radius(value, context, style);
+    case Property::background:
+        return apply_background(value, context, style);
+    case Property::font:
+        return apply_font(value, context, style);
     default:
         break;
     }
@@ -4105,23 +4639,16 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     if (!is_shorthand(property)) {
         return apply_longhand(property, parts, context, style);
     }
-    // A shorthand sets all of its longhands or none of them.
-    Style result = style;
     const bool two_sides =
         property >= Property::margin_inline && property <= Property::border_block_color;
     const bool is_place = property >= Property::place_items && property <= Property::place_content;
-    std::expected<void, ValueResult> applied;
     if (two_sides) {
-        applied = apply_two_sides(property, parts, context, result);
-    } else if (is_place) {
-        applied = apply_place(property, parts, context, result);
-    } else {
-        applied = apply_shorthand(property, parts, context, result);
+        return apply_two_sides(property, parts, context, style);
     }
-    if (applied) {
-        style = result;
+    if (is_place) {
+        return apply_place(property, parts, context, style);
     }
-    return applied;
+    return apply_shorthand(property, parts, context, style);
 }
 
 } // namespace
@@ -4141,6 +4668,16 @@ std::expected<void, ValueResult> apply_value(Property property, std::span<const 
         }
     }
     return {};
+}
+
+bool has_word(std::span<const Token> value, std::string_view word) noexcept {
+    for (std::size_t index = 0; index < value.size();) {
+        if (is_ident(value[index], word)) {
+            return true;
+        }
+        index = opens_block(value[index].type) ? block_end(value, index) : index + 1;
+    }
+    return false;
 }
 
 const Length* length_value(Property property, const Style& style) noexcept {
@@ -4175,6 +4712,25 @@ void resolve_mixes(ColorMixResolver& mixes, Style& style) noexcept {
     for (GradientStop& stop : std::span(image.stops).first(image.stop_count)) {
         resolve(stop.color.mix, stop.color.color);
     }
+}
+
+void copy_inherited_values(const Style& from, Style& target) noexcept {
+    target.font_size = from.font_size;
+    target.color = from.color;
+    target.font_families = from.font_families;
+    target.font_family_count = from.font_family_count;
+    target.font_weight = from.font_weight;
+    target.font_style = from.font_style;
+    target.line_height = from.line_height;
+    target.letter_spacing = from.letter_spacing;
+    target.text_align = from.text_align;
+    target.white_space = from.white_space;
+    target.text_shadows = from.text_shadows;
+    target.text_shadow_count = from.text_shadow_count;
+    target.pointer_events = from.pointer_events;
+    target.accent_color = from.accent_color;
+    target.accent_mix = from.accent_mix;
+    target.accent_color_auto = from.accent_color_auto;
 }
 
 void copy_value(Property property, const Style& from, Style& target) noexcept {
@@ -4385,6 +4941,18 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::transition_delay: {
         const std::size_t index = side_of(Property::transition_property);
         std::span(target.transitions)[index] = std::span(from.transitions)[index];
+        return;
+    }
+    case Property::animation_name:
+    case Property::animation_duration:
+    case Property::animation_timing_function:
+    case Property::animation_delay:
+    case Property::animation_iteration_count:
+    case Property::animation_direction:
+    case Property::animation_fill_mode:
+    case Property::animation_play_state: {
+        const std::size_t index = side_of(Property::animation_name);
+        std::span(target.animations)[index] = std::span(from.animations)[index];
         return;
     }
     default:
@@ -4606,7 +5174,7 @@ std::string_view keyword_name(Alignment value) noexcept {
     return "baseline";
 }
 
-std::size_t transition_item_count(const TransitionTokens& value) noexcept {
+std::size_t list_item_count(const ListTokens& value) noexcept {
     const std::span<const Token> tokens = value.tokens();
     std::size_t count = 0;
     for (std::size_t position = 0; position < tokens.size() || count == 0;) {
@@ -4616,17 +5184,48 @@ std::size_t transition_item_count(const TransitionTokens& value) noexcept {
     return count;
 }
 
-TransitionItem read_transition_item(const TransitionTokens& value, Property longhand,
-                                    std::size_t index, LinearPoints* points) noexcept {
-    const std::span<const Token> tokens = value.tokens();
-    if (tokens.empty()) {
-        return TransitionItem{};
-    }
+namespace {
+
+// The tokens of the item `index` of a value with tokens.
+std::span<const Token> item_at(const ListTokens& value, std::size_t index) noexcept {
     std::size_t position = 0;
     std::span<const Token> item;
     for (std::size_t number = 0; number <= index; ++number) {
-        item = next_item(tokens, position);
+        item = next_item(value.tokens(), position);
     }
+    return item;
+}
+
+} // namespace
+
+bool is_reserved_animation_name(std::string_view name) noexcept {
+    return is_reserved_name(name) || equals_ignoring_ascii_case(name, "none");
+}
+
+std::string_view keyframes_name(const Token& token) noexcept {
+    // The tokenizer keeps the escapes of a string, so a name with a
+    // backslash would not be the name that the author sees.
+    const bool is_string = token.type == TokenType::string && !token.value.contains('\\');
+    const bool is_name = token.type == TokenType::ident && !is_reserved_animation_name(token.value);
+    return is_string || is_name ? token.value : std::string_view();
+}
+
+AnimationItem read_animation_item(const ListTokens& value, Property longhand, std::size_t index,
+                                  LinearPoints* points) noexcept {
+    if (value.tokens().empty()) {
+        return AnimationItem{};
+    }
+    const std::expected<AnimationItem, ValueResult> read = read_any_animation_item(
+        value.shorthand ? Property::animation : longhand, item_at(value, index), points);
+    return read ? *read : AnimationItem{};
+}
+
+TransitionItem read_transition_item(const ListTokens& value, Property longhand, std::size_t index,
+                                    LinearPoints* points) noexcept {
+    if (value.tokens().empty()) {
+        return TransitionItem{};
+    }
+    const std::span<const Token> item = item_at(value, index);
     const std::expected<TransitionItem, ValueResult> read =
         read_any_item(value.shorthand ? Property::transition : longhand, item, points);
     if (!read) {

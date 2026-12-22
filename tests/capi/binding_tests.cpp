@@ -2057,3 +2057,105 @@ data-on-click="go(meddle())"></div>)html",
     CHECK(rkui_pointer_button(screen.get(), RKUI_POINTER_BUTTON_PRIMARY, 0, nullptr) == RKUI_OK);
     CHECK(meddle.result == RKUI_ERROR_BUSY);
 }
+
+TEST_CASE("disabled with one {{ }} expression has the rule of data-if for true and false") {
+    TestHost host;
+    BindingFixture screen(host, R"(<div data-model="m"><button id="number" disabled="{{count}}">
+</button><button id="text" disabled=" {{ name }} "></button><button id="not" disabled="{{!count}}">
+</button><button id="compare" disabled="{{count == 0}}"></button><input id="input"
+disabled="{{count}}"></div>)");
+    REQUIRE(screen.ok());
+    const rkui_model menu = screen.model("m");
+    double count = 0.0;
+    std::array<char, 8> name{};
+    bind(screen.get(), menu, "count", RKUI_BINDING_DOUBLE, &count);
+    bind_text(screen.get(), menu, "name", name.data());
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.attribute("number", "disabled"), "(none)"));
+    CHECK(same(screen.attribute("text", "disabled"), "(none)"));
+    CHECK(same(screen.attribute("not", "disabled"), "true"));
+    CHECK(same(screen.attribute("compare", "disabled"), "true"));
+    CHECK(same(screen.attribute("input", "disabled"), "(none)"));
+    count = 2.0;
+    name = {"no"};
+    REQUIRE(screen.update());
+    CHECK(same(screen.attribute("number", "disabled"), "2"));
+    CHECK(same(screen.attribute("text", "disabled"), "no"));
+    CHECK(same(screen.attribute("not", "disabled"), "(none)"));
+    CHECK(same(screen.attribute("compare", "disabled"), "(none)"));
+    CHECK(same(screen.attribute("input", "disabled"), "2"));
+    CHECK(same(messages(host), ""));
+}
+
+TEST_CASE("disabled with other text than one expression always disables, as in HTML") {
+    TestHost host;
+    BindingFixture screen(host, R"(<div data-model="m"><button id="plain" disabled></button>
+<button id="false" disabled="false"></button><button id="mixed" disabled="is-{{off}}"></button>
+<button id="two" disabled="{{off}}{{off}}"></button><p id="title" title="{{off}}"></p></div>)");
+    REQUIRE(screen.ok());
+    const bool off = false;
+    bind(screen.get(), screen.model("m"), "off", RKUI_BINDING_BOOLEAN, &off);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.attribute("plain", "disabled"), ""));
+    CHECK(same(screen.attribute("false", "disabled"), "false"));
+    CHECK(same(screen.attribute("mixed", "disabled"), "is-false"));
+    CHECK(same(screen.attribute("two", "disabled"), "falsefalse"));
+    CHECK(same(screen.attribute("title", "title"), "false"));
+}
+
+TEST_CASE("disabled follows the item of a list, and code can replace its binding") {
+    TestHost host;
+    BindingFixture screen(host, R"(<div data-model="m"><button data-for="slot in slots"
+id="slot-{{slot.name}}" disabled="{{slot.level < 3}}"></button><button id="go" disabled="{{off}}">
+</button></div>)");
+    REQUIRE(screen.ok());
+    const rkui_model menu = screen.model("m");
+    SlotList slots{.names = {"Ana", "Bo"}, .levels = {3, 1}};
+    bind_list(screen.get(), menu, "slots", slots.binding());
+    const bool off = false;
+    bind(screen.get(), menu, "off", RKUI_BINDING_BOOLEAN, &off);
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.attribute("slot-Ana", "disabled"), "(none)"));
+    CHECK(same(screen.attribute("slot-Bo", "disabled"), "true"));
+    CHECK(same(screen.attribute("go", "disabled"), "(none)"));
+
+    CHECK(rkui_element_set_attribute(screen.get(), screen.element("go"), "disabled", 8, "", 0) ==
+          RKUI_OK);
+    REQUIRE(screen.update());
+    CHECK(same(screen.attribute("go", "disabled"), ""));
+}
+
+TEST_CASE("disabled with a name that is not bound reports the name and does not disable") {
+    TestHost host;
+    BindingFixture screen(
+        host, R"(<div data-model="m"><button id="a" disabled="{{gone}}"></button></div>)");
+    REQUIRE(screen.ok());
+    (void)screen.model("m");
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(screen.attribute("a", "disabled"), "(none)"));
+    CHECK(same(messages(host), "error screen.html:1:89 the value 'gone' is not bound in the model "
+                               "'m'\n"));
+}
+
+TEST_CASE("a data-on- attribute of an event that does not exist gives one warning") {
+    TestHost host;
+    BindingFixture screen(host, R"html(<div data-model="m"><p data-for="slot in slots"
+data-on-hover="f()"></p><p data-on-Focus></p><p data-on-click="f()" data-on-back="f()"
+data-on-input="f()" data-on-change="f()" data-once="f()"></p></div>)html");
+    REQUIRE(screen.ok());
+    SlotList slots{.names = {"Ana", "Bo"}, .levels = {}};
+    bind_list(screen.get(), screen.model("m"), "slots", slots.binding());
+    REQUIRE(screen.load());
+    REQUIRE(screen.update());
+    CHECK(same(messages(host),
+               "warning screen.html:2:16 data-on-hover has no effect: the events are "
+               "data-on-click, data-on-back, data-on-input, data-on-change and "
+               "data-on-animationend\n"
+               "warning screen.html:2:41 data-on-focus has no effect: the events are "
+               "data-on-click, data-on-back, data-on-input, data-on-change and "
+               "data-on-animationend\n"));
+}

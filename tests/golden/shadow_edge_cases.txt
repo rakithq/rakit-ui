@@ -1,9 +1,9 @@
 changed 1
 vertices 12
-  0: xy 4 4 uv 4 4 rgba 255 0 0 255
-  1: xy 16 4 uv 16 4 rgba 255 0 0 255
-  2: xy 16 6 uv 16 6 rgba 255 0 0 255
-  3: xy 4 6 uv 4 6 rgba 255 0 0 255
+  0: xy 4 5 uv 4 5 rgba 255 0 0 255
+  1: xy 16 5 uv 16 5 rgba 255 0 0 255
+  2: xy 16 7 uv 16 7 rgba 255 0 0 255
+  3: xy 4 7 uv 4 7 rgba 255 0 0 255
   4: xy 0 12 uv 0 12 rgba 255 0 0 255
   5: xy 40 12 uv 40 12 rgba 255 0 0 255
   6: xy 40 42 uv 40 42 rgba 255 0 0 255
@@ -21,11 +21,11 @@ indices 18 (16-bit)
   0 2 3
 commands 3
   0: shadow texture 0 indices 0+6 vertex_offset 0 no scissor
-     shape 4 4 12 2 radii 0 0 0 0 0 0 0 0
+     shape 4 5 12 2 radii 0 0 0 0 0 0 0 0
      clip 0 0 20 10 radii 2 2 2 2 2 2 2 2
      blur 0 flags 0
   1: shadow texture 0 indices 6+6 vertex_offset 4 no scissor
-     shape 0 12 40 30 radii 10 8 10 8 10 4 10 4
+     shape 0 13 40 30 radii 10 8 10 8 10 4 10 4
      clip 0 12 40 30 radii 10 8 10 8 10 4 10 4
      blur 0 flags 1
   2: rounded_box texture 0 indices 12+6 vertex_offset 8 no scissor

@@ -41,6 +41,21 @@ median.
 `--filter TEXT` runs only the benchmarks whose name has TEXT. `--repeat N`
 makes the load benchmarks take N times more samples.
 
+CI runs these benchmarks for each pull request and compares them with two
+older builds, on the same runner and in turns
+(`scripts/compare-benchmarks.py`):
+
+- **the base** of the pull request, to find one slow change;
+- **the last release** (the last version tag that the branch contains), to
+  find many small slow changes that together are too much.
+
+Each comparison is a job of its own, and it fails when a benchmark is more
+than 10% (and more than 0.01 ms) slower. A failure against the last release
+only does not have to come from the pull request itself: look at the
+changes since that release too. A new benchmark has nothing to compare with
+until the next release. A benchmark that was renamed or removed after the
+last release fails that job until the next release.
+
 ## Comparison benchmark
 
 ### What it compares

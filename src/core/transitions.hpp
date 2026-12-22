@@ -54,16 +54,19 @@ class Transitions {
         // stay the same.
         std::span<const NodeIndex> remap;
         // The new tree.
-        const Dom* dom;
+        const Dom* dom = nullptr;
         // The boxes of the last layout, of the new nodes.
         std::span<const LayoutBox> boxes;
         // When not empty, only the styles of these nodes changed, in node
         // order: `before` has one style for each of them, in the same order,
         // and the nodes stay the same (`remap` is empty).
         std::span<const NodeIndex> nodes;
+        // The properties that an animation changes before or after the change,
+        // sorted: they start no transition, as in a browser.
+        std::span<const NodeProperty> animated;
         // The formulas of the lengths of `before` and `after`. The
         // transitions add theirs.
-        LengthFormulas* formulas;
+        LengthFormulas* formulas = nullptr;
     };
 
     // Starts, changes and stops the transitions after a style change (CSS
@@ -72,19 +75,22 @@ class Transitions {
     // the transitions that started are not there.
     std::expected<bool, Error> change_styles(const StyleChange& change) noexcept;
 
-    // Writes the value of each running transition at the time now into the
+    // Writes the values of `below`, which are in node order, and the value of
+    // each running transition at the time now into the
     // styles of their nodes, and gives the changed values of color,
     // text-shadow and accent-color to the children that inherit them.
     // `nodes` are the nodes of the styles, parents before children.
     // `mixes` has the color-mix() values of the styles, which follow the
     // color. Border widths snap to the device pixels of `pixel_ratio`.
     void apply(std::span<Style> styles, std::span<const Node> nodes, ColorMixResolver& mixes,
-               float pixel_ratio) const noexcept;
+               float pixel_ratio, std::span<const StyleOverride> below = {}) const noexcept;
 
-    // The values of the running transitions in node order, for the cascade.
-    // Gives Error::out_of_memory when the host has no memory.
+    // The values of `below`, which are in node order, and of the running
+    // transitions, in node order, for the cascade. The transitions of a node
+    // come last, so that they win. Gives Error::out_of_memory when the host
+    // has no memory.
     [[nodiscard]] std::expected<Array<StyleOverride>, Error>
-    overrides(const HostAllocator& allocator) const noexcept;
+    overrides(std::span<const StyleOverride> below, const HostAllocator& allocator) const noexcept;
 
     // Keeps the formulas of the running transitions in a sweep.
     void keep_formulas(LengthFormulas& formulas) const noexcept;
@@ -145,24 +151,27 @@ class Transitions {
     bool follow_nodes(std::span<const NodeIndex> remap) noexcept;
     // One element of a style change.
     struct ElementChange {
-        NodeIndex node;
-        const Style* before;
-        const Style* after;
+        NodeIndex node = no_node;
+        const Style* before = nullptr;
+        const Style* after = nullptr;
         // True when the element has a box before the change and display is
         // not none after it.
-        bool rendered;
+        bool rendered = false;
         // The border box size of the last layout.
-        float width;
-        float height;
-        LengthFormulas* formulas;
+        float width = 0.0F;
+        float height = 0.0F;
+        std::span<const NodeProperty> animated;
+        LengthFormulas* formulas = nullptr;
     };
     static ElementChange element_change(const StyleChange& change, const Style& before,
                                         NodeIndex node) noexcept;
     // Starts, keeps or stops the transitions of all animatable properties of
     // one element. Gives true when a transition starts or stops.
     std::expected<bool, Error> change_element(const ElementChange& element) noexcept;
-    // Writes the values of the transitions of one element into its style.
-    static void apply_node(std::span<const Running> transitions, ColorMixResolver& mixes,
+    // Writes the values of `below` and of the transitions of one element into
+    // its style.
+    static void apply_node(std::span<const StyleOverride> below,
+                           std::span<const Running> transitions, ColorMixResolver& mixes,
                            Style& style, float pixel_ratio) noexcept;
     // Starts, keeps or stops the transition of one property of an element.
     // Gives true when a transition starts or stops.

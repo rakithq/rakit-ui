@@ -28,6 +28,7 @@ namespace rakit::ui {
 namespace {
 
 constexpr std::string_view class_prefix = "data-class-";
+constexpr std::string_view handler_prefix = "data-on-";
 // The most nodes of a bound tree, so that lists in lists cannot take all
 // memory.
 constexpr std::size_t max_bound_nodes = (std::size_t{1} << 20U) - 1;
@@ -318,6 +319,10 @@ class PlanReader {
                 done = read_handler(index, node, attribute, HandlerEvent::input);
             } else if (attribute.name == "data-on-change") {
                 done = read_handler(index, node, attribute, HandlerEvent::change);
+            } else if (attribute.name == "data-on-animationend") {
+                done = read_handler(index, node, attribute, HandlerEvent::animation_end);
+            } else if (attribute.name.starts_with(handler_prefix)) {
+                warn_unknown_event(attribute);
             } else if (attribute.name == "data-value") {
                 done = read_control_value(node, attribute, plan);
             } else if (attribute.name == "data-l10n") {
@@ -335,8 +340,19 @@ class PlanReader {
         return {};
     }
 
-    // Warns for an input type other than text, checkbox, range and hidden:
-    // such an input acts as a text input, so a password would show.
+    // Warns for a data-on- attribute of an event that the library does not
+    // have, such as data-on-hover: it never calls its function.
+    void warn_unknown_event(const Attribute& attribute) const noexcept {
+        warn(attribute.value_position,
+             MessageBuilder()
+                 .append(attribute.name)
+                 .append(" has no effect: the events are data-on-click, data-on-back, "
+                         "data-on-input, data-on-change and data-on-animationend")
+                 .view());
+    }
+
+    // Warns for an input type other than text, password, checkbox, range and
+    // hidden: such an input acts as a text input.
     void warn_unsupported_type(const Node& node) const noexcept {
         if (node.name_or_text != "input") {
             return;
@@ -345,7 +361,8 @@ class PlanReader {
         if (type == nullptr) {
             return;
         }
-        for (const std::string_view supported : {"text", "checkbox", "range", "hidden"}) {
+        for (const std::string_view supported :
+             {"text", "password", "checkbox", "range", "hidden"}) {
             if (equals_ignoring_ascii_case(type->value, supported)) {
                 return;
             }
@@ -595,15 +612,42 @@ class PlanReader {
             return {};
         }
         check_model(attribute.value_position);
-        if (!plan_->attributes_.push_back(BindingPlan::AttributeBinding{
-                .attribute = number,
-                .first_part = first,
-                .part_count = *count,
-            })) {
+        BindingPlan::AttributeBinding binding{
+            .attribute = number,
+            .first_part = first,
+            .part_count = *count,
+            .is_condition = false,
+        };
+        if (attribute.name == "disabled") {
+            make_condition(binding);
+        }
+        if (!plan_->attributes_.push_back(binding)) {
             return std::unexpected(Error::out_of_memory);
         }
         plan_->has_bindings_ = true;
         return {};
+    }
+
+    // Makes `binding` a condition when its value is one {{ }} expression,
+    // with only white space around it.
+    void make_condition(BindingPlan::AttributeBinding& binding) const noexcept {
+        std::uint32_t expressions = 0;
+        std::uint32_t expression = 0;
+        for (std::uint32_t index = binding.first_part;
+             index < binding.first_part + binding.part_count; ++index) {
+            const BindingPlan::Part& part = plan_->parts_[index];
+            if (part.is_expression) {
+                ++expressions;
+                expression = index;
+            } else if (!trim(part.literal).empty()) {
+                return;
+            }
+        }
+        if (expressions == 1) {
+            binding.first_part = expression;
+            binding.part_count = 1;
+            binding.is_condition = true;
+        }
     }
 
     BindingPlan* plan_;
@@ -1373,6 +1417,10 @@ class Expander {
                                              const DomEdit* edit) noexcept {
         const BindingPlan::AttributeBinding* binding =
             edit == nullptr ? find_attribute_binding(plan, number) : nullptr;
+        if (binding != nullptr && binding->is_condition) {
+            return add_condition_attribute(attribute, plan_->parts_[binding->first_part], scope,
+                                           element);
+        }
         const bool is_class = attribute.name == "class";
         const bool rewrite = edit != nullptr || binding != nullptr ||
                              (is_class && (plan.class_count != 0 || has_class_edits(edits)));
@@ -1391,6 +1439,33 @@ class Expander {
         }
         if (!attributes_.push_back(attribute) ||
             (rewrite && !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset))) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        return {};
+    }
+
+    // Adds an attribute whose value is the one expression `part`, when the
+    // expression is true. As for data-if, an expression with an error is
+    // false.
+    std::expected<void, Error> add_condition_attribute(Attribute attribute,
+                                                       const BindingPlan::Part& part,
+                                                       std::uint32_t scope,
+                                                       NodeIndex element) noexcept {
+        const std::expected<rkui_value, NotFound> value =
+            evaluate(part.expression, part.site, scope, element);
+        const auto offset = static_cast<std::uint32_t>(text_.size());
+        const bool shown = value && is_truthy(*value);
+        const bool written = !shown || append_value(*value);
+        host_->end_values(host_->user_data);
+        if (!written) {
+            return std::unexpected(Error::out_of_memory);
+        }
+        if (!shown) {
+            return {};
+        }
+        attribute.value_is_source_text = false;
+        if (!attributes_.push_back(attribute) ||
+            !add_fix(FixTarget::attribute_value, attributes_.size() - 1, offset)) {
             return std::unexpected(Error::out_of_memory);
         }
         return {};
@@ -1834,7 +1909,7 @@ bool is_binding_attribute(std::string_view name) noexcept {
            equals_ignoring_ascii_case(name, "data-if") ||
            equals_ignoring_ascii_case(name, "data-for") ||
            equals_ignoring_ascii_case(name, "data-value") || starts_with(class_prefix) ||
-           starts_with("data-on-");
+           starts_with(handler_prefix);
 }
 
 std::expected<BoundTree, Error> BindingPlan::expand(const Dom& source, const BindingHost& host,

@@ -54,8 +54,8 @@ bool names(const TransitionTarget& target, Property property) noexcept {
 // Finds the setting of `property` in `style`. Gives false when no item of
 // transition-property names it.
 bool find_setting(const Style& style, Property property, Setting& setting) noexcept {
-    const TransitionTokens& targets = transition_tokens(style, Property::transition_property);
-    const std::size_t count = transition_item_count(targets);
+    const ListTokens& targets = transition_tokens(style, Property::transition_property);
+    const std::size_t count = list_item_count(targets);
     for (std::size_t index = count; index-- > 0;) {
         const TransitionItem item =
             read_transition_item(targets, Property::transition_property, index, nullptr);
@@ -63,7 +63,7 @@ bool find_setting(const Style& style, Property property, Setting& setting) noexc
             continue;
         }
         const auto item_of = [&style, index](Property longhand) noexcept {
-            return index % transition_item_count(transition_tokens(style, longhand));
+            return index % list_item_count(transition_tokens(style, longhand));
         };
         setting = Setting{
             .duration =
@@ -87,18 +87,6 @@ bool find_setting(const Style& style, Property property, Setting& setting) noexc
 bool has_settings(const Style& style) noexcept {
     return transition_tokens(style, Property::transition_duration).data != nullptr ||
            transition_tokens(style, Property::transition_delay).data != nullptr;
-}
-
-// True when the element and each of its parents have a display other than
-// none in the after-change styles: only such an element can have
-// transitions.
-bool is_rendered(const Dom& dom, std::span<const Style> styles, NodeIndex node) noexcept {
-    for (NodeIndex index = node; index != no_node; index = dom.nodes()[index].parent) {
-        if (styles[index].display == Display::none) {
-            return false;
-        }
-    }
-    return true;
 }
 
 // The time from the start to the end of a transition: the delay can be
@@ -170,6 +158,7 @@ Transitions::ElementChange Transitions::element_change(const StyleChange& change
             has_box && change.boxes[node].displayed && is_rendered(*change.dom, change.after, node),
         .width = has_box ? change.boxes[node].width : 0.0F,
         .height = has_box ? change.boxes[node].height : 0.0F,
+        .animated = change.animated,
         .formulas = change.formulas,
     };
 }
@@ -252,7 +241,10 @@ std::expected<bool, Error> Transitions::change_property(const ElementChange& ele
     }
     Setting setting{};
     const bool matched = find_setting(*element.after, property, setting);
-    const bool can_start = matched && element.rendered && combined_duration(setting) > 0.0;
+    const bool animated = std::ranges::binary_search(
+        element.animated, NodeProperty{.node = element.node, .property = property});
+    const bool can_start =
+        matched && element.rendered && !animated && combined_duration(setting) > 0.0;
     double shortening = 1.0;
     AnimatedValue reversing_start = before;
     bool changed = false;
@@ -358,8 +350,11 @@ void follow_color(ColorMixResolver& mixes, Style& style) noexcept {
 } // namespace
 
 void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
-                        ColorMixResolver& mixes, float pixel_ratio) const noexcept {
-    bool inherits_changes = false;
+                        ColorMixResolver& mixes, float pixel_ratio,
+                        std::span<const StyleOverride> below) const noexcept {
+    bool inherits_changes = std::ranges::any_of(below, [](const StyleOverride& value) noexcept {
+        return inherited_bit(value.property) != 0;
+    });
     for (const Running& running : running_.span()) {
         inherits_changes = inherits_changes || inherited_bit(running.property) != 0;
     }
@@ -375,15 +370,27 @@ void Transitions::apply(std::span<Style> styles, std::span<const Node> nodes,
         while (next < running_.size() && running_[next].node == node) {
             ++next;
         }
-        apply_node(running_.span().subspan(first, next - first), mixes, styles[node], pixel_ratio);
+        std::size_t below_count = 0;
+        while (below_count < below.size() && below[below_count].node == node) {
+            ++below_count;
+        }
+        apply_node(below.first(below_count), running_.span().subspan(first, next - first), mixes,
+                   styles[node], pixel_ratio);
+        below = below.subspan(below_count);
     }
 }
 
-void Transitions::apply_node(std::span<const Running> transitions, ColorMixResolver& mixes,
+void Transitions::apply_node(std::span<const StyleOverride> below,
+                             std::span<const Running> transitions, ColorMixResolver& mixes,
                              Style& style, float pixel_ratio) noexcept {
     // The color comes first: a mix with currentcolor in the other values
     // uses it.
     for (const bool color_pass : {true, false}) {
+        for (const StyleOverride& value : below) {
+            if ((value.property == Property::color) == color_pass) {
+                write_animated(value.property, value.value, mixes, style, pixel_ratio);
+            }
+        }
         for (const Running& running : transitions) {
             if ((running.property == Property::color) == color_pass) {
                 write_animated(running.property, value_now(running), mixes, style, pixel_ratio);
@@ -396,18 +403,25 @@ void Transitions::apply_node(std::span<const Running> transitions, ColorMixResol
 }
 
 std::expected<Array<StyleOverride>, Error>
-Transitions::overrides(const HostAllocator& allocator) const noexcept {
+Transitions::overrides(std::span<const StyleOverride> below,
+                       const HostAllocator& allocator) const noexcept {
     Array<StyleOverride> list(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-    if (const std::expected<void, Error> reserved = list.reserve(running_.size()); !reserved) {
+    if (const std::expected<void, Error> reserved = list.reserve(below.size() + running_.size());
+        !reserved) {
         return std::unexpected(reserved.error());
     }
     for (const Running& running : running_.span()) {
+        while (!below.empty() && below.front().node <= running.node) {
+            list.push_back_within_capacity(below.front());
+            below = below.subspan(1);
+        }
         list.push_back_within_capacity(StyleOverride{
             .node = running.node,
             .property = running.property,
             .value = value_now(running),
         });
     }
+    list.append_within_capacity(below);
     return list;
 }
 

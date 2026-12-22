@@ -3,6 +3,82 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0013-semantic-versioning.md.
 
+## 0.4.0 (2026-12-22)
+
+CSS animations run, the `background` shorthand works, and pages load faster.
+The source of a game needs no change, because the C API only has additions.
+Before 1.0, a program works only with the minor version that it was compiled
+with, so compile the game again with the new header.
+
+An existing page can look different or act in a different way. Read "Breaking
+changes" and "Changes in existing pages" before you update.
+
+### Breaking changes
+
+- **ui:** `disabled="{{locked}}"` follows its value: the element is disabled
+  only while the value is true. Before, it was always disabled, as in HTML
+  ([#78](https://github.com/rakithq/rakit-ui/pull/78)).
+  - Look for `disabled="{{` in your pages. While the value is false, the player
+    can now focus and click such a button. The same is true when the name is not
+    bound, and the log then has an error, as before.
+  - To disable an element always, write `disabled` with no value.
+  - `disabled="false"` and a value with other text, such as
+    `disabled="x {{locked}}"`, still always disable.
+
+### Features
+
+- **ui:** run CSS keyframe animations: `@keyframes`, the `animation` properties,
+  and `data-on-animationend` ([#79](https://github.com/rakithq/rakit-ui/pull/79))
+- **ui:** hide passwords, let `disabled` follow a value, and give a warning for
+  unknown `data-on-` names ([#78](https://github.com/rakithq/rakit-ui/pull/78))
+- **ui:** read the `background` shorthand and up to 8 box shadows ([#77](https://github.com/rakithq/rakit-ui/pull/77))
+
+### Changes in existing pages
+
+CSS and HTML that 0.3.0 ignored or did in part now has its full effect. 0.3.0
+gives a warning for each of these, so read its warnings to find the places in
+your pages:
+
+- `background` sets the color, the image, the position, the size and the
+  repeat. A part that it does not name gets its initial value, so a
+  `background` can also remove the `background-color` or the
+  `background-image` of an earlier rule ([#77](https://github.com/rakithq/rakit-ui/pull/77)).
+- `animation` moves the element. An animation with `infinite` makes the UI draw
+  each frame, so take out the ones that the player does not see ([#79](https://github.com/rakithq/rakit-ui/pull/79)).
+- A `box-shadow` shows its first 8 shadows. Before, it showed 4 ([#77](https://github.com/rakithq/rakit-ui/pull/77)).
+- `<input type="password">` shows a bullet for each character, or `*` when its
+  font has no bullet. Before, it showed the text. The bound value is still the
+  text ([#78](https://github.com/rakithq/rakit-ui/pull/78)).
+
+0.3.0 gives no warning for these:
+
+- `@supports` is true for `background` and `animation`, so the rules in it
+  apply, and the rules in `@supports not` do not ([#77](https://github.com/rakithq/rakit-ui/pull/77), [#79](https://github.com/rakithq/rakit-ui/pull/79)).
+- `transition: background 0.2s` runs, so a change of the background color or
+  position takes that time. Before, it changed at once ([#77](https://github.com/rakithq/rakit-ui/pull/77)).
+- `background-position` and `transform-origin` with the words in an order that
+  CSS does not permit, such as `10px left` or `top 10px`, have no effect and
+  give a warning, as in Chrome. Write `left 10px` or `10px top` ([#77](https://github.com/rakithq/rakit-ui/pull/77)).
+- `data-on-animationend` calls its function. Another unknown name, such as
+  `data-on-hover`, still does nothing, but now gives a warning ([#78](https://github.com/rakithq/rakit-ui/pull/78), [#79](https://github.com/rakithq/rakit-ui/pull/79)).
+
+In the C API, `RKUI_EVENT_ANIMATION_END` is a new event, and `rkui_event` has
+the new last fields `animation_name` and `animation_name_length`. A language
+binding that has its own copy of `rkui_event` needs these two fields.
+`rkui_element_get_computed_style` accepts the `animation-` properties. No other
+struct and no function changes ([#79](https://github.com/rakithq/rakit-ui/pull/79)).
+
+### Fixes
+
+- **ui:** make the style cascade and the CSS value check faster. The benchmark
+  `parse`, which loads a page, takes about 15% less time than in 0.3.0 ([#75](https://github.com/rakithq/rakit-ui/pull/75))
+- **ui:** do not read freed memory after a hover for which the host had no
+  memory, on a page with `var()` in a `transition` ([#79](https://github.com/rakithq/rakit-ui/pull/79))
+
+### Documentation
+
+- add a section about animations to [Rakit UI for web developers](https://github.com/rakithq/rakit-ui/blob/v0.4.0/docs/web-developers.md#animations) ([#79](https://github.com/rakithq/rakit-ui/pull/79))
+
 ## 0.3.0 (2026-12-22)
 
 Rakit UI reads much more of current CSS: grid, `calc()`, cascade layers,

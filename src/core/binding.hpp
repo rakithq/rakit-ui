@@ -9,6 +9,7 @@
 #include "core/host_allocator.hpp"
 #include "rakit_ui.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <expected>
 #include <span>
@@ -28,6 +29,8 @@ enum class HandlerEvent : std::uint8_t {
     input,
     // data-on-change: the end of a change of the value of a form control.
     change,
+    // data-on-animationend: the end of a CSS animation.
+    animation_end,
 };
 
 // A scope of the bound tree: the model of a data-model element, or one item
@@ -161,7 +164,7 @@ class BindingPlan {
                                            const DiagnosticSink* diagnostics,
                                            const DomEdits* edits = nullptr) noexcept;
 
-    // The data-on-click or data-on-back call of a source element.
+    // The call of a handler attribute of a source element.
     struct HandlerCall {
         NodeIndex node;
         HandlerEvent event;
@@ -172,6 +175,10 @@ class BindingPlan {
     // The call of a source element for `event`, or null.
     [[nodiscard]] const HandlerCall* find_call(NodeIndex source_node,
                                                HandlerEvent event) const noexcept;
+    // True when an element has a call for `event`.
+    [[nodiscard]] bool has_call(HandlerEvent event) const noexcept {
+        return std::ranges::contains(handlers_.span(), event, &HandlerCall::event);
+    }
     [[nodiscard]] const Expressions& expressions() const noexcept { return expressions_; }
     // The place of the data-value of a source element that has one.
     [[nodiscard]] SourcePosition control_value_position(NodeIndex source_node) const noexcept {
@@ -205,6 +212,9 @@ class BindingPlan {
         std::uint32_t attribute;
         std::uint32_t first_part;
         std::uint32_t part_count;
+        // For disabled="{{expression}}": the one part is the expression, and
+        // the element has the attribute only when it is true.
+        bool is_condition;
     };
 
     struct ClassToggle {

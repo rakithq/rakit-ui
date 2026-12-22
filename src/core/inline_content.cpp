@@ -126,6 +126,7 @@ bool wraps(WhiteSpace mode) noexcept {
 constexpr char32_t zero_width_space = 0x200B;
 constexpr char32_t hyphen = 0x2010;
 constexpr char32_t ellipsis_character = 0x2026;
+constexpr char32_t bullet_character = 0x2022;
 
 } // namespace
 
@@ -472,6 +473,7 @@ class InlineBuilder {
     std::expected<void, Error> build_text_item(NodeIndex text) noexcept {
         const std::string_view content = dom_->nodes()[text].name_or_text;
         if (!keeps_spaces(styles_[text].white_space) &&
+            !is_password_text(*dom_, dom_->nodes()[text]) &&
             std::ranges::all_of(content, is_collapsible_space)) {
             return {};
         }
@@ -575,6 +577,9 @@ class InlineBuilder {
     // and adds its text items, with a line break item for each newline that
     // white-space keeps.
     std::expected<void, Error> add_text(NodeIndex text, NodeIndex style_node) noexcept {
+        if (is_password_text(*dom_, dom_->nodes()[text])) {
+            return add_password(text, style_node);
+        }
         const std::string_view content = dom_->nodes()[text].name_or_text;
         const WhiteSpace mode = styles_[style_node].white_space;
         text_.clear();
@@ -591,6 +596,53 @@ class InlineBuilder {
             }
         }
         return flush_text(text, style_node);
+    }
+
+    // Adds a text item with one mask for each character of the password in
+    // the text node `text`, also for white space. The password itself never
+    // goes to a font, to the shape cache or into a message.
+    std::expected<void, Error> add_password(NodeIndex text, NodeIndex style_node) noexcept {
+        const std::string_view password = dom_->nodes()[text].name_or_text;
+        if (password.empty()) {
+            return {};
+        }
+        const std::string_view mask = password_mask(lists_[style_node]);
+        text_.clear();
+        for (std::size_t offset = 0; offset < password.size();
+             offset += utf8_form_length(password, offset)) {
+            if (const std::expected<void, Error> added =
+                    text_.append(std::span<const char>(mask.data(), mask.size()));
+                !added) {
+                return added;
+            }
+        }
+        last_space_ = false;
+        line_start_ = false;
+        const std::size_t first_glyph = out_->glyphs_.size();
+        if (const std::expected<void, Error> flushed = flush_text(text, style_node); !flushed) {
+            return flushed;
+        }
+        // The caret finds its glyph with an offset in the password.
+        std::size_t offset = 0;
+        std::size_t mask_offset = 0;
+        for (InlineGlyph& glyph : out_->glyphs_.span().subspan(first_glyph)) {
+            while (mask_offset < glyph.cluster) {
+                mask_offset += mask.size();
+                offset += utf8_form_length(password, offset);
+            }
+            glyph.cluster = static_cast<std::uint32_t>(offset);
+        }
+        return {};
+    }
+
+    // The mask of a password character: a bullet, as in Chrome, or an
+    // asterisk when no face of the list has a bullet.
+    [[nodiscard]] std::string_view password_mask(const FaceList& list) const noexcept {
+        const std::span<const std::uint16_t> faces(list.faces.data(), list.count);
+        const bool has_bullet = std::ranges::any_of(faces, [this](std::uint16_t face) noexcept {
+            return faces_[face].font->glyph_of(bullet_character) != 0;
+        });
+        return has_bullet ? "\xE2\x80\xA2" : "*";
     }
 
     // Ends the current text item at a newline that white-space keeps.

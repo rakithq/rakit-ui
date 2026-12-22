@@ -35,7 +35,7 @@ extern "C" {
 /** @brief The major version of this header. */
 #define RKUI_VERSION_MAJOR 0
 /** @brief The minor version of this header. */
-#define RKUI_VERSION_MINOR 3
+#define RKUI_VERSION_MINOR 4
 /** @brief The patch version of this header. */
 #define RKUI_VERSION_PATCH 0
 
@@ -1460,7 +1460,8 @@ typedef struct rkui_draw_list {
  * makes the next draw list.
  *
  * The library has no clock. The host gives the time of the frame, so that it
- * controls game time and pause.
+ * controls game time and pause. The CSS animations of a new document start in
+ * its first update, at their time 0.
  *
  * @param context The context.
  * @param delta_time The time since the last update in seconds: finite and
@@ -1707,7 +1708,8 @@ RKUI_API rkui_result rkui_key(rkui_context* context, rkui_key_id key, uint32_t* 
  * of a text input event of SDL.
  *
  * The text goes in at the caret. A new line or another control character
- * in the text does not go in.
+ * in the text does not go in. A password input (`type="password"`) shows a
+ * bullet for each character, or `*` when its font has no bullet.
  *
  * @param context The context.
  * @param text The text (UTF-8). It can be null when `text_length` is 0.
@@ -1852,7 +1854,10 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * and body, the attribute gives a warning at load and does nothing, because
  * the UI does not use the pointer there. `data-on-input` and
  * `data-on-change` work in the same way for the changes of form controls
- * (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE).
+ * (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE), `data-on-back` for the back
+ * button (see rkui_back), and `data-on-animationend` for the end of a CSS
+ * animation (see RKUI_EVENT_ANIMATION_END). A `data-on-` attribute with
+ * another name gives a warning at load and does nothing.
  *
  * @param context The context.
  * @param name The name (UTF-8). The comparison depends on case.
@@ -1904,7 +1909,15 @@ enum {
      * rkui_event.elapsed_time tell which one. A transition that stops before
      * its end gives no event.
      */
-    RKUI_EVENT_TRANSITION_END = 6
+    RKUI_EVENT_TRANSITION_END = 6,
+    /**
+     * @brief A CSS animation of the element came to its end, as animationend
+     * in a browser. `data-on-animationend` gets the same event.
+     * rkui_event.animation_name and rkui_event.elapsed_time tell which one.
+     * An animation that stops before its end, and an endless one, give no
+     * event.
+     */
+    RKUI_EVENT_ANIMATION_END = 7
 };
 
 /**
@@ -1948,9 +1961,18 @@ typedef struct rkui_event {
     size_t property_name_length;
     /**
      * @brief For RKUI_EVENT_TRANSITION_END: the duration of the transition
-     * in seconds, as transitionend.elapsedTime. 0 for the other events.
+     * in seconds, as transitionend.elapsedTime. For RKUI_EVENT_ANIMATION_END:
+     * the duration of all iterations of the animation in seconds, as
+     * animationend.elapsedTime. 0 for the other events.
      */
     float elapsed_time;
+    /**
+     * @brief For RKUI_EVENT_ANIMATION_END: the name of the `@keyframes` rule
+     * of the animation (UTF-8). Null for the other events.
+     */
+    const char* animation_name;
+    /** @brief The length of `animation_name` in bytes. */
+    size_t animation_name_length;
 } rkui_event;
 
 /**
@@ -1966,22 +1988,25 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  * browser.
  *
  * All events go up from their target to the root: the library calls the
- * listeners of the target, then of its parent, and so on, each in the order
- * of their adds. Click, back, input and change listeners run before the
- * function of the `data-on-EVENT` attribute of the event. The library calls a
- * listener during the call that causes the event, after it has applied all
- * other effects of the call: rkui_pointer_button and rkui_accept (click),
- * rkui_back (back), rkui_navigate, rkui_pointer_button and rkui_set_focus
- * (focus and blur), rkui_update, when the focused element cannot keep the
- * focus (blur) and when a transition comes to its end (transition end), and
- * the input calls that change form controls (input and change). A toggle of
- * a checkbox gives click, then input, then change. Then the listener can call
- * each function of the library with the same context, but not
- * rkui_context_destroy. A listener that another listener adds during an
- * event gets only the next events. When the host allocator has no memory for
- * a focus or blur event, the listeners do not get that event. When it has no
- * memory for a transition end event, rkui_update gives
- * RKUI_ERROR_OUT_OF_MEMORY and the next update gives the event.
+ * listeners of the target, then of its parent, and so on, each in the order of
+ * their adds. Click, back, input, change and animation end listeners run
+ * before the function of the `data-on-EVENT` attribute of the event. The
+ * library calls a listener during the call that causes the event, after it has
+ * applied all other effects of the call: rkui_pointer_button and rkui_accept
+ * (click), rkui_back (back), rkui_navigate, rkui_pointer_button and
+ * rkui_set_focus (focus and blur), rkui_update, when the focused element
+ * cannot keep the focus (blur) and when a transition or an animation comes to
+ * its end (transition end and animation end), and the input calls that change
+ * form controls (input and change). A toggle of a checkbox gives click, then
+ * input, then change. Then the listener can call each function of the library
+ * with the same context, but not rkui_context_destroy. A listener that another
+ * listener adds during an event gets only the next events. When the host
+ * allocator has no memory for a focus or blur event, the listeners do not get
+ * that event. When it has no memory for a transition end or animation end
+ * event, rkui_update gives RKUI_ERROR_OUT_OF_MEMORY and the next update gives
+ * the event. The animation end events come before the update shows the changes
+ * of the data models: a change of a model in the listener shows in the same
+ * update.
  *
  * When click or back listeners change the elements and call rkui_update, the
  * function of `data-on-click` or `data-on-back` of the same element still
@@ -1989,6 +2014,8 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  * still there runs. An element in a data-for copy is gone when a list
  * around it changes its number of items, because its place can show another
  * item then; when a copy had the function, no function runs.
+ * `data-on-animationend` runs only while the element of the event is still
+ * there.
  *
  * @param context The context of the element.
  * @param element The element. It is not in a data-for copy: add the
@@ -2131,6 +2158,9 @@ typedef struct rkui_binding {
  * - `{{expression}}` in text and in attribute values gives the value of the
  *   expression as text. Numbers have the form of JavaScript, for example "1"
  *   and "0.5", and booleans give "true" and "false".
+ * - `disabled="{{expression}}"`, with no other text in the value, disables
+ *   the element only while the value is true. With other text, `disabled`
+ *   always disables, as in HTML.
  * - `data-if="expression"` keeps the element only when the value is true.
  * - `data-for="item in list"` repeats the element for each item of a list
  *   binding. In it, `item` gives the item itself and `item.name` gives a

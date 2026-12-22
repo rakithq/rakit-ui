@@ -9,6 +9,7 @@
 #include "core/dom.hpp"
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
+#include "core/keyframes.hpp"
 #include "core/layout.hpp"
 #include "core/length_formulas.hpp"
 #include "core/sound_names.hpp"
@@ -99,19 +100,25 @@ class ComputedStyles {
         Array<std::uint8_t> tested;
         SoundNames sound_names;
         ColorMixes color_mixes;
+        // The animations of the elements.
+        KeyframeSet keyframes;
         // The sizes of the custom properties and of the tokens after the
         // last full cascade: recompute_styles() adds entries, and does not
         // remove the old ones.
         std::size_t full_custom_count;
         std::size_t full_token_count;
+
+        // Points each transition and animation value with var() or a math
+        // function at its place in `tokens`: the list can move when it grows.
+        void point_lists() noexcept;
     };
 
     explicit ComputedStyles(Parts parts) noexcept
         : styles_(std::move(parts.styles)), custom_properties_(std::move(parts.custom_properties)),
           tokens_(std::move(parts.tokens)), registered_(std::move(parts.registered)),
           tested_(std::move(parts.tested)), sound_names_(std::move(parts.sound_names)),
-          color_mixes_(std::move(parts.color_mixes)), full_custom_count_(parts.full_custom_count),
-          full_token_count_(parts.full_token_count) {}
+          color_mixes_(std::move(parts.color_mixes)), keyframes_(std::move(parts.keyframes)),
+          full_custom_count_(parts.full_custom_count), full_token_count_(parts.full_token_count) {}
 
     // Gives all arrays away. The object then has no styles.
     [[nodiscard]] Parts release_parts() noexcept {
@@ -123,6 +130,7 @@ class ComputedStyles {
             .tested = std::move(tested_),
             .sound_names = std::move(sound_names_),
             .color_mixes = std::move(color_mixes_),
+            .keyframes = std::move(keyframes_),
             .full_custom_count = full_custom_count_,
             .full_token_count = full_token_count_,
         };
@@ -142,6 +150,9 @@ class ComputedStyles {
 
     // The color-mix() values with currentcolor of the styles.
     [[nodiscard]] const ColorMixes& color_mixes() const noexcept { return color_mixes_; }
+
+    // The animations that the styles give to the elements.
+    [[nodiscard]] const KeyframeSet& keyframes() const noexcept { return keyframes_; }
 
     // The custom property `name` of the node at `index`, or null.
     [[nodiscard]] const CustomProperty* find_custom(NodeIndex index,
@@ -292,6 +303,7 @@ class ComputedStyles {
     Array<std::uint8_t> tested_;
     SoundNames sound_names_;
     ColorMixes color_mixes_;
+    KeyframeSet keyframes_;
     std::size_t full_custom_count_ = 0;
     std::size_t full_token_count_ = 0;
 };
@@ -446,8 +458,10 @@ std::expected<ComputedStyles, Error> compute_styles(
 // no memory: then `computed` can have a part of the new styles, and the
 // caller must compute all styles again. Gives Error::invalid_argument when
 // the custom properties of the old styles take too much room: then
-// `computed` is unchanged, and the caller computes all styles again.
-std::expected<void, Error>
+// `computed` is unchanged, and the caller computes all styles again. Gives the
+// animations of the old styles: a caller that puts the old styles back needs
+// them.
+std::expected<KeyframeSet, Error>
 recompute_styles(ComputedStyles& computed, const Dom& dom, const InlineStyles& inline_styles,
                  std::span<const StyleSheetInput> sheets, const Viewport& viewport,
                  const HostAllocator& allocator, const ElementStates& states,

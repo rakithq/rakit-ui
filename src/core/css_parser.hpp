@@ -233,6 +233,27 @@ struct PropertyRule {
     std::uint32_t layer;
 };
 
+// One keyframe of an @keyframes rule: its declarations apply at one place of
+// the animation. A keyframe with a list of places gives one of these for each
+// of them.
+struct Keyframe {
+    // From 0 to 1.
+    float offset;
+    // In the declaration list of the sheet.
+    std::uint32_t first_declaration;
+    std::uint32_t declaration_count;
+};
+
+struct KeyframesRule {
+    std::string_view name;
+    // In the keyframe list of the sheet, in the order of the text.
+    std::uint32_t first_keyframe;
+    std::uint32_t keyframe_count;
+    // As in a Rule.
+    std::uint32_t media_block;
+    std::uint32_t layer;
+};
+
 // One source of an @font-face rule that the library can use: a url() with no
 // format(), or with the format truetype or opentype.
 struct FontSource {
@@ -314,6 +335,10 @@ class StyleSheet {
     [[nodiscard]] std::span<const PropertyRule> property_rules() const noexcept {
         return property_rules_.span();
     }
+    [[nodiscard]] std::span<const KeyframesRule> keyframes_rules() const noexcept {
+        return keyframes_rules_.span();
+    }
+    [[nodiscard]] std::span<const Keyframe> keyframes() const noexcept { return keyframes_.span(); }
     [[nodiscard]] std::span<const FontFaceRule> font_faces() const noexcept {
         return font_faces_.span();
     }
@@ -358,6 +383,8 @@ class StyleSheet {
     Array<MediaBlock> media_blocks_;
     Array<LayerUse> layer_uses_;
     Array<PropertyRule> property_rules_;
+    Array<KeyframesRule> keyframes_rules_;
+    Array<Keyframe> keyframes_;
     Array<FontFaceRule> font_faces_;
     Array<FontSource> font_sources_;
     Array<char> link_media_text_;

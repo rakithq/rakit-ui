@@ -8,6 +8,8 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
+#include "core/keyframes.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/style.hpp"
 #include "rakit_test.hpp"
@@ -175,7 +177,7 @@ class Cascade {
             roots[node_of(element_id)] = 1;
         }
         rakit::ui::Array<NodeIndex> changed(allocator, RKUI_MEMORY_TAG_DOCUMENT);
-        const std::expected<void, Error> done = rakit::ui::recompute_styles(
+        const std::expected<rakit::ui::KeyframeSet, Error> done = rakit::ui::recompute_styles(
             *computed_, *dom_, *inline_, inputs_,
             Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator,
             rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed,
@@ -928,6 +930,89 @@ TEST_CASE("cascade checks the value of a property after var() substitution") {
           "warning a.css 1:69 the value '1px 2px' of 'height' is not supported: use auto, "
           "min-content, "
           "max-content, fit-content, or a length or percentage of 0 or more\n");
+}
+
+TEST_CASE("cascade uses no part of a shorthand whose value is not valid after var()") {
+    // The first parts of each value are valid, and the last one is not.
+    const Cascade cascade(R"(<p id="a"></p><p id="b"></p>)",
+                          {
+                              "p { --no: nothing; padding: 1px; border-top-left-radius: 1px }\n"
+                              "#a { padding: 5px 6px var(--no); border-radius: 5px 6px var(--no);\n"
+                              "gap: 5px var(--no); grid-template: 5px / var(--no);\n"
+                              "font: italic bold 5px/var(--no) x }",
+                          });
+
+    CHECK(cascade.value("a", "padding-top") == "0px");
+    CHECK(cascade.value("a", "padding-right") == "0px");
+    CHECK(cascade.value("a", "border-top-left-radius") == "0px");
+    CHECK(cascade.value("a", "border-top-right-radius") == "0px");
+    CHECK(cascade.value("a", "row-gap") == "normal");
+    CHECK(cascade.value("a", "grid-template-rows") == "none");
+    CHECK(cascade.value("a", "font-size") == "16px");
+    CHECK(cascade.value("a", "font-style") == "normal");
+    CHECK(cascade.value("a", "font-weight") == "400");
+    CHECK(cascade.value("b", "padding-top") == "1px");
+    CHECK(cascade.value("b", "border-top-left-radius") == "1px");
+}
+
+TEST_CASE("cascade finds the rules of an element between many rules with the same key") {
+    std::string html;
+    std::string css;
+    for (int number = 0; number < 150; ++number) {
+        const std::string name = std::to_string(number);
+        html.append(R"(<section class="group)").append(name);
+        html.append(R"("><div><p class="row" id="row)").append(name);
+        html.append(R"("></p></div></section>)");
+        css.append(".group").append(name).append(" .row { width: ").append(name).append("px }\n");
+        css.append(".group").append(name).append(" > .row { height: 1px }\n");
+    }
+    const Cascade cascade(html, {css});
+
+    for (int number = 0; number < 150; ++number) {
+        const std::string name = std::to_string(number);
+        CHECK(cascade.value("row" + name, "width") == name + "px");
+        CHECK(cascade.value("row" + name, "height") == "auto");
+    }
+}
+
+TEST_CASE("the copy of the inherited values is the same as a copy of each inherited property") {
+    // A value that is not the initial one for each inherited property.
+    rakit::ui::Style from;
+    from.font_size = 7.0F;
+    from.color = rakit::ui::Color{.red = 1, .green = 2, .blue = 3, .alpha = 4};
+    from.font_families[0].word_count = 1;
+    from.font_family_count = 1;
+    from.font_weight = 700.0F;
+    from.font_style = rakit::ui::FontStyle::italic;
+    from.line_height =
+        rakit::ui::LineHeight{.value = 2.0F, .type = rakit::ui::LineHeightType::number};
+    from.letter_spacing = rakit::ui::pixels(3.0F);
+    from.text_align = rakit::ui::TextAlign::center;
+    from.white_space = rakit::ui::WhiteSpace::pre;
+    from.text_shadows[0].x = 5.0F;
+    from.text_shadow_count = 1;
+    from.pointer_events = rakit::ui::PointerEvents::none;
+    from.accent_color = rakit::ui::Color{.red = 5, .green = 6, .blue = 7, .alpha = 8};
+    from.accent_mix = 9;
+    from.accent_color_auto = false;
+    // Values that do not inherit.
+    from.width = rakit::ui::pixels(1.0F);
+    from.color_mix = 1;
+
+    rakit::ui::Style expected;
+    for (std::size_t number = 0; number < rakit::ui::longhand_count; ++number) {
+        const auto property = static_cast<rakit::ui::Property>(number);
+        if (!rakit::ui::inherits(property)) {
+            continue;
+        }
+        const rakit::ui::Style before = expected;
+        rakit::ui::copy_value(property, from, expected);
+        // A new inherited property needs its value above.
+        CHECK(!(expected == before));
+    }
+    rakit::ui::Style copied;
+    rakit::ui::copy_inherited_values(from, copied);
+    CHECK(copied == expected);
 }
 
 TEST_CASE("cascade puts in the variables of a custom property that the element has") {
@@ -3365,6 +3450,9 @@ TEST_CASE("cascade makes @supports false for a value that the library uses only 
     // is solid.
     CHECK(supports("(display: table)") == "no");
     CHECK(supports("(border-style: dashed)") == "no");
+    CHECK(supports("(background: none, red)") == "no");
+    CHECK(supports("(background: red text)") == "no");
+    CHECK(supports("(background: red center / cover no-repeat)") == "yes");
     CHECK(supports("(transition: width 1s)") == "yes");
 }
 

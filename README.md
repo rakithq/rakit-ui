@@ -17,7 +17,7 @@ draws the draw list that the library returns, with its own renderer.
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.3.0.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.4.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
@@ -87,6 +87,11 @@ sample (right).*
   screens. A binding can give the place of an item, as in
   `style="grid-column: {{item.x}} / span {{item.width}}"`
   ([ADR 0024](docs/adr/0024-css-grid-layout.md)).
+- Motion: `transition`, and `@keyframes` with `animation`, for colors,
+  `opacity`, `transform`, sizes and more, with `steps()` for sprite sheets.
+  The game gives the time, so it can pause them, and
+  `data-on-animationend` calls it at the end of an animation
+  ([ADR 0025](docs/adr/0025-css-keyframe-animations.md)).
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.
@@ -107,7 +112,8 @@ sample (right).*
 - Data binding: the game gives named data models by pointer, and the UI
   reads them with `{{ }}` in text and attributes, `data-if`, `data-for`
   and `data-class-NAME`. Expressions have comparisons, `&&`, `||`, `!` and
-  calls of game functions.
+  calls of game functions. `disabled="{{locked}}"` disables a button only
+  while the value is true.
 - Localization: `data-l10n="key"` gets its text from a lookup function of
   the game, and `rkui_set_language` changes all texts at run time.
 - Hot reload: a saved HTML or CSS file shows at once with the same bound
