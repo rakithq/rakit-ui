@@ -1,5 +1,6 @@
 #include "core/box_transform.hpp"
 #include "core/layout.hpp"
+#include "core/length.hpp"
 #include "core/math.hpp"
 #include "core/style.hpp"
 #include <algorithm>

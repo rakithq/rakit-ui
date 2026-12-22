@@ -521,6 +521,65 @@ TEST_CASE("an update with bound values that did not change allocates nothing and
 
 namespace {
 
+// An inventory of 5 columns with an item whose place is in the model.
+struct GridFixture {
+    std::int32_t column = 2;
+    std::int32_t row = 1;
+    std::int32_t width = 3;
+    TestHost host;
+    BindingFixture screen{host, R"html(<body style="margin: 0"><div data-model="bag"
+style="display: grid; width: 100px; grid-template-columns: repeat(5, 1fr); grid-auto-rows: 20px">
+<p id="item" style="margin: 0; grid-column: {{x}} / span {{width}}; grid-row: {{y}}"></p>
+<p id="other" style="margin: 0"></p></div></body>)html"};
+
+    GridFixture() {
+        REQUIRE(screen.ok());
+        const rkui_model bag = screen.model("bag");
+        bind(screen.get(), bag, "x", RKUI_BINDING_INT32, &column);
+        bind(screen.get(), bag, "y", RKUI_BINDING_INT32, &row);
+        bind(screen.get(), bag, "width", RKUI_BINDING_INT32, &width);
+        REQUIRE(screen.load());
+        REQUIRE(screen.update());
+    }
+
+    [[nodiscard]] rkui_rect box(std::string_view name) const {
+        rkui_element_layout layout{};
+        layout.struct_size = sizeof(rkui_element_layout);
+        CHECK(rkui_element_get_layout(screen.get(), screen.element(name), &layout) == RKUI_OK);
+        return layout.border_box;
+    }
+};
+
+} // namespace
+
+TEST_CASE("a bound value gives the place of a grid item") {
+    GridFixture bag;
+    CHECK(bag.box("item").x == 20.0F);
+    CHECK(bag.box("item").width == 60.0F);
+    CHECK(bag.box("other").x == 0.0F);
+    bag.column = 1;
+    bag.width = 2;
+    REQUIRE(bag.screen.update());
+    CHECK(bag.box("item").x == 0.0F);
+    CHECK(bag.box("item").width == 40.0F);
+    CHECK(bag.box("other").x == 40.0F);
+    CHECK(messages(bag.host).empty());
+}
+
+TEST_CASE("an update of a grid with no change allocates nothing and draws nothing") {
+    const GridFixture bag;
+    rkui_draw_list list{};
+    list.struct_size = sizeof(rkui_draw_list);
+    CHECK(rkui_render(bag.screen.get(), &list) == RKUI_OK);
+    const std::size_t before = bag.host.allocator.total_allocations();
+    REQUIRE(bag.screen.update());
+    CHECK(bag.host.allocator.total_allocations() == before);
+    CHECK(rkui_render(bag.screen.get(), &list) == RKUI_OK);
+    CHECK(list.changed == 0);
+}
+
+namespace {
+
 // Loads a document with bindings and updates it twice with a change between,
 // with no memory after `limit` allocations. Gives true when all steps
 // worked.

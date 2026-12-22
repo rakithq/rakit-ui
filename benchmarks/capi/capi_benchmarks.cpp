@@ -4,6 +4,10 @@
 //   value changed (target: less than 0.5 ms),
 // - update_unchanged: an update of the same screen with no change (target:
 //   close to 0 ms and no allocation),
+// - layout_flex and layout_grid: an update of that screen in which the width of
+//   the inventory changed, so that all boxes get their layout again: with flex
+//   layout, and with CSS grids for the slots and in each slot,
+// - layout_unchanged: an update of the screen with grids with no change,
 // - parse: the load of a 50 KB HTML and CSS screen (target: less than 5 ms),
 //
 // and of the slow spots that the comparison benchmark found:
@@ -203,11 +207,15 @@ const char* const font_css =
     "p { margin: 0; }\n";
 
 // An inventory screen of 100 slots with 10 elements each: 1,000 elements.
-// The gold value in the header is bound and changes.
-void add_inventory_screen(Files& files) {
-    std::string html = "<!DOCTYPE html>\n<html>\n<head><link rel=\"stylesheet\" "
-                       "href=\"inventory.css\"></head>\n<body data-model=\"game\">\n"
-                       "<p class=\"gold\">Gold: {{gold}}</p>\n<div class=\"grid\">\n";
+// The gold value in the header is bound and changes. The file is `name`.html.
+// `container` has the attributes of the element around the slots, and `css` the
+// rules that come after the ones of this screen.
+void add_inventory_screen(Files& files, const std::string& name, const std::string& container,
+                          const std::string& css) {
+    std::string html = "<!DOCTYPE html>\n<html>\n<head><link rel=\"stylesheet\" href=\"" + name +
+                       ".css\"></head>\n<body data-model=\"game\">\n"
+                       "<p class=\"gold\">Gold: {{gold}}</p>\n<div " +
+                       container + ">\n";
     for (int slot = 0; slot < 100; ++slot) {
         const std::string number = std::to_string(slot + 1);
         html += "<div class=\"slot\"><div class=\"icon\"></div><div class=\"bar\"></div>"
@@ -220,8 +228,8 @@ void add_inventory_screen(Files& files) {
                 std::to_string(slot * 13 % 500) + "</span></div>\n";
     }
     html += "</div>\n</body>\n</html>\n";
-    files.add("inventory.html", html);
-    files.add("inventory.css",
+    files.add(name + ".html", html);
+    files.add(name + ".css",
               std::string(font_css) +
                   ".gold { font-size: 20px; font-weight: bold; color: #fdba74; padding: 8px; }\n"
                   ".grid { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px; }\n"
@@ -235,7 +243,8 @@ void add_inventory_screen(Files& files) {
                   ".info { flex-grow: 1; }\n.name { font-size: 14px; }\n"
                   ".kind { font-size: 12px; color: #94a3b8; }\n"
                   ".stats { display: flex; flex-direction: column; font-size: 12px; }\n"
-                  ".price { width: 36px; text-align: right; color: #fdba74; font-size: 13px; }\n");
+                  ".price { width: 36px; text-align: right; color: #fdba74; font-size: 13px; }\n" +
+                  css);
 }
 
 // A settings screen of about 50 KB of HTML and CSS: 200 rows and 200 rules.
@@ -364,19 +373,25 @@ Files base_files(const Options& options) {
     Files files;
     files.add("fonts/NotoSans-Regular.ttf", read_file(options.fonts + "/NotoSans-Regular.ttf"));
     files.add("fonts/NotoSans-Bold.ttf", read_file(options.fonts + "/NotoSans-Bold.ttf"));
-    add_inventory_screen(files);
+    add_inventory_screen(files, "inventory", "class=\"grid\"", "");
+    const std::string container = "class=\"grid\" style=\"width: {{gold}}px\"";
+    add_inventory_screen(files, "flex", container, "");
+    add_inventory_screen(
+        files, "grid", container,
+        ".grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }\n"
+        ".slot { display: grid; grid-template-columns: 40px 4px 1fr auto 36px; width: auto; }\n");
     add_list_screen(files);
     return files;
 }
 
 // One host with the inventory screen, after its first frame.
 struct Inventory {
-    explicit Inventory(const Files& files) : host(files) {
+    explicit Inventory(const Files& files, const char* page = "inventory.html") : host(files) {
         rkui_model model = 0;
         Host::check(rkui_model_create(host.context(), "game", 4, &model), "model");
         const rkui_binding binding = make_binding(RKUI_BINDING_FLOAT, &gold);
         Host::check(rkui_model_bind(host.context(), model, "gold", 4, &binding), "bind");
-        host.load("inventory.html");
+        host.load(page);
         host.frame(0.0F);
     }
     float gold = 100.0F;
@@ -399,8 +414,8 @@ Result update_changed(const Files& files) {
     return result;
 }
 
-Result update_unchanged(const Files& files) {
-    Inventory inventory(files);
+Result update_unchanged(const Files& files, const char* page = "inventory.html") {
+    Inventory inventory(files, page);
     Result result;
     for (int warmup = 0; warmup < 50; ++warmup) {
         inventory.host.frame();
@@ -410,6 +425,25 @@ Result update_unchanged(const Files& files) {
     }
     result.peak_bytes = inventory.host.allocator().peak_bytes();
     result.note = "1000 elements, no change";
+    return result;
+}
+
+// The width of the inventory goes from 700 px up in steps of 1 px, and starts
+// again.
+Result layout_changed(const Files& files, const char* page) {
+    Inventory inventory(files, page);
+    Result result;
+    const auto change = [&](int step) { inventory.gold = 700.0F + static_cast<float>(step % 50); };
+    for (int warmup = 0; warmup < 50; ++warmup) {
+        change(warmup);
+        inventory.host.frame();
+    }
+    for (int sample = 0; sample < 200; ++sample) {
+        change(sample);
+        time_sample(inventory.host, result, [&] { inventory.host.frame(); });
+    }
+    result.peak_bytes = inventory.host.allocator().peak_bytes();
+    result.note = "1000 elements, the width of the inventory changes";
     return result;
 }
 
@@ -545,9 +579,12 @@ int main(int argc, char** argv) {
         return 2;
     }
     const Files files = base_files(options);
-    const std::array<std::pair<std::string_view, std::function<Result()>>, 7> benchmarks = {{
+    const std::array<std::pair<std::string_view, std::function<Result()>>, 10> benchmarks = {{
         {"update_changed", [&] { return update_changed(files); }},
         {"update_unchanged", [&] { return update_unchanged(files); }},
+        {"layout_flex", [&] { return layout_changed(files, "flex.html"); }},
+        {"layout_grid", [&] { return layout_changed(files, "grid.html"); }},
+        {"layout_unchanged", [&] { return update_unchanged(files, "grid.html"); }},
         {"parse", [&] { return parse(files, options); }},
         {"list_load", [&] { return list_load(files, options); }},
         {"list_change", [&] { return list_change(files); }},

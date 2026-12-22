@@ -1604,7 +1604,7 @@ void Document::set_state(NodeIndex node, std::uint8_t state, bool set) noexcept 
     }
 }
 
-void Document::layout(const Viewport& viewport) noexcept {
+std::expected<void, Error> Document::layout(const Viewport& viewport) noexcept {
     // The natural sizes are for the nodes of the last image pass; after a
     // bind that changed the nodes, the next pass has them.
     const std::span<const ReplacedSize> replaced = replaced_.size() == tree_.dom.nodes().size()
@@ -1618,13 +1618,20 @@ void Document::layout(const Viewport& viewport) noexcept {
         // Without memory for the list, the paint does all again.
         paint_full_ = paint_full_ || !paint_lines_.append(relayout_.span());
     } else {
+        if (const std::expected<void, Error> built =
+                grids_.build(tree_.dom.nodes(), styles(), &inline_content_);
+            !built) {
+            needs_layout_ = true;
+            return built;
+        }
         compute_layout(tree_.dom.nodes(), styles(), &inline_content_, viewport, boxes_.span(),
-                       scratch_.span(), places_.span(), replaced);
+                       scratch_.span(), places_.span(), replaced, &grids_);
         paint_full_ = true;
     }
     relayout_.clear();
     scroll_inputs();
     needs_layout_ = false;
+    return {};
 }
 
 float Document::caret_x(NodeIndex node) const noexcept {

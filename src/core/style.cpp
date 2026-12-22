@@ -5,10 +5,12 @@
 #include "core/css_tokenizer.hpp"
 #include "core/css_units.hpp"
 #include "core/easing.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math.hpp"
 #include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"
+#include "core/track_lists.hpp"
 
 #include <algorithm>
 #include <array>
@@ -84,6 +86,16 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "align-items", .property = Property::align_items},
     PropertyInfo{.name = "align-self", .property = Property::align_self},
     PropertyInfo{.name = "align-content", .property = Property::align_content},
+    PropertyInfo{.name = "justify-items", .property = Property::justify_items},
+    PropertyInfo{.name = "justify-self", .property = Property::justify_self},
+    PropertyInfo{.name = "grid-template-columns", .property = Property::grid_template_columns},
+    PropertyInfo{.name = "grid-template-rows", .property = Property::grid_template_rows},
+    PropertyInfo{.name = "grid-auto-columns", .property = Property::grid_auto_columns},
+    PropertyInfo{.name = "grid-auto-rows", .property = Property::grid_auto_rows},
+    PropertyInfo{.name = "grid-row-start", .property = Property::grid_row_start},
+    PropertyInfo{.name = "grid-row-end", .property = Property::grid_row_end},
+    PropertyInfo{.name = "grid-column-start", .property = Property::grid_column_start},
+    PropertyInfo{.name = "grid-column-end", .property = Property::grid_column_end},
     PropertyInfo{.name = "position", .property = Property::position},
     PropertyInfo{.name = "top", .property = Property::top},
     PropertyInfo{.name = "right", .property = Property::right},
@@ -146,6 +158,13 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "border-radius", .property = Property::border_radius},
     PropertyInfo{.name = "transition", .property = Property::transition},
     PropertyInfo{.name = "inset", .property = Property::inset},
+    PropertyInfo{.name = "grid-template", .property = Property::grid_template},
+    PropertyInfo{.name = "grid-row", .property = Property::grid_row},
+    PropertyInfo{.name = "grid-column", .property = Property::grid_column},
+    PropertyInfo{.name = "grid-area", .property = Property::grid_area},
+    PropertyInfo{.name = "place-items", .property = Property::place_items},
+    PropertyInfo{.name = "place-self", .property = Property::place_self},
+    PropertyInfo{.name = "place-content", .property = Property::place_content},
     PropertyInfo{.name = "margin-inline", .property = Property::margin_inline},
     PropertyInfo{.name = "margin-block", .property = Property::margin_block},
     PropertyInfo{.name = "padding-inline", .property = Property::padding_inline},
@@ -219,10 +238,13 @@ constexpr std::array<PropertyInfo, property_count> properties = {
     PropertyInfo{.name = "border-start-end-radius", .property = Property::border_start_end_radius},
     PropertyInfo{.name = "border-end-start-radius", .property = Property::border_end_start_radius},
     PropertyInfo{.name = "border-end-end-radius", .property = Property::border_end_end_radius},
+    PropertyInfo{.name = "grid-gap", .property = Property::grid_gap},
+    PropertyInfo{.name = "grid-row-gap", .property = Property::grid_row_gap},
+    PropertyInfo{.name = "grid-column-gap", .property = Property::grid_column_gap},
 };
 
-// The physical property of each logical name from first_logical_name, for
-// text from left to right.
+// The property of each logical name from first_logical_name, for text from
+// left to right, and of each old name.
 constexpr std::array<Property, property_count - static_cast<std::size_t>(first_logical_name)>
     physical_properties = {
         Property::width,
@@ -263,6 +285,9 @@ constexpr std::array<Property, property_count - static_cast<std::size_t>(first_l
         Property::border_top_right_radius,
         Property::border_bottom_left_radius,
         Property::border_bottom_right_radius,
+        Property::gap,
+        Property::row_gap,
+        Property::column_gap,
 };
 
 // The longhand properties in enum order, so that a longhand can give a span
@@ -349,6 +374,36 @@ constexpr std::array<Property, 2> flex_flow_longhands = {
     Property::flex_wrap,
 };
 constexpr std::array<Property, 2> gap_longhands = {Property::row_gap, Property::column_gap};
+constexpr std::array<Property, 2> grid_template_longhands = {
+    Property::grid_template_rows,
+    Property::grid_template_columns,
+};
+constexpr std::array<Property, 2> grid_row_longhands = {
+    Property::grid_row_start,
+    Property::grid_row_end,
+};
+constexpr std::array<Property, 2> grid_column_longhands = {
+    Property::grid_column_start,
+    Property::grid_column_end,
+};
+constexpr std::array<Property, 4> grid_area_longhands = {
+    Property::grid_row_start,
+    Property::grid_column_start,
+    Property::grid_row_end,
+    Property::grid_column_end,
+};
+constexpr std::array<Property, 2> place_items_longhands = {
+    Property::align_items,
+    Property::justify_items,
+};
+constexpr std::array<Property, 2> place_self_longhands = {
+    Property::align_self,
+    Property::justify_self,
+};
+constexpr std::array<Property, 2> place_content_longhands = {
+    Property::align_content,
+    Property::justify_content,
+};
 constexpr std::array<Property, 5> font_longhands = {
     Property::font_style,  Property::font_weight, Property::font_size,
     Property::line_height, Property::font_family,
@@ -456,11 +511,13 @@ class Components {
         return parts_.at(index).size() == 1 ? parts_.at(index).data() : nullptr;
     }
 
-    // Only the part at `index`.
-    [[nodiscard]] Components only(std::size_t index) const noexcept {
+    // Only the `count` parts from `first`.
+    [[nodiscard]] Components only(std::size_t first, std::size_t count = 1) const noexcept {
         Components result;
-        result.parts_.front() = parts_.at(index);
-        result.count_ = 1;
+        for (std::size_t index = 0; index < count; ++index) {
+            result.parts_.at(index) = parts_.at(first + index);
+        }
+        result.count_ = count;
         return result;
     }
 
@@ -696,14 +753,9 @@ std::expected<float, ValueResult> parse_alpha(const Token& token) noexcept {
     return static_cast<float>(std::clamp(value, 0.0, 1.0));
 }
 
-// A z-index: auto, or an integer. A value out of the range of int32 takes
-// the nearest value in it, as in Chrome.
-std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style) noexcept {
-    if (is_ident(token, "auto")) {
-        style.z_index_auto = true;
-        style.z_index = 0;
-        return {};
-    }
+// An integer. A value out of the range of int32 takes the nearest value in
+// it, as in Chrome.
+std::expected<std::int32_t, ValueResult> parse_integer(const Token& token) noexcept {
     // The text of an integer has only digits and a sign.
     std::string_view digits = token.text;
     if (!digits.empty() && (digits.front() == '+' || digits.front() == '-')) {
@@ -719,8 +771,22 @@ std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style)
     const double number =
         std::clamp(token.number, static_cast<double>(std::numeric_limits<std::int32_t>::min()),
                    static_cast<double>(std::numeric_limits<std::int32_t>::max()));
+    return static_cast<std::int32_t>(rounded_up_at_half(number));
+}
+
+// A z-index: auto, or an integer.
+std::expected<void, ValueResult> parse_z_index(const Token& token, Style& style) noexcept {
+    if (is_ident(token, "auto")) {
+        style.z_index_auto = true;
+        style.z_index = 0;
+        return {};
+    }
+    const std::expected<std::int32_t, ValueResult> number = parse_integer(token);
+    if (!number) {
+        return std::unexpected(number.error());
+    }
     style.z_index_auto = false;
-    style.z_index = static_cast<std::int32_t>(rounded_up_at_half(number));
+    style.z_index = *number;
     return {};
 }
 
@@ -930,10 +996,26 @@ constexpr std::array<std::pair<std::string_view, Alignment>, 11> align_content_w
     },
 };
 
+constexpr std::array<std::pair<std::string_view, Alignment>, 12> justify_items_words = {
+    {
+        {"normal", Alignment::normal},
+        {"stretch", Alignment::stretch},
+        {"flex-start", Alignment::flex_start},
+        {"flex-end", Alignment::flex_end},
+        {"center", Alignment::center},
+        {"start", Alignment::start},
+        {"end", Alignment::end},
+        {"self-start", Alignment::self_start},
+        {"self-end", Alignment::self_end},
+        {"left", Alignment::left},
+        {"right", Alignment::right},
+        {"baseline", Alignment::baseline},
+    },
+};
+
 // The display values of CSS Display 3 that the library does not support
 // yet. They give display: block with a warning.
-constexpr std::array<std::string_view, 18> block_display_words = {
-    "grid",
+constexpr std::array<std::string_view, 17> block_display_words = {
     "inline-grid",
     "flow-root",
     "list-item",
@@ -971,6 +1053,9 @@ std::expected<Display, ValueResult> parse_display(const Token& token) noexcept {
     }
     if (is_ident(token, "inline-flex")) {
         return Display::inline_flex;
+    }
+    if (is_ident(token, "grid")) {
+        return Display::grid;
     }
     if (std::ranges::any_of(block_display_words, [&](std::string_view word) noexcept {
             return is_ident(token, word);
@@ -2488,6 +2573,289 @@ std::expected<void, ValueResult> apply_gap(const Components& parts, const ValueC
     return {};
 }
 
+// Reads the columns or rows of grid-template-columns and the three others
+// into the track lists of the document, or only checks them when the value has
+// no document.
+class TrackListParser {
+  public:
+    explicit TrackListParser(const ValueContext& context) noexcept
+        : context_(&context),
+          lists_(context.formulas == nullptr ? nullptr : &context.formulas->track_lists()) {}
+
+    // Gives the number of the list: 0 for `initial`, which is none or auto. A
+    // template can have repeat().
+    std::expected<std::uint16_t, ValueResult>
+    parse(std::span<const Token> value, std::string_view initial, bool is_template) noexcept {
+        const std::span<const Token> tokens = trim_white_space(value);
+        if (tokens.size() == 1 && is_ident(tokens[0], initial)) {
+            return std::uint16_t{0};
+        }
+        if (lists_ != nullptr) {
+            lists_->start();
+        }
+        const std::expected<std::uint32_t, ValueResult> count = read_sizes(tokens, is_template);
+        if (!count) {
+            return std::unexpected(count.error());
+        }
+        if (lists_ == nullptr) {
+            return std::uint16_t{0};
+        }
+        const std::expected<std::uint16_t, TrackListFailure> number = lists_->finish();
+        if (!number) {
+            return std::unexpected(number.error() == TrackListFailure::full
+                                       ? ValueResult::too_many_track_lists
+                                       : ValueResult::out_of_memory);
+        }
+        return *number;
+    }
+
+  private:
+    // Reads one size after the other, and gives the number of columns or rows
+    // with their repeats.
+    // NOLINTNEXTLINE(misc-no-recursion): a repeat() cannot be in another one.
+    std::expected<std::uint32_t, ValueResult> read_sizes(std::span<const Token> tokens,
+                                                         bool allow_repeat) noexcept {
+        std::uint32_t count = 0;
+        std::size_t index = 0;
+        while (index < tokens.size()) {
+            const Token& token = tokens[index];
+            if (token.type == TokenType::whitespace) {
+                ++index;
+                continue;
+            }
+            const std::size_t end = opens_block(token.type) ? block_end(tokens, index) : index + 1;
+            const std::span<const Token> part = tokens.subspan(index, end - index);
+            std::expected<std::uint32_t, ValueResult> added = 1U;
+            if (allow_repeat && is_function(token, "repeat")) {
+                added = read_repeat(function_arguments(part, 0));
+            } else if (const std::expected<void, ValueResult> read = read_size(part); !read) {
+                added = std::unexpected(read.error());
+            }
+            if (!added) {
+                return added;
+            }
+            count += *added;
+            if (count > max_grid_number) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            index = end;
+        }
+        if (count == 0) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return count;
+    }
+
+    // Reads the arguments of repeat(): a number and sizes.
+    std::expected<std::uint32_t, ValueResult>
+    // NOLINTNEXTLINE(misc-no-recursion): a repeat() cannot be in another one.
+    read_repeat(std::span<const Token> arguments) noexcept {
+        std::size_t position = 0;
+        const std::span<const Token> first = trim_white_space(next_argument(arguments, position));
+        const std::expected<std::int32_t, ValueResult> repeats =
+            first.size() == 1 ? parse_integer(first[0]) : std::unexpected(ValueResult::invalid);
+        if (!repeats) {
+            return std::unexpected(repeats.error());
+        }
+        // The result of a math function goes to 1.
+        const std::int32_t count = first[0].computed ? std::max(*repeats, 1) : *repeats;
+        if (count < 1 || std::cmp_greater(count, max_grid_number)) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        const std::size_t start = lists_ == nullptr ? 0 : lists_->pending().size();
+        const std::expected<std::uint32_t, ValueResult> size =
+            read_sizes(arguments.subspan(position), false);
+        if (!size) {
+            return size;
+        }
+        if (lists_ != nullptr) {
+            TrackListItem& item = lists_->pending()[start];
+            item.repeat_count = static_cast<std::uint16_t>(count);
+            item.repeat_size = static_cast<std::uint16_t>(*size);
+        }
+        return static_cast<std::uint32_t>(count) * *size;
+    }
+
+    std::expected<void, ValueResult> read_size(std::span<const Token> part) noexcept {
+        const std::expected<TrackSize, ValueResult> size = parse_track_size(part);
+        if (!size) {
+            return std::unexpected(size.error());
+        }
+        if (lists_ != nullptr &&
+            !lists_->add(TrackListItem{.size = *size, .repeat_count = 0, .repeat_size = 0})) {
+            return std::unexpected(ValueResult::out_of_memory);
+        }
+        return {};
+    }
+
+    // One size: a single one, minmax() or fit-content().
+    [[nodiscard]] std::expected<TrackSize, ValueResult>
+    parse_track_size(std::span<const Token> part) const noexcept {
+        if (part.size() == 1) {
+            const LengthResult size = parse_breadth(part[0], true);
+            if (!size) {
+                return std::unexpected(size.error());
+            }
+            return TrackSize{.kind = TrackSizeKind::single, .min = *size, .max = *size};
+        }
+        const std::span<const Token> arguments = function_arguments(part, 0);
+        std::size_t position = 0;
+        const std::span<const Token> first = trim_white_space(next_argument(arguments, position));
+        const bool has_second = position > 0 && position <= arguments.size() &&
+                                arguments[position - 1].type == TokenType::comma;
+        const std::span<const Token> second = trim_white_space(arguments.subspan(position));
+        if (is_function(part[0], "minmax") && first.size() == 1 && second.size() == 1) {
+            const LengthResult min = parse_breadth(first[0], false);
+            const LengthResult max = parse_breadth(second[0], true);
+            if (!min || !max) {
+                return std::unexpected(ValueResult::invalid);
+            }
+            return TrackSize{.kind = TrackSizeKind::minmax, .min = *min, .max = *max};
+        }
+        if (is_function(part[0], "fit-content") && first.size() == 1 && !has_second) {
+            const LengthResult limit = parse_padding(first[0], *context_);
+            if (!limit) {
+                return std::unexpected(limit.error());
+            }
+            return TrackSize{
+                .kind = TrackSizeKind::fit_content,
+                .min = keyword_length(LengthType::auto_value),
+                .max = *limit,
+            };
+        }
+        return std::unexpected(ValueResult::invalid);
+    }
+
+    [[nodiscard]] LengthResult parse_breadth(const Token& token, bool allow_fr) const noexcept {
+        if (is_ident(token, "min-content")) {
+            return keyword_length(LengthType::min_content);
+        }
+        if (is_ident(token, "max-content")) {
+            return keyword_length(LengthType::max_content);
+        }
+        if (allow_fr && token.type == TokenType::dimension &&
+            equals_ignoring_ascii_case(token.value, "fr")) {
+            return token.number < 0.0
+                       ? LengthResult(std::unexpected(ValueResult::invalid))
+                       : Length{.value = limited(token.number), .type = LengthType::fraction};
+        }
+        return parse_length_or(token, "auto", LengthType::auto_value, *context_);
+    }
+
+    static bool is_function(const Token& token, std::string_view name) noexcept {
+        return token.type == TokenType::function && equals_ignoring_ascii_case(token.value, name);
+    }
+
+    const ValueContext* context_;
+    TrackLists* lists_;
+};
+
+// Sets grid-template-columns or one of the three others.
+std::expected<void, ValueResult> apply_tracks(Property property, std::span<const Token> value,
+                                              const ValueContext& context, Style& style) noexcept {
+    const bool is_template = property <= Property::grid_template_rows;
+    const std::expected<std::uint16_t, ValueResult> number =
+        TrackListParser(context).parse(value, is_template ? "none" : "auto", is_template);
+    if (!number) {
+        return std::unexpected(number.error());
+    }
+    track_number(style, property) = *number;
+    return {};
+}
+
+// The index of the next '/' of `value` that is not in a block, from `start`,
+// or the size of `value`.
+std::size_t find_slash(std::span<const Token> value, std::size_t start = 0) noexcept {
+    std::size_t index = start;
+    while (index < value.size()) {
+        if (value[index].type == TokenType::delim && value[index].value == "/") {
+            break;
+        }
+        index = opens_block(value[index].type) ? block_end(value, index) : index + 1;
+    }
+    return index;
+}
+
+// The grid-template shorthand: none, or rows '/' columns.
+std::expected<void, ValueResult> apply_grid_template(std::span<const Token> value,
+                                                     const ValueContext& context,
+                                                     Style& style) noexcept {
+    const std::span<const Token> tokens = trim_white_space(value);
+    if (tokens.size() == 1 && is_ident(tokens[0], "none")) {
+        track_number(style, Property::grid_template_rows) = 0;
+        track_number(style, Property::grid_template_columns) = 0;
+        return {};
+    }
+    const std::size_t slash = find_slash(tokens);
+    if (slash == tokens.size()) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (const std::expected<void, ValueResult> rows =
+            apply_tracks(Property::grid_template_rows, tokens.first(slash), context, style);
+        !rows) {
+        return rows;
+    }
+    return apply_tracks(Property::grid_template_columns, tokens.subspan(slash + 1), context, style);
+}
+
+// A side of an item in its grid: auto, the number of a line, or span and a
+// number, in any order.
+std::expected<GridLine, ValueResult> parse_grid_line(std::span<const Token> value) noexcept {
+    constexpr auto limit = static_cast<std::int32_t>(max_grid_number);
+    Components parts;
+    if (!parts.split(value) || parts.size() < 1 || parts.size() > 2 || parts.single(0) == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    if (parts.size() == 1) {
+        const Token& token = *parts.single(0);
+        if (is_ident(token, "auto")) {
+            return GridLine{};
+        }
+        const std::expected<std::int32_t, ValueResult> number = parse_integer(token);
+        if (!number || *number == 0 || *number > limit || *number < -limit) {
+            return std::unexpected(ValueResult::invalid);
+        }
+        return GridLine{.line = static_cast<std::int16_t>(*number), .span = 0};
+    }
+    if (parts.single(1) == nullptr) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    const bool span_first = is_ident(*parts.single(0), "span");
+    const Token& word = *parts.single(span_first ? 0 : 1);
+    const Token& token = *parts.single(span_first ? 1 : 0);
+    const std::expected<std::int32_t, ValueResult> number = parse_integer(token);
+    if (!is_ident(word, "span") || !number || *number > limit || (*number < 1 && !token.computed)) {
+        return std::unexpected(ValueResult::invalid);
+    }
+    return GridLine{.line = 0, .span = static_cast<std::uint16_t>(std::max(*number, 1))};
+}
+
+// grid-row, grid-column and grid-area: one side for each longhand, with '/'
+// between them. A missing side is auto.
+std::expected<void, ValueResult> apply_grid_lines(Property property, std::span<const Token> value,
+                                                  Style& style) noexcept {
+    const std::span<const Property> sides = longhands_of(property);
+    std::array<GridLine, grid_line_count> lines{};
+    std::size_t count = 0;
+    std::size_t start = 0;
+    while (start <= value.size()) {
+        const std::size_t end = find_slash(value, start);
+        const std::expected<GridLine, ValueResult> line =
+            count < sides.size() ? parse_grid_line(value.subspan(start, end - start))
+                                 : std::unexpected(ValueResult::invalid);
+        if (!line) {
+            return std::unexpected(line.error());
+        }
+        lines.at(count) = *line;
+        ++count;
+        start = end + 1;
+    }
+    for (std::size_t side = 0; side < sides.size(); ++side) {
+        grid_line(style, sides[side]) = lines.at(side);
+    }
+    return {};
+}
+
 // A border-*-radius longhand: a horizontal radius and an optional vertical
 // radius. With one radius, both are the same.
 std::expected<CornerRadius, ValueResult> parse_corner_radius(const Components& parts,
@@ -2968,6 +3336,10 @@ std::expected<void, ValueResult> apply_longhand(Property property, const Compone
         return use_value(parse_alignment(parts, align_items_words, true), style.align_self);
     case Property::align_content:
         return use_value(parse_alignment(parts, align_content_words, false), style.align_content);
+    case Property::justify_items:
+        return use_value(parse_alignment(parts, justify_items_words, false), style.justify_items);
+    case Property::justify_self:
+        return use_value(parse_alignment(parts, justify_items_words, true), style.justify_self);
     case Property::aspect_ratio:
         return use_value(parse_aspect_ratio(parts), style.aspect_ratio);
     case Property::font_style:
@@ -3175,6 +3547,20 @@ std::span<const Property> longhands_of(Property property) noexcept {
         return flex_flow_longhands;
     case Property::gap:
         return gap_longhands;
+    case Property::grid_template:
+        return grid_template_longhands;
+    case Property::grid_row:
+        return grid_row_longhands;
+    case Property::grid_column:
+        return grid_column_longhands;
+    case Property::grid_area:
+        return grid_area_longhands;
+    case Property::place_items:
+        return place_items_longhands;
+    case Property::place_self:
+        return place_self_longhands;
+    case Property::place_content:
+        return place_content_longhands;
     case Property::font:
         return font_longhands;
     case Property::overflow:
@@ -3267,7 +3653,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::overflow:
         return "1 or 2 values of visible, hidden, clip, scroll or auto";
     case Property::display:
-        return "inline, block, inline-block, flex, inline-flex or none";
+        return "inline, block, inline-block, flex, inline-flex, grid or none";
     case Property::box_sizing:
         return "content-box or border-box";
     case Property::width:
@@ -3356,12 +3742,44 @@ std::string_view expected_value(Property property) noexcept {
         return "auto, content, or a length or percentage of 0 or more";
     case Property::row_gap:
     case Property::column_gap:
+    case Property::grid_row_gap:
+    case Property::grid_column_gap:
         return "normal, or a length or percentage of 0 or more";
     case Property::justify_content:
         return "a value such as flex-start, center or space-between";
     case Property::align_items:
     case Property::align_self:
+    case Property::justify_items:
+    case Property::justify_self:
         return "a value such as stretch, flex-start or center";
+    case Property::place_items:
+    case Property::place_self:
+        return "1 or 2 values such as stretch, start or center";
+    case Property::place_content:
+        return "1 or 2 values such as stretch, center or space-between";
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+        return "none, or up to 1000 sizes: a length, a percentage, fr, auto, min-content, "
+               "max-content, minmax(), fit-content(), or repeat() with a number";
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows:
+        return "sizes: a length, a percentage, fr, auto, min-content, max-content, minmax() or "
+               "fit-content()";
+    case Property::grid_template:
+        return "none, or the sizes of the rows, '/' and the sizes of the columns";
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        return "auto, a line number from 1 to 1000 or from -1 to -1000, or span and a number "
+               "from 1 to 1000";
+    case Property::grid_row:
+    case Property::grid_column:
+        return "1 or 2 values with '/' between them: auto, a line number from 1 to 1000 or from "
+               "-1 to -1000, or span and a number from 1 to 1000";
+    case Property::grid_area:
+        return "1 to 4 values with '/' between them: auto, a line number from 1 to 1000 or from "
+               "-1 to -1000, or span and a number from 1 to 1000";
     case Property::align_content:
         return "a value such as stretch, flex-start or space-between";
     case Property::background_color:
@@ -3454,6 +3872,7 @@ std::string_view expected_value(Property property) noexcept {
     case Property::flex_flow:
         return "a flex direction and a flex wrap, each one at most once";
     case Property::gap:
+    case Property::grid_gap:
         return "normal, or 1 or 2 lengths or percentages of 0 or more";
     case Property::transition_property:
         return "none, all, or property names separated by commas";
@@ -3493,6 +3912,35 @@ std::expected<void, ValueResult> apply_two_sides(Property property, const Compon
     return {};
 }
 
+// place-items, place-self and place-content: the align property, then the
+// justify property. One value is for both.
+std::expected<void, ValueResult> apply_place(Property property, const Components& parts,
+                                             const ValueContext& context, Style& style) noexcept {
+    const std::span<const Property> sides = longhands_of(property);
+    // A value has 1 or 2 words, as "first baseline".
+    constexpr std::size_t max_words = 2;
+    for (std::size_t words = std::min(parts.size(), max_words); words > 0; --words) {
+        const Components first = parts.only(0, words);
+        if (const std::expected<void, ValueResult> applied =
+                apply_longhand(sides[0], first, context, style);
+            !applied) {
+            continue;
+        }
+        if (words < parts.size()) {
+            return apply_longhand(sides[1], parts.only(words, parts.size() - words), context,
+                                  style);
+        }
+        if (property == Property::place_content &&
+            (style.align_content == Alignment::baseline ||
+             style.align_content == Alignment::last_baseline)) {
+            style.justify_content = Alignment::start;
+            return {};
+        }
+        return apply_longhand(sides[1], first, context, style);
+    }
+    return std::unexpected(ValueResult::invalid);
+}
+
 std::expected<void, ValueResult> apply_any_value(Property property, std::span<const Token> value,
                                                  const ValueContext& context,
                                                  Style& style) noexcept {
@@ -3530,6 +3978,30 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     case Property::transition_delay:
     case Property::transition:
         return apply_transition(property, value, style);
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows:
+        return apply_tracks(property, value, context, style);
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        return use_value(parse_grid_line(value), grid_line(style, property));
+    case Property::grid_row:
+    case Property::grid_column:
+    case Property::grid_area:
+        return apply_grid_lines(property, value, style);
+    case Property::grid_template: {
+        // A shorthand sets all of its longhands or none of them.
+        Style result = style;
+        const std::expected<void, ValueResult> applied =
+            apply_grid_template(value, context, result);
+        if (applied) {
+            style = result;
+        }
+        return applied;
+    }
     case Property::border_radius: {
         // A shorthand sets all of its longhands or none of them.
         Style result = style;
@@ -3563,14 +4035,19 @@ std::expected<void, ValueResult> apply_any_value(Property property, std::span<co
     Style result = style;
     const bool two_sides =
         property >= Property::margin_inline && property <= Property::border_block_color;
-    if (const std::expected<void, ValueResult> applied =
-            two_sides ? apply_two_sides(property, parts, context, result)
-                      : apply_shorthand(property, parts, context, result);
-        !applied) {
-        return applied;
+    const bool is_place = property >= Property::place_items && property <= Property::place_content;
+    std::expected<void, ValueResult> applied;
+    if (two_sides) {
+        applied = apply_two_sides(property, parts, context, result);
+    } else if (is_place) {
+        applied = apply_place(property, parts, context, result);
+    } else {
+        applied = apply_shorthand(property, parts, context, result);
     }
-    style = result;
-    return {};
+    if (applied) {
+        style = result;
+    }
+    return applied;
 }
 
 } // namespace
@@ -3740,6 +4217,26 @@ void copy_value(Property property, const Style& from, Style& target) noexcept {
     case Property::align_content:
         target.align_content = from.align_content;
         return;
+    case Property::justify_items:
+        target.justify_items = from.justify_items;
+        return;
+    case Property::justify_self:
+        target.justify_self = from.justify_self;
+        return;
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows: {
+        const std::size_t list = side_of(Property::grid_template_columns);
+        std::span(target.tracks)[list] = std::span(from.tracks)[list];
+        return;
+    }
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        grid_line(target, property) = grid_line(from, property);
+        return;
     case Property::aspect_ratio:
         target.aspect_ratio = from.aspect_ratio;
         return;
@@ -3830,6 +4327,8 @@ std::string_view keyword_name(Display value) noexcept {
         return "flex";
     case Display::inline_flex:
         return "inline-flex";
+    case Display::grid:
+        return "grid";
     case Display::none:
         return "none";
     }
@@ -4115,6 +4614,9 @@ void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept {
     for (const TransformFunction& function :
          std::span(style.transforms).first(style.transform_count)) {
         keep(function.offset);
+    }
+    for (const std::uint16_t list : style.tracks) {
+        formulas.keep_tracks(list);
     }
 }
 

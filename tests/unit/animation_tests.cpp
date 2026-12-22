@@ -1,15 +1,18 @@
 // Unit tests of the comparison of styles that decides on a new layout.
 #include "core/animation.hpp"
 #include "core/color.hpp"
+#include "core/length.hpp"
 #include "core/style.hpp"
 #include "rakit_test.hpp"
 
 #include <cstddef>
 #include <cstring>
 
+using rakit::ui::Alignment;
 using rakit::ui::AspectRatio;
 using rakit::ui::Color;
 using rakit::ui::Display;
+using rakit::ui::GridLine;
 using rakit::ui::Length;
 using rakit::ui::LengthType;
 using rakit::ui::pixels;
@@ -42,6 +45,22 @@ TEST_CASE("a value that changes the size of a box does not give the same layout"
     Style flex;
     flex.display = Display::inline_flex;
     CHECK(!same_layout(before, flex));
+
+    Style grid;
+    grid.display = Display::grid;
+    CHECK(!same_layout(before, grid));
+
+    Style columns;
+    columns.tracks.front() = 1;
+    CHECK(!same_layout(before, columns));
+
+    Style placed;
+    placed.grid_lines.front() = GridLine{.line = 2, .span = 0};
+    CHECK(!same_layout(before, placed));
+
+    Style item;
+    item.justify_self = Alignment::center;
+    CHECK(!same_layout(before, item));
 
     Style large;
     large.font_size = 20.0F;

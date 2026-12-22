@@ -45,6 +45,8 @@ add_library(rakit_ui_core OBJECT
     src/core/easing.cpp
     src/core/expression.cpp
     src/core/form_controls.cpp
+    src/core/grid.cpp
+    src/core/grid_tracks.cpp
     src/core/html_parser.cpp
     src/core/inline_content.cpp
     src/core/layout.cpp
@@ -60,6 +62,7 @@ add_library(rakit_ui_core OBJECT
     src/core/spatial_navigation.cpp
     src/core/style.cpp
     src/core/templates.cpp
+    src/core/track_lists.cpp
     src/core/transitions.cpp
     src/core/user_agent_sheet.cpp)
 target_include_directories(rakit_ui_core PUBLIC include src)

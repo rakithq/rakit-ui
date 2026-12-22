@@ -17,6 +17,7 @@
 #include "core/html_parser.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/listeners.hpp"
 #include "core/math.hpp"
@@ -1347,8 +1348,7 @@ std::expected<void, Error> Context::settle_reload_focus() noexcept {
     if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
         return shown;
     }
-    document.layout(viewport_);
-    return {};
+    return document.layout(viewport_);
 }
 
 std::expected<void, Error> Context::reload_document(std::uint32_t index) noexcept {
@@ -2039,19 +2039,19 @@ std::expected<std::size_t, Error> Context::computed_style(std::uint64_t element,
     }
     const ComputedStyles& computed = found->document->computed();
     const LayoutBox* box = &found->document->boxes()[found->node];
-    const bool flex_item = found->document->is_flex_item(found->node);
+    const bool is_item = found->document->is_item(found->node);
     // Measure first, so that a buffer that is too small gets no part of the
     // value.
     TextWriter measure(nullptr, 0);
     if (const std::expected<void, Error> written = computed.write_property(
-            found->node, name, measure, box, flex_item, found->document->styles());
+            found->node, name, measure, box, is_item, found->document->styles());
         !written) {
         return std::unexpected(written.error());
     }
     if (measure.length() <= capacity) {
         TextWriter writer(buffer, capacity);
         if (const std::expected<void, Error> written = computed.write_property(
-                found->node, name, writer, box, flex_item, found->document->styles());
+                found->node, name, writer, box, is_item, found->document->styles());
             !written) {
             return std::unexpected(written.error());
         }
@@ -2351,10 +2351,11 @@ std::expected<void, Error> Context::style_and_layout() noexcept {
             if (const std::expected<void, Error> loaded = load_images(document); !loaded) {
                 return loaded;
             }
-            document.layout(viewport_);
             // Hit tests need the work space of the paint walk.
-            if (const std::expected<void, Error> grown = grow_layers(document); !grown) {
-                return grown;
+            const std::expected<void, Error> done =
+                document.layout(viewport_).and_then([&] noexcept { return grow_layers(document); });
+            if (!done) {
+                return done;
             }
         }
     }
@@ -2633,7 +2634,9 @@ std::expected<void, Error> Context::update_frame() noexcept {
         if (const std::expected<void, Error> shown = document.show_transitions(viewport_); !shown) {
             return fail(shown.error());
         }
-        document.layout(viewport_);
+        if (const std::expected<void, Error> done = document.layout(viewport_); !done) {
+            return fail(done.error());
+        }
     }
     if (const std::expected<void, Error> painted = paint_frame(); !painted) {
         return fail(painted.error());

@@ -173,7 +173,7 @@ class ComputedStyles {
     // `index`, as a browser gives it. When `box` is a box after layout, the
     // sizes, margins and paddings give their used value in px, as in a
     // browser. A browser gives a min size of auto as 0px, except for a flex
-    // item. A custom property that the node does not have gives an empty
+    // or grid item. A custom property that the node does not have gives an empty
     // value. Gives Error::invalid_argument for a property that the library
     // does not support.
     // `shown`, when it is not empty, has the styles to read in place of the
@@ -181,7 +181,7 @@ class ComputedStyles {
     template <class Writer>
     std::expected<void, Error> write_property(NodeIndex index, std::string_view name,
                                               Writer& writer, const LayoutBox* box = nullptr,
-                                              bool flex_item = false,
+                                              bool is_item = false,
                                               std::span<const Style> shown = {}) const noexcept {
         const Style& style = shown.empty() ? styles_[index] : shown[index];
         if (name.starts_with("--")) {
@@ -227,7 +227,7 @@ class ComputedStyles {
             return {};
         }
         if ((property == Property::min_width || property == Property::min_height) &&
-            length_value(property, style)->is_auto() && !flex_item) {
+            length_value(property, style)->is_auto() && !is_item) {
             detail::write_length(writer, 0.0F);
             return {};
         }
@@ -425,8 +425,9 @@ class SelectorMatcher {
 // of the styles before, or null. The new styles have them too, with the same
 // numbers, so that the caller can compare the two styles, and `overrides`
 // can have these numbers. `formulas` gets the formulas of the lengths of the
-// styles, and must live as long as the styles. It can be null only when no
-// value has a formula. Gives Error::out_of_memory when the host has no
+// styles and the column and row sizes of the grids, and must live as long as
+// the styles. It can be null only when no value has a formula or such sizes.
+// Gives Error::out_of_memory when the host has no
 // memory.
 std::expected<ComputedStyles, Error> compute_styles(
     const Dom& dom, const InlineStyles& inline_styles, std::span<const StyleSheetInput> sheets,

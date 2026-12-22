@@ -3,10 +3,12 @@
 #include "core/color.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/easing.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"
 #include "core/text_writer.hpp"
+#include "core/track_lists.hpp"
 
 #include <algorithm>
 #include <array>
@@ -20,59 +22,6 @@
 namespace rakit::ui {
 
 class ColorMixResolver;
-
-enum class LengthType : std::uint8_t {
-    pixels,
-    percent,
-    auto_value,
-    none,
-    normal,
-    content,
-    // The sizes of the content (CSS Sizing 3, section 3.2).
-    min_content,
-    max_content,
-    fit_content,
-    // Pixels plus a percentage, as calc(10% + 4px).
-    mixed,
-    // A formula with a percentage, as min(100%, 300px) (see LengthFormulas).
-    formula,
-};
-
-// A computed length: pixels, a percentage that layout resolves, or a
-// keyword.
-struct Length {
-    // Pixels or a percentage. 0 for a keyword. The pixels of a mixed length.
-    // The progress of a formula that mixes two lengths in a transition.
-    float value;
-    LengthType type;
-    // The number of a formula in the LengthFormulas of the style.
-    std::uint16_t formula = 0;
-    // The percentage of a mixed length.
-    float percent = 0.0F;
-
-    [[nodiscard]] bool is_auto() const noexcept { return type == LengthType::auto_value; }
-    // True for a size that comes from the content: min-content, max-content
-    // or fit-content.
-    [[nodiscard]] bool is_content_size() const noexcept {
-        return type == LengthType::min_content || type == LengthType::max_content ||
-               type == LengthType::fit_content;
-    }
-    // True when the length needs its percentage basis.
-    [[nodiscard]] bool has_percent() const noexcept {
-        return type == LengthType::percent || type == LengthType::mixed ||
-               type == LengthType::formula;
-    }
-
-    bool operator==(const Length&) const = default;
-};
-
-constexpr Length pixels(float value) noexcept {
-    return Length{.value = value, .type = LengthType::pixels};
-}
-
-constexpr Length keyword_length(LengthType type) noexcept {
-    return Length{.value = 0.0F, .type = type};
-}
 
 // The value of aspect-ratio: auto, a ratio, or both.
 struct AspectRatio {
@@ -90,12 +39,23 @@ enum class Display : std::uint8_t {
     inline_block,
     flex,
     inline_flex,
+    grid,
     none,
 };
 
 // True for a box that lays out its children as flex items.
 constexpr bool is_flex_container(Display display) noexcept {
     return display == Display::flex || display == Display::inline_flex;
+}
+
+// True for a box that lays out its children as grid items.
+constexpr bool is_grid_container(Display display) noexcept {
+    return display == Display::grid;
+}
+
+// True for a box whose children are flex items or grid items.
+constexpr bool is_item_container(Display display) noexcept {
+    return is_flex_container(display) || is_grid_container(display);
 }
 
 // True for a box that a line holds as one box: an inline-block or an
@@ -135,8 +95,8 @@ enum class FlexWrap : std::uint8_t {
     wrap_reverse,
 };
 
-// The values of justify-content, align-items, align-self and
-// align-content. Each property accepts only some of them.
+// The values of justify-content, align-content, and the -items and -self
+// properties. Each property accepts only some of them.
 enum class Alignment : std::uint8_t {
     normal,
     auto_value,
@@ -155,6 +115,21 @@ enum class Alignment : std::uint8_t {
     space_between,
     space_around,
     space_evenly,
+};
+
+// The largest line number, span and repeat count of a grid that a style
+// sheet can have, and the most columns or rows of one list.
+constexpr std::uint32_t max_grid_number = 1000;
+
+// The value of grid-row-start or one of the three others: auto when both
+// numbers are 0.
+struct GridLine {
+    // The number of a line, from 1 at the start, or from -1 at the end.
+    std::int16_t line = 0;
+    // For span: how many rows or columns.
+    std::uint16_t span = 0;
+
+    bool operator==(const GridLine&) const = default;
 };
 
 enum class FontStyle : std::uint8_t {
@@ -519,6 +494,16 @@ enum class Property : std::uint8_t {
     align_items,
     align_self,
     align_content,
+    justify_items,
+    justify_self,
+    grid_template_columns,
+    grid_template_rows,
+    grid_auto_columns,
+    grid_auto_rows,
+    grid_row_start,
+    grid_row_end,
+    grid_column_start,
+    grid_column_end,
     position,
     top,
     right,
@@ -574,6 +559,13 @@ enum class Property : std::uint8_t {
     border_radius,
     transition,
     inset,
+    grid_template,
+    grid_row,
+    grid_column,
+    grid_area,
+    place_items,
+    place_self,
+    place_content,
     // Shorthands of two logical sides. The ones up to border_block_color
     // take one value for each side.
     margin_inline,
@@ -590,7 +582,7 @@ enum class Property : std::uint8_t {
     border_block_color,
     border_inline,
     border_block,
-    // The logical names of one other property.
+    // The logical and the old names of one other property.
     inline_size,
     min_inline_size,
     max_inline_size,
@@ -629,14 +621,21 @@ enum class Property : std::uint8_t {
     border_start_end_radius,
     border_end_start_radius,
     border_end_end_radius,
+    grid_gap,
+    grid_row_gap,
+    grid_column_gap,
 };
 
 constexpr std::size_t longhand_count = static_cast<std::size_t>(Property::transition_delay) + 1;
-// The first logical name of one other property.
+// The first name of one other property.
 constexpr Property first_logical_name = Property::inline_size;
-constexpr std::size_t property_count =
-    static_cast<std::size_t>(Property::border_end_end_radius) + 1;
+constexpr std::size_t property_count = static_cast<std::size_t>(Property::grid_column_gap) + 1;
 constexpr std::size_t nav_direction_count = 4;
+// grid-template-columns, grid-template-rows, grid-auto-columns and
+// grid-auto-rows.
+constexpr std::size_t track_property_count = 4;
+// grid-row-start, grid-row-end, grid-column-start and grid-column-end.
+constexpr std::size_t grid_line_count = 4;
 // The events of the sound hooks: one -rk-sound-* property for each one.
 constexpr std::size_t sound_event_count = 6;
 
@@ -655,8 +654,9 @@ constexpr bool is_shorthand(Property property) noexcept {
     return static_cast<std::size_t>(property) >= longhand_count;
 }
 
-// The physical property of a logical name such as margin-inline-start, and
-// `property` itself for each other property. Lines go from left to right and
+// The physical property of a logical name such as margin-inline-start, the
+// newer name of an old one such as grid-gap, and `property` itself for each
+// other property. Lines go from left to right and
 // from top to bottom.
 //
 // Only this function and longhands_of() know where the start is. A
@@ -878,6 +878,14 @@ struct Style {
     Alignment align_items = Alignment::normal;
     Alignment align_self = Alignment::auto_value;
     Alignment align_content = Alignment::normal;
+    Alignment justify_items = Alignment::normal;
+    Alignment justify_self = Alignment::auto_value;
+    // The numbers of the lists of grid-template-columns and the others, in
+    // the order of Property, in the TrackLists of `formulas`. 0 for the
+    // initial value.
+    std::array<std::uint16_t, track_property_count> tracks{};
+    // grid-row-start and the others, in the order of Property.
+    std::array<GridLine, grid_line_count> grid_lines{};
     Color background_color{.red = 0, .green = 0, .blue = 0, .alpha = 0};
     // The fill color of the look of checkboxes and ranges, when
     // accent_color_auto is false.
@@ -985,6 +993,8 @@ enum class ValueResult : std::uint8_t {
     image_layers,
     // The document has no number left for the length formula of the value.
     too_many_formulas,
+    // The document has no number left for the columns or rows of the value.
+    too_many_track_lists,
     // The host has no memory for a part of the value.
     out_of_memory,
 };
@@ -1123,6 +1133,33 @@ inline std::string_view nav_target(const Style& style, Property property) noexce
                                 static_cast<std::size_t>(Property::rk_nav_up)];
 }
 
+// The value of grid-row-start or one of the three others.
+inline GridLine& grid_line(Style& style, Property property) noexcept {
+    return std::span(style.grid_lines)[static_cast<std::size_t>(property) -
+                                       static_cast<std::size_t>(Property::grid_row_start)];
+}
+
+inline GridLine grid_line(const Style& style, Property property) noexcept {
+    return std::span(style.grid_lines)[static_cast<std::size_t>(property) -
+                                       static_cast<std::size_t>(Property::grid_row_start)];
+}
+
+// The number of the list of grid-template-columns or one of the three others.
+inline std::uint16_t& track_number(Style& style, Property property) noexcept {
+    return std::span(style.tracks)[static_cast<std::size_t>(property) -
+                                   static_cast<std::size_t>(Property::grid_template_columns)];
+}
+
+// The sizes of grid-template-columns or one of the three others. Empty for
+// the initial value.
+inline std::span<const TrackListItem> track_list(Property property, const Style& style) noexcept {
+    const std::uint16_t number =
+        std::span(style.tracks)[static_cast<std::size_t>(property) -
+                                static_cast<std::size_t>(Property::grid_template_columns)];
+    return style.formulas == nullptr ? std::span<const TrackListItem>()
+                                     : style.formulas->track_lists().items(number);
+}
+
 // The largest length in pixels. Each integer up to it has an exact float, and
 // a sum of a few such lengths stays finite.
 constexpr float max_length = 16777216.0F;
@@ -1165,7 +1202,8 @@ double resolve_length(Length length, double size, const LengthFormulas* formulas
 // The result of a value whose formula the table did not keep.
 ValueResult value_result(FormulaFailure failure) noexcept;
 
-// Keeps the formula of each length of `style` in a sweep of `formulas`.
+// Keeps the formula of each length of `style`, and its lists of columns and
+// rows, in a sweep of `formulas`.
 void keep_formulas(const Style& style, LengthFormulas& formulas) noexcept;
 
 namespace detail {
@@ -1497,6 +1535,10 @@ void write_length(Writer& writer, Length length, const LengthFormulas* formulas)
             FormulaWriter<Writer>(writer, *formulas, length).write();
         }
         return;
+    case LengthType::fraction:
+        write_number(writer, length.value);
+        writer.append("fr");
+        return;
     }
 }
 
@@ -1509,6 +1551,74 @@ template <class Writer> void write_aspect_ratio(Writer& writer, const AspectRati
         write_number(writer, ratio.width);
         writer.append(" / ");
         write_number(writer, ratio.height);
+    }
+}
+
+// Writes the size of a column or a row.
+template <class Writer>
+void write_track_size(Writer& writer, const TrackSize& size,
+                      const LengthFormulas* formulas) noexcept {
+    switch (size.kind) {
+    case TrackSizeKind::single:
+        write_length(writer, size.max, formulas);
+        return;
+    case TrackSizeKind::minmax:
+        writer.append("minmax(");
+        write_length(writer, size.min, formulas);
+        writer.append(", ");
+        write_length(writer, size.max, formulas);
+        writer.append(")");
+        return;
+    case TrackSizeKind::fit_content:
+        writer.append("fit-content(");
+        write_length(writer, size.max, formulas);
+        writer.append(")");
+        return;
+    }
+}
+
+// Writes the computed value of grid-template-columns, grid-auto-rows and the
+// two others: the sizes as the author wrote them, with each length in px. A
+// browser gives the used sizes of the columns and rows of a grid.
+template <class Writer>
+void write_tracks(Writer& writer, std::span<const TrackListItem> items, std::string_view initial,
+                  const LengthFormulas* formulas) noexcept {
+    if (items.empty()) {
+        writer.append(initial);
+        return;
+    }
+    std::size_t repeat_end = 0;
+    for (std::size_t index = 0; index < items.size(); ++index) {
+        const TrackListItem& item = items[index];
+        writer.append(index != 0 ? " " : "");
+        if (item.repeat_size != 0) {
+            writer.append("repeat(");
+            write_decimal(writer, item.repeat_count, 0, 0);
+            writer.append(", ");
+            repeat_end = index + item.repeat_size;
+        }
+        write_track_size(writer, item.size, formulas);
+        writer.append(index + 1 == repeat_end ? ")" : "");
+    }
+}
+
+template <class Writer> void write_line_height(Writer& writer, const Style& style) noexcept {
+    if (style.line_height.type == LineHeightType::normal) {
+        writer.append("normal");
+    } else {
+        write_length(writer, line_height_pixels(style));
+    }
+}
+
+// Writes the value of grid-row-start and the others.
+template <class Writer> void write_grid_line(Writer& writer, GridLine line) noexcept {
+    if (line.span != 0) {
+        writer.append("span ");
+        write_number(writer, static_cast<float>(line.span));
+    } else if (line.line != 0) {
+        write_number(writer, static_cast<float>(line.line));
+    } else {
+        writer.append("auto");
     }
 }
 
@@ -1985,11 +2095,7 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         writer.append(keyword_name(style.font_style));
         return;
     case Property::line_height:
-        if (style.line_height.type == LineHeightType::normal) {
-            writer.append("normal");
-        } else {
-            detail::write_length(writer, line_height_pixels(style));
-        }
+        detail::write_line_height(writer, style);
         return;
     case Property::letter_spacing:
         detail::write_letter_spacing(writer, style.letter_spacing, style.formulas);
@@ -2087,6 +2193,26 @@ void write_value(Property property, const Style& style, Writer& writer) noexcept
         return;
     case Property::align_content:
         writer.append(keyword_name(style.align_content));
+        return;
+    case Property::justify_items:
+        writer.append(keyword_name(style.justify_items));
+        return;
+    case Property::justify_self:
+        writer.append(keyword_name(style.justify_self));
+        return;
+    case Property::grid_template_columns:
+    case Property::grid_template_rows:
+    case Property::grid_auto_columns:
+    case Property::grid_auto_rows:
+        detail::write_tracks(writer, track_list(property, style),
+                             property <= Property::grid_template_rows ? "none" : "auto",
+                             style.formulas);
+        return;
+    case Property::grid_row_start:
+    case Property::grid_row_end:
+    case Property::grid_column_start:
+    case Property::grid_column_end:
+        detail::write_grid_line(writer, grid_line(style, property));
         return;
     case Property::aspect_ratio:
         detail::write_aspect_ratio(writer, style.aspect_ratio);

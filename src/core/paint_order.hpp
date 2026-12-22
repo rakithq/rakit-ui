@@ -73,23 +73,23 @@ struct PaintLayer {
     NodeIndex node;
 };
 
-// The z-index of a box that it applies to: a positioned box or a flex item
-// (CSS 2, section 9.9.1, and CSS Flexbox 1, section 4.3). 0 for auto and for
-// another box.
+// The z-index of a box that it applies to: a positioned box, or a flex or
+// grid item (CSS 2, section 9.9.1, CSS Flexbox 1, section 4.3, and CSS Grid 1,
+// section 6.4). 0 for auto and for another box.
 [[nodiscard]] inline std::int32_t used_z_index(const Style& style, const Style* parent) noexcept {
-    const bool flex_item = parent != nullptr && is_flex_container(parent->display);
-    return !style.z_index_auto && (style.position != Positioning::static_value || flex_item)
+    const bool is_item = parent != nullptr && is_item_container(parent->display);
+    return !style.z_index_auto && (style.position != Positioning::static_value || is_item)
                ? style.z_index
                : 0;
 }
 
 // True when a box with this style makes a stacking context: a positioned box
-// or a flex item with a z-index, a box with opacity under 1 or with a
+// or a flex or grid item with a z-index, a box with opacity under 1 or with a
 // transform (CSS 2, Appendix E, and the specs of those properties).
 [[nodiscard]] inline bool makes_stacking_context(const Node& node, const Style& style,
                                                  const Style* parent) noexcept {
-    const bool flex_item = parent != nullptr && is_flex_container(parent->display);
-    return (!style.z_index_auto && (style.position != Positioning::static_value || flex_item)) ||
+    const bool is_item = parent != nullptr && is_item_container(parent->display);
+    return (!style.z_index_auto && (style.position != Positioning::static_value || is_item)) ||
            style.opacity < 1.0F || takes_transform(node, style);
 }
 

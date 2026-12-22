@@ -3,6 +3,7 @@
 #include "core/array.hpp"
 #include "core/css_tokenizer.hpp"
 #include "core/css_units.hpp"
+#include "core/length.hpp"
 #include "core/length_formulas.hpp"
 #include "core/math_operations.hpp"
 #include "core/source_cursor.hpp"

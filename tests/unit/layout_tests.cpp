@@ -2,6 +2,7 @@
 // boxes out.
 #include "core/dom.hpp"
 #include "core/layout.hpp"
+#include "core/length.hpp"
 #include "core/style.hpp"
 #include "rakit_test.hpp"
 

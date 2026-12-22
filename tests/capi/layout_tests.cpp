@@ -507,3 +507,32 @@ TEST_CASE("an element nested deeper than the layout allows gives one warning and
           "warning screen.html:1:3731 the element is nested more than 256 levels deep: it and "
           "its children have no box\n");
 }
+
+TEST_CASE("an update after a change in a grid moves its items") {
+    const Screen screen(R"(<body style="margin: 0"><div id="grid" style="display: grid; width: 90px;
+grid-template-columns: repeat(3, 1fr); grid-auto-rows: 10px"><i id="a"></i><i id="b"></i></div></body>)");
+    CHECK(screen.box("b") == "30 0 30 10");
+    const std::string_view columns = "display: grid; width: 90px; grid-template-columns: 20px 1fr";
+    CHECK(rkui_element_set_attribute(screen.context(), screen.element("grid"), "style", 5,
+                                     columns.data(), columns.size()) == RKUI_OK);
+    const std::string_view place = "grid-column: 1 / -1; height: 5px";
+    CHECK(rkui_element_set_attribute(screen.context(), screen.element("a"), "style", 5,
+                                     place.data(), place.size()) == RKUI_OK);
+    CHECK(rkui_update(screen.context(), 0.0F) == RKUI_OK);
+    CHECK(screen.box("a") == "0 0 90 5");
+    CHECK(screen.box("b") == "0 5 20 0");
+    CHECK(screen.box("grid") == "0 0 90 5");
+    CHECK(screen.computed("grid", "grid-template-columns") == "20px 1fr");
+}
+
+TEST_CASE("a change of the content of a grid item changes the size of its column") {
+    const Screen screen(R"(<body style="margin: 0"><div style="display: grid; width: 90px;
+grid-template-columns: auto 1fr"><i id="a"><b id="c" style="display: block; width: 10px"></b></i>
+<i id="b"></i></div></body>)");
+    CHECK(screen.box("b") == "10 0 80 0");
+    const std::string_view wide = "display: block; width: 25px";
+    CHECK(rkui_element_set_attribute(screen.context(), screen.element("c"), "style", 5, wide.data(),
+                                     wide.size()) == RKUI_OK);
+    CHECK(rkui_update(screen.context(), 0.0F) == RKUI_OK);
+    CHECK(screen.box("b") == "25 0 65 0");
+}

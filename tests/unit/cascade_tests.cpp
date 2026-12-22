@@ -8,6 +8,7 @@
 #include "core/error.hpp"
 #include "core/host_allocator.hpp"
 #include "core/html_parser.hpp"
+#include "core/length_formulas.hpp"
 #include "core/style.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -100,7 +101,8 @@ class Cascade {
         }
         inline_.emplace(std::move(*inline_styles));
         std::expected<ComputedStyles, Error> computed =
-            rakit::ui::compute_styles(*dom_, *inline_, inputs_, html_sink, viewport, allocator);
+            rakit::ui::compute_styles(*dom_, *inline_, inputs_, html_sink, viewport, allocator,
+                                      rakit::ui::ElementStates(), nullptr, {}, nullptr, &formulas_);
         if (!computed) {
             error_ = computed.error();
             return;
@@ -176,7 +178,8 @@ class Cascade {
         const std::expected<void, Error> done = rakit::ui::recompute_styles(
             *computed_, *dom_, *inline_, inputs_,
             Viewport{.width = 800.0F, .height = 600.0F, .pixel_ratio = 1.0F}, allocator,
-            rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed);
+            rakit::ui::ElementStates{.bits = states_, .all = 0, .tested = {}}, roots, changed,
+            &formulas_);
         CHECK(done.has_value());
         return {changed.span().begin(), changed.span().end()};
     }
@@ -211,6 +214,9 @@ class Cascade {
     };
 
     rakit::test::CountingAllocator counting_;
+    rakit::test::CountingAllocator formulas_counting_;
+    // Has the columns and rows of the grids.
+    rakit::ui::LengthFormulas formulas_{HostAllocator(formulas_counting_.interface())};
     std::string diagnostics_;
     FileRecorder html_recorder_;
     std::vector<FileRecorder> sheet_recorders_;
@@ -2146,14 +2152,14 @@ TEST_CASE("cascade expands the flex, flex-flow and gap shorthands") {
 TEST_CASE("cascade gives a warning for a display value that it does not support, and uses "
           "block") {
     const Cascade cascade(R"(<div id="a"></div><div id="b"></div>)",
-                          {"#a { display: inline-grid } #b { display: grid; display: flex }"});
+                          {"#a { display: inline-grid } #b { display: table; display: flex }"});
 
     CHECK(cascade.value("a", "display") == "block");
     CHECK(cascade.value("b", "display") == "flex");
     CHECK(cascade.diagnostics() ==
           "warning a.css 1:15 the display value 'inline-grid' is not supported yet: the "
           "element is a block\n"
-          "warning a.css 1:43 the display value 'grid' is not supported yet: the element is a "
+          "warning a.css 1:43 the display value 'table' is not supported yet: the element is a "
           "block\n");
 }
 
@@ -3333,6 +3339,8 @@ static std::string supports(std::string_view condition) {
 
 TEST_CASE("cascade applies @supports when the library supports the declaration") {
     CHECK(supports("(display: flex) ") == "yes");
+    CHECK(supports("(display: grid)") == "yes");
+    CHECK(supports("(grid-template-columns: repeat(2, minmax(0, 1fr)))") == "yes");
     CHECK(supports("(WIDTH:1px)") == "yes");
     CHECK(supports("( width : calc(1px + 10%) !important )") == "yes");
     CHECK(supports("(width: inherit)") == "yes");
@@ -3347,12 +3355,15 @@ TEST_CASE("cascade applies @supports when the library supports the declaration")
     CHECK(supports("(colour: red)") == "no");
     CHECK(supports("(-webkit-hyphens: none)") == "no");
     CHECK(supports("(width:)") == "no");
+    CHECK(supports("(grid-template-columns: subgrid)") == "no");
+    CHECK(supports("(grid-template-areas: 'a b')") == "no");
+    CHECK(supports("(grid-area: header)") == "no");
 }
 
 TEST_CASE("cascade makes @supports false for a value that the library uses only in part") {
-    // The library has a warning for these values: grid is a block, and
+    // The library has a warning for these values: inline-grid is a block, and
     // dashed is solid.
-    CHECK(supports("(display: grid)") == "no");
+    CHECK(supports("(display: inline-grid)") == "no");
     CHECK(supports("(border-style: dashed)") == "no");
     CHECK(supports("(transition: width 1s)") == "yes");
 }
@@ -3950,4 +3961,142 @@ TEST_CASE("cascade keeps apart the results of nested rules of two style sheets")
         R"(<div n="1"><div><p id="a"></p></div></div>)",
         {"[n='1'] { div { p { width: 1px } } }", "[n='2'] { div { p { width: 2px } } }"});
     CHECK(cascade.value("a", "width") == "1px");
+}
+
+TEST_CASE("cascade reads the columns and rows of a grid with each kind of size") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>)",
+        {
+            "#a { display: grid; grid-template-columns: 10px 20% 1.5FR auto MIN-content "
+            "max-content;"
+            " grid-template-rows: minmax(1em, 1fr) fit-content(50%) calc(1px + 2px);"
+            " grid-auto-columns: 1fr 20px; grid-auto-rows: minmax(auto, 30px) }\n"
+            "#b { grid-template-columns: 5px repeat(2, 1fr minmax(0, 2fr)) repeat(3, 7px);"
+            " grid-template-rows: repeat(1000, 1px) }\n"
+            "#c { grid-template: 1fr 10px / repeat(2, auto) }\n"
+            "#d { grid-template: 1fr / 2fr; grid-template: none; grid-auto-rows: 1px;"
+            " grid-auto-rows: auto }",
+        });
+
+    CHECK(cascade.value("a", "display") == "grid");
+    CHECK(cascade.value("a", "grid-template-columns") ==
+          "10px 20% 1.5fr auto min-content max-content");
+    CHECK(cascade.value("a", "grid-template-rows") == "minmax(16px, 1fr) fit-content(50%) 3px");
+    CHECK(cascade.value("a", "grid-auto-columns") == "1fr 20px");
+    CHECK(cascade.value("a", "grid-auto-rows") == "minmax(auto, 30px)");
+    CHECK(cascade.value("b", "grid-template-columns") ==
+          "5px repeat(2, 1fr minmax(0px, 2fr)) repeat(3, 7px)");
+    CHECK(cascade.value("b", "grid-template-rows") == "repeat(1000, 1px)");
+    CHECK(cascade.value("b", "grid-auto-rows") == "auto");
+    CHECK(cascade.value("c", "grid-template-rows") == "1fr 10px");
+    CHECK(cascade.value("c", "grid-template-columns") == "repeat(2, auto)");
+    CHECK(cascade.value("d", "grid-template-rows") == "none");
+    CHECK(cascade.value("d", "grid-template-columns") == "none");
+    CHECK(cascade.value("d", "grid-auto-rows") == "auto");
+    CHECK(cascade.diagnostics().empty());
+}
+
+TEST_CASE("cascade keeps the columns of a grid when a later value is not valid") {
+    for (const std::string_view value : {
+             "0fr -1fr",
+             "minmax(1fr, 10px)",
+             "minmax(10px)",
+             "fit-content(auto)",
+             "fit-content(1px, 2px)",
+             "repeat(0, 1px)",
+             "repeat(2)",
+             "repeat(2, )",
+             "repeat(2, repeat(2, 1px))",
+             "repeat(auto-fill, 10px)",
+             "repeat(1001, 1px)",
+             "repeat(500, 1px 1px) 1px",
+             "none 1px",
+             "[a] 1px",
+             "subgrid",
+             "-1px",
+             "10",
+             "fit-content",
+         }) {
+        const Cascade cascade(R"(<div id="a"></div>)",
+                              {
+                                  "#a { grid-template-columns: 3px; grid-template-columns: " +
+                                      std::string(value) + " }",
+                              });
+        CHECK(cascade.value("a", "grid-template-columns") == "3px");
+        CHECK(!cascade.diagnostics().empty());
+    }
+    // The lists for automatic columns have no repeat() and no none.
+    const Cascade cascade(R"(<div id="a"></div>)",
+                          {
+                              "#a { grid-auto-rows: 3px; grid-auto-rows: repeat(2, 1px);"
+                              " grid-auto-rows: none; grid-template: 1px; grid-template: 1px / }",
+                          });
+    CHECK(cascade.value("a", "grid-auto-rows") == "3px");
+    CHECK(cascade.value("a", "grid-template-rows") == "none");
+}
+
+TEST_CASE("cascade reads the lines of a grid item, and a missing side is auto") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div><div id="d"></div>)",
+        {
+            "#a { grid-row: 2 / span 3; grid-column: -1 }\n"
+            "#b { grid-area: 1 / 2 / 3 / 1000 }\n"
+            "#c { grid-area: 2 span / auto; grid-column-end: -1000 }\n"
+            "#d { grid-row-start: calc(1 + 2); grid-row-end: SPAN calc(0 - 4); grid-column: 4;"
+            " grid-column: 1 / 2 / 3; grid-row: 0; grid-row: 1001; grid-row: span -1;"
+            " grid-row: span 1001; grid-row: 1.5; grid-row: a; grid-row: 1 /; grid-row: span }",
+        });
+
+    CHECK(cascade.value("a", "grid-row-start") == "2");
+    CHECK(cascade.value("a", "grid-row-end") == "span 3");
+    CHECK(cascade.value("a", "grid-column-start") == "-1");
+    CHECK(cascade.value("a", "grid-column-end") == "auto");
+    CHECK(cascade.value("b", "grid-row-start") == "1");
+    CHECK(cascade.value("b", "grid-column-start") == "2");
+    CHECK(cascade.value("b", "grid-row-end") == "3");
+    CHECK(cascade.value("b", "grid-column-end") == "1000");
+    CHECK(cascade.value("c", "grid-row-start") == "span 2");
+    CHECK(cascade.value("c", "grid-column-start") == "auto");
+    CHECK(cascade.value("c", "grid-column-end") == "-1000");
+    CHECK(cascade.value("d", "grid-row-start") == "3");
+    CHECK(cascade.value("d", "grid-row-end") == "span 1");
+    CHECK(cascade.value("d", "grid-column-start") == "4");
+}
+
+TEST_CASE("cascade reads the place properties and the old names of the gaps") {
+    const Cascade cascade(
+        R"(<div id="a"></div><div id="b"></div><div id="c"></div>)",
+        {
+            "#a { place-items: center; place-self: start end; place-content: space-between;"
+            " grid-gap: 1px 2px }\n"
+            "#b { place-items: end stretch; justify-self: left; place-content: center start;"
+            " grid-row-gap: 3px; grid-column-gap: 4px }\n"
+            "#c { place-items: space-between; place-self: center center center }",
+        });
+
+    CHECK(cascade.value("a", "align-items") == "center");
+    CHECK(cascade.value("a", "justify-items") == "center");
+    CHECK(cascade.value("a", "align-self") == "start");
+    CHECK(cascade.value("a", "justify-self") == "end");
+    CHECK(cascade.value("a", "align-content") == "space-between");
+    CHECK(cascade.value("a", "justify-content") == "space-between");
+    CHECK(cascade.value("a", "row-gap") == "1px");
+    CHECK(cascade.value("a", "column-gap") == "2px");
+    CHECK(cascade.value("b", "align-items") == "end");
+    CHECK(cascade.value("b", "justify-items") == "stretch");
+    CHECK(cascade.value("b", "justify-self") == "left");
+    CHECK(cascade.value("b", "align-content") == "center");
+    CHECK(cascade.value("b", "justify-content") == "start");
+    CHECK(cascade.value("b", "row-gap") == "3px");
+    CHECK(cascade.value("b", "column-gap") == "4px");
+    CHECK(cascade.value("c", "justify-items") == "normal");
+    CHECK(cascade.value("c", "align-self") == "auto");
+}
+
+TEST_CASE("cascade makes the inline children of a grid blocks") {
+    const Cascade cascade(R"(<div id="a"><span id="b"></span><i id="c"></i></div>)",
+                          {"#a { display: grid } #c { display: inline-flex }"});
+
+    CHECK(cascade.value("b", "display") == "block");
+    CHECK(cascade.value("c", "display") == "flex");
 }

@@ -2,9 +2,13 @@
 
 #include "core/box_transform.hpp"
 #include "core/dom.hpp"
+#include "core/grid.hpp"
+#include "core/grid_tracks.hpp"
 #include "core/inline_content.hpp"
+#include "core/length.hpp"
 #include "core/pixels.hpp"
 #include "core/style.hpp"
+#include "core/track_lists.hpp"
 
 #include <algorithm>
 #include <array>
@@ -195,9 +199,9 @@ class LayoutEngine {
     LayoutEngine(std::span<const Node> nodes, std::span<const Style> styles,
                  const InlineContent* content, const Viewport& viewport, std::span<LayoutBox> boxes,
                  std::span<LayoutScratch> scratch, std::span<GlyphPlace> places,
-                 std::span<const ReplacedSize> replaced) noexcept
+                 std::span<const ReplacedSize> replaced, GridPlan* grids) noexcept
         : nodes_(nodes), styles_(styles), content_(content), viewport_(viewport), boxes_(boxes),
-          scratch_(scratch), places_(places), replaced_(replaced) {}
+          scratch_(scratch), places_(places), replaced_(replaced), grids_(grids) {}
 
     // Lays out again only the lines of `containers` after a change of only
     // the text of their runs, when that cannot move another box (see
@@ -214,6 +218,7 @@ class LayoutEngine {
 
     void run() noexcept {
         mark_boxes();
+        mark_grids();
         layout_top_level();
         layout_all_absolute_boxes();
         move_relative_line_content();
@@ -370,6 +375,26 @@ class LayoutEngine {
         }
     }
 
+    // Gives each grid container its place in the plan.
+    void mark_grids() noexcept {
+        if (grids_ == nullptr) {
+            return;
+        }
+        std::uint32_t number = 0;
+        for (const Grid& grid : grids_->grids()) {
+            scratch_[grid.node].grid = number++;
+        }
+    }
+
+    // True for a container that has its grid in the plan.
+    [[nodiscard]] bool is_grid(NodeIndex index) const noexcept {
+        return scratch_[index].grid != no_grid;
+    }
+
+    [[nodiscard]] Grid& grid_of(NodeIndex index) const noexcept {
+        return grids_->grids()[scratch_[index].grid];
+    }
+
     // True for a box out of the flow: it does not change the place of the
     // other boxes, and its holder gives it its place.
     [[nodiscard]] bool is_absolute(NodeIndex index) const noexcept {
@@ -439,6 +464,27 @@ class LayoutEngine {
         const float top = outer.border.top + outer.padding.top;
         return row ? Offset{.x = left + main, .y = top + cross}
                    : Offset{.x = left + cross, .y = top + main};
+    }
+
+    // The static place of an absolute box in a grid container, in its border
+    // box: its place as the only item of a grid with one cell. The cell is the
+    // content box of the container, or its padding box when the container holds
+    // the absolute box (CSS Grid 1, section 9).
+    [[nodiscard]] Offset grid_static_offset(NodeIndex container, NodeIndex index) const noexcept {
+        const LayoutBox& outer = boxes_[container];
+        const LayoutBox& box = boxes_[index];
+        const Edges padding =
+            scratch_[index].positioned_parent == container ? Edges{} : outer.padding;
+        const float free_x = outer.width - horizontal(outer.border) - horizontal(padding) -
+                             box.width - horizontal(box.margin);
+        const float free_y = outer.height - vertical(outer.border) - vertical(padding) -
+                             box.height - vertical(box.margin);
+        return Offset{
+            .x = outer.border.left + padding.left +
+                 aligned_offset(cell_alignment(container, index, GridAxis::columns), free_x),
+            .y = outer.border.top + padding.top +
+                 aligned_offset(cell_alignment(container, index, GridAxis::rows), free_y),
+        };
     }
 
     // Absolute boxes come after the flow, when the size of each holder is
@@ -535,6 +581,10 @@ class LayoutEngine {
         if (const NodeIndex parent = nodes_[index].parent;
             parent != no_node && is_flex_container(styles_[parent].display)) {
             const Offset offset = flex_static_offset(parent, index);
+            static_place.x += offset.x;
+            static_place.y += offset.y;
+        } else if (parent != no_node && is_grid(parent)) {
+            const Offset offset = grid_static_offset(parent, index);
             static_place.x += offset.x;
             static_place.y += offset.y;
         }
@@ -751,6 +801,7 @@ class LayoutEngine {
             }
         }
         add_line_overflow();
+        add_grid_overflow();
         for (NodeIndex index = 0; index < nodes_.size(); ++index) {
             LayoutBox& box = boxes_[index];
             if (!box.displayed || !is_scroll_container(index)) {
@@ -792,7 +843,9 @@ class LayoutEngine {
         const float top = area.y + area.border.top;
         area.scroll.width = std::max(area.scroll.width, box.x + box.width - left);
         area.scroll.height = std::max(area.scroll.height, box.y + box.height - top);
-        if (nodes_[index].parent != owner || is_absolute(index) ||
+        // The columns and rows of a grid count, and not the margins of its
+        // items (see add_grid_overflow()).
+        if (nodes_[index].parent != owner || is_absolute(index) || is_grid(owner) ||
             scratch_[index].offset_node != no_node) {
             return;
         }
@@ -801,6 +854,23 @@ class LayoutEngine {
             box.y - scratch_[index].relative_y + box.height + box.margin.bottom;
         area.scroll.width = std::max(area.scroll.width, flow_right + area.padding.right - left);
         area.scroll.height = std::max(area.scroll.height, flow_bottom + area.padding.bottom - top);
+    }
+
+    // The columns and rows of a grid that scrolls add to its scroll size, with
+    // its end padding, as in Chrome.
+    void add_grid_overflow() noexcept {
+        if (grids_ == nullptr) {
+            return;
+        }
+        for (const Grid& grid : grids_->grids()) {
+            LayoutBox& area = boxes_[grid.node];
+            if (area.displayed && is_scroll_container(grid.node)) {
+                area.scroll.width =
+                    std::max(area.scroll.width, horizontal(area.padding) + grid.end_x);
+                area.scroll.height =
+                    std::max(area.scroll.height, vertical(area.padding) + grid.end_y);
+            }
+        }
     }
 
     // The lines of a run in a scroll container are in its flow: their glyphs
@@ -1010,6 +1080,9 @@ class LayoutEngine {
     enum class AutoWidth : std::uint8_t {
         // It fills the available space, also when the box has a ratio.
         stretch,
+        // The same, but the min and max heights do not limit it through the
+        // ratio: justify-self: stretch in a grid, as in Chrome.
+        stretch_only,
         // It fills the available space, but a height with a ratio comes
         // first.
         fill,
@@ -1031,6 +1104,10 @@ class LayoutEngine {
         // The content height that a box has from its container and not from
         // its height property, or indefinite.
         float filled_height = indefinite;
+        // True when filled_height is the height of a cell of a grid with
+        // align-self: normal. Then the content does not make the width from
+        // the ratio larger, as in Chrome.
+        bool fills_cell = false;
     };
 
     // The width of the content for min-content, max-content or fit-content,
@@ -1097,7 +1174,7 @@ class LayoutEngine {
         // The content makes a width from the ratio larger, unless it
         // scrolls.
         if (ratio_width >= 0.0F && style.min_width.is_auto() && !is_replaced(index) &&
-            !is_scroll_container(index)) {
+            !is_scroll_container(index) && !(space.fills_cell && style.height.is_auto())) {
             limits.min = std::min(intrinsic_width(index, false), limits.max);
         }
         const SizeLimits heights = limits_of(style.min_height, style.max_height, space.height,
@@ -1114,7 +1191,10 @@ class LayoutEngine {
     float used_width(NodeIndex index, const WidthSpace& space) noexcept {
         const Style& style = styles_[index];
         const BoxRatio ratio = ratio_of(index, space.horizontal_edges, space.vertical_edges);
-        const bool stretches = style.width.is_auto() && space.auto_width == AutoWidth::stretch;
+        const bool only_stretches =
+            style.width.is_auto() && space.auto_width == AutoWidth::stretch_only;
+        const bool stretches =
+            only_stretches || (style.width.is_auto() && space.auto_width == AutoWidth::stretch);
         const float ratio_width = stretches ? indefinite : width_from_height(style, ratio, space);
         const SizeLimits limits = width_limits(index, space, ratio_width);
         if (is_definite(style.width, space.width)) {
@@ -1131,6 +1211,9 @@ class LayoutEngine {
             style.width.is_content_size() ? style.width.type : LengthType::fit_content;
         const float content =
             fills ? space.available : content_width_for(index, type, space.available, ratio_width);
+        if (only_stretches) {
+            return std::max(limits.clamp(content), 0.0F);
+        }
         return std::max(ratio_limits(index, space, ratio, ratio_width, limits).clamp(content),
                         0.0F);
     }
@@ -1152,8 +1235,14 @@ class LayoutEngine {
     float content_height_in(NodeIndex index, float content_width, float height) noexcept {
         const Style& style = styles_[index];
         if (height >= 0.0F && is_flex_container(style.display) && is_row(style.flex_direction) &&
-            style.flex_wrap == FlexWrap::nowrap) {
+            style.flex_wrap == FlexWrap::nowrap && first_box(index) != no_node) {
             return std::max(height, measure_content(index, content_width).fixed_height);
+        }
+        // The rows of a grid fill the height.
+        if (height >= 0.0F && is_grid(index)) {
+            return layout_content(index, content_width, height,
+                                  SizeLimits{.min = 0.0F, .max = no_limit}, Pass::measure)
+                .fixed_height;
         }
         return content_height_at(index, content_width);
     }
@@ -1167,6 +1256,13 @@ class LayoutEngine {
                                         vertical(box.border) + vertical(box.padding));
         return ratio.exists() ? ratio.height_at(content_width)
                               : content_height_in(index, content_width, height);
+    }
+
+    // The content height that a box gets from its container, for
+    // height_limits(): the content height of a grid depends on it, as its rows
+    // can fill it.
+    [[nodiscard]] float grid_height(NodeIndex index, float height) const noexcept {
+        return is_grid(index) ? height : indefinite;
     }
 
     // The limits of the content height of a box from its min and max
@@ -1283,8 +1379,8 @@ class LayoutEngine {
     // its margins do not collapse with the margins of its children.
     [[nodiscard]] bool is_formatting_root(NodeIndex index) const noexcept {
         const NodeIndex parent = nodes_[index].parent;
-        return parent == no_node || is_flex_container(styles_[parent].display) ||
-               is_flex_container(styles_[index].display) ||
+        return parent == no_node || is_item_container(styles_[parent].display) ||
+               is_item_container(styles_[index].display) ||
                styles_[index].display == Display::inline_block || is_scroll_container(index) ||
                is_absolute(index);
     }
@@ -1473,6 +1569,11 @@ class LayoutEngine {
             result.top = strut_of(box.margin.top);
             result.has_content = true;
             set_flex_baselines(index, result);
+        } else if (is_grid(index)) {
+            result.content_height = layout_grid(index, content_width, content_height, limits, pass,
+                                                result.fixed_height);
+            result.top = strut_of(box.margin.top);
+            result.has_content = true;
         } else {
             const bool root = is_formatting_root(index);
             const bool collapse_top = !root && box.border.top == 0.0F && box.padding.top == 0.0F;
@@ -1495,7 +1596,8 @@ class LayoutEngine {
         // The layout of the children changes only their own entries, so the
         // reference is still valid.
         LayoutScratch& saved = scratch_[index];
-        saved.has_layout = true;
+        // A measure of a grid does not place its items.
+        saved.has_layout = pass == Pass::final_layout || !is_grid(index);
         saved.layout_input = input;
         saved.layout_result = result;
         saved.measure_inputs.at(saved.next_measure) = input;
@@ -2484,6 +2586,8 @@ class LayoutEngine {
                 result +=
                     gap_of(style.column_gap, indefinite, style) * static_cast<float>(count - 1);
             }
+        } else if (is_grid(index)) {
+            result = grid_intrinsic_width(index, max_content);
         } else {
             result = block_intrinsic_width(index, max_content);
         }
@@ -2589,8 +2693,10 @@ class LayoutEngine {
 
     // The width that a child adds to the intrinsic width of its parent:
     // its border box and its margins. Percentages count as 0 or auto.
+    // `heights` can give the heights that WidthSpace has.
     // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
-    float outer_intrinsic_width(NodeIndex index, bool max_content) noexcept {
+    float outer_intrinsic_width(NodeIndex index, bool max_content,
+                                const WidthSpace& heights) noexcept {
         const Style& style = styles_[index];
         const Edges border = border_of(style);
         const Edges padding = padding_of(style, indefinite);
@@ -2611,13 +2717,19 @@ class LayoutEngine {
         return used_width(index,
                           WidthSpace{
                               .width = indefinite,
-                              .height = indefinite,
+                              .height = heights.height,
                               .available = max_content ? no_limit : 0.0F,
                               .auto_width = AutoWidth::fit,
                               .horizontal_edges = edges,
                               .vertical_edges = vertical(border) + vertical(padding),
+                              .filled_height = heights.filled_height,
                           }) +
                edges + horizontal(margin);
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float outer_intrinsic_width(NodeIndex index, bool max_content) noexcept {
+        return outer_intrinsic_width(index, max_content, WidthSpace());
     }
 
     // The values of a flex container that its items use.
@@ -3286,8 +3398,10 @@ class LayoutEngine {
         const float edges = cross_edges(flex, box);
         const WidthSpace space = item_space(flex, item, AutoWidth::stretch);
         const SizeLimits limits =
-            flex.row ? height_limits(item, scratch.target_main, flex.content_height, indefinite)
-                     : width_limits(item, space, indefinite);
+            flex.row
+                ? height_limits(item, scratch.target_main, flex.content_height,
+                                grid_height(item, line_cross - cross_margins(flex, box) - edges))
+                : width_limits(item, space, indefinite);
         const float cross =
             std::max(limits.clamp(line_cross - cross_margins(flex, box) - edges), 0.0F);
         scratch.cross = cross;
@@ -3454,6 +3568,521 @@ class LayoutEngine {
         }
     }
 
+    // Sets the sizes of the tracks of a grid on one axis before size_tracks().
+    // A percentage of an indefinite `basis` acts as auto (CSS Grid 1, section
+    // 7.2.1).
+    static void prepare_tracks(std::span<GridTrack> tracks, const Style& style,
+                               float basis) noexcept {
+        for (GridTrack& track : tracks) {
+            const Length& min = track.size.min;
+            const Length& max = track.size.max;
+            TrackMin min_kind = TrackMin::automatic;
+            if (is_definite(min, basis)) {
+                min_kind = TrackMin::fixed;
+            } else if (min.type == LengthType::min_content) {
+                min_kind = TrackMin::min_content;
+            } else if (min.type == LengthType::max_content) {
+                min_kind = TrackMin::max_content;
+            }
+            TrackMax max_kind = TrackMax::automatic;
+            const bool fit_content = track.size.kind == TrackSizeKind::fit_content;
+            if (is_definite(max, basis)) {
+                max_kind = fit_content ? TrackMax::fit_content : TrackMax::fixed;
+            } else if (max.type == LengthType::fraction) {
+                max_kind = TrackMax::fraction;
+            } else if (max.type == LengthType::min_content) {
+                max_kind = TrackMax::min_content;
+            } else if (max.type == LengthType::max_content || fit_content) {
+                max_kind = TrackMax::max_content;
+            }
+            set_track(track, min_kind, std::max(resolve(min, basis, style), 0.0F), max_kind,
+                      max_kind == TrackMax::fraction ? max.value
+                                                     : std::max(resolve(max, basis, style), 0.0F));
+        }
+    }
+
+    // The size of an item with its margins, from the smallest size of its
+    // content on the axis, for tracks that ask for the automatic minimum (CSS
+    // Grid 1, section 6.6). `fixed` is true for an item with a size of its own.
+    // `edges` are the margins, borders and paddings.
+    [[nodiscard]] float item_minimum(const GridItem& item, GridAxis axis,
+                                     std::span<const GridTrack> tracks, float gap, bool fixed,
+                                     const SizeLimits& limits, float edges) const noexcept {
+        const Style& style = styles_[item.node];
+        if (fixed) {
+            return item.min_content;
+        }
+        const bool in_automatic = std::ranges::any_of(tracks, [](const GridTrack& track) noexcept {
+            return track.min == TrackMin::automatic;
+        });
+        const bool in_fraction = std::ranges::any_of(
+            tracks, [](const GridTrack& track) noexcept { return track.is_fraction(); });
+        const Length& min_size = axis == GridAxis::columns ? style.min_width : style.min_height;
+        if (!min_size.is_auto() || is_scroll_container(item.node) || !in_automatic ||
+            (in_fraction && tracks.size() > 1)) {
+            // A min height from the content counts as 0 here, as in Chrome.
+            return (axis == GridAxis::rows && min_size.is_content_size() ? 0.0F : limits.min) +
+                   edges;
+        }
+        // Not more than the largest size of its tracks, when they have one.
+        float largest = gap * static_cast<float>(tracks.size() - 1);
+        for (const GridTrack& track : tracks) {
+            largest += track.max == TrackMax::fixed ? track.limit : no_limit;
+        }
+        return std::min(item.min_content, std::max(largest, edges));
+    }
+
+    // True for a size that is also the smallest size of an item, for
+    // item_minimum().
+    [[nodiscard]] static bool gives_minimum(const Length& size) noexcept {
+        return size.type == LengthType::pixels || size.type == LengthType::min_content ||
+               size.type == LengthType::max_content;
+    }
+
+    // Finds the sizes of the columns of a grid, and gives their sum with the
+    // gaps. `content_width` is the space for them, or indefinite. With
+    // `has_rows`, the rows have their places, and an item with a ratio gets its
+    // width from its height.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float size_columns(NodeIndex index, GridSpace space, float content_width,
+                       bool has_rows = false) noexcept {
+        const Style& style = styles_[index];
+        const Grid& grid = grid_of(index);
+        const std::span<GridTrack> tracks = grids_->tracks(grid, GridAxis::columns);
+        const float gap = gap_of(style.column_gap, content_width, style);
+        prepare_tracks(tracks, style, content_width);
+        for (GridItem& item : grids_->items(grid)) {
+            const std::span<GridTrack> spanned = tracks_of(tracks, item.columns);
+            const NeededSizes needed = needed_sizes(spanned, space);
+            if (!boxes_[item.node].displayed) {
+                continue;
+            }
+            WidthSpace heights;
+            if (has_rows && has_ratio(item.node)) {
+                heights.height = cell_of(grid, item, GridAxis::rows).size;
+                const Style& item_style = styles_[item.node];
+                heights.filled_height = filled_height(
+                    index, item.node, heights.height,
+                    vertical(border_of(item_style)) + vertical(padding_of(item_style, indefinite)) +
+                        vertical(margin_of(item_style, indefinite)),
+                    true);
+            }
+            if (needed.minimum || needed.min_content) {
+                item.min_content = outer_intrinsic_width(item.node, false, heights);
+            }
+            if (needed.max_content) {
+                item.max_content = outer_intrinsic_width(item.node, true, heights);
+            }
+            if (needed.minimum) {
+                item.minimum = column_minimum(item, spanned, gap);
+            }
+        }
+        size_tracks(tracks, grids_->items(grid), grids_->order(grid),
+                    TrackSizing{
+                        .axis = GridAxis::columns,
+                        .space = space,
+                        .available = content_width,
+                        .gap = gap,
+                        .stretch = stretches_tracks(style.justify_content),
+                    });
+        return total_size(tracks, gap);
+    }
+
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float column_minimum(const GridItem& item, std::span<const GridTrack> tracks,
+                         float gap) noexcept {
+        const Style& style = styles_[item.node];
+        const Edges border = border_of(style);
+        const Edges padding = padding_of(style, indefinite);
+        const float edges = horizontal(border) + horizontal(padding);
+        const WidthSpace space{
+            .width = indefinite,
+            .height = indefinite,
+            .available = 0.0F,
+            .auto_width = AutoWidth::fit,
+            .horizontal_edges = edges,
+            .vertical_edges = vertical(border) + vertical(padding),
+        };
+        return item_minimum(item, GridAxis::columns, tracks, gap, gives_minimum(style.width),
+                            width_limits(item.node, space, indefinite),
+                            edges + horizontal(margin_of(style, indefinite)));
+    }
+
+    // True when the auto tracks take the free space (CSS Grid 1, section 12.8).
+    [[nodiscard]] static bool stretches_tracks(Alignment alignment) noexcept {
+        return alignment == Alignment::normal || alignment == Alignment::stretch;
+    }
+
+    // Finds the sizes of the rows of a grid whose columns have their places,
+    // and gives their sum with the gaps. `content_height` is the space for
+    // them, or indefinite; then `limits` are the limits of the height.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float size_rows(NodeIndex index, float content_height, SizeLimits limits) noexcept {
+        const Style& style = styles_[index];
+        const Grid& grid = grid_of(index);
+        const std::span<GridTrack> tracks = grids_->tracks(grid, GridAxis::rows);
+        const float gap = gap_of(style.row_gap, content_height, style);
+        const GridSpace space =
+            content_height >= 0.0F ? GridSpace::definite : GridSpace::indefinite;
+        prepare_tracks(tracks, style, content_height);
+        for (GridItem& item : grids_->items(grid)) {
+            const std::span<GridTrack> spanned = tracks_of(tracks, item.rows);
+            const NeededSizes needed = needed_sizes(spanned, space);
+            if (boxes_[item.node].displayed &&
+                (needed.minimum || needed.min_content || needed.max_content)) {
+                measure_row_item(index, item, spanned, gap);
+            }
+        }
+        size_tracks(tracks, grids_->items(grid), grids_->order(grid),
+                    TrackSizing{
+                        .axis = GridAxis::rows,
+                        .space = space,
+                        .available = content_height,
+                        .min_size = limits.min,
+                        .max_size = limits.max,
+                        .gap = gap,
+                        .stretch = stretches_tracks(style.align_content),
+                    });
+        return total_size(tracks, gap);
+    }
+
+    // The start and the size of the tracks of an item, which have their places.
+    struct GridCell {
+        float start;
+        float size;
+    };
+
+    [[nodiscard]] GridCell cell_of(const Grid& grid, const GridItem& item,
+                                   GridAxis axis) const noexcept {
+        const std::span<GridTrack> tracks = tracks_of(grids_->tracks(grid, axis), item.range(axis));
+        const float start = tracks.front().position;
+        return GridCell{
+            .start = start,
+            .size = tracks.back().position + tracks.back().base - start,
+        };
+    }
+
+    // The height of an item with its margins, at the width that its columns
+    // give it.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void measure_row_item(NodeIndex container, GridItem& item, std::span<const GridTrack> tracks,
+                          float gap) noexcept {
+        const Style& style = styles_[item.node];
+        const GridCell columns = cell_of(grid_of(container), item, GridAxis::columns);
+        const float content_width = cell_item_width(container, item.node, columns.size, indefinite);
+        const LayoutBox& box = boxes_[item.node];
+        const float edges = vertical(box.border) + vertical(box.padding);
+        const HeightSizes sizes = height_sizes(item.node, content_width, indefinite);
+        float height = sizes.definite;
+        if (height < 0.0F) {
+            const ContentResult content =
+                layout_content(item.node, content_width, indefinite, sizes.limits, Pass::measure);
+            height = sizes.limits.clamp(content.content_height);
+        }
+        item.min_content = height + edges + vertical(box.margin);
+        item.max_content = item.min_content;
+        item.minimum = item_minimum(item, GridAxis::rows, tracks, gap, gives_minimum(style.height),
+                                    sizes.limits, edges + vertical(box.margin));
+    }
+
+    // The alignment of an item in its cell. Text has the values of its parent,
+    // where auto is the one of the container.
+    [[nodiscard]] Alignment cell_alignment(NodeIndex container, NodeIndex item,
+                                           GridAxis axis) const noexcept {
+        const bool columns = axis == GridAxis::columns;
+        const Alignment self = columns ? styles_[item].justify_self : styles_[item].align_self;
+        if (self != Alignment::auto_value && nodes_[item].kind == NodeKind::element) {
+            return self;
+        }
+        return columns ? styles_[container].justify_items : styles_[container].align_items;
+    }
+
+    // The place of a box with `free` space around it.
+    [[nodiscard]] static float aligned_offset(Alignment alignment, float free) noexcept {
+        switch (alignment) {
+        case Alignment::center:
+            return free * half;
+        case Alignment::end:
+        case Alignment::flex_end:
+        case Alignment::self_end:
+        case Alignment::right:
+        case Alignment::last_baseline:
+            return free;
+        default:
+            return 0.0F;
+        }
+    }
+
+    [[nodiscard]] static bool has_auto_margin(const Style& style, GridAxis axis) noexcept {
+        return axis == GridAxis::columns
+                   ? style.margin[side_left].is_auto() || style.margin[side_right].is_auto()
+                   : style.margin[side_top].is_auto() || style.margin[side_bottom].is_auto();
+    }
+
+    // What an auto size of an item does in its cell. normal is like stretch,
+    // but the ratio of the box comes first (CSS Grid 1, section 6.2).
+    [[nodiscard]] AutoWidth cell_behavior(NodeIndex container, NodeIndex item,
+                                          GridAxis axis) const noexcept {
+        if (has_auto_margin(styles_[item], axis)) {
+            return AutoWidth::fit;
+        }
+        switch (cell_alignment(container, item, axis)) {
+        case Alignment::normal:
+            return AutoWidth::fill;
+        case Alignment::stretch:
+            return AutoWidth::stretch_only;
+        default:
+            return AutoWidth::fit;
+        }
+    }
+
+    [[nodiscard]] bool has_ratio(NodeIndex index) const noexcept {
+        return ratio_of(index, 0.0F, 0.0F).exists();
+    }
+
+    // The content height that an item with a ratio takes from its cell and that
+    // gives its width, or indefinite. With normal, that is only for an item
+    // whose width does not fill the cell (`fits_width`). `edges` are the
+    // margins, borders and paddings.
+    [[nodiscard]] float filled_height(NodeIndex container, NodeIndex item, float cell_height,
+                                      float edges, bool fits_width) const noexcept {
+        const AutoWidth behavior = cell_behavior(container, item, GridAxis::rows);
+        if (cell_height < 0.0F || !styles_[item].height.is_auto() ||
+            (behavior != AutoWidth::stretch_only &&
+             (behavior != AutoWidth::fill || !fits_width || is_replaced(item)))) {
+            return indefinite;
+        }
+        return std::max(cell_height - edges, 0.0F);
+    }
+
+    // Sets the edges and the width of an item in a cell, and gives its content
+    // width. The height of the cell can be indefinite.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float cell_item_width(NodeIndex container, NodeIndex item, float cell_width,
+                          float cell_height) noexcept {
+        const Style& style = styles_[item];
+        LayoutBox& box = boxes_[item];
+        box.border = border_of(style);
+        box.padding = padding_of(style, cell_width);
+        box.margin = margin_of(style, cell_width);
+        const float edges = horizontal(box.border) + horizontal(box.padding);
+        const float vertical_edges = vertical(box.border) + vertical(box.padding);
+        const AutoWidth behavior = cell_behavior(container, item, GridAxis::columns);
+        const float content_width = used_width(
+            item,
+            WidthSpace{
+                .width = cell_width,
+                .height = cell_height,
+                .available = cell_width - horizontal(box.margin) - edges,
+                .auto_width = behavior,
+                .horizontal_edges = edges,
+                .vertical_edges = vertical_edges,
+                .filled_height = filled_height(container, item, cell_height,
+                                               vertical_edges + vertical(box.margin),
+                                               behavior == AutoWidth::fit),
+                .fills_cell = cell_behavior(container, item, GridAxis::rows) == AutoWidth::fill,
+            });
+        box.width = content_width + edges;
+        return content_width;
+    }
+
+    // Lays out an item in its cell and places it there (CSS Grid 1, section
+    // 6.2, and the auto margins of section 10.1).
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    void place_grid_item(NodeIndex container, const GridItem& item) noexcept {
+        const GridCell columns = cell_of(grid_of(container), item, GridAxis::columns);
+        const GridCell rows = cell_of(grid_of(container), item, GridAxis::rows);
+        const Style& style = styles_[item.node];
+        const float content_width = cell_item_width(container, item.node, columns.size, rows.size);
+        LayoutBox& box = boxes_[item.node];
+        const float edges = vertical(box.border) + vertical(box.padding);
+        const AutoWidth behavior = cell_behavior(container, item.node, GridAxis::rows);
+        const bool stretches =
+            style.height.is_auto() &&
+            (behavior == AutoWidth::stretch_only ||
+             (behavior == AutoWidth::fill && !is_replaced(item.node) &&
+              !ratio_of(item.node, horizontal(box.border) + horizontal(box.padding), edges)
+                   .exists()));
+        float height = indefinite;
+        SizeLimits limits{};
+        if (stretches) {
+            const float filled = std::max(rows.size - vertical(box.margin) - edges, 0.0F);
+            limits = height_limits(item.node, content_width, rows.size, filled);
+            height = std::max(limits.clamp(filled), 0.0F);
+        } else {
+            const HeightSizes sizes = height_sizes(item.node, content_width, rows.size);
+            limits = sizes.limits;
+            height = sizes.definite;
+        }
+        const ContentResult content = layout_content(item.node, content_width, height, limits);
+        box.height = (height >= 0.0F ? height : limits.clamp(content.content_height)) + edges;
+
+        const LayoutBox& outer = boxes_[container];
+        box.x = outer.border.left + outer.padding.left + columns.start +
+                offset_in_cell(container, item.node, GridAxis::columns, columns.size);
+        box.y = outer.border.top + outer.padding.top + rows.start +
+                offset_in_cell(container, item.node, GridAxis::rows, rows.size);
+    }
+
+    // The place of the border box of an item from the start of its cell. Auto
+    // margins take the free space first.
+    float offset_in_cell(NodeIndex container, NodeIndex item, GridAxis axis,
+                         float cell_size) noexcept {
+        const bool columns = axis == GridAxis::columns;
+        const LayoutBox& box = boxes_[item];
+        const AxisMargins margins = axis_margins(item, columns);
+        const float free =
+            cell_size - (columns ? box.width : box.height) - *margins.start - *margins.end;
+        if (margins.start_auto || margins.end_auto) {
+            const float share =
+                std::max(free, 0.0F) * (margins.start_auto && margins.end_auto ? half : 1.0F);
+            *margins.start += margins.start_auto ? share : 0.0F;
+            *margins.end += margins.end_auto ? share : 0.0F;
+            return *margins.start;
+        }
+        return *margins.start + aligned_offset(cell_alignment(container, item, axis), free);
+    }
+
+    // Places the tracks of one axis in the content box with justify-content or
+    // align-content (CSS Grid 1, section 10.5). Gives the end of the last one.
+    static float place_tracks(std::span<GridTrack> tracks, Alignment alignment, bool row,
+                              float size, float gap) noexcept {
+        const float free = size - total_size(tracks, gap);
+        const Distribution distribution =
+            distribute(main_alignment(fallback(alignment, free), row, false), free,
+                       static_cast<std::uint32_t>(tracks.size()));
+        float position = distribution.offset;
+        float end = 0.0F;
+        for (GridTrack& track : tracks) {
+            track.position = position;
+            end = position + track.base;
+            position = end + gap + distribution.between;
+        }
+        return end;
+    }
+
+    // The sizes of a grid on the vertical axis.
+    struct GridHeights {
+        // The sum of the rows and the gaps before the grid has its height.
+        float rows;
+        // The content height.
+        float content;
+    };
+
+    // The min-content or max-content width of a grid.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float grid_intrinsic_width(NodeIndex index, bool max_content) noexcept {
+        const Style& style = styles_[index];
+        const GridSpace space = max_content ? GridSpace::max_content : GridSpace::min_content;
+        const bool passes_twice = can_pass_twice(index);
+        double_passes_ += passes_twice ? 1U : 0U;
+        float width = size_columns(index, space, indefinite);
+        if (passes_twice && needs_second_pass(index)) {
+            const Grid& grid = grid_of(index);
+            place_tracks(grids_->tracks(grid, GridAxis::columns), Alignment::normal, true, width,
+                         gap_of(style.column_gap, indefinite, style));
+            const float height =
+                size_rows(index, indefinite, SizeLimits{.min = 0.0F, .max = no_limit});
+            place_tracks(grids_->tracks(grid, GridAxis::rows), Alignment::normal, false, height,
+                         gap_of(style.row_gap, indefinite, style));
+            width = size_columns(index, space, indefinite, true);
+        }
+        double_passes_ -= passes_twice ? 1U : 0U;
+        return width;
+    }
+
+    // Finds the sizes and the places of the columns and then of the rows of a
+    // grid.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    GridHeights size_grid(NodeIndex index, float content_width, float content_height,
+                          SizeLimits limits, bool has_rows) noexcept {
+        const Style& style = styles_[index];
+        Grid& grid = grid_of(index);
+        const std::span<GridTrack> columns = grids_->tracks(grid, GridAxis::columns);
+        const std::span<GridTrack> rows = grids_->tracks(grid, GridAxis::rows);
+        size_columns(index, GridSpace::definite, content_width, has_rows);
+        grid.end_x = place_tracks(columns, style.justify_content, true, content_width,
+                                  gap_of(style.column_gap, content_width, style));
+        const float rows_size = size_rows(index, content_height, limits);
+        float height = content_height;
+        if (content_height < 0.0F) {
+            height = limits.clamp(rows_size);
+            // Percentages and fr of the rows get their sizes from the height
+            // that the first pass gives, as in Chrome.
+            const bool depends = style.row_gap.has_percent() ||
+                                 std::ranges::any_of(rows, [](const GridTrack& track) noexcept {
+                                     return track.size.min.has_percent() ||
+                                            track.size.max.has_percent() || track.is_fraction();
+                                 });
+            if (depends) {
+                size_rows(index, height, limits);
+            }
+        }
+        grid.end_y = place_tracks(rows, style.align_content, false, height,
+                                  gap_of(style.row_gap, height, style));
+        return GridHeights{.rows = rows_size, .content = height};
+    }
+
+    // True when the height of a row can change the width that an item needs,
+    // and so the columns: for an item with a ratio (CSS Grid 1, section 12.1,
+    // step 3).
+    [[nodiscard]] bool needs_second_pass(NodeIndex index) const noexcept {
+        const Grid& grid = grid_of(index);
+        const std::span<GridTrack> tracks = grids_->tracks(grid, GridAxis::columns);
+        return std::ranges::any_of(grids_->items(grid), [&](const GridItem& item) noexcept {
+            const NeededSizes needed =
+                needed_sizes(tracks_of(tracks, item.columns), GridSpace::definite);
+            const Style& style = styles_[item.node];
+            const bool height_matters = style.height.has_percent() ||
+                                        style.min_height.has_percent() ||
+                                        style.max_height.has_percent() ||
+                                        filled_height(index, item.node, 0.0F, 0.0F, true) >= 0.0F;
+            return (needed.minimum || needed.min_content || needed.max_content) && height_matters &&
+                   boxes_[item.node].displayed && has_ratio(item.node);
+        });
+    }
+
+    // True for a grid that has an item with a ratio, unless too many grids
+    // around it have one.
+    [[nodiscard]] bool can_pass_twice(NodeIndex index) const noexcept {
+        return double_passes_ < max_double_passes && std::ranges::any_of(
+                                                         grids_->items(grid_of(index)),
+                                                         [this](const GridItem& item) noexcept {
+                                                             return boxes_[item.node].displayed &&
+                                                                    has_ratio(item.node);
+                                                         });
+    }
+
+    // Lays out the content of a grid container (CSS Grid 1, section 12.1), and
+    // gives its content height. Sets `rows_height` to the height of its rows. A
+    // measure does not place the items.
+    // NOLINTNEXTLINE(misc-no-recursion): max_layout_depth limits the depth.
+    float layout_grid(NodeIndex index, float content_width, float content_height, SizeLimits limits,
+                      Pass pass, float& rows_height) noexcept {
+        // A flex container can give its item a height that counts as auto for
+        // percentages: both limits. The rows still fill it, as in Chrome.
+        if (content_height < 0.0F && limits.min == limits.max) {
+            content_height = limits.min;
+        }
+        const bool passes_twice = can_pass_twice(index);
+        double_passes_ += passes_twice ? 1U : 0U;
+        const GridHeights heights = size_grid(index, content_width, content_height, limits, false);
+        if (passes_twice && needs_second_pass(index)) {
+            // The height of the grid stays, as in Chrome.
+            size_grid(index, content_width, heights.content, limits, true);
+        }
+        double_passes_ -= passes_twice ? 1U : 0U;
+        rows_height = heights.rows;
+        if (pass == Pass::final_layout) {
+            for (const GridItem& item : grids_->items(grid_of(index))) {
+                if (boxes_[item.node].displayed) {
+                    place_grid_item(index, item);
+                }
+            }
+        }
+        return content_height < 0.0F ? heights.rows : content_height;
+    }
+
     std::span<const Node> nodes_;
     std::span<const Style> styles_;
     const InlineContent* content_;
@@ -3462,6 +4091,13 @@ class LayoutEngine {
     std::span<LayoutScratch> scratch_;
     std::span<GlyphPlace> places_;
     std::span<const ReplacedSize> replaced_;
+    // The grids of the document, or null when it has none.
+    GridPlan* grids_;
+    // How many grids around the current box can size their tracks twice (see
+    // needs_second_pass()). In a tree of such grids, each level lays out its
+    // items twice, so only a few levels can.
+    std::uint32_t double_passes_ = 0;
+    static constexpr std::uint32_t max_double_passes = 4;
     // The first absolute box that the viewport holds.
     NodeIndex viewport_absolute_ = no_node;
 };
@@ -3471,8 +4107,9 @@ class LayoutEngine {
 void compute_layout(std::span<const Node> nodes, std::span<const Style> styles,
                     const InlineContent* content, const Viewport& viewport,
                     std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
-                    std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced) noexcept {
-    LayoutEngine(nodes, styles, content, viewport, boxes, scratch, places, replaced).run();
+                    std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced,
+                    GridPlan* grids) noexcept {
+    LayoutEngine(nodes, styles, content, viewport, boxes, scratch, places, replaced, grids).run();
 }
 
 bool relayout_lines(std::span<const Node> nodes, std::span<const Style> styles,
@@ -3480,7 +4117,9 @@ bool relayout_lines(std::span<const Node> nodes, std::span<const Style> styles,
                     std::span<LayoutBox> boxes, std::span<LayoutScratch> scratch,
                     std::span<GlyphPlace> places, std::span<const ReplacedSize> replaced,
                     std::span<const NodeIndex> containers) noexcept {
-    return LayoutEngine(nodes, styles, &content, viewport, boxes, scratch, places, replaced)
+    // The containers are blocks with only text in them, so they need no grid.
+    return LayoutEngine(nodes, styles, &content, viewport, boxes, scratch, places, replaced,
+                        nullptr)
         .relayout(containers);
 }
 

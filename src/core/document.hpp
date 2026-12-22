@@ -11,6 +11,7 @@
 #include "core/error.hpp"
 #include "core/font_face.hpp"
 #include "core/form_controls.hpp"
+#include "core/grid.hpp"
 #include "core/host_allocator.hpp"
 #include "core/inline_content.hpp"
 #include "core/layout.hpp"
@@ -109,8 +110,8 @@ class Document {
           replaced_(allocator, RKUI_MEMORY_TAG_DOCUMENT), transitions_(allocator),
           shown_(allocator, RKUI_MEMORY_TAG_DOCUMENT), styled_tree_(empty_tree(allocator)),
           relayout_(allocator, RKUI_MEMORY_TAG_DOCUMENT),
-          paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), shape_cache_(allocator),
-          allocator_(allocator) {
+          paint_lines_(allocator, RKUI_MEMORY_TAG_DOCUMENT), grids_(allocator),
+          shape_cache_(allocator), allocator_(allocator) {
         // The styles of a new document are from these states. Without
         // memory, the first restyle computes all styles.
         if (!styled_states_.append(states_.span())) {
@@ -270,10 +271,11 @@ class Document {
     [[nodiscard]] std::span<const GlyphPlace> glyph_places() const noexcept {
         return places_.span();
     }
-    // True when the node is an element with a box in a flex container.
-    [[nodiscard]] bool is_flex_item(NodeIndex node) const noexcept {
+    // True when the node is an element with a box in a flex or grid
+    // container.
+    [[nodiscard]] bool is_item(NodeIndex node) const noexcept {
         const NodeIndex parent = tree_.dom.nodes()[node].parent;
-        return parent != no_node && is_flex_container(styles()[parent].display) &&
+        return parent != no_node && is_item_container(styles()[parent].display) &&
                styles()[node].display != Display::none;
     }
 
@@ -377,8 +379,9 @@ class Document {
     // old styles, when the host has no memory.
     std::expected<void, Error> restyle(const Viewport& viewport, bool all = false) noexcept;
 
-    // Computes the box of each element. Needs no memory.
-    void layout(const Viewport& viewport) noexcept;
+    // Computes the box of each element. Only a document with a grid can need
+    // memory; on failure, the next update tries again.
+    std::expected<void, Error> layout(const Viewport& viewport) noexcept;
 
     // Moves the time of the running transitions forward by `seconds`, and
     // computes the shown styles again. Gives true when the shown styles
@@ -610,6 +613,8 @@ class Document {
     // See paint_full().
     Array<NodeIndex> paint_lines_;
     bool paint_full_ = true;
+    // The places of the items in the grids of the last layout.
+    GridPlan grids_;
     // The shaped text of the last builds of the inline content. A cache only:
     // present() and the other const steps can fill it.
     mutable ShapeCache shape_cache_;

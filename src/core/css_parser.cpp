@@ -2312,6 +2312,13 @@ void append_value_warning(MessageBuilder& message, std::span<const Token> value,
         message.append("' of '").append(name).append("' has no effect");
         return;
     }
+    if (result == ValueResult::too_many_track_lists) {
+        message.append(
+            "the document has too many different lists of columns and rows: the value '");
+        write_tokens(value, message);
+        message.append("' of '").append(name).append("' has no effect");
+        return;
+    }
     if (result == ValueResult::list_too_long) {
         const bool shadows = property == Property::text_shadow || property == Property::box_shadow;
         std::size_t limit = max_font_families;

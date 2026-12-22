@@ -3,6 +3,7 @@
 #include "core/error.hpp"
 #include "core/math.hpp"
 #include "core/math_operations.hpp"
+#include "core/track_lists.hpp"
 
 #include <algorithm>
 #include <array>
@@ -456,6 +457,7 @@ void LengthFormulas::start_sweep() noexcept {
     for (Formula& formula : formulas_.span()) {
         formula.kept = false;
     }
+    track_lists_.start_sweep();
 }
 
 void LengthFormulas::keep(std::uint16_t number) noexcept {
@@ -464,7 +466,17 @@ void LengthFormulas::keep(std::uint16_t number) noexcept {
     }
 }
 
+void LengthFormulas::keep_tracks(std::uint16_t number) noexcept {
+    if (track_lists_.keep(number)) {
+        for (const TrackListItem& item : track_lists_.items(number)) {
+            keep(item.size.min.formula);
+            keep(item.size.max.formula);
+        }
+    }
+}
+
 void LengthFormulas::finish_sweep() noexcept {
+    track_lists_.finish_sweep();
     order_.clear();
     if (!order_.reserve(formulas_.size())) {
         // With no memory, all formulas stay until the next sweep.
