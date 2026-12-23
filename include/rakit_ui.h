@@ -1606,6 +1606,11 @@ RKUI_API rkui_result rkui_pointer_move(rkui_context* context, float x, float y, 
  * but not when another button is pressed between them. A second press of a
  * button that is held already does nothing.
  *
+ * The press of RKUI_POINTER_BUTTON_PRIMARY gives RKUI_EVENT_PRESS, and its
+ * release gives RKUI_EVENT_RELEASE to the same element, then the click. The
+ * library knows only the releases that the host sends: when the window loses
+ * the input while a button is held, send the release of that button.
+ *
  * @param context The context.
  * @param button The button, for example RKUI_POINTER_BUTTON_PRIMARY.
  * @param pressed 1 for a press, 0 for a release.
@@ -1710,8 +1715,14 @@ RKUI_API rkui_result rkui_navigate(rkui_context* context, rkui_nav_direction dir
  * A press gives the :active style to the focused element only, as Space
  * does in a browser. A release takes it away and clicks the element, as a
  * click with the pointer does (see rkui_register_function). A focus move or
- * a press of a pointer button before the release stops the press: then
+ * a press of a pointer button before the release stops the click: then
  * :active goes away at once, and the release does not click.
+ *
+ * The press gives RKUI_EVENT_PRESS to the focused element, and the release
+ * gives RKUI_EVENT_RELEASE to the same element, also when the click was
+ * stopped, then the click. A second press with no release between them, for
+ * example a key repeat, does nothing. A press on a text input gives none of
+ * these events, because Space is text there.
  *
  * @param context The context.
  * @param pressed 1 for a press, 0 for a release.
@@ -1928,12 +1939,20 @@ typedef void (*rkui_function)(void* user_data, const rkui_call* call);
  * reads at the click, with the values of the last update. When no function
  * has the name, the click gives an error to the diagnostic callback. On html
  * and body, the attribute gives a warning at load and does nothing, because
- * the UI does not use the pointer there. `data-on-input` and
- * `data-on-change` work in the same way for the changes of form controls
- * (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE), `data-on-back` for the back
- * button (see rkui_back), and `data-on-animationend` for the end of a CSS
- * animation (see RKUI_EVENT_ANIMATION_END). A `data-on-` attribute with
- * another name gives a warning at load and does nothing.
+ * the UI does not use the pointer there. `data-on-press` and
+ * `data-on-release` have the same rules, for the press and the release of
+ * the button (see RKUI_EVENT_PRESS and RKUI_EVENT_RELEASE): use
+ * `data-on-press` for an action that must not wait for the release.
+ * `data-on-input` and `data-on-change` work in the same way for the changes
+ * of form controls (see RKUI_EVENT_INPUT and RKUI_EVENT_CHANGE),
+ * `data-on-back` for the back button (see rkui_back), and
+ * `data-on-animationend` for the end of a CSS animation (see
+ * RKUI_EVENT_ANIMATION_END). A `data-on-` attribute with another name gives
+ * a warning at load and does nothing.
+ *
+ * A click, a press or a release in a disabled form control calls no
+ * function. One release still comes: the one of a press from before the
+ * control was disabled.
  *
  * @param context The context.
  * @param name The name (UTF-8). The comparison depends on case.
@@ -1993,7 +2012,22 @@ enum {
      * An animation that stops before its end, and an endless one, give no
      * event.
      */
-    RKUI_EVENT_ANIMATION_END = 7
+    RKUI_EVENT_ANIMATION_END = 7,
+    /**
+     * @brief The player pressed the primary pointer button or the accept
+     * button on the element, as pointerdown in a browser. `data-on-press`
+     * gets the same event. Only a new press gives it, not a key repeat. A
+     * press in a disabled form control gives no press and no release event.
+     */
+    RKUI_EVENT_PRESS = 8,
+    /**
+     * @brief The player released the button of an RKUI_EVENT_PRESS, before
+     * the click of the same release. `data-on-release` gets the same event.
+     * The target is always the pressed element, also when the pointer or the
+     * focus left it, unlike pointerup in a browser. An element that is gone
+     * gets no release (see rkui_element_add_listener).
+     */
+    RKUI_EVENT_RELEASE = 9
 };
 
 /**
@@ -2064,32 +2098,43 @@ typedef void (*rkui_listener_function)(void* user_data, const rkui_event* event)
  * browser.
  *
  * All events go up from their target to the root: the library calls the
- * listeners of the target, then of its parent, and so on, each in the order of
- * their adds. Click, back, input, change and animation end listeners run
- * before the function of the `data-on-EVENT` attribute of the event. The
- * library calls a listener during the call that causes the event, after it has
- * applied all other effects of the call: rkui_pointer_button and rkui_accept
- * (click), rkui_back (back), rkui_navigate, rkui_pointer_button and
- * rkui_set_focus (focus and blur), rkui_update, when the focused element
- * cannot keep the focus (blur) and when a transition or an animation comes to
- * its end (transition end and animation end), and the input calls that change
- * form controls (input and change). A toggle of a checkbox gives click, then
- * input, then change. Then the listener can call each function of the library
- * with the same context, but not rkui_context_destroy. A listener that another
- * listener adds during an event gets only the next events. When the host
- * allocator has no memory for a focus or blur event, the listeners do not get
- * that event. When it has no memory for a transition end or animation end
- * event, rkui_update gives RKUI_ERROR_OUT_OF_MEMORY and the next update gives
- * the event. The animation end events come before the update shows the changes
- * of the data models: a change of a model in the listener shows in the same
- * update.
+ * listeners of the target, then of its parent, and so on, each in the order
+ * of their adds. Click, press, release, back, input, change and animation end
+ * listeners run before the function of the `data-on-EVENT` attribute of the
+ * event. The library calls a listener during the call that causes the event,
+ * after it has applied all other effects of the call: rkui_pointer_button and
+ * rkui_accept (press, release and click), rkui_back (back), rkui_navigate,
+ * rkui_pointer_button and rkui_set_focus (focus and blur), rkui_update, when
+ * the focused element cannot keep the focus (blur) and when a transition or
+ * an animation comes to its end (transition end and animation end), and the
+ * input calls that change form controls (input and change). A toggle of a
+ * checkbox gives click, then input, then change. Then the listener can call
+ * each function of the library with the same context, but not
+ * rkui_context_destroy. A listener that another listener adds during an event
+ * gets only the next events. When the host allocator has no memory for a
+ * focus or blur event, the listeners do not get that event. When it has no
+ * memory for a transition end or animation end event, rkui_update gives
+ * RKUI_ERROR_OUT_OF_MEMORY and the next update gives the event. The animation
+ * end events come before the update shows the changes of the data models: a
+ * change of a model in the listener shows in the same update.
  *
- * When click or back listeners change the elements and call rkui_update, the
- * function of `data-on-click` or `data-on-back` of the same element still
- * runs. When the element is gone, the function of its nearest parent that is
- * still there runs. An element in a data-for copy is gone when a list
- * around it changes its number of items, because its place can show another
- * item then; when a copy had the function, no function runs.
+ * Each press event gets one release event, when the player releases the
+ * button: also when the pointer or the focus left the element, when the
+ * control was disabled during the press, and when the click was stopped. The
+ * release comes before the click. A range gives input before the press, and
+ * change before the release. When the pressed element is gone at the release,
+ * there is no release and no click. An element in a data-for copy is gone
+ * when a list around it changed its number of items during the press (items
+ * that data-if hides count too), because its place can show another item
+ * then. An unload and a reload of the document also take the element away. A
+ * change of a data model counts from the next rkui_update.
+ *
+ * When click, press, release or back listeners change the elements and call
+ * rkui_update, the function of the `data-on-EVENT` attribute of the same
+ * element still runs. When the element is gone, the function of its nearest
+ * parent that is still there runs. An element in a data-for copy is gone when
+ * a list around it changes its number of items, because its place can show
+ * another item then; when a copy had the function, no function runs.
  * `data-on-animationend` runs only while the element of the event is still
  * there.
  *

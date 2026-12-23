@@ -2153,9 +2153,9 @@ data-on-input="f()" data-on-change="f()" data-once="f()"></p></div>)html");
     REQUIRE(screen.update());
     CHECK(same(messages(host),
                "warning screen.html:2:16 data-on-hover has no effect: the events are "
-               "data-on-click, data-on-back, data-on-input, data-on-change and "
-               "data-on-animationend\n"
+               "data-on-click, data-on-press, data-on-release, data-on-back, data-on-input, "
+               "data-on-change and data-on-animationend\n"
                "warning screen.html:2:41 data-on-focus has no effect: the events are "
-               "data-on-click, data-on-back, data-on-input, data-on-change and "
-               "data-on-animationend\n"));
+               "data-on-click, data-on-press, data-on-release, data-on-back, data-on-input, "
+               "data-on-change and data-on-animationend\n"));
 }

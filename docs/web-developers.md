@@ -9,7 +9,8 @@ This page is for release 0.4.0 and later. Release 0.3.0 does not have
 animations and the `background` shorthand, shows the text of
 `<input type="password">`, and always disables a button with
 `disabled="{{locked}}"`. Older releases also do not have grid, `calc()`,
-nested rules and many of the selectors on this page.
+nested rules and many of the selectors on this page. `data-on-press` and
+`data-on-release` came after release 0.4.0.
 [CHANGELOG.md](../CHANGELOG.md) tells what is in each release.
 
 ## The short version
@@ -139,7 +140,9 @@ An attribute names the function of the game that an event calls:
 
 | Attribute | When |
 | --- | --- |
-| `data-on-click` | The player clicks the element, or presses Enter or the A button on it. |
+| `data-on-click` | The player clicks the element, or presses and releases Enter or the A button on it. |
+| `data-on-press` | The mouse button, Enter or the A button goes down on the element. |
+| `data-on-release` | The button of that press goes up. |
 | `data-on-input` | The value of an input changes, for example at each step of a slider. |
 | `data-on-change` | The player ends a change, for example with the release of a slider. |
 | `data-on-animationend` | A CSS animation of the element, or of an element in it, ends. |
@@ -158,11 +161,48 @@ The game decides which key or button means "accept" and "back"; the ones in
 the table are the usual ones.
 
 The value is one call, with values as arguments. It is not JavaScript: it
-cannot set a variable or call two functions. These five events are the only
+cannot set a variable or call two functions. These seven events are the only
 ones. Another name, such as `data-on-hover`, does nothing and gives a
 warning. For a change of the look, use `:hover`, `:focus` and `:active`. For
 the start and the end of the focus and for the end of a transition, the
 programmer can add a listener in the code of the game.
+
+### Press, release or click
+
+A click comes when the button goes up. For a menu this is right: the player
+can move the pointer away and nothing happens. In a fast game it feels late,
+because the button is often down for about a tenth of a second. Use
+`data-on-press` for a card that the player plays, or for a fire button:
+
+```html
+<button class="card" data-for="card in hand" disabled="{{card.locked}}"
+        data-on-press="play_card(card.id)">{{card.name}}</button>
+```
+
+For something that goes on while the button is down, use both:
+
+```html
+<button data-on-press="start_repair()" data-on-release="stop_repair()">Repair</button>
+```
+
+- The order is press, release, click. An element can have all three. A slider
+  calls `data-on-input` before the press and `data-on-change` before the
+  release, so the function sees the new value.
+- **The release goes to the element that got the press**, also when the
+  pointer or the focus is somewhere else by then. In a browser, `pointerup`
+  goes to the element under the pointer. So the repair above stops also then.
+- The press comes from the left mouse button, and from the key and the gamepad
+  button for "accept". `pointerdown` in a browser comes only from a pointer. A
+  key that repeats gives one press.
+- A disabled button gives no press. When the game disables a button that is
+  held, its release still comes, but no click.
+- **When the press takes the element away, no release and no click come.** The
+  same is true when a list gets more or fewer items while one of its items is
+  held. So a card that moves into the place of a played card gets no click.
+- A list knows its items only by their position. When the game takes a card
+  away and adds another one in the same frame, the release and the click go to
+  the card that is in that place now. In such a list, use only
+  `data-on-press`.
 
 ## Animations
 

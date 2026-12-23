@@ -1485,8 +1485,11 @@ void Context::forget_tree(std::uint32_t index) noexcept {
     if (press_target_.slot == index) {
         press_target_ = PointerTarget{};
     }
-    if (click_target_.slot == index) {
-        click_target_ = PointerTarget{};
+    if (pointer_press_.target.slot == index) {
+        pointer_press_ = HeldPress{};
+    }
+    if (accept_press_.target.slot == index) {
+        accept_press_ = HeldPress{};
     }
     if (accept_target_.slot == index) {
         accept_target_ = PointerTarget{};
@@ -1783,7 +1786,7 @@ std::expected<std::uint64_t, Error> Context::add_listener(std::uint64_t element,
                                                           rkui_event_type type,
                                                           rkui_listener_function function,
                                                           void* user_data) noexcept {
-    if (function == nullptr || type > RKUI_EVENT_ANIMATION_END) {
+    if (function == nullptr || type > RKUI_EVENT_RELEASE) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<ElementRef, Error> found = find_source_element(element);
@@ -2016,6 +2019,7 @@ Context::ListSizes Context::list_sizes(const BoundTree& tree, NodeIndex node) no
             result.overflow = true;
             return result;
         }
+        result.items.at(result.count) = item.item_index;
         result.sizes.at(result.count++) = static_cast<std::uint32_t>(
             std::ranges::count_if(scopes, [&](const BindingScope& other) noexcept {
                 return other.kind == BindingScope::Kind::item && other.parent == item.parent &&
@@ -2023,6 +2027,12 @@ Context::ListSizes Context::list_sizes(const BoundTree& tree, NodeIndex node) no
             }));
     }
     return result;
+}
+
+NodeIndex Context::keep_item(const Document& document, NodeIndex now,
+                             const ListSizes& sizes) noexcept {
+    return now != no_node && !sizes.overflow && list_sizes(document.tree(), now) == sizes ? now
+                                                                                          : no_node;
 }
 
 NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
@@ -2343,6 +2353,9 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
         if (!changed) {
             return std::unexpected(changed.error());
         }
+        if (*changed != Document::BindChange::none) {
+            remap_events(index, document, *changed);
+        }
         if (*changed == Document::BindChange::nodes) {
             remap_targets(index, document);
         }
@@ -2362,23 +2375,34 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
     return changed_any;
 }
 
-void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
+void Context::remap_events(std::uint32_t slot, const Document& document,
+                           Document::BindChange change) noexcept {
+    // The items of a list can also change with the same nodes, when data-if
+    // hides some of them.
+    const auto now = [&](NodeIndex node, const ListSizes& sizes) noexcept {
+        return keep_item(
+            document, change == Document::BindChange::nodes ? document.remap(node) : node, sizes);
+    };
     for (EventFrame* frame = events_; frame != nullptr; frame = frame->outer) {
         if (frame->target.slot == slot && frame->target.node != no_node) {
-            // When a list around a copy changes its item count, the copy
-            // counts as gone: its place can show another item.
-            const NodeIndex now = document.remap(frame->target.node);
-            frame->target.node = now != no_node && !frame->list_sizes.overflow &&
-                                         list_sizes(document.tree(), now) == frame->list_sizes
-                                     ? now
-                                     : no_node;
+            frame->target.node = now(frame->target.node, frame->list_sizes);
         }
     }
+    for (HeldPress* press : {&pointer_press_, &accept_press_}) {
+        if (press->target.slot == slot) {
+            press->target.node = now(press->target.node, press->list_sizes);
+            if (press->target.node == no_node) {
+                *press = HeldPress{};
+            }
+        }
+    }
+}
+
+void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
     for (PointerTarget* target : {
              &hover_target_,
              &press_target_,
-             &click_target_,
              &focus_target_,
              &accept_target_,
              &slide_target_,
@@ -2809,19 +2833,60 @@ bool Context::move_pointer(float x_position, float y_position, bool hover_sound)
     return pointer_or_press_used();
 }
 
-void Context::play_press_sound(const PointerTarget& target) noexcept {
-    if (target.slot == no_slot || target.node == no_node) {
-        return;
-    }
-    // A press in a disabled form control cannot click, so it plays nothing.
-    const Document& document = *documents_[target.slot].document;
+bool Context::in_disabled_control(const Document& document, NodeIndex node) noexcept {
     const std::span<const Node> nodes = document.dom().nodes();
-    for (NodeIndex node = target.node; node != no_node; node = nodes[node].parent) {
-        if (document.dom().is_disabled(nodes[node])) {
-            return;
+    for (NodeIndex up = node; up != no_node; up = nodes[up].parent) {
+        if (document.dom().is_disabled(nodes[up])) {
+            return true;
         }
     }
-    (void)play_sound(RKUI_SOUND_PRESS, target.slot, target.node);
+    return false;
+}
+
+Context::HeldPress Context::begin_press(const PointerTarget& target) noexcept {
+    if (target.slot == no_slot || target.node == no_node) {
+        return HeldPress{};
+    }
+    const Document& document = *documents_[target.slot].document;
+    const bool enabled = !in_disabled_control(document, target.node);
+    if (enabled) {
+        (void)play_sound(RKUI_SOUND_PRESS, target.slot, target.node);
+    }
+    return HeldPress{
+        .target = target,
+        .list_sizes = list_sizes(document.tree(), target.node),
+        .enabled = enabled,
+        .sent = false,
+        // A press in a disabled control and a release outside it can click
+        // a parent of both.
+        .clicks = true,
+    };
+}
+
+void Context::send_press(HeldPress& press) noexcept {
+    if (press.enabled && !press.sent) {
+        press.sent = true;
+        send_event(RKUI_EVENT_PRESS, HandlerEvent::press, press.target.slot, press.target.node);
+    }
+}
+
+void Context::end_press(const HeldPress& press, const PointerTarget& release) noexcept {
+    // The release function can move the elements under the pointer, so the
+    // element of the click is known before it.
+    PointerTarget clicked = press.clicks ? clicked_element(press.target, release) : PointerTarget{};
+    if (press.sent && clicked.node == no_node) {
+        send_event(RKUI_EVENT_RELEASE, HandlerEvent::release, press.target.slot, press.target.node);
+    } else if (press.sent) {
+        EventFrame frame = follow(clicked);
+        events_ = &frame;
+        const PointerTarget pressed =
+            track_event(RKUI_EVENT_RELEASE, HandlerEvent::release, press.target);
+        events_ = frame.outer;
+        clicked = pressed.node == no_node ? PointerTarget{} : followed(frame, clicked.slot);
+    }
+    if (clicked.node != no_node) {
+        click(clicked);
+    }
 }
 
 void Context::play_hover_sound(const PointerTarget& before) noexcept {
@@ -2871,40 +2936,61 @@ bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
             // The sound comes first, before the events of the focus and of
             // a range under the pointer.
-            play_press_sound(hover_target_);
-            click_target_ = hover_target_;
+            pointer_press_ = begin_press(hover_target_);
             focus_on_press(hover_target_);
-            start_slide(hover_target_);
         } else {
-            click_target_ = PointerTarget{};
+            pointer_press_.clicks = false;
         }
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = hover_target_;
         press_used_ = pointer_or_press_used();
         set_target_state(press_target_, &Document::set_active, press_target_.node);
         buttons_held_ |= bit;
-    } else if (!pressed && (buttons_held_ & bit) != 0) {
+        // The host functions come last, so that they see the state after the
+        // press. They can change that state, also with a release or a new
+        // press.
+        const bool used = pointer_or_press_used();
+        if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            start_slide(hover_target_);
+            send_press(pointer_press_);
+        }
+        return used;
+    }
+    if (!pressed && (buttons_held_ & bit) != 0) {
         buttons_held_ &= ~bit;
         const bool used = pointer_used_ || press_used_;
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = PointerTarget{};
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            // A host function can start a new press, so this one is out of
+            // its place before the first function runs.
+            HeldPress press = std::exchange(pointer_press_, HeldPress{});
+            if (press.target.node == no_node) {
+                end_slide();
+                return used;
+            }
+            EventFrame frame = follow(press.target);
+            frame.list_sizes = press.list_sizes;
+            events_ = &frame;
             end_slide();
-            // The click comes last, so that the host function sees the
-            // state after the release.
-            const PointerTarget press = click_target_;
-            click_target_ = PointerTarget{};
-            click(press, hover_target_);
+            events_ = frame.outer;
+            press.target = followed(frame, press.target.slot);
+            // The release and the click come last, so that the host
+            // functions see the state after the release.
+            if (press.target.node != no_node) {
+                end_press(press, hover_target_);
+            }
         }
         return used;
     }
     return pointer_or_press_used();
 }
 
-void Context::click(const PointerTarget& press, const PointerTarget& release) noexcept {
+Context::PointerTarget Context::clicked_element(const PointerTarget& press,
+                                                const PointerTarget& release) const noexcept {
     if (press.slot == no_slot || press.slot != release.slot || press.node == no_node ||
         release.node == no_node) {
-        return;
+        return PointerTarget{};
     }
     const Document& document = *documents_[press.slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
@@ -2914,7 +3000,7 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
     NodeIndex second = release.node;
     while (first != second) {
         if (first == no_node || second == no_node) {
-            return;
+            return PointerTarget{};
         }
         if (first > second) {
             first = nodes[first].parent;
@@ -2922,16 +3008,22 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             second = nodes[second].parent;
         }
     }
+    return PointerTarget{.slot = press.slot, .node = first};
+}
+
+void Context::click(const PointerTarget& target) noexcept {
+    const Document& document = *documents_[target.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
     // A label click that also clicks its control plays one click sound:
     // the sound of the label itself, else the sound of the control.
     bool click_sound = false;
     bool label_sound = false;
-    if (label_click_control(document, first) != no_node) {
-        label_sound = play_sound(RKUI_SOUND_CLICK, press.slot, first, nodes[first].parent);
+    if (label_click_control(document, target.node) != no_node) {
+        label_sound =
+            play_sound(RKUI_SOUND_CLICK, target.slot, target.node, nodes[target.node].parent);
         click_sound = true;
     }
-    const PointerTarget clicked =
-        activate(PointerTarget{.slot = press.slot, .node = first}, click_sound);
+    const PointerTarget clicked = activate(target, click_sound);
     if (clicked.node == no_node) {
         return;
     }
@@ -2994,10 +3086,8 @@ Context::PointerTarget Context::activate(const PointerTarget& target, bool& clic
     const Document& document = *documents_[target.slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     // A click in a disabled form control does nothing, as in a browser.
-    for (NodeIndex node = target.node; node != no_node; node = nodes[node].parent) {
-        if (document.dom().is_disabled(nodes[node])) {
-            return PointerTarget{.slot = target.slot, .node = no_node};
-        }
+    if (in_disabled_control(document, target.node)) {
+        return PointerTarget{.slot = target.slot, .node = no_node};
     }
     if (!click_sound) {
         click_sound = play_sound(RKUI_SOUND_CLICK, target.slot, target.node);
@@ -3072,7 +3162,15 @@ Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent e
                                             const PointerTarget& target) noexcept {
     // The frame follows the element when the listeners or the function
     // change the nodes.
-    EventFrame frame{
+    EventFrame frame = follow(target);
+    events_ = &frame;
+    send_event(type, event, target.slot, target.node);
+    events_ = frame.outer;
+    return followed(frame, target.slot);
+}
+
+Context::EventFrame Context::follow(const PointerTarget& target) const noexcept {
+    return EventFrame{
         .target = target,
         .generation = documents_[target.slot].element_generation,
         .outside_source = no_node,
@@ -3080,12 +3178,13 @@ Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent e
         .copy_handler = false,
         .outer = events_,
     };
-    events_ = &frame;
-    send_event(type, event, target.slot, target.node);
-    events_ = frame.outer;
-    const DocumentSlot& entry = documents_[target.slot];
+}
+
+Context::PointerTarget Context::followed(const EventFrame& frame,
+                                         std::uint32_t slot) const noexcept {
+    const DocumentSlot& entry = documents_[slot];
     if (entry.document == nullptr || entry.element_generation != frame.generation) {
-        return PointerTarget{.slot = target.slot, .node = no_node};
+        return PointerTarget{.slot = slot, .node = no_node};
     }
     return frame.target;
 }
@@ -4098,27 +4197,32 @@ bool Context::accept(bool pressed) noexcept {
                 ? PointerTarget{}
                 : focus_target_;
         set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
-        play_press_sound(accept_target_);
-        return accept_used_;
+        accept_press_ = begin_press(accept_target_);
+        // The function of the press can change the state of the key.
+        const bool used = accept_used_;
+        send_press(accept_press_);
+        return used;
     }
     if (!accept_held_) {
         return false;
     }
     accept_held_ = false;
-    const PointerTarget target = accept_target_;
+    const bool used = accept_used_;
+    // A focus move or a pointer press during the press stopped the click.
+    // The release and the click come last, so that the host functions see
+    // the state after the release.
+    const HeldPress press = std::exchange(accept_press_, HeldPress{});
     cancel_accept();
-    // A focus move or a pointer press during the press took the target
-    // away. The click comes last, so that the host function sees the state
-    // after the release.
-    if (target.slot != no_slot) {
-        click(target, target);
+    if (press.target.node != no_node) {
+        end_press(press, press.target);
     }
-    return accept_used_;
+    return used;
 }
 
 void Context::cancel_accept() noexcept {
     set_target_state(accept_target_, &Document::set_key_active, no_node);
     accept_target_ = PointerTarget{};
+    accept_press_.clicks = false;
 }
 
 bool Context::back() noexcept {

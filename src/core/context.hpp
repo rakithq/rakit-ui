@@ -819,10 +819,13 @@ class Context {
     void set_target_state(const PointerTarget& target, bool (Document::*set)(NodeIndex),
                           NodeIndex node) noexcept;
 
-    // Calls the data-on-click function of the element that a press of the
-    // primary button at `press` and its release at `release` click: the
-    // nearest element that holds both, or a parent of it.
-    void click(const PointerTarget& press, const PointerTarget& release) noexcept;
+    // The element that a press at `press` and its release at `release` click:
+    // the nearest element that holds both, or an empty target.
+    [[nodiscard]] PointerTarget clicked_element(const PointerTarget& press,
+                                                const PointerTarget& release) const noexcept;
+    // Gives the click of the player on the element of `target`, and also
+    // clicks the control of a label.
+    void click(const PointerTarget& target) noexcept;
     // Clicks the element of `target`: toggles a checkbox, then gives click,
     // and input and change after a toggle. Gives the element after the
     // events, with no node when it is gone or disabled. Plays the click
@@ -840,9 +843,6 @@ class Context {
     void play_hover_sound(const PointerTarget& before) noexcept;
     // pointer_move, with the hover sound only when `hover_sound` is true.
     bool move_pointer(float x_position, float y_position, bool hover_sound) noexcept;
-    // Plays the press sound of a press at `target`, when the press is not
-    // in a disabled form control.
-    void play_press_sound(const PointerTarget& target) noexcept;
     // The control that a click on `node` also clicks: the labeled control
     // of `node` when `node` is not in that control, else no_node.
     [[nodiscard]] static NodeIndex label_click_control(const Document& document,
@@ -894,7 +894,7 @@ class Context {
     // `stored` gets the value that the host memory holds after the write.
     bool write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value,
                        rkui_value* stored = nullptr) noexcept;
-    // Calls the data-on-click or data-on-back function of `node` in the
+    // Calls the function of the handler attribute `call` of `node` in the
     // document in `slot`.
     // Reports an error when no function has its name, or when an argument
     // cannot find a name.
@@ -948,18 +948,57 @@ class Context {
     std::expected<void, Error> update_frame() noexcept;
     bool press_or_release(std::uint32_t button, bool pressed) noexcept;
     bool move_focus_in(std::uint32_t direction) noexcept;
-    // The item counts of the data-for lists around a node, from the nearest
-    // one out, and their number. A list deeper than the array counts as
-    // changed.
+    // The data-for lists around a node, from the nearest one out: their item
+    // counts, the place of the item with the node in each one, and their
+    // number. A list deeper than the arrays counts as changed.
     static constexpr std::size_t max_list_depth = 8;
     struct ListSizes {
         std::array<std::uint32_t, max_list_depth> sizes{};
+        std::array<std::uint32_t, max_list_depth> items{};
         std::uint32_t count = 0;
         bool overflow = false;
         bool operator==(const ListSizes&) const noexcept = default;
     };
     [[nodiscard]] static ListSizes list_sizes(const BoundTree& tree, NodeIndex node) noexcept;
-    // A click or back event whose listeners run now. Each bind that
+    // `now`, the node of an element after a bind of `document`, or no_node when
+    // the element is gone. A copy also counts as gone when the lists around it
+    // are not as in `sizes` any more: its place can show another item.
+    [[nodiscard]] static NodeIndex keep_item(const Document& document, NodeIndex now,
+                                             const ListSizes& sizes) noexcept;
+    // Moves the elements of the events and of the held presses to their nodes
+    // after a bind of the document in `slot` with the result `change`.
+    void remap_events(std::uint32_t slot, const Document& document,
+                      Document::BindChange change) noexcept;
+    // A press of the primary pointer button or of the accept key that is
+    // held now.
+    struct HeldPress {
+        // The pressed element, or an empty target when it is gone (see
+        // keep_item()). Then the end of the press gives no release and no
+        // click.
+        PointerTarget target;
+        // The lists around the element at the press.
+        ListSizes list_sizes{};
+        // The press was not in a disabled form control, so it gives a press
+        // event.
+        bool enabled = false;
+        // The press event went out, so the end of the press gives a release
+        // event.
+        bool sent = false;
+        // Nothing stopped the click of the press.
+        bool clicks = false;
+    };
+    // Gives a new press of the element of `target`, and plays its sound.
+    HeldPress begin_press(const PointerTarget& target) noexcept;
+    // Gives the press event of a press, once.
+    void send_press(HeldPress& press) noexcept;
+    // Gives the release event of a press that ended with the pointer on
+    // `release`, and then its click.
+    void end_press(const HeldPress& press, const PointerTarget& release) noexcept;
+    // True when `node` is in a disabled form control, or is one: a press and
+    // a click there do nothing.
+    [[nodiscard]] static bool in_disabled_control(const Document& document,
+                                                  NodeIndex node) noexcept;
+    // An event whose listeners run now, for example a click. Each bind that
     // changes the nodes moves its target to the new node of the same
     // element, as for the pointer targets, so that the handler search after
     // the listeners starts at the right node. A copy keeps its place only
@@ -981,6 +1020,12 @@ class Context {
         EventFrame* outer = nullptr;
     };
     EventFrame* events_ = nullptr;
+    // A frame that follows `target`, which has a node, during host calls.
+    [[nodiscard]] EventFrame follow(const PointerTarget& target) const noexcept;
+    // The element of a frame after the host calls, with no node when it is
+    // gone.
+    [[nodiscard]] PointerTarget followed(const EventFrame& frame,
+                                         std::uint32_t slot) const noexcept;
     // Calls the listeners of `type` for an event on the node `node` of the
     // document in `slot`, and gives the node where the handler search
     // starts after them: the same element in the tree of now, or, when it
@@ -1186,14 +1231,16 @@ class Context {
     Array<PendingEvent> pending_events_;
     // The next event of pending_events_ that dispatch_pending() gives.
     std::size_t pending_head_ = 0;
-    // The element that had the focus at the press of the accept key, while
-    // the key is held and nothing stopped it.
+    // The element with the :active of the accept key: it had the focus at
+    // the press, the key is held, and nothing stopped its click.
     PointerTarget accept_target_;
+    // The press of the accept key that is held now.
+    HeldPress accept_press_;
     bool accept_held_ = false;
     // An element had the focus at the last press of the accept key.
     bool accept_used_ = false;
     // Takes the target and its :active away from a held accept key, so
-    // that its release does not click.
+    // that its release does not click. The release event still comes.
     void cancel_accept() noexcept;
 
     // The pointer is over an element that the UI uses.
@@ -1216,8 +1263,8 @@ class Context {
     // started on, and if the UI used that press.
     PointerTarget press_target_;
     bool press_used_ = false;
-    // The element of the last press of the primary button.
-    PointerTarget click_target_;
+    // The press of the primary button that is held now.
+    HeldPress pointer_press_;
     // The range whose value the pointer moves while the primary button is
     // held.
     PointerTarget slide_target_;

@@ -154,6 +154,7 @@ rakit_add_test(rakit_ui_capi_tests
         capi/math_function_tests.cpp
         capi/menu_sample_tests.cpp
         capi/opacity_group_tests.cpp
+        capi/press_tests.cpp
         capi/reload_tests.cpp
         capi/scaled_list_tests.cpp
         capi/selector_state_tests.cpp
