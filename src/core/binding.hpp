@@ -31,6 +31,10 @@ enum class HandlerEvent : std::uint8_t {
     change,
     // data-on-animationend: the end of a CSS animation.
     animation_end,
+    // data-on-press: a press of the pointer or the accept key.
+    press,
+    // data-on-release: the end of a press.
+    release,
 };
 
 // A scope of the bound tree: the model of a data-model element, or one item
@@ -138,7 +142,7 @@ bool is_binding_attribute(std::string_view name) noexcept;
 
 // The bindings of a source tree, read at the load: the {{ }} parts of text
 // and attributes, data-model, data-if, data-for, data-class-NAME and
-// data-on-click.
+// data-on-EVENT.
 class BindingPlan {
   public:
     // Reads the bindings of `source`, which must live as long as the plan.
@@ -151,7 +155,7 @@ class BindingPlan {
     // True when an expression calls a host function: then the bindings run
     // again at each update.
     [[nodiscard]] bool has_calls() const noexcept { return has_calls_; }
-    // True when the tree has bindings other than data-on-click.
+    // True when the tree has bindings other than data-on-EVENT.
     [[nodiscard]] bool has_bindings() const noexcept { return has_bindings_; }
 
     // Makes the bound tree of `source` with the values of `host` and the

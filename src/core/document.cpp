@@ -296,6 +296,18 @@ bool same_structure(const BoundTree& left, const BoundTree& right) noexcept {
     return true;
 }
 
+// True when each node of two bound trees with the same structure belongs to
+// the same item of the same lists, and the lists have the same item counts.
+// An item that data-if hides has no node, so the structure does not tell it.
+bool same_items(const BoundTree& left, const BoundTree& right) noexcept {
+    const auto same_scope = [](const BindingScope& mine, const BindingScope& theirs) noexcept {
+        return mine.kind == theirs.kind && mine.parent == theirs.parent &&
+               mine.name.data() == theirs.name.data() && mine.item_index == theirs.item_index;
+    };
+    return std::ranges::equal(left.scope.span(), right.scope.span()) &&
+           std::ranges::equal(left.scopes.span(), right.scopes.span(), same_scope);
+}
+
 // True when two bound trees with the same structure have the same text and
 // attributes.
 bool same_content(const BoundTree& left, const BoundTree& right) noexcept {
@@ -1121,7 +1133,9 @@ Document::bind(const BindingHost& host, std::uint64_t version, const Viewport& v
         return std::unexpected(tree.error());
     }
     const bool structure = same_structure(tree_, *tree);
-    if (structure && same_content(tree_, *tree)) {
+    // With other items, the document needs the new tree also when it looks the
+    // same: a click reads its arguments from the item.
+    if (structure && same_items(tree_, *tree) && same_content(tree_, *tree)) {
         bound_version_ = version;
         bound_once_ = true;
         edits_changed_ = false;
