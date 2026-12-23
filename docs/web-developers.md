@@ -5,12 +5,12 @@ HUD of a game. This page tells what is the same in Rakit UI, what is
 different, and what takes the place of JavaScript. You do not need C or C++
 for it.
 
-This page is for release 0.4.0 and later. Release 0.3.0 does not have
-animations and the `background` shorthand, shows the text of
-`<input type="password">`, and always disables a button with
-`disabled="{{locked}}"`. Older releases also do not have grid, `calc()`,
-nested rules and many of the selectors on this page. `data-on-press` and
-`data-on-release` came after release 0.4.0.
+This page is for release 0.5.0 and later. Release 0.4.0 does not have
+`data-on-press` and `data-on-release`, and always fades each part of a panel
+alone. Release 0.3.0 also does not have animations and the `background`
+shorthand, shows the text of `<input type="password">`, and always disables a
+button with `disabled="{{locked}}"`. Older releases also do not have grid,
+`calc()`, nested rules and many of the selectors on this page.
 [CHANGELOG.md](../CHANGELOG.md) tells what is in each release.
 
 ## The short version
