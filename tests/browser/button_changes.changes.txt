@@ -1,0 +1,7 @@
+set-text longer more than one line
+set-text shorter one
+set-text same-text Gold 250
+set-attribute higher style height: 80px
+set-attribute lower style height: 30px
+set-attribute padded style padding-bottom: 20px
+add-class side high

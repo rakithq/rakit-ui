@@ -478,6 +478,26 @@ TEST_CASE("a click in a disabled button calls no function, but the UI still uses
     CHECK(calls.lines.empty());
 }
 
+TEST_CASE("the pointer finds a child of a button in the middle of the height of the button") {
+    TestHost host;
+    const InputFixture screen(host, R"(<button><div id="label"></div></button>)",
+                              "body { margin: 0 }\n"
+                              "button { display: block; width: 100px; height: 60px; padding: 0;"
+                              " border: 0 }\n"
+                              "#label { height: 20px; background-color: #000 }\n"
+                              "#label:hover { background-color: #fff }");
+    REQUIRE(screen.ok());
+
+    CHECK(screen.move(50.0F, 19.0F) == 1);
+    CHECK(screen.computed("label", "background-color") == "rgb(0, 0, 0)");
+    CHECK(screen.move(50.0F, 21.0F) == 1);
+    CHECK(screen.computed("label", "background-color") == "rgb(255, 255, 255)");
+    CHECK(screen.move(50.0F, 39.0F) == 1);
+    CHECK(screen.computed("label", "background-color") == "rgb(255, 255, 255)");
+    CHECK(screen.move(50.0F, 41.0F) == 1);
+    CHECK(screen.computed("label", "background-color") == "rgb(0, 0, 0)");
+}
+
 TEST_CASE("a press in a disabled button and a release outside it click their common parent") {
     TestHost host;
     const InputFixture screen(host,

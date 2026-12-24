@@ -1,0 +1,9 @@
+/* Changes at run time move the content of a button to the new middle. */
+body { margin: 0; font-size: 16px; line-height: 20px; }
+button { display: block; width: 90px; height: 60px; font: inherit; padding: 0 4px;
+         border: 1px solid; }
+#higher { height: 30px; }
+#row { display: flex; }
+#stretched { height: auto; }
+#side { width: 20px; height: 30px; }
+#side.high { height: 75px; }

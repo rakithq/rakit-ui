@@ -1377,6 +1377,14 @@ class LayoutEngine {
         return std::max(style.box_sizing == BoxSizing::border_box ? value - edges : value, 0.0F);
     }
 
+    // True for a button that lays out its content in block flow: it puts the
+    // content in the middle of its height. A button that is a flex or a grid
+    // container places its items as its style tells.
+    [[nodiscard]] bool is_button_block(NodeIndex index) const noexcept {
+        return nodes_[index].kind == NodeKind::element && nodes_[index].name_or_text == "button" &&
+               !is_item_container(styles_[index].display);
+    }
+
     // True when the box is the root of a block formatting context, so that
     // its margins do not collapse with the margins of its children.
     [[nodiscard]] bool is_formatting_root(NodeIndex index) const noexcept {
@@ -1384,7 +1392,7 @@ class LayoutEngine {
         return parent == no_node || is_item_container(styles_[parent].display) ||
                is_item_container(styles_[index].display) ||
                styles_[index].display == Display::inline_block || is_scroll_container(index) ||
-               is_absolute(index);
+               is_absolute(index) || is_button_block(index);
     }
 
     [[nodiscard]] bool is_scroll_container(NodeIndex index) const noexcept {
@@ -1591,6 +1599,12 @@ class LayoutEngine {
                 result.bottom = MarginStrut();
             }
         }
+        if (is_button_block(index)) {
+            center_button_content(index,
+                                  content_height >= 0.0F ? content_height
+                                                         : limits.clamp(result.content_height),
+                                  result);
+        }
         // A form control has the height and the baseline of its look,
         // whatever its content.
         if (const IntrinsicSize intrinsic = intrinsic_of(index); intrinsic.width >= 0.0F) {
@@ -1613,6 +1627,57 @@ class LayoutEngine {
         saved.measure_count = static_cast<std::uint8_t>(
             std::min<std::size_t>(saved.measure_count + 1U, saved.measure_inputs.size()));
         return result;
+    }
+
+    // Moves the content of a button to the middle of its content box, with the
+    // height `height`, when the box is higher than the content, as Chrome
+    // does. Content that is higher than the box stays at the top. The boxes
+    // and glyphs of the last layout of the content are relative to the
+    // button, so only they move, and not the boxes in them.
+    void center_button_content(NodeIndex button, float height, ContentResult& result) noexcept {
+        // Negative margins can give the content a height below 0.
+        const float offset = (height - std::max(result.content_height, 0.0F)) * half;
+        if (offset <= 0.0F) {
+            return;
+        }
+        for (NodeIndex child = nodes_[button].first_child; child != no_node;
+             child = nodes_[child].next_sibling) {
+            if (const std::uint32_t run = run_from(button, child); run != no_run) {
+                move_run_down(content_->runs()[run], offset);
+            }
+            if (!boxes_[child].displayed) {
+                continue;
+            }
+            if (is_absolute(child)) {
+                scratch_[child].static_y += offset;
+            } else if (!is_inline_box(child)) {
+                boxes_[child].y += offset;
+            }
+        }
+        if (result.first_baseline != no_baseline) {
+            result.first_baseline += offset;
+            result.last_baseline += offset;
+        }
+    }
+
+    // Moves the boxes and the glyphs on the lines of a run down by `offset`.
+    void move_run_down(const InlineRun& run, float offset) noexcept {
+        for (const InlineItem& item : content_->items(run)) {
+            switch (item.kind) {
+            case InlineItemKind::open:
+            case InlineItemKind::atomic:
+            case InlineItemKind::line_break:
+                boxes_[item.node].y += offset;
+                break;
+            case InlineItemKind::text:
+                for (std::uint32_t glyph = 0; glyph < item.glyph_count; ++glyph) {
+                    places_[item.first_glyph + glyph].y += offset;
+                }
+                break;
+            case InlineItemKind::close:
+                break;
+            }
+        }
     }
 
     // Lays out the children of a block container in block flow, and
@@ -1946,7 +2011,9 @@ class LayoutEngine {
     // The baseline of an inline-block from the top of its border box: the
     // last line in it, else the bottom margin edge (CSS 2, section 10.8.1).
     // An inline-flex and an inline-grid have their first baseline (CSS Flexbox 1,
-    // section 8.5, and CSS Grid 1, section 10.6).
+    // section 8.5, and CSS Grid 1, section 10.6). A button acts as in Chrome:
+    // with no line, its baseline is the bottom of its content box, and when it
+    // scrolls, it keeps the baseline of its last line, inside its border box.
     [[nodiscard]] float atomic_baseline(NodeIndex atomic) const noexcept {
         const LayoutBox& box = boxes_[atomic];
         const ContentResult& inner = scratch_[atomic].layout_result;
@@ -1954,6 +2021,13 @@ class LayoutEngine {
             return inner.first_baseline != no_baseline
                        ? inner_baseline(atomic, inner.first_baseline)
                        : box.height + box.margin.bottom;
+        }
+        if (is_button_block(atomic)) {
+            if (inner.last_baseline == no_baseline) {
+                return box.height - box.border.bottom - box.padding.bottom;
+            }
+            return is_scroll_container(atomic) ? std::clamp(inner.last_baseline, 0.0F, box.height)
+                                               : inner.last_baseline;
         }
         const OverflowAxes overflow = computed_overflow(styles_[atomic]);
         if (inner.last_baseline != no_baseline && overflow.x == Overflow::visible &&

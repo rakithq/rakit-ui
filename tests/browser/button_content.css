@@ -1,0 +1,89 @@
+/* Each button is higher than its content in some way: the content goes to the
+ * middle of its content box, as in Chrome. The boxes of the children tell
+ * where the text is. */
+body { margin: 0; font-size: 16px; line-height: 20px; }
+button { font: inherit; padding: 0 4px; border: 1px solid; }
+.row { height: 80px; }
+#press { width: 90px; height: 32px; border: 0; font-size: 14px; line-height: normal; }
+#fixed { height: 60px; }
+#odd { height: 37px; }
+#min { min-height: 50px; }
+#max { width: 50px; max-height: 50px; }
+#content-box { height: 50px; box-sizing: content-box; padding: 5px; }
+#ratio { width: 70px; aspect-ratio: 1; }
+
+#padded { height: 70px; padding: 4px 3px 16px 9px; }
+#bordered { height: 70px; border-width: 9px 2px 1px 5px; }
+#both { min-height: 70px; padding: 10% 1% 1px 1px; border-width: 1px 2px 8px; }
+
+#two { width: 60px; height: 70px; }
+#breaks { height: 76px; }
+#too-high { width: 60px; height: 30px; }
+#too-high-min { width: 60px; min-height: 30px; }
+
+#image { height: 60px; }
+#mixed { height: 70px; }
+#blocks { height: 70px; }
+#margins { height: 70px; }
+#margins-1 { margin: 7px 0 3px; }
+#margins-2 { margin: 5px 0 1px; }
+#negative { height: 60px; }
+#negative-1 { height: 20px; margin-bottom: -30px; }
+#around { height: 76px; }
+#atomic { height: 70px; }
+#atomic-box { display: inline-block; height: 40px; padding: 2px; }
+#moved { height: 60px; }
+#moved-text { position: relative; top: 5px; left: 3px; }
+
+#full-child, #half-child, #auto-child { height: 60px; }
+#full-child-1 { height: 100%; }
+#half-child-1 { height: 50%; }
+#auto-child { height: auto; min-height: 60px; }
+#auto-child-1 { height: 50%; }
+#full { height: 100%; }
+
+#flex-row { display: flex; gap: 4px; width: 400px; }
+#centered { align-self: center; min-height: 40px; }
+#grows { flex: 1; }
+#tall { height: 70px; }
+#flex-column { display: flex; flex-direction: column; width: 100px; height: 120px; }
+#column-1 { flex: 1; }
+#column-2 { flex: 2; }
+#flex-baseline { display: flex; align-items: baseline; gap: 4px; }
+#baseline-1 { height: 60px; }
+#baseline-2 { height: 40px; padding-bottom: 9px; }
+
+#grid { display: grid; grid-template-columns: 100px 100px 60px; grid-auto-rows: 70px; gap: 4px; }
+#cell-end { align-self: end; height: 50px; }
+
+#displays button { height: 40px; }
+#displays #as-block { display: block; width: 100px; }
+#displays #as-block-margins { display: block; width: 100px; }
+#as-block-margins-1 { margin: 4px 0; }
+#displays #as-block-auto { display: block; width: 100px; height: auto; padding: 0; border: 0; }
+#as-block-auto-1 { margin: 4px 0; }
+#as-flex { display: flex; width: 100px; }
+#as-flex-center { display: flex; width: 100px; align-items: center; justify-content: center; }
+#as-grid { display: grid; width: 100px; }
+#as-inline-flex { display: inline-flex; }
+#as-inline-grid { display: inline-grid; }
+
+#on-line { height: 60px; }
+#on-line-lines { width: 60px; height: 60px; }
+#on-line-empty { width: 30px; height: 50px; padding-bottom: 6px; }
+#on-line-hidden { height: 50px; overflow: hidden; }
+#on-line-hidden-high { width: 60px; height: 30px; margin-bottom: 4px; overflow: hidden; }
+#on-line-hidden-top { height: 30px; overflow: hidden; }
+#on-line-hidden-top-1 { margin-top: -60px; }
+
+#absolutes button { height: 60px; min-width: 40px; }
+#absolutes div div, #static-child, #static-first-child, #static-alone-child, #insets-child {
+  position: absolute; width: 10px; height: 10px; }
+#insets { position: relative; }
+#insets-child { right: 2px; bottom: 3px; }
+#absolutes { position: relative; }
+#itself { position: absolute; left: 400px; top: 0; width: 90px; }
+
+#hidden-fits { height: 60px; overflow: hidden; }
+#hidden-high { width: 60px; height: 30px; overflow: hidden; }
+#hidden-block { height: 60px; padding: 3px 4px 12px; overflow: auto; }
