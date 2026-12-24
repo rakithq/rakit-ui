@@ -298,7 +298,7 @@ void Context::fade_parts(const OpenGroup& group) noexcept {
         }
         if (command.material == RKUI_MATERIAL_GROUP) {
             // Only the picture fades, not the content that makes it.
-            index += draw_groups_[command.texture - 1].command_count;
+            index += draw_groups_[static_cast<std::size_t>(command.texture - 1)].command_count;
         }
     }
 }

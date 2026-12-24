@@ -85,6 +85,42 @@ int rkui_backend_frame_copy(rkui_backend_frame* frame, const rkui_draw_list* dra
     return 1;
 }
 
+/* The nearest whole pixel to an edge, from 0 to a size that no texture has. The
+ * library puts the bounds of a group on whole pixels, but a division by the
+ * pixel ratio and the product with it can move them a little. */
+static float whole_edge(float edge) {
+    static const float largest = 16777216.0f;
+    /* The compares come before the cast: a cast of a value that does not fit is
+     * not defined. */
+    if (!(edge > 0.0f)) {
+        return 0.0f;
+    }
+    return edge < largest ? (float)(uint32_t)(edge + 0.5f) : largest;
+}
+
+static void scale_bounds(rkui_rect* bounds, float pixel_ratio) {
+    const float right = whole_edge((bounds->x + bounds->width) * pixel_ratio);
+    const float bottom = whole_edge((bounds->y + bounds->height) * pixel_ratio);
+    bounds->x = whole_edge(bounds->x * pixel_ratio);
+    bounds->y = whole_edge(bounds->y * pixel_ratio);
+    bounds->width = right - bounds->x;
+    bounds->height = bottom - bounds->y;
+}
+
+void rkui_backend_frame_scale(rkui_backend_frame* frame, float pixel_ratio) {
+    uint32_t i;
+    for (i = 0; i < frame->command_count; ++i) {
+        rkui_rect* scissor = &frame->commands[i].scissor;
+        scissor->x *= pixel_ratio;
+        scissor->y *= pixel_ratio;
+        scissor->width *= pixel_ratio;
+        scissor->height *= pixel_ratio;
+    }
+    for (i = 0; i < frame->group_count; ++i) {
+        scale_bounds(&frame->groups[i].bounds, pixel_ratio);
+    }
+}
+
 void rkui_backend_frame_release(rkui_backend_frame* frame) {
     free(frame->commands);
     free(frame->material_data);

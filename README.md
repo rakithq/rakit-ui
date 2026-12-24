@@ -47,8 +47,8 @@ sample (right).*
   allocator, all files through your file interface, and no OS calls in the
   core.
 - **Your renderer.** The library gives flat vertex, index and command
-  arrays. Optional backends draw them for you: one for OpenGL 3.3 and
-  OpenGL ES 3.0, and one for the GPU API of SDL3.
+  arrays. Optional backends draw them for you: one for OpenGL 3.3,
+  OpenGL ES 3.0 and WebGL 2, and one for the GPU API of SDL3.
 - **C API.** Other languages can bind it. Structs tell their size, so a
   new field does not break an old program, and CI checks the ABI.
 

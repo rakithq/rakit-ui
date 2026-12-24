@@ -96,6 +96,23 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
   renderer draws the pictures upside down. All textures then have their top
   row first.
 
+### Web pages and dense screens
+
+[ADR 0029](../adr/0029-opengl-backend-in-a-browser.md) records these decisions.
+
+- `rkui_opengl_renderer_set_state_saving` with 0 is for a host that owns the
+  context. The renderer then asks OpenGL for no state, and leaves the state of a
+  new context.
+- `rkui_opengl_renderer_set_pixel_ratio` gives the device pixels in one px of
+  the draw list. The pictures of the opacity groups get the size of device
+  pixels too.
+- In WebGL 2, the renderer does not use `GL_PRIMITIVE_RESTART_FIXED_INDEX`. The
+  index 65535 always starts a new shape there, so the guide tells a host to use
+  32-bit indices.
+- WebGL has two unpack settings that OpenGL does not have:
+  `UNPACK_FLIP_Y_WEBGL` and `UNPACK_PREMULTIPLY_ALPHA_WEBGL`. The renderer
+  handles them as the other unpack settings.
+
 ### Shaders
 
 - The fragment shaders come from the same Slang sources as those of the SDL3
@@ -153,6 +170,12 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
   of Mesa, and with the oldest versions and no extensions.
 - No context: a test takes the context away during `rkui_update` and the
   destruction of a document, and gives it back for the renderer.
+- Dense screens: the fixtures with a pixel ratio are drawn two times, with a
+  draw list that the host scaled and with the pixel ratio of the renderer.
+- With no state saving, a test counts the questions of a frame to OpenGL (none),
+  and another one compares the state after it with the state of a new context.
+- A job of CI builds the library and the backend with Emscripten, with warnings
+  as errors.
 - Other cases: a second frame with `changed` 0, a texture that changes between
   frames, a draw into a framebuffer of the host, and the errors of `_create`
   with a get function that finds nothing or an old version.
@@ -175,12 +198,9 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
 - A Vulkan backend.
 - OpenGL on macOS ([ADR 0016](../adr/0016-macos-through-ci.md)). The OpenGL
   sample is not built there.
-- Tests on Android, on a Raspberry Pi and in a browser. The guide names the
-  drivers of the tests. In WebGL 2, the index 65535 always starts a
-  new shape, so the guide tells a host there to use 32-bit indices.
+- Tests on Android and on a Raspberry Pi, and tests in a browser that run in CI.
+  The guide names the drivers of the tests.
 - Depth in the 3D world: the UI has no depth. An engine draws it into a texture
   for that.
-- A pixel ratio in the backend. As with the SDL3 GPU backend, the host gives a
-  draw list in device pixels.
 - OpenGL ES 2.0 and OpenGL before 3.3.
 - The benchmark program, which stays on SDL3 GPU.

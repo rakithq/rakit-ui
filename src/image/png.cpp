@@ -70,7 +70,9 @@ std::expected<DecodedImage, ImageFailure> decode_png(std::span<const unsigned ch
         if (width > max_image_size || height > max_image_size) {
             return std::unexpected(ImageFailure::too_large);
         }
-        const std::size_t work_size = wuffs_png__decoder__workbuf_len(decoder).max_incl;
+        // It fits in 32 bits for an image of the largest size.
+        const auto work_size =
+            static_cast<std::size_t>(wuffs_png__decoder__workbuf_len(decoder).max_incl);
         if (work.size() * sizeof(std::max_align_t) < decoder_room + work_size) {
             if (const std::expected<void, ImageFailure> room =
                     make_room(work, decoder_room + work_size);

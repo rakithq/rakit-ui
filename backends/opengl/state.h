@@ -1,6 +1,8 @@
 /*
  * The OpenGL state of the host: the backend saves it before its calls, sets
- * what its draws need, and puts it back. It is internal to the backend.
+ * what its draws need, and puts it back. When the host does not need its state
+ * back, the backend asks OpenGL for nothing, and leaves the state of a new
+ * context. It is internal to the backend.
  */
 #ifndef RAKIT_UI_OPENGL_STATE_H
 #define RAKIT_UI_OPENGL_STATE_H
@@ -25,6 +27,10 @@ typedef struct blend_state {
 } blend_state;
 
 typedef struct gl_state {
+    /* False when the values are those of a new context, and not the ones of the
+     * host. The viewport and the scissor rectangle then have no value: those of
+     * a new context depend on its window. */
+    int is_saved;
     /* The states that turn on and off, but blending. */
     GLenum switches[MAX_SWITCHES];
     GLboolean switched_on[MAX_SWITCHES];
@@ -52,20 +58,24 @@ typedef struct gl_state {
     GLint uniform_buffers[UNIFORM_BINDINGS];
     GLint64 uniform_starts[UNIFORM_BINDINGS];
     GLint64 uniform_sizes[UNIFORM_BINDINGS];
-    GLint draw_framebuffer;
     GLint unpack_buffer;
     GLint unpack_alignment;
     GLint unpack_row_length;
     GLint unpack_skip_rows;
     GLint unpack_skip_pixels;
+    /* Only in WebGL: these two change the pixels of a copy. */
+    GLint unpack_flip_y;
+    GLint unpack_premultiply_alpha;
 } gl_state;
 
-/* Saves the state, and sets the state of all draws and all copies of the
- * backend: blending on, all other tests off but the scissor test, texture
- * unit 0 active, and pixels with no space between the rows. */
-void rkui_opengl_save_state(const gl_functions* gl, gl_state* state);
+/* Saves the state, or with `save` false takes the state of a new context with
+ * no question to OpenGL. Then sets the state of all draws and all copies of
+ * the backend: blending on, all other tests off but the scissor test, texture
+ * unit 0 active, and pixels with no space between the rows. It does not save
+ * the framebuffer: only the pictures of the opacity groups change it. */
+void rkui_opengl_save_state(const gl_functions* gl, int save, gl_state* state);
 
-/* Puts the saved state back. */
+/* Puts the state back that rkui_opengl_save_state gave. */
 void rkui_opengl_restore_state(const gl_functions* gl, const gl_state* state);
 
 #endif /* RAKIT_UI_OPENGL_STATE_H */

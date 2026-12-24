@@ -2093,7 +2093,7 @@ Context::find_element(std::uint64_t handle) const noexcept {
     if (node_plus_one == 0 || slot_index >= documents_.size()) {
         return std::unexpected(Error::invalid_handle);
     }
-    const DocumentSlot& slot = documents_[slot_index];
+    const DocumentSlot& slot = documents_[static_cast<std::size_t>(slot_index)];
     if (slot.document == nullptr) {
         return std::unexpected(Error::invalid_handle);
     }
@@ -6496,7 +6496,7 @@ Context::DocumentSlot* Context::find_slot(std::uint64_t handle) noexcept {
         index_plus_one == 0 || index_plus_one > documents_.size()) {
         return nullptr;
     }
-    DocumentSlot& slot = documents_[index_plus_one - 1];
+    DocumentSlot& slot = documents_[static_cast<std::size_t>(index_plus_one - 1)];
     if (slot.document == nullptr ||
         slot.generation != static_cast<std::uint32_t>(handle >> handle_generation_shift)) {
         return nullptr;
