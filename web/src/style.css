@@ -190,6 +190,8 @@ main {
     flex: 0 0 round(down, 50%, 1px);
 }
 #browser {
+    /* The line is above the canvas. */
+    position: relative;
     box-shadow: -1px 0 var(--line);
 }
 #views h2 {
