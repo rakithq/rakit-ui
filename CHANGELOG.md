@@ -3,6 +3,47 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0013-semantic-versioning.md.
 
+## 0.6.0 (2026-12-24)
+
+An engine that draws with OpenGL can use Rakit UI without writing a renderer.
+Existing pages work and look the same as in 0.5.0, and `rakit_ui.h` has no
+changes other than the version number. Before 1.0, a program works only with the
+minor version that it was compiled with, so compile the game again with the new
+header.
+
+### Features
+
+- **ui:** draw with OpenGL 3.3 core or later, and with OpenGL ES 3.0 or later
+  ([#88](https://github.com/rakithq/rakit-ui/pull/88))
+  - Link the new CMake target `rakit::ui_opengl`, and give the renderer the
+    function that finds the OpenGL functions, for example
+    `SDL_GL_GetProcAddress`. It needs no SDL, no OpenGL loader library and no
+    shader compiler. See
+    [Draw with OpenGL](https://github.com/rakithq/rakit-ui/blob/v0.6.0/docs/getting-started.md#draw-with-opengl).
+  - It works in the OpenGL context of the engine, and puts back the OpenGL state
+    that it changes.
+  - It draws all that the SDL3 GPU renderer draws, also panels that fade as one
+    picture.
+  - The new sample `opengl_menu` shows the menu over a 3D scene in plain OpenGL.
+  - It was tested on Linux with Mesa, and on Windows with an NVIDIA RTX 2060 and
+    an Intel HD Graphics 4600. Nobody tested it on AMD, on Android or in a
+    browser yet.
+
+### Fixes
+
+- **ui:** draw nothing with the SDL3 GPU renderer when the textures of a frame
+  are gone, for example when the game destroys a context and draws a new one
+  before its first `rkui_update`. Before, the renderer read memory that was free
+  ([#88](https://github.com/rakithq/rakit-ui/pull/88))
+- **ui:** draw the new frame with the SDL3 GPU renderer after an upload that got
+  no memory for a texture. Before, the old frame could stay until the page
+  changed again ([#88](https://github.com/rakithq/rakit-ui/pull/88))
+- **ui:** draw box shadows without dark dots on an Intel HD Graphics 4600 with
+  OpenGL on Windows. When your own OpenGL renderer has a copy of the shadow
+  shader, copy
+  [the new one](https://github.com/rakithq/rakit-ui/blob/v0.6.0/backends/opengl/shaders/shadow.frag)
+  ([#88](https://github.com/rakithq/rakit-ui/pull/88))
+
 ## 0.5.0 (2026-12-24)
 
 A page can call the game at the moment of the press, and a panel fades as one
