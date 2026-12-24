@@ -80,6 +80,12 @@ rkui_result rkui_sdl3_gpu_renderer_get_texture_interface(rkui_sdl3_gpu_renderer*
  * library first. With `changed` 0 and a draw list uploaded before, it copies
  * no draw list.
  *
+ * It also draws the pictures of the opacity groups (see rkui_draw_group), each
+ * in a render pass of its own. The renderer keeps one texture for each group
+ * of the last draw list, with 4 bytes for each pixel, so set
+ * rkui_context_desc.group_memory_limit to the memory that the textures can
+ * use.
+ *
  * @param renderer The renderer.
  * @param command_buffer The command buffer of the frame.
  * @param draw_list The draw list from rkui_render.

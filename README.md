@@ -17,7 +17,7 @@ draws the draw list that the library returns, with its own renderer.
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.4.0.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.5.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
@@ -92,6 +92,9 @@ sample (right).*
   The game gives the time, so it can pause them, and
   `data-on-animationend` calls it at the end of an animation
   ([ADR 0025](docs/adr/0025-css-keyframe-animations.md)).
+- Fades: a panel with `opacity` fades as one picture, so its parts do not
+  show through each other, when the host gives memory for it
+  ([ADR 0026](docs/adr/0026-opacity-groups.md)).
 - Scroll: `overflow: hidden`, `scroll` and `auto` clip to the padding box,
   also with round corners and transforms. Panels scroll with the mouse
   wheel, and a focus move scrolls the focused element into view.
@@ -101,9 +104,11 @@ sample (right).*
   (hinted with FreeType), and large text gets SDF glyphs, so text stays
   sharp at all sizes.
 - Input: the pointer, the keyboard and the gamepad. `:hover`, `:active`,
-  `:focus`, `:focus-visible` and `:disabled`, `data-on-click` and
-  `data-on-back` calls, and spatial navigation that moves the focus as
-  Chrome does with spatial navigation on. `tabindex` and `-rk-nav-up/down/left/right` change it.
+  `:focus`, `:focus-visible` and `:disabled`, `data-on-click`,
+  `data-on-press`, `data-on-release` and `data-on-back` calls
+  ([ADR 0027](docs/adr/0027-press-and-release-events.md)), and spatial
+  navigation that moves the focus as Chrome does with spatial navigation
+  on. `tabindex` and `-rk-nav-up/down/left/right` change it.
 - Sounds: `-rk-sound-hover`, `-focus`, `-press`, `-click`, `-back` and
   `-input` give a sound name to each event in CSS, and the UI gives the
   name to a sound callback of the game, which plays it with any audio

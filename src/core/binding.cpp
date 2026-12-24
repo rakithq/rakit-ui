@@ -313,6 +313,10 @@ class PlanReader {
                 done = read_class(attribute);
             } else if (attribute.name == "data-on-click") {
                 done = read_handler(index, node, attribute, HandlerEvent::click);
+            } else if (attribute.name == "data-on-press") {
+                done = read_handler(index, node, attribute, HandlerEvent::press);
+            } else if (attribute.name == "data-on-release") {
+                done = read_handler(index, node, attribute, HandlerEvent::release);
             } else if (attribute.name == "data-on-back") {
                 done = read_handler(index, node, attribute, HandlerEvent::back);
             } else if (attribute.name == "data-on-input") {
@@ -346,8 +350,9 @@ class PlanReader {
         warn(attribute.value_position,
              MessageBuilder()
                  .append(attribute.name)
-                 .append(" has no effect: the events are data-on-click, data-on-back, "
-                         "data-on-input, data-on-change and data-on-animationend")
+                 .append(" has no effect: the events are data-on-click, data-on-press, "
+                         "data-on-release, data-on-back, data-on-input, data-on-change and "
+                         "data-on-animationend")
                  .view());
     }
 
@@ -556,11 +561,17 @@ class PlanReader {
                                             const Attribute& attribute,
                                             HandlerEvent event) noexcept {
         // The UI does not use a pointer over html or body (see
-        // rkui_pointer_move), so a click there must not run a function too.
-        if (event == HandlerEvent::click && Dom::is_html_or_body(node)) {
+        // rkui_pointer_move), so a press or a click there must not run a
+        // function too.
+        const bool from_pointer = event == HandlerEvent::click || event == HandlerEvent::press ||
+                                  event == HandlerEvent::release;
+        if (from_pointer && Dom::is_html_or_body(node)) {
             warn(attribute.value_position,
-                 "data-on-click on html or body has no effect: the UI does not use the pointer "
-                 "there, so put it on an element that covers the screen");
+                 MessageBuilder()
+                     .append(attribute.name)
+                     .append(" on html or body has no effect: the UI does not use the pointer "
+                             "there, so put it on an element that covers the screen")
+                     .view());
             return {};
         }
         const std::expected<std::expected<ExpressionIndex, ExpressionSyntax>, Error> result =

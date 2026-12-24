@@ -1485,8 +1485,11 @@ void Context::forget_tree(std::uint32_t index) noexcept {
     if (press_target_.slot == index) {
         press_target_ = PointerTarget{};
     }
-    if (click_target_.slot == index) {
-        click_target_ = PointerTarget{};
+    if (pointer_press_.target.slot == index) {
+        pointer_press_ = HeldPress{};
+    }
+    if (accept_press_.target.slot == index) {
+        accept_press_ = HeldPress{};
     }
     if (accept_target_.slot == index) {
         accept_target_ = PointerTarget{};
@@ -1783,7 +1786,7 @@ std::expected<std::uint64_t, Error> Context::add_listener(std::uint64_t element,
                                                           rkui_event_type type,
                                                           rkui_listener_function function,
                                                           void* user_data) noexcept {
-    if (function == nullptr || type > RKUI_EVENT_ANIMATION_END) {
+    if (function == nullptr || type > RKUI_EVENT_RELEASE) {
         return std::unexpected(Error::invalid_argument);
     }
     const std::expected<ElementRef, Error> found = find_source_element(element);
@@ -2016,6 +2019,7 @@ Context::ListSizes Context::list_sizes(const BoundTree& tree, NodeIndex node) no
             result.overflow = true;
             return result;
         }
+        result.items.at(result.count) = item.item_index;
         result.sizes.at(result.count++) = static_cast<std::uint32_t>(
             std::ranges::count_if(scopes, [&](const BindingScope& other) noexcept {
                 return other.kind == BindingScope::Kind::item && other.parent == item.parent &&
@@ -2023,6 +2027,12 @@ Context::ListSizes Context::list_sizes(const BoundTree& tree, NodeIndex node) no
             }));
     }
     return result;
+}
+
+NodeIndex Context::keep_item(const Document& document, NodeIndex now,
+                             const ListSizes& sizes) noexcept {
+    return now != no_node && !sizes.overflow && list_sizes(document.tree(), now) == sizes ? now
+                                                                                          : no_node;
 }
 
 NodeIndex Context::dispatch_event(rkui_event_type type, std::uint32_t slot, NodeIndex node,
@@ -2343,6 +2353,9 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
         if (!changed) {
             return std::unexpected(changed.error());
         }
+        if (*changed != Document::BindChange::none) {
+            remap_events(index, document, *changed);
+        }
         if (*changed == Document::BindChange::nodes) {
             remap_targets(index, document);
         }
@@ -2362,23 +2375,34 @@ std::expected<bool, Error> Context::bind_documents() noexcept {
     return changed_any;
 }
 
-void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
+void Context::remap_events(std::uint32_t slot, const Document& document,
+                           Document::BindChange change) noexcept {
+    // The items of a list can also change with the same nodes, when data-if
+    // hides some of them.
+    const auto now = [&](NodeIndex node, const ListSizes& sizes) noexcept {
+        return keep_item(
+            document, change == Document::BindChange::nodes ? document.remap(node) : node, sizes);
+    };
     for (EventFrame* frame = events_; frame != nullptr; frame = frame->outer) {
         if (frame->target.slot == slot && frame->target.node != no_node) {
-            // When a list around a copy changes its item count, the copy
-            // counts as gone: its place can show another item.
-            const NodeIndex now = document.remap(frame->target.node);
-            frame->target.node = now != no_node && !frame->list_sizes.overflow &&
-                                         list_sizes(document.tree(), now) == frame->list_sizes
-                                     ? now
-                                     : no_node;
+            frame->target.node = now(frame->target.node, frame->list_sizes);
         }
     }
+    for (HeldPress* press : {&pointer_press_, &accept_press_}) {
+        if (press->target.slot == slot) {
+            press->target.node = now(press->target.node, press->list_sizes);
+            if (press->target.node == no_node) {
+                *press = HeldPress{};
+            }
+        }
+    }
+}
+
+void Context::remap_targets(std::uint32_t slot, const Document& document) noexcept {
     const bool focused_here = focus_target_.slot == slot && focus_target_.node != no_node;
     for (PointerTarget* target : {
              &hover_target_,
              &press_target_,
-             &click_target_,
              &focus_target_,
              &accept_target_,
              &slide_target_,
@@ -2683,6 +2707,7 @@ std::expected<void, Error> Context::update_frame() noexcept {
     const auto fail = [this](Error error) noexcept {
         const bool had_draw_list = !commands_.empty();
         clear_draw_list();
+        draw_groups_.clear();
         runs_kept_ = false;
         full_paint_ = true;
         draw_list_changed_ = draw_list_changed_ || had_draw_list;
@@ -2808,19 +2833,60 @@ bool Context::move_pointer(float x_position, float y_position, bool hover_sound)
     return pointer_or_press_used();
 }
 
-void Context::play_press_sound(const PointerTarget& target) noexcept {
-    if (target.slot == no_slot || target.node == no_node) {
-        return;
-    }
-    // A press in a disabled form control cannot click, so it plays nothing.
-    const Document& document = *documents_[target.slot].document;
+bool Context::in_disabled_control(const Document& document, NodeIndex node) noexcept {
     const std::span<const Node> nodes = document.dom().nodes();
-    for (NodeIndex node = target.node; node != no_node; node = nodes[node].parent) {
-        if (document.dom().is_disabled(nodes[node])) {
-            return;
+    for (NodeIndex up = node; up != no_node; up = nodes[up].parent) {
+        if (document.dom().is_disabled(nodes[up])) {
+            return true;
         }
     }
-    (void)play_sound(RKUI_SOUND_PRESS, target.slot, target.node);
+    return false;
+}
+
+Context::HeldPress Context::begin_press(const PointerTarget& target) noexcept {
+    if (target.slot == no_slot || target.node == no_node) {
+        return HeldPress{};
+    }
+    const Document& document = *documents_[target.slot].document;
+    const bool enabled = !in_disabled_control(document, target.node);
+    if (enabled) {
+        (void)play_sound(RKUI_SOUND_PRESS, target.slot, target.node);
+    }
+    return HeldPress{
+        .target = target,
+        .list_sizes = list_sizes(document.tree(), target.node),
+        .enabled = enabled,
+        .sent = false,
+        // A press in a disabled control and a release outside it can click
+        // a parent of both.
+        .clicks = true,
+    };
+}
+
+void Context::send_press(HeldPress& press) noexcept {
+    if (press.enabled && !press.sent) {
+        press.sent = true;
+        send_event(RKUI_EVENT_PRESS, HandlerEvent::press, press.target.slot, press.target.node);
+    }
+}
+
+void Context::end_press(const HeldPress& press, const PointerTarget& release) noexcept {
+    // The release function can move the elements under the pointer, so the
+    // element of the click is known before it.
+    PointerTarget clicked = press.clicks ? clicked_element(press.target, release) : PointerTarget{};
+    if (press.sent && clicked.node == no_node) {
+        send_event(RKUI_EVENT_RELEASE, HandlerEvent::release, press.target.slot, press.target.node);
+    } else if (press.sent) {
+        EventFrame frame = follow(clicked);
+        events_ = &frame;
+        const PointerTarget pressed =
+            track_event(RKUI_EVENT_RELEASE, HandlerEvent::release, press.target);
+        events_ = frame.outer;
+        clicked = pressed.node == no_node ? PointerTarget{} : followed(frame, clicked.slot);
+    }
+    if (clicked.node != no_node) {
+        click(clicked);
+    }
 }
 
 void Context::play_hover_sound(const PointerTarget& before) noexcept {
@@ -2870,40 +2936,61 @@ bool Context::press_or_release(std::uint32_t button, bool pressed) noexcept {
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
             // The sound comes first, before the events of the focus and of
             // a range under the pointer.
-            play_press_sound(hover_target_);
-            click_target_ = hover_target_;
+            pointer_press_ = begin_press(hover_target_);
             focus_on_press(hover_target_);
-            start_slide(hover_target_);
         } else {
-            click_target_ = PointerTarget{};
+            pointer_press_.clicks = false;
         }
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = hover_target_;
         press_used_ = pointer_or_press_used();
         set_target_state(press_target_, &Document::set_active, press_target_.node);
         buttons_held_ |= bit;
-    } else if (!pressed && (buttons_held_ & bit) != 0) {
+        // The host functions come last, so that they see the state after the
+        // press. They can change that state, also with a release or a new
+        // press.
+        const bool used = pointer_or_press_used();
+        if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            start_slide(hover_target_);
+            send_press(pointer_press_);
+        }
+        return used;
+    }
+    if (!pressed && (buttons_held_ & bit) != 0) {
         buttons_held_ &= ~bit;
         const bool used = pointer_used_ || press_used_;
         set_target_state(press_target_, &Document::set_active, no_node);
         press_target_ = PointerTarget{};
         if (button == RKUI_POINTER_BUTTON_PRIMARY) {
+            // A host function can start a new press, so this one is out of
+            // its place before the first function runs.
+            HeldPress press = std::exchange(pointer_press_, HeldPress{});
+            if (press.target.node == no_node) {
+                end_slide();
+                return used;
+            }
+            EventFrame frame = follow(press.target);
+            frame.list_sizes = press.list_sizes;
+            events_ = &frame;
             end_slide();
-            // The click comes last, so that the host function sees the
-            // state after the release.
-            const PointerTarget press = click_target_;
-            click_target_ = PointerTarget{};
-            click(press, hover_target_);
+            events_ = frame.outer;
+            press.target = followed(frame, press.target.slot);
+            // The release and the click come last, so that the host
+            // functions see the state after the release.
+            if (press.target.node != no_node) {
+                end_press(press, hover_target_);
+            }
         }
         return used;
     }
     return pointer_or_press_used();
 }
 
-void Context::click(const PointerTarget& press, const PointerTarget& release) noexcept {
+Context::PointerTarget Context::clicked_element(const PointerTarget& press,
+                                                const PointerTarget& release) const noexcept {
     if (press.slot == no_slot || press.slot != release.slot || press.node == no_node ||
         release.node == no_node) {
-        return;
+        return PointerTarget{};
     }
     const Document& document = *documents_[press.slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
@@ -2913,7 +3000,7 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
     NodeIndex second = release.node;
     while (first != second) {
         if (first == no_node || second == no_node) {
-            return;
+            return PointerTarget{};
         }
         if (first > second) {
             first = nodes[first].parent;
@@ -2921,16 +3008,22 @@ void Context::click(const PointerTarget& press, const PointerTarget& release) no
             second = nodes[second].parent;
         }
     }
+    return PointerTarget{.slot = press.slot, .node = first};
+}
+
+void Context::click(const PointerTarget& target) noexcept {
+    const Document& document = *documents_[target.slot].document;
+    const std::span<const Node> nodes = document.dom().nodes();
     // A label click that also clicks its control plays one click sound:
     // the sound of the label itself, else the sound of the control.
     bool click_sound = false;
     bool label_sound = false;
-    if (label_click_control(document, first) != no_node) {
-        label_sound = play_sound(RKUI_SOUND_CLICK, press.slot, first, nodes[first].parent);
+    if (label_click_control(document, target.node) != no_node) {
+        label_sound =
+            play_sound(RKUI_SOUND_CLICK, target.slot, target.node, nodes[target.node].parent);
         click_sound = true;
     }
-    const PointerTarget clicked =
-        activate(PointerTarget{.slot = press.slot, .node = first}, click_sound);
+    const PointerTarget clicked = activate(target, click_sound);
     if (clicked.node == no_node) {
         return;
     }
@@ -2993,10 +3086,8 @@ Context::PointerTarget Context::activate(const PointerTarget& target, bool& clic
     const Document& document = *documents_[target.slot].document;
     const std::span<const Node> nodes = document.dom().nodes();
     // A click in a disabled form control does nothing, as in a browser.
-    for (NodeIndex node = target.node; node != no_node; node = nodes[node].parent) {
-        if (document.dom().is_disabled(nodes[node])) {
-            return PointerTarget{.slot = target.slot, .node = no_node};
-        }
+    if (in_disabled_control(document, target.node)) {
+        return PointerTarget{.slot = target.slot, .node = no_node};
     }
     if (!click_sound) {
         click_sound = play_sound(RKUI_SOUND_CLICK, target.slot, target.node);
@@ -3071,7 +3162,15 @@ Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent e
                                             const PointerTarget& target) noexcept {
     // The frame follows the element when the listeners or the function
     // change the nodes.
-    EventFrame frame{
+    EventFrame frame = follow(target);
+    events_ = &frame;
+    send_event(type, event, target.slot, target.node);
+    events_ = frame.outer;
+    return followed(frame, target.slot);
+}
+
+Context::EventFrame Context::follow(const PointerTarget& target) const noexcept {
+    return EventFrame{
         .target = target,
         .generation = documents_[target.slot].element_generation,
         .outside_source = no_node,
@@ -3079,12 +3178,13 @@ Context::PointerTarget Context::track_event(rkui_event_type type, HandlerEvent e
         .copy_handler = false,
         .outer = events_,
     };
-    events_ = &frame;
-    send_event(type, event, target.slot, target.node);
-    events_ = frame.outer;
-    const DocumentSlot& entry = documents_[target.slot];
+}
+
+Context::PointerTarget Context::followed(const EventFrame& frame,
+                                         std::uint32_t slot) const noexcept {
+    const DocumentSlot& entry = documents_[slot];
     if (entry.document == nullptr || entry.element_generation != frame.generation) {
-        return PointerTarget{.slot = target.slot, .node = no_node};
+        return PointerTarget{.slot = slot, .node = no_node};
     }
     return frame.target;
 }
@@ -4097,27 +4197,32 @@ bool Context::accept(bool pressed) noexcept {
                 ? PointerTarget{}
                 : focus_target_;
         set_target_state(accept_target_, &Document::set_key_active, accept_target_.node);
-        play_press_sound(accept_target_);
-        return accept_used_;
+        accept_press_ = begin_press(accept_target_);
+        // The function of the press can change the state of the key.
+        const bool used = accept_used_;
+        send_press(accept_press_);
+        return used;
     }
     if (!accept_held_) {
         return false;
     }
     accept_held_ = false;
-    const PointerTarget target = accept_target_;
+    const bool used = accept_used_;
+    // A focus move or a pointer press during the press stopped the click.
+    // The release and the click come last, so that the host functions see
+    // the state after the release.
+    const HeldPress press = std::exchange(accept_press_, HeldPress{});
     cancel_accept();
-    // A focus move or a pointer press during the press took the target
-    // away. The click comes last, so that the host function sees the state
-    // after the release.
-    if (target.slot != no_slot) {
-        click(target, target);
+    if (press.target.node != no_node) {
+        end_press(press, press.target);
     }
-    return accept_used_;
+    return used;
 }
 
 void Context::cancel_accept() noexcept {
     set_target_state(accept_target_, &Document::set_key_active, no_node);
     accept_target_ = PointerTarget{};
+    accept_press_.clicks = false;
 }
 
 bool Context::back() noexcept {
@@ -4241,6 +4346,8 @@ void Context::render(rkui_draw_list& out) noexcept {
     out.clips = clips_.data();
     out.gradient_stops = gradient_stops_.data();
     out.gradient_stop_count = static_cast<std::uint32_t>(gradient_stops_.size());
+    out.groups = draw_groups_.data();
+    out.group_count = static_cast<std::uint32_t>(draw_groups_.size());
 }
 
 void Context::clear_draw_list() noexcept {
@@ -4251,10 +4358,15 @@ void Context::clear_draw_list() noexcept {
     material_data_.clear();
     clips_.clear();
     gradient_stops_.clear();
+    command_barrier_ = 0;
 }
 
 std::expected<void, Error> Context::build_draw_list() noexcept {
     clear_draw_list();
+    draw_groups_.clear();
+    group_parts_.clear();
+    open_groups_ = 0;
+    group_bytes_ = 0;
     if (atlas_ == nullptr && host_.textures.create != nullptr) {
         const std::expected<GlyphAtlas*, Error> atlas =
             allocator_.create<GlyphAtlas>(RKUI_MEMORY_TAG_TEXT, allocator_, host_.textures);
@@ -4353,6 +4465,7 @@ std::expected<void, Error> Context::paint_run_kept(const Document& document,
         .shape_clip = shape_clip_,
         .canvas_node = canvas_node_,
     };
+    const std::size_t groups_before = draw_groups_.size();
     if (const std::expected<void, Error> painted = paint_run(document, run); !painted) {
         return painted;
     }
@@ -4366,6 +4479,14 @@ std::expected<void, Error> Context::paint_run_kept(const Document& document,
                         : paint.command_end > paint.command_begin &&
                               commands_[paint.command_begin].index_offset == paint.index_begin &&
                               commands_[paint.command_begin].vertex_offset == paint.vertex_begin;
+    // A run with a group in it, or in a group, is not painted alone again:
+    // its new parts can overlap others, and the group can get another size.
+    paint.valid = paint.valid && draw_groups_.size() == groups_before;
+    if (open_groups_ > 0) {
+        paint.whole_commands = paint.valid;
+        paint.valid = false;
+    }
+    last_run_paint_ = record;
     run_paints_[record] = paint;
     return {};
 }
@@ -4471,10 +4592,14 @@ std::expected<bool, Error> Context::patch_run(const Document& document, std::uin
             return false;
         }
     }
+    const std::size_t groups_before = draw_groups_.size();
     if (const std::expected<void, Error> painted = paint_patch(document, run, old); !painted) {
         return std::unexpected(painted.error());
     }
-    if (!patch_gradient_stops_.empty() || (atlas_ != nullptr && atlas_->full()) ||
+    // The new text can need a group: a full build makes it, or finds that it
+    // does not fit.
+    if (draw_groups_.size() != groups_before || group_over_limit_ ||
+        !patch_gradient_stops_.empty() || (atlas_ != nullptr && atlas_->full()) ||
         patch_shares_command(old)) {
         return false;
     }
@@ -4498,12 +4623,19 @@ std::expected<void, Error> Context::paint_patch(const Document& document, std::u
     const RestoreValue restore_canvas(canvas_node_);
     transform_ = old.transform;
     opacity_ = old.opacity;
+    group_over_limit_ = false;
     clipped_ = old.clipped;
     clip_ = old.clip;
     shape_clip_ = old.shape_clip;
     canvas_node_ = old.canvas_node;
-    const std::expected<void, Error> painted = paint_run(document, run);
+    const bool in_group = fades_as_group(old.group_opacity);
+    const OpenGroup group = in_group ? open_group(old.group_opacity) : OpenGroup{};
+    std::expected<void, Error> painted = paint_run(document, run);
+    if (in_group && painted) {
+        painted = close_group(group);
+    }
     swap_patch_arrays();
+    group_parts_.clear();
     return painted;
 }
 
@@ -4573,6 +4705,13 @@ std::expected<void, Error> Context::put_patch(const RunPaint& old) noexcept {
         commands_[command].index_offset = moved(commands_[command].index_offset, index_shift);
         commands_[command].vertex_offset = moved(commands_[command].vertex_offset, vertex_shift);
     }
+    // A run in a group is never patched, so each group is before or after
+    // the part.
+    for (rkui_draw_group& group : draw_groups_.span()) {
+        if (group.command >= old.command_end) {
+            group.command = moved(group.command, command_shift);
+        }
+    }
     // The parts of the runs that the last build painted after this one move,
     // and the part of this run gets its new end.
     for (RunPaint& paint : run_paints_.span()) {
@@ -4609,6 +4748,9 @@ class PaintVisitor {
         rkui_rect clip{};
         rkui_command_clip shape_clip{};
         float clip_margin = 0.0F;
+        // The box has a group, for enter_context().
+        bool grouped = false;
+        Context::OpenGroup group{};
     };
 
     PaintVisitor(Context& context, const Document& document) noexcept
@@ -4636,15 +4778,28 @@ class PaintVisitor {
         context_->clip_to(document_->boxes()[node], style, axes.x, axes.y);
         return saved;
     }
+    Saved enter_atomic(NodeIndex node) noexcept {
+        const Saved saved = save();
+        // The inline elements around the box paint in its run, so only the
+        // opacities of the nodes have theirs.
+        context_->opacity_ = context_->node_opacities_[document_->dom().nodes()[node].parent];
+        return saved;
+    }
+
     Saved enter_layer(NodeIndex node) noexcept {
         const Saved saved = save();
         context_->set_layer_state(*document_, node);
         return saved;
     }
     Saved enter_context(NodeIndex node) noexcept {
-        const Saved saved = save();
+        Saved saved = save();
         const Style& style = document_->styles()[node];
-        context_->opacity_ *= style.opacity;
+        if (context_->opacity_ > 0.0F && context_->fades_as_group(style.opacity)) {
+            saved.grouped = true;
+            saved.group = context_->open_group(style.opacity);
+        } else {
+            context_->opacity_ *= style.opacity;
+        }
         if (takes_transform(document_->dom().nodes()[node], style)) {
             context_->transform_ =
                 context_->transform_ * box_transform(document_->boxes()[node], style);
@@ -4652,6 +4807,9 @@ class PaintVisitor {
         return saved;
     }
     void leave(const Saved& saved) noexcept {
+        if (saved.grouped && result_) {
+            result_ = context_->close_group(saved.group);
+        }
         context_->transform_ = saved.transform;
         context_->opacity_ = saved.opacity;
         context_->clipped_ = saved.clipped;
@@ -4741,8 +4899,14 @@ void Context::add_layer_state(const Document& document, NodeIndex node) noexcept
         transform = static_cast<std::uint32_t>(transforms_.size() - 1);
     }
     node_transforms_.push_back_within_capacity(transform);
-    node_opacities_.push_back_within_capacity((parent != no_node ? node_opacities_[parent] : 1.0F) *
-                                              style.opacity);
+    // The content of a group paints with opacity 1: the group has the
+    // opacity of the parents.
+    const float outer_opacity = parent != no_node ? node_opacities_[parent] : 1.0F;
+    const bool in_line = style.display == Display::inline_level && !is_replaced(nodes[node]);
+    node_opacities_.push_back_within_capacity(displayed && !in_line && outer_opacity > 0.0F &&
+                                                      fades_as_group(style.opacity)
+                                                  ? 1.0F
+                                                  : outer_opacity * style.opacity);
     const Holders holders =
         holders_of(nodes[node], style, node, parent != no_node ? holder_selves_[parent] : no_node);
     node_holders_.push_back_within_capacity(holders.holder);
@@ -4859,13 +5023,18 @@ std::expected<void, Error> Context::paint_run(const Document& document,
     const RestoreValue restore_opacity(opacity_);
     std::array<float, max_layout_depth> outer_opacity{};
     std::size_t open_count = 0;
+    inline_groups_.clear();
     for (const InlineItem& item : content.items(run)) {
         switch (item.kind) {
         case InlineItemKind::open: {
             if (open_count < outer_opacity.size()) {
                 outer_opacity.at(open_count++) = opacity_;
             }
-            opacity_ *= document.styles()[item.node].opacity;
+            if (const std::expected<void, Error> opened =
+                    open_inline(open_count, document.styles()[item.node].opacity);
+                !opened) {
+                return opened;
+            }
             if (const std::expected<void, Error> painted =
                     paint_background(snapped(document.boxes()[item.node]),
                                      document.styles()[item.node], images_of(document, item.node));
@@ -4876,7 +5045,11 @@ std::expected<void, Error> Context::paint_run(const Document& document,
         }
         case InlineItemKind::close:
             if (open_count > 0) {
-                opacity_ = outer_opacity.at(--open_count);
+                opacity_ = outer_opacity.at(open_count - 1);
+                if (const std::expected<void, Error> closed = close_inline(open_count); !closed) {
+                    return closed;
+                }
+                --open_count;
             }
             break;
         case InlineItemKind::text:
@@ -4919,6 +5092,7 @@ std::expected<void, Error> Context::paint_ellipses(const Document& document,
             continue;
         }
         float pen = cut.ellipsis_x;
+        text_part_open_ = false;
         for (const InlineGlyph& glyph : content.ellipsis(run)) {
             if (const std::expected<void, Error> painted =
                     paint_glyph(document, glyph, pen, cut.baseline, style.color, 0.0F);
@@ -5033,6 +5207,7 @@ std::expected<void, Error> Context::paint_glyphs(const Document& document, const
         return {};
     }
     const LayoutBox& container = document.boxes()[run.container];
+    text_part_open_ = false;
     for (std::uint32_t index = item.first_glyph; index < item.first_glyph + item.glyph_count;
          ++index) {
         const float x_position = container.x + places[index].x;
@@ -6038,8 +6213,7 @@ void Context::transform_corners(rkui_material material,
 }
 
 Color Context::faded(Color color) const noexcept {
-    constexpr float half = 0.5F;
-    color.alpha = static_cast<std::uint8_t>((static_cast<float>(color.alpha) * opacity_) + half);
+    color.alpha = faded_alpha(color.alpha, opacity_);
     return color;
 }
 
@@ -6198,9 +6372,8 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
                                              const rkui_material_data* data) noexcept {
     // With 16-bit indices, a command can use at most 65536 vertices. A new
     // command starts at a vertex offset when the current one is full.
-    constexpr std::size_t max_vertices_16_bit = 65536;
     const auto vertex_count = static_cast<std::uint32_t>(vertices_.size());
-    if (data != nullptr || commands_.empty() ||
+    if (data != nullptr || commands_.empty() || commands_.size() == command_barrier_ ||
         commands_[commands_.size() - 1].material != material ||
         commands_[commands_.size() - 1].texture != texture ||
         !same_clip(commands_[commands_.size() - 1]) ||
@@ -6220,9 +6393,16 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
     const Quad area = data != nullptr && (!moves_whole_pixels() || !on_device_pixels(quad))
                           ? widened(quad)
                           : quad;
-    const auto make_vertex = [&color](float x_position, float y_position, float u_coordinate,
-                                      float v_coordinate) noexcept {
-        rkui_vertex vertex{};
+    // The vertices are written in their place. A copy of them reads each
+    // color, just written as four bytes, as one value, and processors wait
+    // for that: it made a long list up to 20% slower.
+    const std::expected<std::span<rkui_vertex>, Error> added = vertices_.add(vertices_per_quad);
+    if (!added) {
+        return std::unexpected(added.error());
+    }
+    const auto corners = added->first<vertices_per_quad>();
+    const auto write_vertex = [&color](rkui_vertex& vertex, float x_position, float y_position,
+                                       float u_coordinate, float v_coordinate) noexcept {
         vertex.x = x_position;
         vertex.y = y_position;
         vertex.u = u_coordinate;
@@ -6231,44 +6411,83 @@ std::expected<void, Error> Context::add_quad(rkui_material material, std::uint64
         vertex.color[1] = color.green;
         vertex.color[2] = color.blue;
         vertex.color[3] = color.alpha;
-        return vertex;
     };
-    std::array<rkui_vertex, vertices_per_quad> corners = {
-        make_vertex(area.left, area.top, area.u0, area.v0),
-        make_vertex(area.right, area.top, area.u1, area.v0),
-        make_vertex(area.right, area.bottom, area.u1, area.v1),
-        make_vertex(area.left, area.bottom, area.u0, area.v1),
-    };
+    write_vertex(corners[0], area.left, area.top, area.u0, area.v0);
+    write_vertex(corners[1], area.right, area.top, area.u1, area.v0);
+    write_vertex(corners[2], area.right, area.bottom, area.u1, area.v1);
+    write_vertex(corners[3], area.left, area.bottom, area.u0, area.v1);
     // The transform moves the positions only: u and v stay in local space.
     transform_corners(material, corners);
-    // Two triangles: top left, top right, bottom right, and top left, bottom
-    // right, bottom left.
-    const std::uint32_t first = vertex_count - command.vertex_offset;
-    const std::array<std::uint32_t, 6> triangles = {
-        first, first + 1, first + 2, first, first + 2, first + 3,
-    };
-    if (const std::expected<void, Error> reserved = vertices_.reserve_more(corners.size());
-        !reserved) {
-        return reserved;
-    }
-    if (const std::expected<void, Error> reserved = host_.index_size == 2
-                                                        ? indices16_.reserve_more(triangles.size())
-                                                        : indices32_.reserve_more(triangles.size());
-        !reserved) {
-        return reserved;
-    }
-    for (const rkui_vertex& corner : corners) {
-        vertices_.push_back_within_capacity(corner);
-    }
-    for (const std::uint32_t index : triangles) {
-        if (host_.index_size == 2) {
-            indices16_.push_back_within_capacity(static_cast<std::uint16_t>(index));
-        } else {
-            indices32_.push_back_within_capacity(index);
+    if (open_groups_ > 0) {
+        if (const std::expected<void, Error> part = add_group_part(corners, material, data);
+            !part) {
+            return part;
         }
     }
-    command.index_count += static_cast<std::uint32_t>(triangles.size());
+    if (const std::expected<void, Error> triangles =
+            add_triangles(vertex_count - command.vertex_offset);
+        !triangles) {
+        return triangles;
+    }
+    command.index_count += static_cast<std::uint32_t>(indices_per_quad);
     return {};
+}
+
+std::expected<void, Error> Context::add_triangles(std::uint32_t first) noexcept {
+    // The corners of the two triangles.
+    static constexpr std::array<std::uint32_t, indices_per_quad> triangles = {0, 1, 2, 0, 2, 3};
+    const auto add_to =
+        [first]<class Index>(Array<Index>& indices) noexcept -> std::expected<void, Error> {
+        const std::expected<std::span<Index>, Error> added = indices.add(triangles.size());
+        if (!added) {
+            return std::unexpected(added.error());
+        }
+        const auto places = added->template first<indices_per_quad>();
+        for (std::size_t index = 0; index < places.size(); ++index) {
+            places[index] = static_cast<Index>(first + triangles.at(index));
+        }
+        return {};
+    };
+    return host_.index_size == 2 ? add_to(indices16_) : add_to(indices32_);
+}
+
+bool Context::join_first_command(const OpenGroup& group) noexcept {
+    if (draw_groups_.size() != group.first_group) {
+        return false;
+    }
+    command_barrier_ = group.outer_barrier;
+    // No command before it, or one that belongs to another group.
+    if (group.first_command <= command_barrier_) {
+        return false;
+    }
+    rkui_draw_command& previous = commands_[group.first_command - 1];
+    const rkui_draw_command moved = commands_[group.first_command];
+    const std::uint32_t shift = moved.vertex_offset - previous.vertex_offset;
+    const auto vertex_count =
+        static_cast<std::uint32_t>(moved.index_count / indices_per_quad * vertices_per_quad);
+    // Only the quads of these materials share a command (see add_quad()).
+    const bool shares = moved.material == RKUI_MATERIAL_SOLID ||
+                        moved.material == RKUI_MATERIAL_GLYPH ||
+                        moved.material == RKUI_MATERIAL_GLYPH_COVERAGE;
+    if (!shares ||
+        !can_share(previous, clips_[group.first_command - 1], moved, clips_[group.first_command]) ||
+        (host_.index_size == 2 && shift + vertex_count > max_vertices_16_bit)) {
+        return false;
+    }
+    for (std::uint32_t index = moved.index_offset; index < moved.index_offset + moved.index_count;
+         ++index) {
+        if (host_.index_size == 2) {
+            indices16_[index] = static_cast<std::uint16_t>(indices16_[index] + shift);
+        } else {
+            indices32_[index] += shift;
+        }
+    }
+    previous.index_count += moved.index_count;
+    // An array that gets smaller does not fail.
+    const std::size_t next = group.first_command + std::size_t{1};
+    return commands_.replace(group.first_command, next, {}) &&
+           material_data_.replace(group.first_command, next, {}) &&
+           clips_.replace(group.first_command, next, {});
 }
 
 Context::DocumentSlot* Context::find_slot(std::uint64_t handle) noexcept {

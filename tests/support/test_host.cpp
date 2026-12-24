@@ -296,6 +296,8 @@ rkui_context_desc TestHost::context_desc() noexcept {
     desc.textures = textures.interface();
     desc.localization = localization;
     desc.sounds = sounds;
+    desc.group_memory_limit = group_memory_limit;
+    desc.index_size = index_size;
     return desc;
 }
 

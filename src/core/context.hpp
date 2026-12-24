@@ -46,6 +46,8 @@ struct HostInterfaces {
     rkui_texture_interface textures;
     rkui_localization localization;
     rkui_sound_callback sounds;
+    // The most bytes for the pictures of the opacity groups. 0: no groups.
+    std::size_t group_memory_limit = 0;
 };
 
 // All state of the library for one host. There is no global state.
@@ -87,6 +89,9 @@ class Context {
           material_data_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           clips_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           gradient_stops_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          draw_groups_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          group_parts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
+          inline_groups_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           run_paints_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           run_paint_starts_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
           patch_vertices_(allocator, RKUI_MEMORY_TAG_DRAW_LIST),
@@ -531,6 +536,83 @@ class Context {
     void swap_patch_arrays() noexcept;
     // The vertices of a quad of the draw list.
     static constexpr std::size_t vertices_per_quad = 4;
+    static constexpr std::size_t indices_per_quad = 6;
+    // The most vertices that a command with 16-bit indices can use.
+    static constexpr std::size_t max_vertices_16_bit = 65536;
+    // Adds the indices of the two triangles of a quad whose first vertex is
+    // `first`: top left, top right, bottom right, and top left, bottom right,
+    // bottom left.
+    std::expected<void, Error> add_triangles(std::uint32_t first) noexcept;
+
+    // Opacity groups (src/core/opacity_groups.cpp).
+    // An element with opacity below 1 between open_group() and
+    // close_group(): the opacity for the finished content, and the sizes of
+    // the arrays of the draw list before the content.
+    struct OpenGroup {
+        float opacity = 1.0F;
+        std::uint32_t first_command = 0;
+        std::uint32_t first_vertex = 0;
+        std::uint32_t first_part = 0;
+        std::uint32_t first_group = 0;
+        std::uint32_t first_sequence = 0;
+        // command_barrier_ before the content.
+        std::size_t outer_barrier = 0;
+    };
+    // The open group of an inline element. `depth`: the number of inline
+    // elements that were open in the run, with this one.
+    struct InlineGroup {
+        std::size_t depth = 0;
+        OpenGroup group;
+    };
+    // The rectangle in px of a part of the content of an open group: a quad,
+    // the glyphs of a text, or the picture of a group in it. `overlaps`: the
+    // part draws over itself, as a border over its background does.
+    struct GroupPart {
+        float left;
+        float top;
+        float right;
+        float bottom;
+        bool overlaps;
+
+        // Makes the rectangle large enough for `other` too.
+        void include(const GroupPart& other) noexcept;
+    };
+    // The rectangle of the picture of a group, in whole device px.
+    struct PictureArea {
+        float left = 0.0F;
+        float top = 0.0F;
+        float width = 0.0F;
+        float height = 0.0F;
+    };
+    // True when an element with this opacity opens a group: the host has
+    // groups, and the opacity is between 0 and 1.
+    [[nodiscard]] bool fades_as_group(float opacity) const noexcept;
+    // Starts the content of an element with `opacity`. Until close_group(),
+    // the content paints with opacity 1.
+    [[nodiscard]] OpenGroup open_group(float opacity) noexcept;
+    // Ends the content: makes a group when parts of it overlap and its
+    // picture fits in the memory limit, else fades each part.
+    std::expected<void, Error> close_group(const OpenGroup& group) noexcept;
+    // Starts and ends an inline element with `opacity`, which is the number
+    // `depth` of the open ones in its run: a group, or an opacity for each part.
+    std::expected<void, Error> open_inline(std::size_t depth, float opacity) noexcept;
+    std::expected<void, Error> close_inline(std::size_t depth) noexcept;
+    // Keeps the place of a quad of the content of an open group.
+    std::expected<void, Error>
+    add_group_part(std::span<const rkui_vertex, vertices_per_quad> corners, rkui_material material,
+                   const rkui_material_data* data) noexcept;
+    [[nodiscard]] bool parts_overlap(const OpenGroup& group) const noexcept;
+    [[nodiscard]] PictureArea picture_area(const OpenGroup& group) const noexcept;
+    std::expected<void, Error> add_group(const OpenGroup& group, const PictureArea& area) noexcept;
+    void fade_parts(const OpenGroup& group) noexcept;
+    // Puts the first command of a faded element in the command before it
+    // when the two can be one, as they are without groups. Gives true when it
+    // did.
+    bool join_first_command(const OpenGroup& group) noexcept;
+    // Lets patch_run() paint a run again that is all of a faded element.
+    void keep_faded_run(const OpenGroup& group) noexcept;
+    // Gives a warning, one time for a context.
+    void warn_group_limit() noexcept;
     // A rectangle of the draw list in px, and its texture coordinates.
     struct Quad {
         float left;
@@ -568,6 +650,12 @@ class Context {
     // `color` with its alpha multiplied by the opacity of the box that
     // build_draw_list() paints.
     [[nodiscard]] Color faded(Color color) const noexcept;
+    // `alpha` multiplied by `opacity`. It is here because each quad needs it:
+    // a call of a function in another file makes a long list slower.
+    [[nodiscard]] static std::uint8_t faded_alpha(std::uint8_t alpha, float opacity) noexcept {
+        constexpr float half = 0.5F;
+        return static_cast<std::uint8_t>((static_cast<float>(alpha) * opacity) + half);
+    }
     // Adds a quad to the last command when it has the same material and
     // texture, else to a new command. A quad with material data always gets
     // a new command, because each command has one material data.
@@ -731,10 +819,13 @@ class Context {
     void set_target_state(const PointerTarget& target, bool (Document::*set)(NodeIndex),
                           NodeIndex node) noexcept;
 
-    // Calls the data-on-click function of the element that a press of the
-    // primary button at `press` and its release at `release` click: the
-    // nearest element that holds both, or a parent of it.
-    void click(const PointerTarget& press, const PointerTarget& release) noexcept;
+    // The element that a press at `press` and its release at `release` click:
+    // the nearest element that holds both, or an empty target.
+    [[nodiscard]] PointerTarget clicked_element(const PointerTarget& press,
+                                                const PointerTarget& release) const noexcept;
+    // Gives the click of the player on the element of `target`, and also
+    // clicks the control of a label.
+    void click(const PointerTarget& target) noexcept;
     // Clicks the element of `target`: toggles a checkbox, then gives click,
     // and input and change after a toggle. Gives the element after the
     // events, with no node when it is gone or disabled. Plays the click
@@ -752,9 +843,6 @@ class Context {
     void play_hover_sound(const PointerTarget& before) noexcept;
     // pointer_move, with the hover sound only when `hover_sound` is true.
     bool move_pointer(float x_position, float y_position, bool hover_sound) noexcept;
-    // Plays the press sound of a press at `target`, when the press is not
-    // in a disabled form control.
-    void play_press_sound(const PointerTarget& target) noexcept;
     // The control that a click on `node` also clicks: the labeled control
     // of `node` when `node` is not in that control, else no_node.
     [[nodiscard]] static NodeIndex label_click_control(const Document& document,
@@ -806,7 +894,7 @@ class Context {
     // `stored` gets the value that the host memory holds after the write.
     bool write_control(std::uint32_t slot, NodeIndex node, const rkui_value& value,
                        rkui_value* stored = nullptr) noexcept;
-    // Calls the data-on-click or data-on-back function of `node` in the
+    // Calls the function of the handler attribute `call` of `node` in the
     // document in `slot`.
     // Reports an error when no function has its name, or when an argument
     // cannot find a name.
@@ -860,18 +948,57 @@ class Context {
     std::expected<void, Error> update_frame() noexcept;
     bool press_or_release(std::uint32_t button, bool pressed) noexcept;
     bool move_focus_in(std::uint32_t direction) noexcept;
-    // The item counts of the data-for lists around a node, from the nearest
-    // one out, and their number. A list deeper than the array counts as
-    // changed.
+    // The data-for lists around a node, from the nearest one out: their item
+    // counts, the place of the item with the node in each one, and their
+    // number. A list deeper than the arrays counts as changed.
     static constexpr std::size_t max_list_depth = 8;
     struct ListSizes {
         std::array<std::uint32_t, max_list_depth> sizes{};
+        std::array<std::uint32_t, max_list_depth> items{};
         std::uint32_t count = 0;
         bool overflow = false;
         bool operator==(const ListSizes&) const noexcept = default;
     };
     [[nodiscard]] static ListSizes list_sizes(const BoundTree& tree, NodeIndex node) noexcept;
-    // A click or back event whose listeners run now. Each bind that
+    // `now`, the node of an element after a bind of `document`, or no_node when
+    // the element is gone. A copy also counts as gone when the lists around it
+    // are not as in `sizes` any more: its place can show another item.
+    [[nodiscard]] static NodeIndex keep_item(const Document& document, NodeIndex now,
+                                             const ListSizes& sizes) noexcept;
+    // Moves the elements of the events and of the held presses to their nodes
+    // after a bind of the document in `slot` with the result `change`.
+    void remap_events(std::uint32_t slot, const Document& document,
+                      Document::BindChange change) noexcept;
+    // A press of the primary pointer button or of the accept key that is
+    // held now.
+    struct HeldPress {
+        // The pressed element, or an empty target when it is gone (see
+        // keep_item()). Then the end of the press gives no release and no
+        // click.
+        PointerTarget target;
+        // The lists around the element at the press.
+        ListSizes list_sizes{};
+        // The press was not in a disabled form control, so it gives a press
+        // event.
+        bool enabled = false;
+        // The press event went out, so the end of the press gives a release
+        // event.
+        bool sent = false;
+        // Nothing stopped the click of the press.
+        bool clicks = false;
+    };
+    // Gives a new press of the element of `target`, and plays its sound.
+    HeldPress begin_press(const PointerTarget& target) noexcept;
+    // Gives the press event of a press, once.
+    void send_press(HeldPress& press) noexcept;
+    // Gives the release event of a press that ended with the pointer on
+    // `release`, and then its click.
+    void end_press(const HeldPress& press, const PointerTarget& release) noexcept;
+    // True when `node` is in a disabled form control, or is one: a press and
+    // a click there do nothing.
+    [[nodiscard]] static bool in_disabled_control(const Document& document,
+                                                  NodeIndex node) noexcept;
+    // An event whose listeners run now, for example a click. Each bind that
     // changes the nodes moves its target to the new node of the same
     // element, as for the pointer targets, so that the handler search after
     // the listeners starts at the right node. A copy keeps its place only
@@ -893,6 +1020,12 @@ class Context {
         EventFrame* outer = nullptr;
     };
     EventFrame* events_ = nullptr;
+    // A frame that follows `target`, which has a node, during host calls.
+    [[nodiscard]] EventFrame follow(const PointerTarget& target) const noexcept;
+    // The element of a frame after the host calls, with no node when it is
+    // gone.
+    [[nodiscard]] PointerTarget followed(const EventFrame& frame,
+                                         std::uint32_t slot) const noexcept;
     // Calls the listeners of `type` for an event on the node `node` of the
     // document in `slot`, and gives the node where the handler search
     // starts after them: the same element in the tree of now, or, when it
@@ -1098,14 +1231,16 @@ class Context {
     Array<PendingEvent> pending_events_;
     // The next event of pending_events_ that dispatch_pending() gives.
     std::size_t pending_head_ = 0;
-    // The element that had the focus at the press of the accept key, while
-    // the key is held and nothing stopped it.
+    // The element with the :active of the accept key: it had the focus at
+    // the press, the key is held, and nothing stopped its click.
     PointerTarget accept_target_;
+    // The press of the accept key that is held now.
+    HeldPress accept_press_;
     bool accept_held_ = false;
     // An element had the focus at the last press of the accept key.
     bool accept_used_ = false;
     // Takes the target and its :active away from a held accept key, so
-    // that its release does not click.
+    // that its release does not click. The release event still comes.
     void cancel_accept() noexcept;
 
     // The pointer is over an element that the UI uses.
@@ -1128,8 +1263,8 @@ class Context {
     // started on, and if the UI used that press.
     PointerTarget press_target_;
     bool press_used_ = false;
-    // The element of the last press of the primary button.
-    PointerTarget click_target_;
+    // The press of the primary button that is held now.
+    HeldPress pointer_press_;
     // The range whose value the pointer moves while the primary button is
     // held.
     PointerTarget slide_target_;
@@ -1210,6 +1345,23 @@ class Context {
     // One for each command.
     Array<rkui_command_clip> clips_;
     Array<rkui_gradient_stop> gradient_stops_;
+    // The opacity groups of the draw list, each after the groups in it.
+    Array<rkui_draw_group> draw_groups_;
+    // The parts of the content of the open groups.
+    Array<GroupPart> group_parts_;
+    // The open groups of the inline elements of the run that paints now.
+    Array<InlineGroup> inline_groups_;
+    // The number of groups between open_group() and close_group().
+    std::uint32_t open_groups_ = 0;
+    // The bytes of the pictures of draw_groups_.
+    std::uint64_t group_bytes_ = 0;
+    // True while the last of group_parts_ is a text that can get glyphs.
+    bool text_part_open_ = false;
+    bool group_limit_reported_ = false;
+    // A group did not fit in the memory limit in this paint of a run.
+    bool group_over_limit_ = false;
+    // A quad that comes when commands_ has this size starts a new command.
+    std::size_t command_barrier_ = 0;
 
     // The part of the draw list that a run painted in the last full build,
     // with the paint state before it. A part has whole commands: `valid` is
@@ -1232,6 +1384,12 @@ class Context {
         rkui_rect clip{};
         rkui_command_clip shape_clip{};
         NodeIndex canvas_node = no_node;
+        // The run has whole commands, but `valid` is false because it is in
+        // an open group. close_group() makes it valid when it can.
+        bool whole_commands = false;
+        // The opacity of the element that has only this run in it and fades
+        // without a picture, or 1.
+        float group_opacity = 1.0F;
     };
     // The runs of the documents in draw order: the runs of the document at
     // place `order` of draw_order_ start at run_paint_starts_[order].
@@ -1241,6 +1399,8 @@ class Context {
     // item in run_paints_.
     std::uint32_t run_paint_first_ = 0;
     std::uint32_t run_paint_sequence_ = 0;
+    // The place in run_paints_ of the run that painted last.
+    std::size_t last_run_paint_ = 0;
     // True when run_paints_ holds the parts of the current draw list.
     bool runs_kept_ = false;
     // True when a change from outside the documents (input, scroll, the

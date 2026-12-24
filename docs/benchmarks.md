@@ -47,7 +47,8 @@ older builds, on the same runner and in turns
 
 - **the base** of the pull request, to find one slow change;
 - **the last release** (the last version tag that the branch contains), to
-  find many small slow changes that together are too much.
+  find many small slow changes that together are too much. When the files are
+  the same as in that release, CI takes the release before it.
 
 Each comparison is a job of its own, and it fails when a benchmark is more
 than 10% (and more than 0.01 ms) slower. A failure against the last release

@@ -52,7 +52,7 @@ include(FetchContent)
 set(RAKIT_UI_BUILD_SAMPLES ON)
 FetchContent_Declare(rakit_ui
     GIT_REPOSITORY https://github.com/rakithq/rakit-ui.git
-    GIT_TAG v0.4.0
+    GIT_TAG v0.5.0
     GIT_SHALLOW ON
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
@@ -269,6 +269,8 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
     desc.allocator.allocate = allocate;
     desc.allocator.deallocate = deallocate;
     desc.diagnostics.report = report;
+    /* The most memory for panels that fade as one picture. */
+    desc.group_memory_limit = (size_t)64 * 1024 * 1024;
     if (rkui_desktop_get_file_interface(&desc.files) != RKUI_OK ||
         rkui_sdl3_gpu_renderer_get_texture_interface(renderer, &desc.textures) != RKUI_OK ||
         rkui_context_create(&desc, &ui) != RKUI_OK) {

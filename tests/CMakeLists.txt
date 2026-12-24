@@ -52,6 +52,9 @@ target_link_libraries(rakit_ui_test_host PUBLIC rakit::ui rakit_test_golden raki
 if(NOT WIN32)
     add_test(NAME rakit_check_scripts_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_scripts.sh ${PROJECT_SOURCE_DIR})
+    add_test(NAME rakit_check_install_packages_test
+        COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_install_packages.sh
+            ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_family_files_test
         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/scripts/check_family_files.sh ${PROJECT_SOURCE_DIR})
     add_test(NAME rakit_check_build_options_test
@@ -150,6 +153,8 @@ rakit_add_test(rakit_ui_capi_tests
         capi/localization_tests.cpp
         capi/math_function_tests.cpp
         capi/menu_sample_tests.cpp
+        capi/opacity_group_tests.cpp
+        capi/press_tests.cpp
         capi/reload_tests.cpp
         capi/scaled_list_tests.cpp
         capi/selector_state_tests.cpp

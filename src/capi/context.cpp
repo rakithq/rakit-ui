@@ -194,6 +194,7 @@ std::expected<Context*, Error> create_context(const rkui_context_desc* desc) noe
                             .textures = settings->textures,
                             .localization = settings->localization,
                             .sounds = settings->sounds,
+                            .group_memory_limit = settings->group_memory_limit,
                         });
     if (!context) {
         MemoryMeter::destroy(*metered);

@@ -532,6 +532,8 @@ static rkui_context* create_ui(rkui_sdl3_gpu_renderer* renderer, game_state* gam
     desc.allocator.deallocate = deallocate;
     desc.diagnostics.report = report;
     desc.index_size = 2;
+    /* The most memory for panels that fade as one picture. */
+    desc.group_memory_limit = (size_t)64 * 1024 * 1024;
     desc.localization.user_data = game;
     desc.localization.lookup = look_up_text;
     if (rkui_desktop_watch_create(&file_watch) != RKUI_OK ||

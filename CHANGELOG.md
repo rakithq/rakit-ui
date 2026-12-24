@@ -3,6 +3,72 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0013-semantic-versioning.md.
 
+## 0.5.0 (2026-12-24)
+
+A page can call the game at the moment of the press, and a panel fades as one
+picture, as in a browser. The source of a game needs no change, because the C
+API only has additions. Before 1.0, a program works only with the minor version
+that it was compiled with, so compile the game again with the new header.
+
+A click on an item of a list can act in a different way. Read "Breaking
+changes" before you update.
+
+### Breaking changes
+
+- **ui:** when a list (`data-for`) gets more or fewer items while the player
+  holds the button down on something in one of its items, the release gives no
+  click ([#85](https://github.com/rakithq/rakit-ui/pull/85)).
+  - Before, the click went to the item that was in that place at the release.
+    When an item before it was gone, that was the wrong item.
+  - The click is lost also when the held item did not move, for example when
+    the game adds an item at the end of the list during the press. Then the
+    player must click again.
+  - This is for the pointer and for the accept button. A checkbox in the list
+    does not change its value either. A button that is not in the list keeps
+    its click.
+  - The number of items includes the ones that `data-if` hides. When `data-if`
+    hides the held item and shows another one in its place, there is also no
+    click.
+  - If a list in your game changes often while the player clicks in it, use
+    `data-on-press` in place of `data-on-click`: it does not wait for the
+    release.
+
+### Features
+
+- **ui:** call a function at the press and at the release of a button, with
+  `data-on-press` and `data-on-release`. A click comes only when the button goes
+  up, and that feels late for a card or a fire button. See
+  [Press, release or click](https://github.com/rakithq/rakit-ui/blob/v0.5.0/docs/web-developers.md#press-release-or-click)
+  ([#85](https://github.com/rakithq/rakit-ui/pull/85))
+- **ui:** fade a panel with `opacity` as one picture, so its parts do not show
+  through each other ([#83](https://github.com/rakithq/rakit-ui/pull/83))
+  - It is off until the game sets `group_memory_limit` in `rkui_context_desc`,
+    for example to 64 MB.
+  - The SDL3 GPU renderer draws these pictures. Your own renderer must draw
+    them before you set the limit: see
+    [Opacity groups](https://github.com/rakithq/rakit-ui/blob/v0.5.0/docs/custom-renderer.md#opacity-groups).
+
+### Changes in existing pages
+
+- `data-on-press` and `data-on-release` call their functions. 0.4.0 ignores
+  them and gives a warning ([#85](https://github.com/rakithq/rakit-ui/pull/85)).
+
+In the C API, `RKUI_EVENT_PRESS` and `RKUI_EVENT_RELEASE` are new events, and
+`rkui_event` does not change ([#85](https://github.com/rakithq/rakit-ui/pull/85)).
+`rkui_context_desc` has the new last field `group_memory_limit`, and
+`rkui_draw_list` has the new last fields `groups` and `group_count`. A language
+binding that has its own copy of these two structs needs the new fields.
+`rkui_draw_group`, `RKUI_MATERIAL_GROUP` and `RKUI_GROUP_SIZE_STEP` are new
+([#83](https://github.com/rakithq/rakit-ui/pull/83)).
+
+### Fixes
+
+- **ui:** fade an `inline-block` or an image in an inline element with
+  `opacity`. Before, it stayed at full opacity ([#83](https://github.com/rakithq/rakit-ui/pull/83))
+- **ui:** give a click the values of the item that the player sees, when
+  `data-if` hides one item of a list and shows another one that looks the same.
+  Before, the function got the values of the hidden item ([#85](https://github.com/rakithq/rakit-ui/pull/85))
+
 ## 0.4.0 (2026-12-22)
 
 CSS animations run, the `background` shorthand works, and pages load faster.

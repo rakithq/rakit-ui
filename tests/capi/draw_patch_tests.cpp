@@ -7,6 +7,7 @@
 #include "test_host.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -25,8 +26,14 @@ constexpr float screen_height = 300.0F;
 // A screen with two bound texts in slots with a background, so that the
 // runs of the texts have commands of their own.
 struct Screen {
-    explicit Screen(std::string_view html, std::string_view css = "")
-        : context(host), ok(start(html, css)) {}
+    explicit Screen(std::string_view html, std::string_view css = "",
+                    std::size_t group_memory_limit = 0)
+        : context(with_limit(host, group_memory_limit)), ok(start(html, css)) {}
+
+    static TestHost& with_limit(TestHost& host, std::size_t limit) {
+        host.group_memory_limit = limit;
+        return host;
+    }
 
     bool start(std::string_view html, std::string_view css) {
         host.files.add("fonts/NotoSans-Regular.ttf",
@@ -359,5 +366,66 @@ TEST_CASE("hovers that restyle children or change sizes give the draw list of a 
         }
         Screen::set_text(screen.first, "Gold 7");
         screen.check_update();
+    }
+}
+
+TEST_CASE("a text change next to, in and under opacity groups gives the draw list of a full "
+          "build") {
+    constexpr std::size_t one_picture = std::size_t{448} * 64 * 4;
+    for (
+        const char* html : {
+            // Before, after and in a group.
+            R"(<p class="slot">{{first}}</p><div class="faded"><p class="slot">A</p></div><p class="slot">{{second}}</p>)",
+            R"(<div class="faded"><p class="slot">{{first}}</p></div><p class="slot">{{second}}</p>)",
+            // A faded element with only the text.
+            R"(<div class="slot"><p class="faded">{{first}}</p></div><p class="slot">{{second}}</p>)",
+            R"(<p class="faded">{{first}}</p><p class="faded">{{second}}</p>)",
+            R"(<div class="faded"><p class="faded">{{first}}</p></div><p>{{second}}</p>)",
+            // Drawn last, so that the text has a command of its own.
+            R"(<div class="slot"><div class="faded"><p class="faded">{{first}}</p></div></div><div class="slot"></div>)",
+            // An inline element with a group, next to changed text.
+            R"(<p>{{first}} <span class="faded back">{{second}}</span> end</p>)",
+            R"(<p class="slot">{{first}} <span class="faded">{{second}}</span> end</p>)",
+            // A text beside another part, which fades without a group.
+            R"(<div class="faded"><p class="slot icon"></p><p class="over right">{{first}}</p></div><p class="slot">{{second}}</p>)",
+            // The number of commands before a group changes. With the small
+            // limit, only the first of the two groups fits.
+            R"(<p class="slot">A <span class="back">{{first}}</span></p><div class="faded"><p class="slot">{{second}}</p></div>)",
+            R"(<p class="slot">A <span class="faded back">{{first}}</span></p><div class="faded"><p class="slot">{{second}}</p></div>)",
+            // Two texts over each other when they are long.
+            R"(<div class="faded"><p class="over">{{first}}</p><p class="over right">{{second}}</p></div>)",
+        }) {
+        for (const std::size_t limit : {std::size_t{64} * 1024 * 1024, one_picture}) {
+            Screen screen(html,
+                          ".faded { opacity: 0.5 } .back { background-color: #800 }"
+                          " .over { position: absolute; left: 0; top: 0 } .right { left: 100px } "
+                          ".icon { width: 30px }",
+                          limit);
+            REQUIRE(screen.ok);
+            for (const char* value : {"Gold 101", "", "A much longer text", "Gold 7", "Gold 8"}) {
+                Screen::set_text(screen.first, value);
+                screen.check_update();
+            }
+            for (const char* value : {"Tin", "", "Copper and more", "Tin"}) {
+                Screen::set_text(screen.second, value);
+                screen.check_update();
+            }
+        }
+    }
+}
+
+TEST_CASE("a new text of its own under opacity draws the same with and without groups") {
+    for (const std::size_t limit : {std::size_t{0}, std::size_t{64} * 1024 * 1024}) {
+        Screen screen(R"(<div class="slot"><p class="faded">{{first}}</p></div>)",
+                      ".faded { opacity: 0.5 }", limit);
+        Screen without(R"(<div class="slot"><p class="faded">{{first}}</p></div>)",
+                       ".faded { opacity: 0.5 }");
+        REQUIRE(screen.ok);
+        REQUIRE(without.ok);
+        Screen::set_text(screen.first, "Gold 9");
+        Screen::set_text(without.first, "Gold 9");
+        screen.check_update();
+        without.check_update();
+        CHECK(screen.drawn() == without.drawn());
     }
 }

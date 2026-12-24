@@ -75,6 +75,8 @@ static rkui_context* create_ui(const rkui_texture_interface* textures) {
     desc.allocator.deallocate = deallocate;
     desc.diagnostics.report = report;
     desc.index_size = 2;
+    /* The most memory for panels that fade as one picture. */
+    desc.group_memory_limit = (size_t)64 * 1024 * 1024;
     desc.textures = *textures;
     if (rkui_desktop_get_file_interface(&desc.files) != RKUI_OK ||
         rkui_context_create(&desc, &context) != RKUI_OK) {
