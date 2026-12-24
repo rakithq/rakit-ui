@@ -46,9 +46,10 @@ and the browser test binds the same values.
   screens: dark blue, orange, round buttons that move on hover and focus
   with transitions). `menu_game.c` and `menu_game.h`: the "game" model, the
   functions, the texts in English, Indonesian and German, and the focus
-  after a screen change. `main.c`: the window, the input, the frame loop,
-  the file watch and the screenshot steps. The fonts come from the browser
-  fixtures.
+  after a screen change. `menu_input.c` and `menu_input.h`: the mouse, the
+  keyboard, the typed text and the gamepads of SDL3, and the window of the
+  Fullscreen setting. `main.c`: the window, the frame loop, the file watch
+  and the screenshot steps. The fonts come from the browser fixtures.
 - **Screens.** Both screens are in `menu.html`. The bound value `screen`
   (`'main'` or `'settings'`) and `data-if` show one screen. The screen
   changes at once.
@@ -75,6 +76,8 @@ and the browser test binds the same values.
   Settings button after Back) with `rkui_set_focus`, then updates again so
   that the draw list shows it. Back with no focus on the settings screen
   (the UI does not use it) closes the settings.
+  The buttons show the focus with `:focus-visible`: after a mouse click on
+  Back, the Settings button has the focus, but it looks as before.
 - **Text on a gamepad.** The name input can get the focus with the gamepad,
   but typing needs a keyboard: there is no on-screen keyboard in milestone 1.
 - **Hot reload.** The program reads its files through a desktop file watch,
@@ -115,6 +118,9 @@ and the browser test binds the same values.
   `setting_changed()` log line. A keyboard test types into the name input.
   A test checks that the draw list right after a screen change already
   shows the new focus.
+- `tests/samples/menu_input_tests.c` gives events of SDL3 to `menu_input.c`
+  and `menu.html`, with the video driver of SDL3 that needs no display: mouse
+  clicks, the wheel, typed text, the edit keys and the Fullscreen setting.
 - The browser test compares the boxes of both screens with Chrome, with the
   text tolerance.
 - The sample rejects bad `--frames` values (CTest, no GPU needed).

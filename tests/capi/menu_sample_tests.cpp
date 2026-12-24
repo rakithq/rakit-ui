@@ -124,6 +124,28 @@ class MenuSample {
         return layout;
     }
 
+    // The computed value of a CSS property of an element, or "(none)".
+    [[nodiscard]] std::string style(std::string_view element_id, std::string_view property) const {
+        std::array<char, 256> buffer{};
+        std::size_t length = 0;
+        if (rkui_element_get_computed_style(context_.get(), find(element_id), property.data(),
+                                            property.size(), buffer.data(), buffer.size(),
+                                            &length) != RKUI_OK ||
+            length > buffer.size()) {
+            return "(none)";
+        }
+        return {buffer.data(), length};
+    }
+
+    // The color and the place of the Settings button after its transitions.
+    [[nodiscard]] std::string settings_button_look() const {
+        if (rkui_update(context_.get(), 1.0F) != RKUI_OK) {
+            return "(no update)";
+        }
+        return style("open-settings", "background-color") + " " +
+               style("open-settings", "transform");
+    }
+
     // The text of an element (textContent), or "(none)".
     [[nodiscard]] std::string text(rkui_element element) const {
         std::array<char, 256> buffer{};
@@ -391,6 +413,26 @@ TEST_CASE("menu sample: the gamepad goes back from the settings and quits") {
     REQUIRE(sample.accept());
     CHECK(sample.game().quit);
     CHECK(sample.diagnostics().empty());
+}
+
+TEST_CASE("menu sample: a click on Back does not give the Settings button the focus style") {
+    MenuSample sample;
+    REQUIRE(sample.load());
+    const std::string look = sample.settings_button_look();
+    REQUIRE(sample.click("open-settings"));
+    REQUIRE(sample.click("back"));
+    REQUIRE(sample.focused("open-settings"));
+    CHECK(sample.settings_button_look() == look);
+}
+
+TEST_CASE("menu sample: the back button of the gamepad gives the Settings button the focus style") {
+    MenuSample sample;
+    REQUIRE(sample.load());
+    const std::string look = sample.settings_button_look();
+    open_settings_with_gamepad(sample);
+    REQUIRE(sample.back());
+    REQUIRE(sample.focused("open-settings"));
+    CHECK(sample.settings_button_look() != look);
 }
 
 TEST_CASE("menu sample: typed text changes the player name on the main menu") {

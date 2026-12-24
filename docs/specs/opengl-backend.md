@@ -127,7 +127,8 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
 
 - `samples/opengl_menu` opens an SDL3 window with an OpenGL context, draws a
   small moving 3D scene with plain OpenGL (with depth test and culling), and
-  shows the page of the menu sample on top with a transparent background. It has
+  shows the page of the menu sample on top with a transparent background. It
+  uses the input code of the menu sample (`menu_input.c`). It has
   `--frames N` and `--screenshot FILE` as the other samples, `--es` for an
   OpenGL ES 3.0 context, and `--time SECONDS` for the time of the screenshot.
 

@@ -4,11 +4,11 @@
  *
  * scene.c is the renderer of the game: boats on a sea, in plain OpenGL. The
  * menu is the page of the menu sample (menu.html), with a background that
- * lets the scene show, and with the same game side (menu_game.c). The OpenGL
- * backend of Rakit UI (rakit_ui_opengl.h) draws the menu in the context and
- * the framebuffer of the game.
+ * lets the scene show, and with the same game side (menu_game.c) and the same
+ * input (menu_input.c). The OpenGL backend of Rakit UI (rakit_ui_opengl.h)
+ * draws the menu in the context and the framebuffer of the game.
  *
- * The mouse, the arrow keys, Tab, Enter and Escape use the menu.
+ * The mouse, the keyboard and a gamepad use the menu.
  *
  *   opengl_menu                      opens a window; close it or choose Quit
  *                                    to stop
@@ -20,6 +20,7 @@
  * "--time SECONDS" first (0 to 60) to draw the screenshot at that time.
  */
 #include "menu_game.h"
+#include "menu_input.h"
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
 #include "rakit_ui_opengl.h"
@@ -31,6 +32,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+
+/* On a PC with two GPUs, the drivers of NVIDIA and AMD for Windows look for
+ * these names in the program, and then use the fast GPU for OpenGL. */
+#ifdef _WIN32
+__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
+__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
+#endif
 
 #define WINDOW_WIDTH 1280
 #define WINDOW_HEIGHT 720
@@ -200,81 +208,16 @@ static int draw(program* target, int width, int height, float time) {
     return 1;
 }
 
-/* Gives a key to the menu. */
-static void handle_key(menu_game* game, const SDL_KeyboardEvent* event) {
-    static const struct {
-        SDL_Keycode key;
-        rkui_nav_direction direction;
-    } arrows[] = {
-        {SDLK_UP, RKUI_NAV_UP},
-        {SDLK_DOWN, RKUI_NAV_DOWN},
-        {SDLK_LEFT, RKUI_NAV_LEFT},
-        {SDLK_RIGHT, RKUI_NAV_RIGHT},
-    };
-    rkui_context* context = game->context;
-    size_t i;
-    if (event->key == SDLK_RETURN || event->key == SDLK_SPACE) {
-        if (!event->repeat) {
-            rkui_accept(context, event->down ? 1 : 0, NULL);
-        }
-        return;
-    }
-    if (!event->down) {
-        return;
-    }
-    if (event->key == SDLK_ESCAPE) {
-        menu_game_back(game);
-    } else if (event->key == SDLK_TAB) {
-        rkui_navigate(context,
-                      (event->mod & SDL_KMOD_SHIFT) != 0 ? RKUI_NAV_PREVIOUS : RKUI_NAV_NEXT, NULL);
-    }
-    for (i = 0; i < SDL_arraysize(arrows); ++i) {
-        if (event->key == arrows[i].key) {
-            rkui_navigate(context, arrows[i].direction, NULL);
-        }
-    }
-}
-
-/* Gives the mouse and the keys of the window to the menu. The UI has pixels,
- * and SDL gives the mouse in window points. */
-static void handle_event(program* target, const SDL_Event* event) {
-    rkui_context* context = target->game.context;
-    const float density = SDL_GetWindowPixelDensity(target->window);
-    switch (event->type) {
-    case SDL_EVENT_KEY_DOWN:
-    case SDL_EVENT_KEY_UP:
-        handle_key(&target->game, &event->key);
-        break;
-    case SDL_EVENT_MOUSE_MOTION:
-        rkui_pointer_move(context, event->motion.x * density, event->motion.y * density, NULL);
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-    case SDL_EVENT_MOUSE_BUTTON_UP:
-        if (event->button.button == SDL_BUTTON_LEFT) {
-            rkui_pointer_move(context, event->button.x * density, event->button.y * density, NULL);
-            rkui_pointer_button(context, RKUI_POINTER_BUTTON_PRIMARY, event->button.down ? 1 : 0,
-                                NULL);
-        }
-        break;
-    case SDL_EVENT_MOUSE_WHEEL:
-        rkui_pointer_wheel(context, 0.0f, event->wheel.y * -48.0f * density, NULL);
-        break;
-    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-        rkui_pointer_leave(context, NULL);
-        break;
-    default:
-        break;
-    }
-}
-
 /* Shows the scene and the menu in the window. It stops after `frames` frames,
  * or with `frames` 0 when the window closes or the player chooses Quit. */
 static int run_window(program* target, int frames) {
     const Uint64 start_ticks = SDL_GetTicksNS();
     Uint64 last_ticks = start_ticks;
+    menu_input input;
     int running = 1;
     int drawn = 0;
     int ok = 1;
+    menu_input_open(&input, target->window);
     while (running && ok) {
         const Uint64 ticks = SDL_GetTicksNS();
         const float delta_time = (float)(ticks - last_ticks) / (float)SDL_NS_PER_SECOND;
@@ -284,11 +227,12 @@ static int run_window(program* target, int frames) {
         int height = 0;
         last_ticks = ticks;
         while (SDL_PollEvent(&event)) {
-            handle_event(target, &event);
+            menu_input_handle_event(&input, &target->game, &event);
             if (event.type == SDL_EVENT_QUIT) {
                 running = 0;
             }
         }
+        menu_input_update(&input, &target->game, delta_time);
         SDL_GetWindowSizeInPixels(target->window, &width, &height);
         if (width > 0 && height > 0) {
             ok = update(target, width, height, delta_time) && draw(target, width, height, time);
@@ -408,7 +352,7 @@ int main(int argc, char** argv) {
         SDL_Log("usage: %s [--es] [--time SECONDS] [--frames N | --screenshot FILE]", argv[0]);
         return 2;
     }
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
+    if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         SDL_Log("cannot start SDL: %s", SDL_GetError());
         return 1;
     }
