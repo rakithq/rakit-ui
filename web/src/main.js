@@ -1,4 +1,7 @@
-// The page: two editors, the drawing of their files, and the list of problems.
+// The page: the examples, two editors for the files of one example, the drawing
+// of these files, and the list of problems.
+import hudCss from "#examples/hud/hud.css";
+import hudHtml from "#examples/hud/hud.html";
 import menuCss from "#samples/menu/menu.css";
 import menuHtml from "#samples/menu/menu.html";
 import boldUrl from "#fonts/NotoSans-Bold.ttf";
@@ -7,8 +10,25 @@ import { Drawing, NoWebGL2Error } from "./drawing.js";
 import { Editor } from "./editor.js";
 import { ProblemList } from "./problems.js";
 
-const example = { "menu.html": menuHtml, "menu.css": menuCss };
-// The paths in the @font-face rules of menu.css.
+// The files of each example, and the description of its drawing.
+const examples = {
+    menu: {
+        html: { path: "menu.html", text: menuHtml },
+        css: { path: "menu.css", text: menuCss },
+        label: "A game menu, drawn by Rakit UI. Use the arrow keys and Enter.",
+    },
+    hud: {
+        html: { path: "hud.html", text: hudHtml },
+        css: { path: "hud.css", text: hudCss },
+        label: "A game HUD, drawn by Rakit UI. The sliders of the game data change it.",
+    },
+};
+const languages = ["html", "css"];
+// The last text of each file with which the example could load.
+for (const each of Object.values(examples)) {
+    each.good = firstTexts(each);
+}
+// The paths in the @font-face rules of the examples.
 const fonts = { "fonts/NotoSans-Regular.ttf": regularUrl, "fonts/NotoSans-Bold.ttf": boldUrl };
 
 // A broken style sheet can have hundreds of problems. The list shows the first
@@ -22,54 +42,120 @@ let problemsChanged = false;
 let isOldPicture = false;
 let drawing;
 
+let example = examples.menu;
+
 const editors = {};
-for (const [path, language] of [
-    ["menu.html", "html"],
-    ["menu.css", "css"],
-]) {
-    editors[path] = new Editor(find(`${language}-editor`), {
-        text: example[path],
+for (const language of languages) {
+    editors[language] = new Editor(find(`${language}-editor`), {
+        files: Object.values(examples).map((each) => [each[language].path, each[language].text]),
         language,
-        label: path,
-        onChange: (text) => change(path, text),
+        onChange: change,
     });
 }
 
-// Draws the changed file, and shows the time from the change to the end of the
-// drawing calls.
-function change(path, text) {
+function firstTexts({ html, css }) {
+    return { html: html.text, css: css.text };
+}
+
+function setFiles(texts) {
+    for (const language of languages) {
+        drawing.setFile(example[language].path, texts[language]);
+    }
+}
+
+// Draws the text of the visitor.
+function change() {
     if (!drawing) {
         return;
     }
+    measure(() => {
+        const texts = { html: editors.html.text, css: editors.css.text };
+        setFiles(texts);
+        if (load(() => drawing.reload())) {
+            example.good = texts;
+        }
+    });
+}
+
+// Shows the time from a change to the end of the drawing calls.
+function measure(action) {
     const start = performance.now();
-    drawing.setFile(path, text);
-    load(() => drawing.reload());
+    action();
     find("time").textContent = `${(performance.now() - start).toFixed(1)} ms`;
 }
 
-function startAgain() {
-    for (const [path, text] of Object.entries(example)) {
-        editors[path].load(text);
-        drawing.setFile(path, text);
+// Shows another example. The visitor's text of each example stays.
+function showExample(name) {
+    example = examples[name];
+    for (const button of find("examples").children) {
+        button.setAttribute("aria-pressed", button.dataset.example === name);
     }
-    load(() => drawing.start());
-    find("time").textContent = "none";
+    for (const language of languages) {
+        const { path } = example[language];
+        editors[language].show(path);
+        find(`${language}-name`).textContent = path;
+    }
+    find("canvas").setAttribute("aria-label", example.label);
+    find("game-data").hidden = example !== examples.hud;
+    find("quit").hidden = true;
+    if (drawing) {
+        loadExample();
+    }
 }
 
-// Runs a load of the page, which reports all problems again, and draws it.
+// Loads the last good texts of the example, so there is always a good drawing.
+// Then it loads the text of the visitor, which can have an error.
+function loadExample() {
+    setFiles(example.good);
+    load(() => drawing.start(example.html.path));
+    find("time").textContent = "none";
+    if (languages.some((language) => editors[language].text !== example.good[language])) {
+        change();
+    }
+}
+
+function startAgain() {
+    for (const language of languages) {
+        editors[language].load(example[language].text);
+    }
+    example.good = firstTexts(example);
+    if (example === examples.hud) {
+        for (const slider of sliders) {
+            slider.value = slider.defaultValue;
+        }
+        setGameData();
+    }
+    loadExample();
+}
+
+// The sliders take the place of the game. The name of each one is the name of
+// its value in the data model.
+const sliders = [...find("game-data").querySelectorAll("input")];
+
+function setGameData() {
+    for (const slider of sliders) {
+        find(`${slider.name}-value`).textContent = slider.value;
+    }
+    drawing.setHud(Object.fromEntries(sliders.map(({ name, value }) => [name, Number(value)])));
+}
+
+// Runs a load of the page, which reports all problems again, and draws it. Gives
+// true when the page could load.
 function load(action) {
     problems.clear();
     const worked = action();
     drawing.draw();
     showProblems(worked);
+    return worked;
 }
 
 function showProblems(worked) {
     isOldPicture = !worked;
     problemsChanged = false;
     const list = problems.all;
-    for (const [path, editor] of Object.entries(editors)) {
-        editor.mark(list.filter(({ file }) => file === path));
+    for (const language of languages) {
+        const { path } = example[language];
+        editors[language].mark(list.filter(({ file }) => file === path));
     }
     const lines = list.slice(0, mostProblems).map(({ isError, file, line, column, text }) => {
         const place = line > 0 ? `${file}:${line}:${column}` : file;
@@ -109,6 +195,16 @@ function showQuit() {
     quitTimer = setTimeout(() => (find("quit").hidden = true), 5000);
 }
 
+for (const button of find("examples").children) {
+    button.addEventListener("click", () => {
+        if (example !== examples[button.dataset.example]) {
+            showExample(button.dataset.example);
+        }
+    });
+}
+
+showExample("menu");
+
 async function start() {
     const files = Object.entries(fonts).map(async ([path, url]) => {
         const response = await fetch(url);
@@ -141,17 +237,18 @@ async function start() {
     for (const [path, bytes] of loaded) {
         created.setFile(path, bytes);
     }
-    for (const [path, text] of Object.entries(example)) {
-        created.setFile(path, text);
-    }
     drawing = created;
     find("version").textContent = drawing.version;
-    // The example loads first, so there is always a good drawing.
-    load(() => drawing.start());
-    for (const [path, editor] of Object.entries(editors)) {
-        if (editor.text !== example[path]) {
-            change(path, editor.text);
-        }
+    setGameData();
+    loadExample();
+    for (const slider of sliders) {
+        slider.addEventListener("input", () =>
+            measure(() => {
+                setGameData();
+                drawing.draw();
+            }),
+        );
+        slider.disabled = false;
     }
     find("start-again").disabled = false;
     find("start-again").addEventListener("click", startAgain);

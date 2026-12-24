@@ -1,0 +1,52 @@
+@font-face { font-family: "Noto Sans"; src: url(fonts/NotoSans-Regular.ttf); }
+@font-face { font-family: "Noto Sans"; src: url(fonts/NotoSans-Bold.ttf); font-weight: bold; }
+
+/* The scene. A game draws its own world here. */
+body { margin: 0; height: 100vh; position: relative; overflow: hidden;
+       font-family: "Noto Sans"; color: #f8fafc;
+       background-image: linear-gradient(to bottom, #1b2a4a, #7c4a6b 45%, #f2955c 62%); }
+.sun { position: absolute; left: 56%; top: 40%; width: 120px; height: 120px;
+       border-radius: 50%; background-color: #ffe0a3;
+       box-shadow: 0 0 90px 30px #ffb86c90; }
+.sea { position: absolute; left: 0; right: 0; bottom: 0; height: 40%;
+       background-image: linear-gradient(to bottom, #35547a, #0b1a30 70%); }
+
+/* The HUD */
+.small { font-size: 13px; font-weight: bold; letter-spacing: 2px; color: #cbd5e1; }
+.number { font-size: 44px; font-weight: bold; line-height: 1;
+          text-shadow: 0 2px 8px #00000090; }
+
+.score { position: absolute; top: 28px; right: 36px;
+         display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+
+.warning { position: absolute; top: 34px; left: 0; right: 0; width: 230px;
+           margin: 0 auto; padding: 8px 0; border-radius: 8px;
+           text-align: center; font-weight: bold; background-color: #b91c1c;
+           animation: pulse 0.8s ease-in-out infinite alternate; }
+@keyframes pulse { from { opacity: 0.55; } to { opacity: 1; } }
+
+.status { position: absolute; left: 36px; right: 36px; bottom: 32px;
+          display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; }
+.hull, .ammo { box-sizing: border-box; padding: 14px 18px; border-radius: 12px;
+               background-color: #0b1220c0; }
+
+.hull { width: 300px; }
+.line { display: flex; justify-content: space-between; align-items: center; }
+.value { font-size: 22px; font-weight: bold; }
+.bar { height: 14px; margin-top: 8px; border-radius: 7px; background-color: #1e293b; }
+.fill { height: 100%; border-radius: 7px; transition: width 0.2s;
+        background-image: linear-gradient(to right, #22c55e, #86efac); }
+.hull.low { box-shadow: 0 0 0 2px #ef4444; }
+.hull.low .fill { background-image: linear-gradient(to right, #dc2626, #f87171); }
+
+.ammo { flex-shrink: 0; display: flex; align-items: center; gap: 12px; }
+.ammo.empty .number { color: #f87171; }
+
+@media (max-width: 600px) {
+  .number { font-size: 30px; }
+  .small { font-size: 11px; letter-spacing: 1px; }
+  .score { top: 14px; right: 16px; }
+  .warning { top: 14px; left: 16px; right: auto; width: 180px; }
+  .status { left: 16px; right: 16px; bottom: 16px; }
+  .ammo { gap: 8px; }
+}

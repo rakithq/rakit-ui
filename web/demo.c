@@ -1,15 +1,17 @@
 /*
- * The web demo: the menu sample on a WebGL 2 canvas, as WebAssembly.
+ * The web demo: the examples of the page on a WebGL 2 canvas, as WebAssembly.
  *
  * It is a small host of Rakit UI. It uses only the public C API, the OpenGL
- * backend and the game side of the menu sample (menu_game.h). The page
- * (src/drawing.js) gives the files, the input and the time, and gets the
- * problems of the files. The page plays no sounds, so there is no sound
- * callback.
+ * backend and the game sides of the examples: the menu sample (menu_game.h) and
+ * the HUD (hud_game.h). Each game side has its own data model, so one context
+ * has both. The page (src/drawing.js) gives the files, the input, the values of
+ * the HUD and the time, and gets the problems of the files. The page plays no
+ * sounds, so there is no sound callback.
  *
  * The functions that the page calls give an rkui_result, or 1 when the UI used
  * the input.
  */
+#include "hud_game.h"
 #include "menu_game.h"
 #include "rakit_ui.h"
 #include "rakit_ui_opengl.h"
@@ -22,11 +24,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static const char html_path[] = "menu.html";
-
 /* The page has one demo, so its state is global. */
 static rkui_opengl_renderer* renderer;
+/* It also has the context and the document of the example that shows. */
 static menu_game game;
+static hud_game hud;
+/* The HTML file of the example that shows. */
+static char html_path[64];
 
 /* ---- The functions of the page (demo_library.js) ---- */
 
@@ -139,13 +143,22 @@ EMSCRIPTEN_KEEPALIVE rkui_result demo_create(void) {
         return result;
     }
     menu_game_reset(&game, "en");
-    return menu_game_attach(&game, context) ? RKUI_OK : RKUI_ERROR_OUT_OF_MEMORY;
+    return menu_game_attach(&game, context) && hud_game_attach(&hud, context)
+               ? RKUI_OK
+               : RKUI_ERROR_OUT_OF_MEMORY;
 }
 
-/* Starts a new game and loads the menu from the files of the page. */
-EMSCRIPTEN_KEEPALIVE rkui_result demo_start(void) {
+/* Starts a new game and loads the example with the HTML file `path` from the
+ * files of the page. The values of the HUD stay. */
+EMSCRIPTEN_KEEPALIVE rkui_result demo_start(const char* path) {
     rkui_context* context = game.context;
-    rkui_result result = rkui_document_unload(context, game.document);
+    const size_t length = strlen(path);
+    rkui_result result;
+    if (length >= sizeof(html_path)) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    memcpy(html_path, path, length + 1);
+    result = rkui_document_unload(context, game.document);
     if (result != RKUI_OK) {
         return result;
     }
@@ -155,10 +168,18 @@ EMSCRIPTEN_KEEPALIVE rkui_result demo_start(void) {
     if (result != RKUI_OK) {
         return result;
     }
-    return rkui_document_load(context, html_path, sizeof(html_path) - 1, &game.document);
+    return rkui_document_load(context, html_path, length, &game.document);
 }
 
-/* Loads the menu and its style sheet again after a change of one of them, and
+/* Sets the values of the HUD, as the code of a game does. The next frame shows
+ * them. */
+EMSCRIPTEN_KEEPALIVE void demo_set_hud(int32_t health, int32_t ammo, int32_t score) {
+    hud.health = health;
+    hud.ammo = ammo;
+    hud.score = score;
+}
+
+/* Loads the example and its style sheet again after a change of one of them, and
  * the game continues. When a file has an error, the old page stays.
  *
  * For a changed style sheet, rkui_file_changed with the path of that file is
@@ -166,7 +187,7 @@ EMSCRIPTEN_KEEPALIVE rkui_result demo_start(void) {
  * and a change of the CSS can cause or correct a problem there, for example a
  * font-family with no font. */
 EMSCRIPTEN_KEEPALIVE rkui_result demo_reload(void) {
-    return rkui_file_changed(game.context, html_path, sizeof(html_path) - 1);
+    return rkui_file_changed(game.context, html_path, strlen(html_path));
 }
 
 /* Updates the UI, and draws it when it changed or when `must_draw` is not 0.

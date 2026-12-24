@@ -19,6 +19,8 @@
 body {
     margin: 0;
     height: 100dvh;
+    /* In a lower window, the page scrolls, and the drawing keeps enough height. */
+    min-height: 480px;
     display: flex;
     flex-direction: column;
     background: var(--background);
@@ -46,8 +48,16 @@ header {
     padding: 0 18px;
     border-bottom: 1px solid var(--line);
 }
-header h1 {
-    margin-right: auto;
+#examples {
+    display: flex;
+    gap: 6px;
+    margin: 0 auto 0 12px;
+}
+#examples [aria-pressed="false"] {
+    color: var(--dim);
+}
+#examples [aria-pressed="true"] {
+    background: #ffffff1c;
 }
 header img {
     display: block;
@@ -169,6 +179,40 @@ main {
     background: var(--panel);
     pointer-events: none;
 }
+#game-data {
+    flex: none;
+    display: flex;
+    align-items: center;
+    gap: 14px 28px;
+    padding: 12px 16px;
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    color: var(--dim);
+}
+#game-data div {
+    flex: 0 1 180px;
+    font-size: 13px;
+}
+#game-data h2 {
+    color: var(--text);
+    font-size: 14px;
+}
+#game-data label {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    font: 12px/1.6 var(--mono);
+}
+#game-data span {
+    color: var(--text);
+}
+#game-data input {
+    width: 100%;
+    margin: 4px 0 0;
+    accent-color: var(--blue);
+}
 code {
     font-family: var(--mono);
 }
@@ -191,22 +235,49 @@ footer .end {
 
 /* In a narrow window, the drawing is above the files. */
 @media (max-width: 800px) {
+    body {
+        height: auto;
+        min-height: 100dvh;
+    }
     main {
         flex-direction: column-reverse;
+        min-height: auto;
     }
     #files {
-        flex: 1 1 50%;
-        min-height: 0;
+        flex: 1 0 300px;
         border-right: 0;
         border-top: 1px solid var(--line);
     }
     #picture {
-        flex: 1 1 50%;
-        min-height: 0;
+        flex: 1 0 auto;
+    }
+    #stage {
+        flex: 1 0 200px;
     }
     header {
-        padding: 0 8px;
+        flex-wrap: wrap;
+        height: auto;
+        padding: 8px;
         gap: 0;
+    }
+    header h1 {
+        margin-right: auto;
+    }
+    #examples {
+        order: 1;
+        flex: 1 0 100%;
+        margin: 0;
+    }
+    #game-data {
+        flex-wrap: wrap;
+        gap: 6px 16px;
+        padding: 8px 16px;
+    }
+    #game-data div {
+        flex: 1 0 100%;
+    }
+    #game-data h2 {
+        display: none;
     }
     header button,
     header a {

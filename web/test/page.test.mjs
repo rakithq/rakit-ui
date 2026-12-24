@@ -1,138 +1,28 @@
-// Opens the built page (npm run build) in Chromium, as a visitor does.
-//
-// CHROMIUM is the path of the browser. Without it, Playwright uses its own
-// browser: npx playwright-core install chromium-headless-shell
+// The page with the game menu, the editors and the problems.
 import assert from "node:assert/strict";
-import { after, afterEach, before, beforeEach, test } from "node:test";
-import { chromium } from "playwright-core";
-import { serve } from "../serve.mjs";
+import { test } from "node:test";
+import {
+    address,
+    browser,
+    color,
+    edit,
+    near,
+    open,
+    page,
+    pageErrors,
+    problems,
+    sent,
+    time,
+    waitFor,
+    write,
+} from "./page.mjs";
 
 const mostKilobytes = 1000;
 const orange = [249, 115, 22];
 const green = [0, 255, 0];
 
-let server;
-let browser;
-let page;
-let address;
-let sent;
-let pageErrors;
-
-before(async () => {
-    server = await serve(0, (path, size) => sent.push({ path, size }));
-    address = `http://127.0.0.1:${server.address().port}`;
-    browser = await chromium.launch({
-        executablePath: process.env.CHROMIUM || undefined,
-        // WebGL 2 in software: a CI runner has no GPU.
-        args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
-    });
-});
-
-after(async () => {
-    await browser?.close();
-    server?.close();
-});
-
-beforeEach(async () => {
-    sent = [];
-    pageErrors = [];
-    await open();
-});
-
-async function open(options = {}) {
-    await page?.context().close();
-    const context = await browser.newContext({
-        viewport: { width: 1440, height: 860 },
-        ...options,
-    });
-    page = await context.newPage();
-    page.on("pageerror", (error) => pageErrors.push(String(error)));
-    page.on("console", (message) => {
-        if (message.type() === "error") {
-            pageErrors.push(message.text());
-        }
-    });
-    await page.goto(address);
-    await page.locator("#message").waitFor({ state: "hidden" });
-}
-
-// Also a file that the Content-Security-Policy of the page stops is an error.
-afterEach(() => assert.deepEqual(pageErrors, []));
-
-const problems = () => page.locator("#problems").innerText();
-const time = () => page.locator("#time").innerText();
-
-// Changes the text of an editor, as a visitor who selects `from` and types `to`.
-async function edit(file, from, to) {
-    const editor = page.getByLabel(file, { exact: true });
-    const line = editor.locator(".cm-line", { hasText: from }).first();
-    await line.evaluate((element, text) => {
-        const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-        const range = document.createRange();
-        const start = element.textContent.indexOf(text);
-        let offset = 0;
-        while (nodes.nextNode()) {
-            const { length } = nodes.currentNode;
-            if (start >= offset && start < offset + length) {
-                range.setStart(nodes.currentNode, start - offset);
-            }
-            const end = start + text.length;
-            if (end > offset && end <= offset + length) {
-                range.setEnd(nodes.currentNode, end - offset);
-            }
-            offset += length;
-        }
-        element.closest(".cm-content").focus();
-        getSelection().removeAllRanges();
-        getSelection().addRange(range);
-    }, from);
-    if (to === "") {
-        await page.keyboard.press("Delete");
-    } else {
-        await page.keyboard.insertText(to);
-    }
-}
-
-// The color of the picture at x, y (CSS px of the canvas).
-async function color(x, y) {
-    const picture = await page.locator("#canvas").screenshot({ scale: "css" });
-    return page.evaluate(
-        async ([base64, left, top]) => {
-            const bytes = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));
-            const image = await createImageBitmap(new Blob([bytes]));
-            const context = new OffscreenCanvas(image.width, image.height).getContext("2d");
-            context.drawImage(image, 0, 0);
-            return [...context.getImageData(left, top, 1, 1).data].slice(0, 3);
-        },
-        [picture.toString("base64"), x, y],
-    );
-}
-
 // The left end of the Play button, where its gradient starts.
 const playButton = () => color(68, 226);
-
-function near(actual, expected) {
-    return actual.every((value, index) => Math.abs(value - expected[index]) <= 6);
-}
-
-// The input of the drawing has its effect in the next frame, so a check after it
-// must wait.
-async function waitFor(check, text) {
-    for (let tries = 0; tries < 50; ++tries) {
-        if (await check()) {
-            return;
-        }
-        await page.waitForTimeout(100);
-    }
-    assert.fail(text);
-}
-
-// Replaces the text of a file.
-async function write(file, text) {
-    await page.getByLabel(file, { exact: true }).click();
-    await page.keyboard.press("ControlOrMeta+a");
-    await page.keyboard.insertText(text);
-}
 
 test("the first visit draws the menu, and is below the size limit", async () => {
     assert.ok(near(await playButton(), orange), `the Play button is ${await playButton()}`);
@@ -256,7 +146,7 @@ test("an error in the program shows a message", async () => {
     await edit("menu.css", "#f97316", "#00ff00");
     await page.getByText("The demo stopped because of an error.").waitFor();
     assert.match(pageErrors.join(), /a test error/);
-    pageErrors = [];
+    pageErrors.length = 0;
 });
 
 test("a page at the largest depth of the library fits in the stack of the program", async () => {
