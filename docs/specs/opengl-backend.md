@@ -76,15 +76,16 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
 
 ### OpenGL
 
-- The backend uses only what OpenGL 3.3 core and OpenGL ES 3.0 both have, with
-  the same code for both. So it moves the start of the vertex attributes in
+- The backend draws only with what OpenGL 3.3 core and OpenGL ES 3.0 both have,
+  with the same code for both. So it moves the start of the vertex attributes in
   place of `glDrawElementsBaseVertex`, and maps no buffer.
 - `_upload` and `_draw` save each state that they change and put it back. They
   also set each state that can change their pixels, for example the color
   mask, the culling, the depth and stencil tests, the sampler object, the
   unpack settings and, on desktop OpenGL, the polygon mode and
   `GL_FRAMEBUFFER_SRGB`. Where the context can have blend settings and color
-  masks for each draw buffer, the backend saves those of each one.
+  masks for each draw buffer, the backend saves those of each one, also when an
+  extension gives them. An extension with a missing function is as no extension.
 - The colors go to the framebuffer with no sRGB conversion, as in the SDL3 GPU
   backend. OpenGL ES cannot turn the conversion off, so the guide tells the
   host to bind a framebuffer that is not sRGB there.
@@ -117,8 +118,10 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
 
 - `backends/common` gets the code that calls no graphics API: the scissor rules
   and the picture sizes, the uniform blocks, the copy of the draw list with its
-  groups, and the queue of texture updates. The SDL3 GPU backend uses it too,
-  and its public interface and its pixels do not change.
+  groups, the queue of texture updates, and the choice of the pictures of the
+  groups. The SDL3 GPU backend uses it too, and its public interface and its
+  pixels do not change. One error in it goes: it could draw with a texture that
+  the library had destroyed. Now it draws nothing until the next upload.
 
 ### Sample
 
@@ -145,6 +148,8 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
   the color channels of the vertices, the images and the uniform data.
 - State: a test gives each state an unusual value, draws, and finds the same
   pixels as before and the same state after.
+- The tests run three times: with the oldest versions, with the newest versions
+  of Mesa, and with the oldest versions and no extensions.
 - No context: a test takes the context away during `rkui_update` and the
   destruction of a document, and gives it back for the renderer.
 - Other cases: a second frame with `changed` 0, a texture that changes between

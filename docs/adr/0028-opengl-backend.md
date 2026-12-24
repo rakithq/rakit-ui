@@ -16,8 +16,9 @@ window library.
 ## Decision
 
 1. A second backend, `backends/opengl`, for desktop OpenGL 3.3 core and later
-   and for OpenGL ES 3.0 and later. It uses only what both have, so there is
-   one path in the code. OpenGL ES brings the backend to devices that have no
+   and for OpenGL ES 3.0 and later. It draws only with what both have, so
+   there is one path in the code of the draws. Only the code that saves the
+   state of the engine looks at the version and the extensions. OpenGL ES brings the backend to devices that have no
    desktop OpenGL. OpenGL on macOS stays out
    ([ADR 0016](0016-macos-through-ci.md)).
 
@@ -52,8 +53,8 @@ window library.
    written by hand for OpenGL.
 
 8. The code that calls no graphics API moves to `backends/common`: the scissor
-   rules, the uniform blocks, the copy of the draw list and the queue of
-   texture updates. A Vulkan backend will need the same code.
+   rules, the uniform blocks, the copy of the draw list, the queue of texture
+   updates and the choice of the pictures of the opacity groups. A Vulkan backend will need the same code.
 
 9. CI draws with Mesa in software, with no window, and compares the pixels with
    the Chrome images that the CPU copy of the shaders is compared with.
@@ -71,6 +72,9 @@ window library.
 - In WebGL 2, the index 65535 always starts a new shape. A host there sets
   `index_size` to 4.
 - The pictures of the two backends are the same, but for some pixels at the
-  edges of large, turned or scaled letters. The glyph shader uses the derivatives of the GPU,
-  which has them for blocks of 2 x 2 pixels. OpenGL counts the rows from the
-  bottom, so it can take the value from the other row of a block.
+  edges of large, turned or scaled letters. The glyph shader uses the
+  derivatives of the GPU, which has them for blocks of 2 x 2 pixels. OpenGL
+  counts the rows from the bottom, so it can take the value from the other row
+  of a block.
+- The SDL3 GPU backend draws nothing after the library destroyed a texture,
+  until the next upload. Before, it could use the texture that was gone.

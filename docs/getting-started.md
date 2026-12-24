@@ -493,8 +493,10 @@ rkui_opengl_renderer_draw(renderer, width, height);
   to put the UI on a screen in the 3D world.
 - The renderer sets the OpenGL state that it needs and puts yours back. You do
   not have to turn off your depth test or your culling. In a compatibility
-  profile, turn off the alpha test and the polygon stipple: OpenGL 3.3 core does
-  not have them.
+  profile, turn off the alpha test and the polygon stipple, and use one polygon
+  mode for both sides.
+- When `upload` gives `RKUI_ERROR_OUT_OF_MEMORY`, `draw` draws nothing. The next
+  frame uploads all again.
 - The colors need no sRGB conversion. On desktop OpenGL, the renderer turns
   `GL_FRAMEBUFFER_SRGB` off for its draws. OpenGL ES cannot turn it off: bind a
   framebuffer there that is not sRGB.
