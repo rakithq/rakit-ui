@@ -126,12 +126,6 @@ add_library(rakit_ui_scaled_list STATIC "${PROJECT_SOURCE_DIR}/samples/text/scal
 target_include_directories(rakit_ui_scaled_list PUBLIC "${PROJECT_SOURCE_DIR}/samples/text")
 target_link_libraries(rakit_ui_scaled_list PUBLIC rakit::ui)
 
-# The scissor rule of the SDL3 GPU backend. It needs no SDL, so all builds test
-# it, also the ones without the backend.
-add_library(rakit_ui_scissor STATIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu/scissor.c")
-target_include_directories(rakit_ui_scissor PUBLIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu")
-target_link_libraries(rakit_ui_scissor PUBLIC rakit::ui)
-
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
@@ -187,11 +181,12 @@ rakit_add_test(rakit_ui_unit_tests
         unit/layout_tests.cpp
         unit/length_formulas_tests.cpp
         unit/math_operations_tests.cpp
+        unit/pictures_tests.cpp
         unit/scissor_tests.cpp
         unit/spatial_navigation_tests.cpp
         unit/track_lists_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host
-        rakit_ui_scissor)
+        rakit_ui_backend_common)
 # The bits that rkui_get_build_options() must give for the CMake options of
 # this build.
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "stb")
@@ -272,3 +267,35 @@ _rakit_ui_build_option_test(rakit_ui_build_option_conflict user_config.h
     "-DRAKIT_EXTRA_DEFINES=RKUI_CMAKE_TEXT_RASTERIZER=RKUI_TEXT_RASTERIZER_FREETYPE")
 _rakit_ui_build_option_test(rakit_ui_build_option_bad_value user_config_bad_value.h
     "RKUI_TEXT_RASTERIZER must be RKUI_TEXT_RASTERIZER_FREETYPE or RKUI_TEXT_RASTERIZER_STB")
+
+# The OpenGL backend, drawn with no window: EGL and Mesa, which draws in
+# software. The tests need Linux and the EGL files.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenGL COMPONENTS EGL)
+endif()
+if(OpenGL_EGL_FOUND)
+    rakit_add_test(rakit_ui_opengl_tests
+        SOURCES opengl/opengl_tests.cpp support/opengl_context.cpp
+        LIBRARIES rakit::ui_opengl rakit_ui_test_host OpenGL::EGL)
+    # The oldest versions that the backend supports.
+    # One test asks for more memory than there is: the address sanitizer must
+    # give null then, as malloc does.
+    set(_mesa_software LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=allocator_may_return_null=1)
+    set_tests_properties(rakit_ui_opengl_tests PROPERTIES ENVIRONMENT
+        "${_mesa_software};MESA_GL_VERSION_OVERRIDE=3.3;MESA_GLES_VERSION_OVERRIDE=3.0")
+    # The newest versions of Mesa, which have more states.
+    add_test(NAME rakit_ui_opengl_latest_tests COMMAND rakit_ui_opengl_tests)
+    set_tests_properties(rakit_ui_opengl_latest_tests PROPERTIES ENVIRONMENT "${_mesa_software}")
+    # The oldest versions, with no extension that the backend uses.
+    set(_extensions -GL_ARB_draw_buffers_blend -GL_OES_draw_buffers_indexed
+        -GL_EXT_draw_buffers_indexed -GL_ARB_clip_control -GL_EXT_clip_control
+        -GL_ARB_sample_shading -GL_OES_sample_shading -GL_ARB_ES3_compatibility
+        -GL_EXT_depth_bounds_test)
+    list(JOIN _extensions " " _extensions)
+    add_test(NAME rakit_ui_opengl_plain_tests COMMAND rakit_ui_opengl_tests)
+    set_tests_properties(rakit_ui_opengl_plain_tests PROPERTIES ENVIRONMENT
+        "${_mesa_software};MESA_GL_VERSION_OVERRIDE=3.3;MESA_GLES_VERSION_OVERRIDE=3.0;MESA_EXTENSION_OVERRIDE=${_extensions}")
+    if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
+        target_compile_definitions(rakit_ui_opengl_tests PRIVATE RAKIT_UI_TEST_HINTING)
+    endif()
+endif()

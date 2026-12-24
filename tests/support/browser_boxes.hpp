@@ -2,6 +2,10 @@
 // for the same HTML and CSS (scripts/record-browser-boxes.sh).
 #pragma once
 
+#include "draw_list_image.hpp"
+#include "rakit_ui.h"
+
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -41,6 +45,24 @@ struct ImageScore {
     int worst = 0;
 };
 
+// A renderer that draws the image of a fixture in place of the copy of the
+// reference shaders on the CPU (draw_list_image.hpp).
+class ImageRenderer {
+  public:
+    ImageRenderer() = default;
+    ImageRenderer(const ImageRenderer&) = delete;
+    ImageRenderer& operator=(const ImageRenderer&) = delete;
+    ImageRenderer(ImageRenderer&&) = delete;
+    ImageRenderer& operator=(ImageRenderer&&) = delete;
+    virtual ~ImageRenderer() = default;
+
+    // The textures of the renderer, for the context of the fixture.
+    virtual rkui_texture_interface textures() = 0;
+    // Draws `draw_list` as draw_image() does.
+    virtual GrayImage draw(const rkui_draw_list& draw_list, std::uint32_t width,
+                           std::uint32_t height) = 0;
+};
+
 // What compare_image_with_browser() compares.
 struct ImageOptions {
     // CSS px more on each side of the border box that also count, for an
@@ -50,6 +72,9 @@ struct ImageOptions {
     // scale of the draw list, as a host with a high pixel density scales it.
     // The Chrome image is <name>@<scale>.chrome.pgm when it is not 1.
     float scale = 1.0F;
+    // The renderer that draws the fixture, with opacity groups. Null: the
+    // copy of the shaders on the CPU, with no groups.
+    ImageRenderer* renderer = nullptr;
 };
 
 // Loads the fixture tests/browser/<name>.html as compare_with_browser() does,

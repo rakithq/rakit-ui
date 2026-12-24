@@ -168,8 +168,8 @@ float shape_coverage_0(vec2 p_3)
 
 vec2 image_size_0()
 {
-    uint width_0;
-    uint height_0;
+    int width_0;
+    int height_0;
     ((width_0) = textureSize((image_0), 0).x), ((height_0) = textureSize((image_0), 0).y);
     return vec2(float(width_0), float(height_0));
 }

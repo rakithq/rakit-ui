@@ -403,13 +403,24 @@ TestHost& with_localization(TestHost& host, FixtureData& data) {
     return host;
 }
 
+// Gives a host the textures of a renderer and memory for its opacity groups.
+TestHost& with_renderer(TestHost& host, const rkui_texture_interface* textures) {
+    if (textures != nullptr) {
+        constexpr std::size_t group_memory_limit = std::size_t{64} * 1024 * 1024;
+        host.renderer_textures = textures;
+        host.group_memory_limit = group_memory_limit;
+    }
+    return host;
+}
+
 // A fixture loaded into a context, with the viewport of its boxes file (or
 // of another file of Chrome data that starts with the viewport).
 class LoadedFixture {
   public:
-    explicit LoadedFixture(std::string_view name, std::string_view data = ".boxes.txt")
+    explicit LoadedFixture(std::string_view name, std::string_view data = ".boxes.txt",
+                           const rkui_texture_interface* textures = nullptr)
         : folder_(RAKIT_UI_BROWSER_DIR), data_(folder_, name),
-          context_(with_localization(host_, data_)) {
+          context_(with_renderer(with_localization(host_, data_), textures)) {
         const std::optional<std::string> boxes =
             read_file(folder_ / (std::string(name) + std::string(data)));
         const std::filesystem::path page =
@@ -672,7 +683,12 @@ void write_gray_image(const std::string& path, const GrayImage& image) {
 
 ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id,
                                       const ImageOptions& options) {
-    const LoadedFixture fixture(name);
+    rkui_texture_interface renderer_textures{};
+    if (options.renderer != nullptr) {
+        renderer_textures = options.renderer->textures();
+    }
+    const LoadedFixture fixture(name, ".boxes.txt",
+                                options.renderer != nullptr ? &renderer_textures : nullptr);
     if (!fixture.error().empty()) {
         return {.error = fixture.error(), .score = 0.0};
     }
@@ -734,7 +750,10 @@ ImageScore compare_image_with_browser(std::string_view name, std::string_view el
     list.vertices = vertices.data();
     list.commands = commands.data();
     list.clips = clips.empty() ? nullptr : clips.data();
-    const GrayImage image = draw_image(list, fixture.textures(), chrome->width, chrome->height);
+    const GrayImage image =
+        options.renderer != nullptr
+            ? options.renderer->draw(list, chrome->width, chrome->height)
+            : draw_image(list, fixture.textures(), chrome->width, chrome->height);
     write_gray_image(image_name + ".rakit.pgm", image);
     rkui_element element = 0;
     rkui_element_layout layout{};

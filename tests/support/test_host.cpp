@@ -293,7 +293,7 @@ rkui_context_desc TestHost::context_desc() noexcept {
     desc.allocator = allocator.interface();
     desc.files = files.interface();
     desc.diagnostics = diagnostics.interface();
-    desc.textures = textures.interface();
+    desc.textures = renderer_textures != nullptr ? *renderer_textures : textures.interface();
     desc.localization = localization;
     desc.sounds = sounds;
     desc.group_memory_limit = group_memory_limit;

@@ -124,14 +124,15 @@ def main(names):
     folder = os.path.join(root, "tests", "browser")
     status = 0
     with tempfile.TemporaryDirectory() as work:
-        # The copy is in a new folder with the style sheets and the fonts of
-        # the fixtures, so that its relative links still work.
+        # The copy is in a new folder with the style sheets, the fonts and the
+        # images of the fixtures, so that its relative links still work.
         page = os.path.join(work, "page")
         os.mkdir(page)
         for entry in os.listdir(folder):
             if entry.endswith(".css"):
                 shutil.copy(os.path.join(folder, entry), page)
-        shutil.copytree(os.path.join(folder, "fonts"), os.path.join(page, "fonts"))
+        for kind in ("fonts", "images"):
+            shutil.copytree(os.path.join(folder, kind), os.path.join(page, kind))
         for argument in names:
             name, _, scale_text = argument.partition("@")
             try:

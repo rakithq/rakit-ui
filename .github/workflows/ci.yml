@@ -61,7 +61,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Ninja and the compiler (Linux)
+      # The tests of the OpenGL backend draw in software, with Mesa and EGL.
+      - name: Install Ninja, the compiler and OpenGL (Linux)
         if: runner.os == 'Linux'
         timeout-minutes: 10
         env:
@@ -70,7 +71,8 @@ jobs:
           missing=""
           command -v ninja >/dev/null || missing="$missing ninja-build"
           command -v "$CC" >/dev/null || missing="$missing $CC"
-          if [ -n "$missing" ]; then sh scripts/install-packages.sh $missing; fi
+          sh scripts/install-packages.sh $missing \
+            libegl-dev libgl-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri
 
       - name: Install Ninja (macOS)
         if: runner.os == 'macOS'
@@ -107,6 +109,11 @@ jobs:
         if: matrix.extra-preset
         run: cmake --workflow --preset ${{ matrix.extra-preset }}
 
+      # Without EGL, the configure step skips these tests.
+      - name: Check that the OpenGL tests were built (Linux)
+        if: runner.os == 'Linux'
+        run: test -x build/${{ matrix.preset }}/tests/rakit_ui_opengl_tests
+
       - name: Install clang-tidy
         if: matrix.clang-tidy
         run: |
@@ -119,6 +126,8 @@ jobs:
         run: sh scripts/run-clang-tidy.sh build/${{ matrix.preset }}
 
   samples:
+    # Branch protection rules use this name. The job also runs the OpenGL
+    # sample.
     name: Linux SDL3 backend and samples (build only)
     runs-on: ubuntu-24.04
     env:
@@ -133,6 +142,13 @@ jobs:
       - name: Set the SDL3 folder
         run: echo "SDL3_ROOT=$RUNNER_TEMP/sdl3" >> "$GITHUB_ENV"
 
+      # SDL3 has OpenGL and EGL only when it finds their headers.
+      - name: Install OpenGL
+        timeout-minutes: 10
+        run: >-
+          sh scripts/install-packages.sh
+          libegl-dev libgl-dev libgles-dev libopengl-dev libegl-mesa0 libgl1-mesa-dri
+
       # Ubuntu 24.04 has no SDL3 package, so build the pinned release once and
       # keep it in the cache.
       - name: Cache SDL3
@@ -140,7 +156,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ env.SDL3_ROOT }}
-          key: sdl3-${{ env.SDL_TAG }}-ubuntu-24.04-gcc-14
+          key: sdl3-${{ env.SDL_TAG }}-ubuntu-24.04-gcc-14-opengl
 
       - name: Build SDL3
         if: steps.sdl3-cache.outputs.cache-hit != 'true'
@@ -157,8 +173,8 @@ jobs:
         with:
           key: samples-ubuntu-24.04-gcc-14
 
-      # The runner has no GPU, so the job builds the samples but does not run
-      # them.
+      # The runner has no GPU, so the job builds the samples of the SDL3 GPU
+      # backend but does not run them.
       - name: Configure, build and test
         run: cmake --workflow --preset ci-samples
 
@@ -168,8 +184,9 @@ jobs:
       - name: Check the generated reference shaders
         run: |
           sh scripts/generate-reference-shaders.sh build/ci-samples/_deps/rakit_ui_slang-src/bin/slangc
-          git diff --exit-code -- backends/sdl3_gpu/shaders
-          untracked=$(git ls-files --others --exclude-standard -- backends/sdl3_gpu/shaders)
+          git diff --exit-code -- backends/sdl3_gpu/shaders backends/opengl/shaders
+          untracked=$(git ls-files --others --exclude-standard -- \
+            backends/sdl3_gpu/shaders backends/opengl/shaders)
           if [ -n "$untracked" ]; then
             echo "Generated shaders that are not in the repository:"
             echo "$untracked"
@@ -191,6 +208,20 @@ jobs:
       # Without SDL3, the configure step only warns and skips the samples.
       - name: Check that the sample was built
         run: test -x build/ci-samples/samples/first_box
+
+      # Mesa draws the OpenGL sample in software, with no window.
+      - name: Run the OpenGL sample
+        timeout-minutes: 5
+        working-directory: build/ci-samples/samples
+        env:
+          SDL_VIDEO_DRIVER: offscreen
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          for api in "" --es; do
+            ./opengl_menu $api --frames 5
+            ./opengl_menu $api --time 1 --screenshot "$RUNNER_TEMP/opengl_menu$api.png"
+            test -s "$RUNNER_TEMP/opengl_menu$api.png"
+          done
 
   # MSVC accepts less C than GCC and Clang, so the backend and the samples
   # must also compile with it. The runner has no GPU and the backend has no
@@ -251,8 +282,10 @@ jobs:
       # Without SDL3, the configure step only warns and skips the samples.
       - name: Check that the sample was built
         run: |
-          if (-not (Test-Path build/ci-samples/samples/first_box.exe)) {
-            throw "build/ci-samples/samples/first_box.exe was not built"
+          foreach ($sample in "first_box", "opengl_menu") {
+            if (-not (Test-Path "build/ci-samples/samples/$sample.exe")) {
+              throw "build/ci-samples/samples/$sample.exe was not built"
+            }
           }
 
       # The backend does not use the HLSL references, so only this step finds

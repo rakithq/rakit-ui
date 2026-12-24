@@ -50,7 +50,7 @@ add_custom_command(TARGET styles POST_BUILD
 # The menu sample: a main menu and a settings screen from one HTML file and
 # one CSS file, with the fonts of the browser fixtures. menu_game.c is the
 # game side, which the flow test of the C API also uses.
-add_executable(menu menu/main.c menu/menu_game.c menu/menu_sounds.c)
+add_executable(menu menu/main.c menu/menu_game.c menu/menu_input.c menu/menu_sounds.c)
 target_link_libraries(menu PRIVATE rakit::ui rakit::ui_desktop rakit::ui_sdl3_gpu)
 add_dependencies(menu sample_fonts)
 add_custom_command(TARGET menu POST_BUILD
@@ -61,6 +61,22 @@ add_custom_command(TARGET menu POST_BUILD
         "${CMAKE_CURRENT_SOURCE_DIR}/menu/sounds" "$<TARGET_FILE_DIR:menu>/sounds"
     VERBATIM)
 
+set(samples first_box text styles menu)
+
+# The OpenGL menu sample: the menu over a 3D scene of plain OpenGL, with the
+# files of the menu sample. The library does not support OpenGL on macOS
+# (docs/adr/0016-macos-through-ci.md).
+if(NOT APPLE)
+    add_executable(opengl_menu opengl_menu/main.c opengl_menu/scene.c menu/menu_game.c
+        menu/menu_input.c)
+    target_include_directories(opengl_menu PRIVATE menu)
+    target_link_libraries(opengl_menu PRIVATE rakit::ui rakit::ui_desktop rakit::ui_opengl
+        SDL3::SDL3)
+    # The menu sample copies menu.html, menu.css and the fonts.
+    add_dependencies(opengl_menu menu)
+    list(APPEND samples opengl_menu)
+endif()
+
 # Windows finds a DLL next to the program, so the SDL3 DLL goes next to the
 # samples. Without it, a sample does not start, and each sample test runs
 # until its timeout. One target copies the DLL for all samples: they are in
@@ -70,9 +86,25 @@ if(WIN32)
         COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "$<TARGET_FILE:SDL3::SDL3>" "$<TARGET_FILE_DIR:first_box>"
         VERBATIM)
-    foreach(sample IN ITEMS first_box text styles menu)
+    foreach(sample IN LISTS samples)
         add_dependencies(${sample} rakit_ui_samples_sdl3_dll)
     endforeach()
+endif()
+
+# The input of both menu samples, with events of SDL3 and no display.
+if(RAKIT_UI_BUILD_TESTS)
+    add_executable(rakit_ui_menu_input_tests menu/menu_game.c menu/menu_input.c
+        "${PROJECT_SOURCE_DIR}/tests/samples/menu_input_tests.c")
+    target_include_directories(rakit_ui_menu_input_tests PRIVATE menu)
+    target_link_libraries(rakit_ui_menu_input_tests PRIVATE rakit::ui rakit::ui_desktop SDL3::SDL3)
+    # The menu sample copies menu.html, menu.css and the fonts.
+    add_dependencies(rakit_ui_menu_input_tests menu)
+    add_test(NAME rakit_ui_menu_input_tests COMMAND rakit_ui_menu_input_tests)
+    set_tests_properties(rakit_ui_menu_input_tests PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy"
+        TIMEOUT 60)
+    if(WIN32)
+        add_dependencies(rakit_ui_menu_input_tests rakit_ui_samples_sdl3_dll)
+    endif()
 endif()
 
 # --frames takes digits only, from 1 to 100000. A sample checks it before it
@@ -83,7 +115,7 @@ if(RAKIT_UI_BUILD_TESTS)
         set_tests_properties(${sample}_frames_rejects_${name} PROPERTIES
             PASS_REGULAR_EXPRESSION "the frames must be from 1 to 100000" TIMEOUT 10)
     endfunction()
-    foreach(sample IN ITEMS first_box text styles menu)
+    foreach(sample IN LISTS samples)
         add_frames_test(${sample} zero "0")
         add_frames_test(${sample} too_many "100001")
         add_frames_test(${sample} letter_after "5x")

@@ -31,10 +31,12 @@ button { font-family: inherit; color: inherit; border: 0; }
         background-color: var(--button);
         transition: background-color 0.2s, color 0.2s, transform 0.2s; }
 .item:hover { background-color: var(--button-hover); transform: translateX(12px); }
-.item:focus { background-color: var(--ink); color: var(--dark); transform: translateX(12px); }
+/* The keyboard and the gamepad show which button has the focus. After a click
+   of the mouse, the button looks as before. */
+.item:focus-visible { background-color: var(--ink); color: var(--dark); transform: translateX(12px); }
 .item:active { background-color: var(--orange-light); color: var(--dark); }
 .primary { background-image: linear-gradient(to right, var(--orange), var(--orange-dark)); color: var(--dark); }
-.primary:focus { background-image: linear-gradient(to right, #fb923c, var(--orange)); }
+.primary:focus-visible { background-image: linear-gradient(to right, #fb923c, var(--orange)); }
 .status { margin-top: 20px; font-size: 16px; color: var(--orange-light); }
 .news { display: flex; flex-direction: column; justify-content: flex-end; gap: 16px; width: 380px;
         margin-left: auto; padding-bottom: 40px; }
@@ -58,7 +60,7 @@ button { font-family: inherit; color: inherit; border: 0; }
 .back { font-size: 16px; font-weight: bold; padding: 8px 20px; border-radius: 6px;
         background-color: var(--button); transition: background-color 0.15s, color 0.15s; }
 .back:hover { background-color: var(--button-hover); }
-.back:focus { background-color: var(--ink); color: var(--dark); }
+.back:focus-visible { background-color: var(--ink); color: var(--dark); }
 .panel { flex-grow: 1; min-height: 0; margin: 0 64px 24px 64px; padding: 0 16px 16px 16px;
          overflow-y: auto; border-radius: 12px; background-color: var(--panel); accent-color: var(--orange); }
 .section { font-size: 20px; font-weight: bold; color: var(--orange-light); padding: 16px 0 6px 0; }
@@ -78,7 +80,7 @@ input[type=range] { width: 220px; }
             transition: background-color 0.15s, color 0.15s; }
 .language:hover { background-color: var(--button-hover); }
 .language.selected { color: var(--orange-light); font-weight: bold; }
-.language:focus { background-color: var(--ink); color: var(--dark); }
+.language:focus-visible { background-color: var(--ink); color: var(--dark); }
 
 /* Sounds: the game plays the file sounds/NAME.wav for each name. */
 button { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "ui_press"; }
