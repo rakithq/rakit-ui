@@ -278,7 +278,9 @@ if(OpenGL_EGL_FOUND)
         SOURCES opengl/opengl_tests.cpp support/opengl_context.cpp
         LIBRARIES rakit::ui_opengl rakit_ui_test_host OpenGL::EGL)
     # The oldest versions that the backend supports.
-    set(_mesa_software LIBGL_ALWAYS_SOFTWARE=1)
+    # One test asks for more memory than there is: the address sanitizer must
+    # give null then, as malloc does.
+    set(_mesa_software LIBGL_ALWAYS_SOFTWARE=1 ASAN_OPTIONS=allocator_may_return_null=1)
     set_tests_properties(rakit_ui_opengl_tests PROPERTIES ENVIRONMENT
         "${_mesa_software};MESA_GL_VERSION_OVERRIDE=3.3;MESA_GLES_VERSION_OVERRIDE=3.0")
     # The newest versions of Mesa, which have more states.
