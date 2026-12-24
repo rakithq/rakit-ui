@@ -70,6 +70,19 @@
       "inherits": "debug",
       "cacheVariables": { "RAKIT_UI_BUILD_SAMPLES": "ON" }
     },
+    {
+      "name": "web-demo",
+      "displayName": "The WebAssembly program of the web demo (needs Emscripten in EMSDK)",
+      "inherits": ["base", "ci"],
+      "toolchainFile": "$env{EMSDK}/upstream/emscripten/cmake/Modules/Platform/Emscripten.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_FLAGS_RELEASE": "-Oz -DNDEBUG -flto",
+        "CMAKE_CXX_FLAGS_RELEASE": "-Oz -DNDEBUG -flto",
+        "RAKIT_UI_BUILD_TESTS": "OFF",
+        "RAKIT_UI_BUILD_WEB_DEMO": "ON"
+      }
+    },
     { "name": "ci-sanitize", "inherits": ["ci", "sanitize"] },
     { "name": "ci-sanitize-msvc", "inherits": ["ci", "sanitize-msvc"] },
     { "name": "ci-release", "inherits": ["ci", "release"] },
@@ -96,7 +109,8 @@
     { "name": "ci-release", "configurePreset": "ci-release" },
     { "name": "ci-release-stb", "configurePreset": "ci-release-stb" },
     { "name": "samples", "configurePreset": "samples" },
-    { "name": "ci-samples", "configurePreset": "ci-samples" }
+    { "name": "ci-samples", "configurePreset": "ci-samples" },
+    { "name": "web-demo", "configurePreset": "web-demo", "targets": ["rakit_ui_web_demo"] }
   ],
   "testPresets": [
     {

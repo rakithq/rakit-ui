@@ -409,6 +409,51 @@ jobs:
             -DRAKIT_UI_BUILD_TESTS=OFF -DRAKIT_WARNINGS_AS_ERRORS=ON
           cmake --build build/web --target rakit_ui rakit_ui_opengl
 
+  # The page of the web demo in Chromium. Chromium draws in software, because
+  # the runner has no GPU. The job publishes nothing.
+  web-demo:
+    name: Web demo (Chromium)
+    runs-on: ubuntu-24.04
+    env:
+      EMSDK_TAG: 7.0.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja
+        timeout-minutes: 10
+        run: command -v ninja || sh scripts/install-packages.sh ninja-build
+
+      - name: Install Emscripten
+        timeout-minutes: 10
+        run: |
+          git clone --depth 1 --branch "$EMSDK_TAG" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_TAG"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_TAG"
+
+      - name: Build the WebAssembly program
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          cmake --preset web-demo
+          cmake --build --preset web-demo
+
+      - name: Build the page
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      # The version of playwright-core gives the version of the browser.
+      - name: Install Chromium
+        timeout-minutes: 10
+        working-directory: web
+        run: npx playwright-core install --only-shell chromium
+
+      # One of the tests fails when the full download is above the size limit.
+      - name: Test the page
+        timeout-minutes: 10
+        working-directory: web
+        run: npm test
+
   format:
     name: Format (clang-format)
     runs-on: ubuntu-24.04
