@@ -3,10 +3,12 @@
 Rakit UI draws game menus and HUDs from HTML and CSS files, with no browser
 and no JavaScript. The game loads the files, binds its values and functions
 by name, sends input, and gets a draw list for each frame. The game draws
-this list with its own renderer, or with the SDL3 GPU backend of the library.
+this list with its own renderer, or with one of the backends of the library:
+OpenGL (3.3 core and ES 3.0) or SDL3 GPU.
 
 This page adds Rakit UI to a game with CMake and shows a first menu in a
-window. To draw with your own engine, read
+window with the SDL3 GPU backend. When your engine draws with OpenGL, also read
+[Draw with OpenGL](#draw-with-opengl). For another graphics API, read
 [Draw with your own renderer](custom-renderer.md) after this page.
 
 ## What you need
@@ -19,7 +21,8 @@ window. To draw with your own engine, read
   Wuffs file (PNG images), and checks their SHA-256.
 - For the SDL3 GPU backend only: SDL3 3.2 or later, and a GPU driver with
   Vulkan (Windows and Linux) or Metal (macOS). The build also downloads the
-  Slang shader compiler. The core library needs none of these.
+  Slang shader compiler. The core library and the OpenGL backend need none of
+  these.
 
 ## Add the library to your project
 
@@ -98,13 +101,14 @@ The libraries are:
 | --- | --- | --- |
 | `rakit::ui` | `rakit_ui.h`, `rakit_ui_debug.h` | The library: HTML, CSS, layout, text, input, bindings and the draw list. It calls no function of the operating system. |
 | `rakit::ui_desktop` | `rakit_ui_desktop.h` | Optional helpers for Windows, Linux and macOS: a file interface on the file system, and a file watch for hot reload. |
+| `rakit::ui_opengl` | `rakit_ui_opengl.h` | Optional: draws the draw list with OpenGL 3.3 core or later, or OpenGL ES 3.0 or later. |
 | `rakit::ui_sdl3_gpu` | `rakit_ui_sdl3_gpu.h` | Optional: draws the draw list with the GPU API of SDL3. |
 
 ### Build options
 
 | CMake option | Default | What it does |
 | --- | --- | --- |
-| `RAKIT_UI_BUILD_SAMPLES` | `OFF` | Builds the SDL3 GPU backend and the samples. Leave it `OFF` when you have your own renderer: then the build needs no SDL3 and no Slang. |
+| `RAKIT_UI_BUILD_SAMPLES` | `OFF` | Builds the SDL3 GPU backend and the samples. Leave it `OFF` when you have your own renderer or use the OpenGL backend: then the build needs no SDL3 and no Slang. |
 | `RAKIT_UI_TEXT_RASTERIZER` | `freetype` | The code that reads glyph outlines. `stb` uses stb_truetype, which needs no download. It does not check font files, so use it only with fonts that ship with the game. |
 | `RAKIT_UI_BUILD_TESTS` | `OFF` in your project | Builds the tests of the library. |
 | `BUILD_SHARED_LIBS` | `OFF` | `ON` builds shared libraries. This is a standard CMake option. |
@@ -112,7 +116,7 @@ The libraries are:
 For a build with no network, set `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_HARFBUZZ`,
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_FREETYPE` and
 `FETCHCONTENT_SOURCE_DIR_RAKIT_UI_WUFFS` to folders with the same releases.
-The backend also needs `RAKIT_SLANGC`, the path of a `slangc` program of the
+The SDL3 GPU backend also needs `RAKIT_SLANGC`, the path of a `slangc` program of the
 pinned version. For a build system other than CMake, see
 [config/rakit_ui_config_example.h](../config/rakit_ui_config_example.h).
 
@@ -448,6 +452,55 @@ Some points of the program:
 - The arrays of the draw list belong to the context. They are valid until
   the next `rkui_update`, document load or unload.
 - One thread uses a context at a time.
+
+## Draw with OpenGL
+
+An engine that draws with OpenGL uses the OpenGL backend. It works in the
+context of the engine: OpenGL 3.3 core or later, or OpenGL ES 3.0 or later. It
+needs no CMake option, no SDL3 and no OpenGL loader library. Link
+`rakit::ui_opengl`, and leave out `RAKIT_UI_BUILD_SAMPLES` and SDL3.
+
+At the start, with your OpenGL context current:
+
+```c
+#include "rakit_ui_opengl.h"
+
+/* my_engine_get_gl_function finds an OpenGL function by its name, as
+ * SDL_GL_GetProcAddress and glfwGetProcAddress do. */
+rkui_opengl_renderer* renderer = NULL;
+if (rkui_opengl_renderer_create(my_engine_get_gl_function, &renderer) != RKUI_OK) {
+    /* The context is too old, or no context is current. */
+}
+rkui_opengl_renderer_get_texture_interface(renderer, &desc.textures);
+/* Now make the context of the library with desc. */
+```
+
+In each frame, after the scene:
+
+```c
+rkui_draw_list draw_list = {.struct_size = sizeof(draw_list)};
+rkui_update(ui, delta_time);
+rkui_render(ui, &draw_list);
+rkui_opengl_renderer_upload(renderer, &draw_list);
+rkui_opengl_renderer_draw(renderer, width, height);
+```
+
+- The UI goes to the framebuffer that is bound for drawing. Bind your own one
+  to put the UI on a screen in the 3D world.
+- The renderer sets the OpenGL state that it needs and puts yours back. You do
+  not have to turn off your depth test or your culling.
+- The colors need no sRGB conversion. On desktop OpenGL, the renderer turns
+  `GL_FRAMEBUFFER_SRGB` off for its draws. OpenGL ES cannot turn it off: bind a
+  framebuffer there that is not sRGB.
+- Your OpenGL context must be current only for `create`, `upload`, `draw` and
+  `destroy`. `rkui_update` calls no OpenGL function.
+- In WebGL 2, set `index_size` in `rkui_context_desc` to 4: there, the index
+  65535 always starts a new shape.
+- At the end, destroy the context of the library first, then the renderer.
+- The project tests the backend with the Mesa drivers on Linux.
+
+The [OpenGL menu sample](../samples/opengl_menu/main.c) shows all of this: a 3D
+scene in plain OpenGL with a menu on top.
 
 ## Give your own files and memory
 

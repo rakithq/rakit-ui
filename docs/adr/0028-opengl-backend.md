@@ -70,3 +70,7 @@ window library.
   host must bind a framebuffer that is not sRGB.
 - In WebGL 2, the index 65535 always starts a new shape. A host there sets
   `index_size` to 4.
+- The pictures of the two backends are the same, but for some pixels at the
+  corners of large letters. The glyph shader uses the derivatives of the GPU,
+  which has them for blocks of 2 x 2 pixels. OpenGL counts the rows from the
+  bottom, so it can take the value from the other row of a block.

@@ -47,7 +47,8 @@ sample (right).*
   allocator, all files through your file interface, and no OS calls in the
   core.
 - **Your renderer.** The library gives flat vertex, index and command
-  arrays. An optional SDL3 GPU backend draws them for you.
+  arrays. Optional backends draw them for you: one for OpenGL 3.3 and
+  OpenGL ES 3.0, and one for the GPU API of SDL3.
 - **C API.** Other languages can bind it. Structs tell their size, so a
   new field does not break an old program, and CI checks the ABI.
 
@@ -248,6 +249,7 @@ build/samples/samples/first_box --screenshot box.png # saves one frame
 build/samples/samples/first_box --frames 60          # draws 60 frames, stops
 build/samples/samples/text                           # text and a bound menu, hot reload
 build/samples/samples/menu                           # main menu and settings screen
+build/samples/samples/opengl_menu                    # the menu over a 3D scene in OpenGL
 ```
 
 The menu sample is the milestone 1 demo: a main menu and a settings screen
@@ -257,6 +259,10 @@ a C API test runs it with the same files. Its controls play sounds:
 `menu.css` names them, and `samples/menu/menu_sounds.c` plays the WAV files
 of those names with SDL3 audio. The sounds are from "Interface Sounds" by
 Kenney (CC0, see `samples/menu/sounds/CREDITS.txt`).
+
+The OpenGL menu sample is a game with its own OpenGL renderer: the same menu
+over a 3D scene, drawn with the OpenGL backend. `--es` uses OpenGL ES 3.0. It
+runs on Linux and Windows.
 
 ![The sounds of the menu sample: each caption is the event and the sound name that the game got](docs/images/menu-sounds.gif)
 
@@ -283,7 +289,10 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
   The only module with OS calls. The generic file code is shared with the
   other Rakit libraries
   ([ADR 0019](docs/adr/0019-desktop-helpers-as-family-files.md)).
+- `backends/opengl/`: the OpenGL backend, for OpenGL 3.3 core and OpenGL ES
+  3.0 ([docs/adr/0028-opengl-backend.md](docs/adr/0028-opengl-backend.md)).
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
+- `backends/common/`: the code of the backends that calls no graphics API.
 - `samples/`: sample programs.
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
 - `src/core/`: the core, in C++ (no exceptions, no RTTI, no OS calls).
