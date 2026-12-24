@@ -70,7 +70,7 @@ std::expected<void, Error> ListenerStore::remove(std::uint64_t handle, std::uint
         index_plus_one > listeners_.size()) {
         return std::unexpected(Error::invalid_handle);
     }
-    Listener& entry = listeners_[index_plus_one - 1];
+    Listener& entry = listeners_[static_cast<std::size_t>(index_plus_one - 1)];
     if (entry.serial == 0 ||
         entry.generation != static_cast<std::uint32_t>(handle >> generation_shift)) {
         return std::unexpected(Error::invalid_handle);

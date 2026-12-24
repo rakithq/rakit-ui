@@ -75,7 +75,8 @@ static void find_features(gl_functions* gl, const char** blend_suffix, const cha
         *blend_suffix = *mask_suffix;
         *clip_suffix = has_extension(gl, "GL_EXT_clip_control") ? "EXT" : NULL;
         gl->has_sample_shading = gl->version >= 32 || has_extension(gl, "GL_OES_sample_shading");
-        gl->has_fixed_restart_index = 1;
+        /* WebGL 2 always restarts at the largest index, with no switch. */
+        gl->has_fixed_restart_index = !gl->is_webgl;
     } else {
         *mask_suffix = "";
         *blend_suffix = NULL;
@@ -109,6 +110,8 @@ rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     gl->version = read_version(version, &gl->is_es);
+    /* Emscripten gives "OpenGL ES 3.0 (WebGL 2.0 ...)". */
+    gl->is_webgl = strstr(version, "WebGL") != NULL;
     if (gl->version < (gl->is_es ? 30 : 33)) {
         return RKUI_ERROR_VERSION_MISMATCH;
     }

@@ -58,9 +58,10 @@ class ImageRenderer {
 
     // The textures of the renderer, for the context of the fixture.
     virtual rkui_texture_interface textures() = 0;
-    // Draws `draw_list` as draw_image() does.
+    // Draws `draw_list` as draw_image() does, with `pixel_ratio` device pixels
+    // in each px of the draw list.
     virtual GrayImage draw(const rkui_draw_list& draw_list, std::uint32_t width,
-                           std::uint32_t height) = 0;
+                           std::uint32_t height, float pixel_ratio) = 0;
 };
 
 // What compare_image_with_browser() compares.
@@ -75,6 +76,9 @@ struct ImageOptions {
     // The renderer that draws the fixture, with opacity groups. Null: the
     // copy of the shaders on the CPU, with no groups.
     ImageRenderer* renderer = nullptr;
+    // Whether the renderer scales the draw list, or the host does before it
+    // gives the draw list to the renderer.
+    bool renderer_scales = false;
 };
 
 // Loads the fixture tests/browser/<name>.html as compare_with_browser() does,

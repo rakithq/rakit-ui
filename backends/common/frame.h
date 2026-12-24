@@ -39,6 +39,12 @@ typedef struct rkui_backend_frame {
  * no memory, and then the frame has no commands and no groups. */
 int rkui_backend_frame_copy(rkui_backend_frame* frame, const rkui_draw_list* draw_list);
 
+/* Changes the scissors of the commands and the bounds of the groups from draw
+ * list px to device pixels, with `pixel_ratio` device pixels in each px. The
+ * bounds become whole pixels. The vertices, the material data and the clips
+ * stay in draw list px. */
+void rkui_backend_frame_scale(rkui_backend_frame* frame, float pixel_ratio);
+
 /* Releases the memory of the frame, which is then empty. */
 void rkui_backend_frame_release(rkui_backend_frame* frame);
 

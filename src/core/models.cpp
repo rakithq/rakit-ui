@@ -378,7 +378,7 @@ Model* ModelStore::model_of(std::uint64_t handle, std::uint16_t tag) noexcept {
         index_plus_one > slots_.size()) {
         return nullptr;
     }
-    const Slot& slot = slots_[index_plus_one - 1];
+    const Slot& slot = slots_[static_cast<std::size_t>(index_plus_one - 1)];
     if (slot.model == nullptr ||
         slot.generation != static_cast<std::uint32_t>(handle >> generation_shift)) {
         return nullptr;

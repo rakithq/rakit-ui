@@ -679,6 +679,51 @@ void write_gray_image(const std::string& path, const GrayImage& image) {
     std::fclose(file);
 }
 
+// A copy of a draw list as a host scales it by the pixel ratio: the positions,
+// the scissors and the clips. u and v and the material data stay in CSS px.
+class ScaledList {
+  public:
+    ScaledList(const rkui_draw_list& list, float scale)
+        : list_(list), vertices_(list.vertices, list.vertices + list.vertex_count),
+          commands_(list.commands, list.commands + list.command_count) {
+        if (list.clips != nullptr) {
+            clips_.assign(list.clips, list.clips + list.command_count);
+        }
+        for (rkui_vertex& vertex : vertices_) {
+            vertex.x *= scale;
+            vertex.y *= scale;
+        }
+        for (rkui_draw_command& command : commands_) {
+            command.scissor.x *= scale;
+            command.scissor.y *= scale;
+            command.scissor.width *= scale;
+            command.scissor.height *= scale;
+        }
+        for (rkui_command_clip& clip : clips_) {
+            // The matrix takes draw list px: a device px is 1 / scale of
+            // those.
+            for (std::size_t index = 0; index < 4; ++index) {
+                std::span(clip.to_shape)[index] /= scale;
+            }
+        }
+    }
+
+    // It is valid as long as this object.
+    [[nodiscard]] rkui_draw_list list() const {
+        rkui_draw_list scaled = list_;
+        scaled.vertices = vertices_.data();
+        scaled.commands = commands_.data();
+        scaled.clips = clips_.empty() ? nullptr : clips_.data();
+        return scaled;
+    }
+
+  private:
+    rkui_draw_list list_;
+    std::vector<rkui_vertex> vertices_;
+    std::vector<rkui_draw_command> commands_;
+    std::vector<rkui_command_clip> clips_;
+};
+
 } // namespace
 
 ImageScore compare_image_with_browser(std::string_view name, std::string_view element_id,
@@ -723,37 +768,13 @@ ImageScore compare_image_with_browser(std::string_view name, std::string_view el
     if (rkui_render(fixture.context(), &list) != RKUI_OK) {
         return {.error = "no draw list\n", .score = 0.0};
     }
-    // The host scales the positions of the draw list, the scissors and the
-    // clips by the pixel ratio. u and v and the material data stay in CSS px.
-    std::vector<rkui_vertex> vertices(list.vertices, list.vertices + list.vertex_count);
-    std::vector<rkui_draw_command> commands(list.commands, list.commands + list.command_count);
-    std::vector<rkui_command_clip> clips;
-    if (list.clips != nullptr) {
-        clips.assign(list.clips, list.clips + list.command_count);
-    }
-    for (rkui_vertex& vertex : vertices) {
-        vertex.x *= options.scale;
-        vertex.y *= options.scale;
-    }
-    for (rkui_draw_command& command : commands) {
-        command.scissor.x *= options.scale;
-        command.scissor.y *= options.scale;
-        command.scissor.width *= options.scale;
-        command.scissor.height *= options.scale;
-    }
-    for (rkui_command_clip& clip : clips) {
-        // The matrix takes draw list px: a device px is 1 / scale of those.
-        for (std::size_t index = 0; index < 4; ++index) {
-            std::span(clip.to_shape)[index] /= options.scale;
-        }
-    }
-    list.vertices = vertices.data();
-    list.commands = commands.data();
-    list.clips = clips.empty() ? nullptr : clips.data();
+    const bool renderer_scales = options.renderer != nullptr && options.renderer_scales;
+    const ScaledList scaled(list, renderer_scales ? 1.0F : options.scale);
     const GrayImage image =
         options.renderer != nullptr
-            ? options.renderer->draw(list, chrome->width, chrome->height)
-            : draw_image(list, fixture.textures(), chrome->width, chrome->height);
+            ? options.renderer->draw(scaled.list(), chrome->width, chrome->height,
+                                     renderer_scales ? options.scale : 1.0F)
+            : draw_image(scaled.list(), fixture.textures(), chrome->width, chrome->height);
     write_gray_image(image_name + ".rakit.pgm", image);
     rkui_element element = 0;
     rkui_element_layout layout{};

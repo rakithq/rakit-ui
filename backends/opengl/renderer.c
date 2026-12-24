@@ -19,6 +19,7 @@
 #include "uniforms.h"
 #include "vertex_vert_glsl.h"
 
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -95,6 +96,11 @@ struct rkui_opengl_renderer {
     unsigned char* uniforms;
     size_t uniform_capacity;
     size_t uniform_alignment;
+    /* The device pixels in one px of the next draw list and of the frame. */
+    float pixel_ratio;
+    float frame_ratio;
+    /* False when the host does not need its OpenGL state back. */
+    int saves_state;
     /* The largest width and height of a texture of the context. */
     uint32_t max_texture_size;
     int uploaded;
@@ -243,6 +249,9 @@ rkui_result rkui_opengl_renderer_create(rkui_opengl_get_function get_function,
     if (renderer == NULL) {
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
+    renderer->pixel_ratio = 1.0f;
+    renderer->frame_ratio = 1.0f;
+    renderer->saves_state = 1;
     result = rkui_opengl_load(get_function, &renderer->gl);
     if (result != RKUI_OK) {
         free(renderer);
@@ -252,7 +261,7 @@ rkui_result rkui_opengl_renderer_create(rkui_opengl_get_function get_function,
         rkui_opengl_renderer_destroy(renderer);
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
-    rkui_opengl_save_state(&renderer->gl, &state);
+    rkui_opengl_save_state(&renderer->gl, renderer->saves_state, &state);
     create_vertex_array(renderer);
     rkui_opengl_restore_state(&renderer->gl, &state);
     renderer->gl.GenBuffers(1, &renderer->vertex_buffer);
@@ -318,6 +327,24 @@ rkui_result rkui_opengl_renderer_destroy(rkui_opengl_renderer* renderer) {
     free(renderer->blocks);
     free(renderer->uniforms);
     free(renderer);
+    return RKUI_OK;
+}
+
+rkui_result rkui_opengl_renderer_set_state_saving(rkui_opengl_renderer* renderer, uint32_t save) {
+    if (renderer == NULL) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    renderer->saves_state = save != 0;
+    return RKUI_OK;
+}
+
+rkui_result rkui_opengl_renderer_set_pixel_ratio(rkui_opengl_renderer* renderer,
+                                                 float pixel_ratio) {
+    /* A ratio that is not a number fails the first compare. */
+    if (renderer == NULL || !(pixel_ratio >= 0.0f) || pixel_ratio > FLT_MAX) {
+        return RKUI_ERROR_INVALID_ARGUMENT;
+    }
+    renderer->pixel_ratio = pixel_ratio == 0.0f ? 1.0f : pixel_ratio;
     return RKUI_OK;
 }
 
@@ -506,19 +533,22 @@ static void set_first_vertex(const gl_functions* gl, uint32_t vertex) {
 
 /* Draws the commands from `first` to `last` (not included), but not the
  * content of the groups between them: their pictures have it. The target
- * shows the part `area` of the draw list. In a picture, the top row is the
- * lowest row of the framebuffer (`is_picture`), so that all textures have
- * their top row first. */
+ * shows the part `area` of the draw list, in device pixels. In a picture, the
+ * top row is the lowest row of the framebuffer (`is_picture`), so that all
+ * textures have their top row first. */
 static void draw_commands(const rkui_opengl_renderer* renderer, const rkui_backend_area* area,
                           int is_picture, uint32_t first, uint32_t last) {
     const gl_functions* gl = &renderer->gl;
     const rkui_backend_frame* frame = &renderer->frame;
     const GLenum index_type = frame->index_size == 2 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_INT;
+    /* The vertices stay in draw list px, so the size of the target does too. */
+    const float right = (float)area->right / renderer->frame_ratio;
+    const float bottom = (float)area->bottom / renderer->frame_ratio;
     const shader_program* bound = NULL;
     uint32_t first_vertex = 0;
     uint32_t i;
-    /* The vertices stay in draw list px. The viewport moves them, so that the
-     * corner of the area is at the corner of the target. */
+    /* The viewport moves the vertices, so that the corner of the area is at
+     * the corner of the target. */
     gl->Viewport(-(GLint)area->left, -(GLint)area->top, (GLsizei)area->right,
                  (GLsizei)area->bottom);
     gl->BindVertexArray(renderer->vertex_array);
@@ -535,8 +565,7 @@ static void draw_commands(const rkui_opengl_renderer* renderer, const rkui_backe
             const uint32_t lowest = is_picture ? scissor.top : area->bottom - scissor.bottom;
             if (program != bound) {
                 gl->UseProgram(program->name);
-                gl->Uniform3f(program->target, (float)area->right, (float)area->bottom,
-                              is_picture ? -1.0f : 1.0f);
+                gl->Uniform3f(program->target, right, bottom, is_picture ? -1.0f : 1.0f);
                 bound = program;
             }
             if (command->texture != 0) {
@@ -560,52 +589,68 @@ static void draw_commands(const rkui_opengl_renderer* renderer, const rkui_backe
 
 /* ---- The upload ---- */
 
-/* Deletes the pictures that no group uses, and makes the ones that a group
- * needs. */
-static void update_pictures(rkui_opengl_renderer* renderer) {
-    rkui_backend_pictures* pictures = &renderer->pictures;
+/* Deletes the pictures that no group uses. */
+static void delete_old_pictures(const rkui_opengl_renderer* renderer) {
+    const rkui_backend_pictures* pictures = &renderer->pictures;
     uint32_t i;
     for (i = 0; i < pictures->old_count; ++i) {
         delete_picture(&renderer->gl, &pictures->old_items[i]);
     }
-    for (i = 0; i < pictures->count; ++i) {
-        rkui_backend_picture* picture = &pictures->items[i];
-        if (picture->texture == 0) {
-            picture->texture = make_texture(&renderer->gl, picture->width, picture->height, 0);
-        }
+}
+
+/* Makes the picture the target of the draws, and makes its texture when it has
+ * none. Gives 0 when OpenGL cannot draw in the texture. */
+static int bind_picture(const gl_functions* gl, rkui_backend_picture* picture) {
+    const int is_new = picture->texture == 0;
+    if (is_new) {
+        picture->texture = make_texture(gl, picture->width, picture->height, 0);
     }
+    gl->FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                             (GLuint)picture->texture, 0);
+    /* The answer stays the same for a texture, and the question is slow in a
+     * browser. */
+    if (is_new && gl->CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
+        delete_picture(gl, picture);
+        picture->texture = 0;
+        return 0;
+    }
+    return 1;
 }
 
 /* Draws the picture of each group, the inner groups first. Gives 0 when
  * OpenGL cannot draw in one of the textures. */
-static int draw_pictures(const rkui_opengl_renderer* renderer) {
+static int draw_pictures(rkui_opengl_renderer* renderer) {
     static const GLfloat transparent[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const gl_functions* gl = &renderer->gl;
+    GLint host_framebuffer = 0;
+    int drew_all = 1;
     uint32_t i;
     if (renderer->pictures.count == 0) {
         return 1;
     }
+    if (renderer->saves_state) {
+        gl->GetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &host_framebuffer);
+    }
     gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->framebuffer);
-    for (i = 0; i < renderer->pictures.count; ++i) {
+    for (i = 0; i < renderer->pictures.count && drew_all; ++i) {
         const rkui_draw_group* group = &renderer->frame.groups[i];
-        const rkui_backend_picture* picture = &renderer->pictures.items[i];
+        rkui_backend_picture* picture = &renderer->pictures.items[i];
         rkui_backend_area area;
         area.left = (uint32_t)group->bounds.x;
         area.top = (uint32_t)group->bounds.y;
         area.right = area.left + rkui_backend_whole_size(group->bounds.width);
         area.bottom = area.top + rkui_backend_whole_size(group->bounds.height);
-        gl->FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                                 (GLuint)picture->texture, 0);
-        if (gl->CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
-            return 0;
+        drew_all = bind_picture(gl, picture);
+        if (drew_all) {
+            /* The clear stays in the scissor rectangle. */
+            gl->Scissor(0, 0, (GLsizei)picture->width, (GLsizei)picture->height);
+            gl->ClearBufferfv(GL_COLOR, 0, transparent);
+            draw_commands(renderer, &area, 1, group->command + 1,
+                          group->command + 1 + group->command_count);
         }
-        /* The clear stays in the scissor rectangle. */
-        gl->Scissor(0, 0, (GLsizei)picture->width, (GLsizei)picture->height);
-        gl->ClearBufferfv(GL_COLOR, 0, transparent);
-        draw_commands(renderer, &area, 1, group->command + 1,
-                      group->command + 1 + group->command_count);
     }
-    return 1;
+    gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)host_framebuffer);
+    return drew_all;
 }
 
 /* Adds a uniform block of `size` bytes at a place that the context accepts.
@@ -664,8 +709,8 @@ static int upload_blocks(rkui_opengl_renderer* renderer) {
                 /* The texture can be larger than the group. */
                 const rkui_backend_picture* picture =
                     &renderer->pictures.items[command->texture - 1];
-                material.geometry[2] = (float)picture->width;
-                material.geometry[3] = (float)picture->height;
+                material.geometry[2] = (float)picture->width / renderer->frame_ratio;
+                material.geometry[3] = (float)picture->height / renderer->frame_ratio;
             }
             blocks->material = add_block(renderer, &used, &material, sizeof(material));
         }
@@ -685,11 +730,17 @@ static int upload_blocks(rkui_opengl_renderer* renderer) {
 /* Copies the draw list and draws the pictures of its groups. */
 static int upload_draw_list(rkui_opengl_renderer* renderer, const rkui_draw_list* draw_list) {
     const gl_functions* gl = &renderer->gl;
-    if (!rkui_backend_frame_copy(&renderer->frame, draw_list) ||
-        !rkui_backend_pictures_match(&renderer->pictures, &renderer->frame)) {
+    if (!rkui_backend_frame_copy(&renderer->frame, draw_list)) {
         return 0;
     }
-    update_pictures(renderer);
+    renderer->frame_ratio = renderer->pixel_ratio;
+    if (renderer->frame_ratio != 1.0f) {
+        rkui_backend_frame_scale(&renderer->frame, renderer->frame_ratio);
+    }
+    if (!rkui_backend_pictures_match(&renderer->pictures, &renderer->frame)) {
+        return 0;
+    }
+    delete_old_pictures(renderer);
     if (draw_list->command_count == 0) {
         return 1;
     }
@@ -719,11 +770,12 @@ rkui_result rkui_opengl_renderer_upload(rkui_opengl_renderer* renderer,
     }
     delete_unused_textures(renderer);
     has_textures = renderer->updates.count > 0;
-    has_draw_list = draw_list->changed != 0 || !renderer->uploaded;
+    has_draw_list = draw_list->changed != 0 || !renderer->uploaded ||
+                    renderer->pixel_ratio != renderer->frame_ratio;
     if (!has_textures && !has_draw_list && !renderer->lost_update) {
         return RKUI_OK;
     }
-    rkui_opengl_save_state(&renderer->gl, &state);
+    rkui_opengl_save_state(&renderer->gl, renderer->saves_state, &state);
     upload_textures(renderer);
     if (renderer->lost_update) {
         renderer->lost_update = 0;
@@ -758,7 +810,7 @@ rkui_result rkui_opengl_renderer_draw(rkui_opengl_renderer* renderer, uint32_t w
     area.top = 0;
     area.right = width;
     area.bottom = height;
-    rkui_opengl_save_state(&renderer->gl, &state);
+    rkui_opengl_save_state(&renderer->gl, renderer->saves_state, &state);
     draw_commands(renderer, &area, 0, 0, renderer->frame.command_count);
     rkui_opengl_restore_state(&renderer->gl, &state);
     return RKUI_OK;
