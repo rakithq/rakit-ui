@@ -478,7 +478,11 @@ rkui_opengl_renderer_get_texture_interface(renderer, &desc.textures);
 In each frame, after the scene:
 
 ```c
+rkui_viewport viewport = {.struct_size = sizeof(viewport)};
 rkui_draw_list draw_list = {.struct_size = sizeof(draw_list)};
+viewport.width = (float)width; /* Of the framebuffer, in pixels. */
+viewport.height = (float)height;
+rkui_set_viewport(ui, &viewport);
 rkui_update(ui, delta_time);
 rkui_render(ui, &draw_list);
 rkui_opengl_renderer_upload(renderer, &draw_list);
@@ -488,7 +492,9 @@ rkui_opengl_renderer_draw(renderer, width, height);
 - The UI goes to the framebuffer that is bound for drawing. Bind your own one
   to put the UI on a screen in the 3D world.
 - The renderer sets the OpenGL state that it needs and puts yours back. You do
-  not have to turn off your depth test or your culling.
+  not have to turn off your depth test or your culling. In a compatibility
+  profile, turn off the alpha test and the polygon stipple: OpenGL 3.3 core does
+  not have them.
 - The colors need no sRGB conversion. On desktop OpenGL, the renderer turns
   `GL_FRAMEBUFFER_SRGB` off for its draws. OpenGL ES cannot turn it off: bind a
   framebuffer there that is not sRGB.
