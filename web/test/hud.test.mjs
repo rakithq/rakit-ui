@@ -2,13 +2,24 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { beforeEach, test } from "node:test";
-import { color, colors, edit, near, open, page, problems, time, waitFor, write } from "./page.mjs";
+import {
+    color,
+    colors,
+    edit,
+    near,
+    open,
+    page,
+    problems,
+    showExample,
+    time,
+    waitFor,
+    write,
+} from "./page.mjs";
 
 const green = [0, 255, 0];
 const emptyBar = [30, 41, 59];
 const isRed = ([red, greenPart, blue]) => red > 1.5 * greenPart && red > 1.5 * blue;
 
-const showExample = (name) => page.getByRole("button", { name, exact: true }).click();
 const moveSlider = (name, value) => page.getByLabel(name).fill(String(value));
 
 // The left end of the health bar, a point near its right end, and the left part

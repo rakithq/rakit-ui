@@ -4,10 +4,15 @@ import hudCss from "#examples/hud/hud.css";
 import hudHtml from "#examples/hud/hud.html";
 import menuCss from "#samples/menu/menu.css";
 import menuHtml from "#samples/menu/menu.html";
+import pictureUrl from "#samples/styles/images/picture.png";
+import stylesCss from "#samples/styles/styles.css";
+import stylesHtml from "#samples/styles/styles.html";
 import boldUrl from "#fonts/NotoSans-Bold.ttf";
 import regularUrl from "#fonts/NotoSans-Regular.ttf";
+import { BrowserDrawing } from "./browser_drawing.js";
 import { Drawing, NoWebGL2Error } from "./drawing.js";
 import { Editor } from "./editor.js";
+import { TooLargeError, UnknownFormatError, makeHash, readHash } from "./link.js";
 import { ProblemList } from "./problems.js";
 
 // The files of each example, and the description of its drawing.
@@ -22,14 +27,23 @@ const examples = {
         css: { path: "hud.css", text: hudCss },
         label: "A game HUD, drawn by Rakit UI. The sliders of the game data change it.",
     },
+    styles: {
+        html: { path: "styles.html", text: stylesHtml },
+        css: { path: "styles.css", text: stylesCss },
+        label: "Boxes with borders, shadows, gradients and animations, drawn by Rakit UI.",
+    },
 };
 const languages = ["html", "css"];
 // The last text of each file with which the example could load.
 for (const each of Object.values(examples)) {
     each.good = firstTexts(each);
 }
-// The paths in the @font-face rules of the examples.
-const fonts = { "fonts/NotoSans-Regular.ttf": regularUrl, "fonts/NotoSans-Bold.ttf": boldUrl };
+// The fonts and the images, by their paths in the files of the examples.
+const assets = {
+    "fonts/NotoSans-Regular.ttf": regularUrl,
+    "fonts/NotoSans-Bold.ttf": boldUrl,
+    "images/picture.png": pictureUrl,
+};
 
 // A broken style sheet can have hundreds of problems. The list shows the first
 // ones, and all of them have a mark in the editor.
@@ -41,6 +55,7 @@ let problemsChanged = false;
 // The last load failed, so the drawing is older than the files.
 let isOldPicture = false;
 let drawing;
+let browserDrawing;
 
 let example = examples.menu;
 
@@ -75,6 +90,22 @@ function change() {
             example.good = texts;
         }
     });
+    compare();
+}
+
+// Shows the drawing of the visitor's browser next to the one of Rakit UI, or
+// removes it. A browser does not know templates and data models, so only the
+// visual styles have it. Both drawings have the same text: the last good one.
+function compare() {
+    const canCompare = example === examples.styles;
+    const isOn = canCompare && find("compare").checked;
+    find("compare-switch").hidden = !canCompare;
+    find("views").classList.toggle("compare", isOn);
+    if (isOn) {
+        browserDrawing?.show(example.good.html, example.css.path, example.good.css);
+    } else {
+        browserDrawing?.clear();
+    }
 }
 
 // Shows the time from a change to the end of the drawing calls.
@@ -84,20 +115,28 @@ function measure(action) {
     find("time").textContent = `${(performance.now() - start).toFixed(1)} ms`;
 }
 
-// Shows another example. The visitor's text of each example stays.
-function showExample(name) {
+// Shows another example. The visitor's text of each example stays, unless
+// `texts` has new ones.
+function showExample(name, texts) {
     example = examples[name];
+    if (texts) {
+        example.good = firstTexts(example);
+    }
     for (const button of find("examples").children) {
         button.setAttribute("aria-pressed", button.dataset.example === name);
     }
     for (const language of languages) {
         const { path } = example[language];
         editors[language].show(path);
+        if (texts) {
+            editors[language].load(texts[language]);
+        }
         find(`${language}-name`).textContent = path;
     }
     find("canvas").setAttribute("aria-label", example.label);
     find("game-data").hidden = example !== examples.hud;
     find("quit").hidden = true;
+    find("notice").textContent = "";
     if (drawing) {
         loadExample();
     }
@@ -111,6 +150,8 @@ function loadExample() {
     find("time").textContent = "none";
     if (languages.some((language) => editors[language].text !== example.good[language])) {
         change();
+    } else {
+        compare();
     }
 }
 
@@ -125,7 +166,89 @@ function startAgain() {
         }
         setGameData();
     }
+    find("notice").textContent = "";
     loadExample();
+}
+
+// Opens the example and the texts that the address of the page has.
+async function openLink() {
+    const { hash } = location;
+    if (hash === "" || hash === "#") {
+        return;
+    }
+    let saved;
+    let problem = "";
+    try {
+        saved = await readHash(hash);
+        if (!Object.hasOwn(examples, saved.example)) {
+            throw new Error(`there is no example ${saved.example}`);
+        }
+    } catch (error) {
+        saved = undefined;
+        problem = linkProblem(error);
+    }
+    // The visitor can open the next link while this one unpacks.
+    if (hash !== location.hash) {
+        return;
+    }
+    showExample(saved?.example ?? "menu", saved);
+    find("notice").textContent = problem;
+}
+
+function linkProblem(error) {
+    if (error instanceof TooLargeError) {
+        return "The text in this link is too large, so the link did not open.";
+    }
+    if (error instanceof UnknownFormatError) {
+        return "This page does not know the format of this link, so the link did not open.";
+    }
+    return "This link is damaged or not complete, so it did not open.";
+}
+
+// Gives false when the browser does not permit it.
+async function writeToClipboard(text) {
+    try {
+        const blob = text.then((content) => new Blob([content], { type: "text/plain" }));
+        // The caller tells about an error of the text.
+        blob.catch(() => {});
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+let copiedTimer = 0;
+
+async function copyLink() {
+    const name = Object.keys(examples).find((key) => examples[key] === example);
+    const texts = { html: editors.html.text, css: editors.css.text };
+    const link = makeHash({ example: name, ...texts }).then(
+        (hash) => new URL(hash, location.href).href,
+    );
+    // Safari only permits a copy that starts in the click, so it gets a promise
+    // of the link.
+    const copied = writeToClipboard(link);
+    try {
+        await link;
+    } catch (error) {
+        if (!(error instanceof TooLargeError)) {
+            throw error;
+        }
+        find("notice").textContent = "The HTML and the CSS are too large for a link.";
+        return;
+    }
+    if (!(await copied)) {
+        history.replaceState(null, "", await link);
+        find("notice").textContent =
+            "The browser does not let this page copy the link. Copy it from the address bar.";
+        return;
+    }
+    find("notice").textContent = "";
+    const button = find("copy-link");
+    button.textContent = "Link copied";
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (button.textContent = "Copy link"), 2000);
 }
 
 // The sliders take the place of the game. The name of each one is the name of
@@ -204,9 +327,13 @@ for (const button of find("examples").children) {
 }
 
 showExample("menu");
+const linkOpened = openLink();
+window.addEventListener("hashchange", openLink);
+find("copy-link").addEventListener("click", copyLink);
+find("compare").addEventListener("change", compare);
 
 async function start() {
-    const files = Object.entries(fonts).map(async ([path, url]) => {
+    const files = Object.entries(assets).map(async ([path, url]) => {
         const response = await fetch(url);
         if (!response.ok) {
             throw new Error(`cannot get ${path}`);
@@ -237,7 +364,10 @@ async function start() {
     for (const [path, bytes] of loaded) {
         created.setFile(path, bytes);
     }
+    // So the first drawing is the one of the link.
+    await linkOpened;
     drawing = created;
+    browserDrawing = new BrowserDrawing(find("browser-stage"), loaded);
     find("version").textContent = drawing.version;
     setGameData();
     loadExample();

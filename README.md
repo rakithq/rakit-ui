@@ -294,8 +294,8 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
 - `backends/common/`: the code of the backends that calls no graphics API.
 - `samples/`: sample programs.
-- `web/`: a web page that draws the menu sample and a HUD with WebAssembly and
-  WebGL 2, with an editor for their HTML and CSS
+- `web/`: a web page that draws the menu sample, a HUD and the styles sample with
+  WebAssembly and WebGL 2, with an editor for their HTML and CSS
   ([web/README.md](web/README.md)).
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
 - `src/core/`: the core, in C++ (no exceptions, no RTTI, no OS calls).
