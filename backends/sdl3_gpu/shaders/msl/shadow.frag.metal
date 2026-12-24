@@ -91,29 +91,15 @@ struct KernelContext_0
 
 float blurred_coverage_0(float2 p_0, float sigma_1, KernelContext_0 thread* kernelContext_0)
 {
-    float4 rect_1 = kernelContext_0->material_0->shape_rect_0;
     float2 half_size_1 = kernelContext_0->material_0->shape_rect_0.zw * float2(0.5f) ;
-    bool _S7;
-    if((half_size_1.x) <= 0.0f)
-    {
-        _S7 = true;
-    }
-    else
-    {
-        _S7 = (half_size_1.y) <= 0.0f;
-    }
-    if(_S7)
-    {
-        return 0.0f;
-    }
-    float2 offset_1 = p_0 - (rect_1.xy + half_size_1);
-    float2 _S8 = min(corner_radii_0(offset_1, kernelContext_0->material_0->shape_radii_0[int(0)], kernelContext_0->material_0->shape_radii_0[int(1)]), half_size_1);
-    float _S9 = offset_1.y;
-    float _S10 = 3.0f * sigma_1;
-    float _S11 = half_size_1.y;
-    float _S12 = - _S11;
-    float low_0 = clamp(_S9 - _S10, _S12, _S11);
-    float _S13 = (clamp(_S9 + _S10, _S12, _S11) - low_0) / 8.0f;
+    float2 offset_1 = p_0 - (kernelContext_0->material_0->shape_rect_0.xy + half_size_1);
+    float2 _S7 = min(corner_radii_0(offset_1, kernelContext_0->material_0->shape_radii_0[int(0)], kernelContext_0->material_0->shape_radii_0[int(1)]), half_size_1);
+    float _S8 = offset_1.y;
+    float _S9 = 3.0f * sigma_1;
+    float _S10 = half_size_1.y;
+    float _S11 = - _S10;
+    float low_0 = clamp(_S8 - _S9, _S11, _S10);
+    float _S12 = (clamp(_S8 + _S9, _S11, _S10) - low_0) / 8.0f;
     int index_0 = int(0);
     float value_0 = 0.0f;
     for(;;)
@@ -125,13 +111,30 @@ float blurred_coverage_0(float2 p_0, float sigma_1, KernelContext_0 thread* kern
         {
             break;
         }
-        float row_1 = low_0 + (float(index_0) + 0.5f) * _S13;
-        float distance_0 = _S9 - row_1;
-        float value_1 = value_0 + blurred_row_0(offset_1.x, row_1, sigma_1, _S8, half_size_1) * (exp(- (distance_0 * distance_0) / (2.0f * sigma_1 * sigma_1)) / (sqrt(6.2831854820251465f) * sigma_1)) * _S13;
+        float row_1 = low_0 + (float(index_0) + 0.5f) * _S12;
+        float distance_0 = _S8 - row_1;
+        float value_1 = value_0 + blurred_row_0(offset_1.x, row_1, sigma_1, _S7, half_size_1) * (exp(- (distance_0 * distance_0) / (2.0f * sigma_1 * sigma_1)) / (sqrt(6.2831854820251465f) * sigma_1)) * _S12;
         index_0 = index_0 + int(1);
         value_0 = value_1;
     }
-    return saturate(value_0);
+    bool _S13;
+    if((half_size_1.x) <= 0.0f)
+    {
+        _S13 = true;
+    }
+    else
+    {
+        _S13 = _S10 <= 0.0f;
+    }
+    if(_S13)
+    {
+        value_0 = 0.0f;
+    }
+    else
+    {
+        value_0 = saturate(value_0);
+    }
+    return value_0;
 }
 
 float pixel_size_0(float2 p_1)
@@ -139,10 +142,10 @@ float pixel_size_0(float2 p_1)
     return max(0.5f * (length(dfdx(p_1)) + length(dfdy(p_1))), 9.99999997475242708e-07f);
 }
 
-float rounded_rect_distance_0(float2 p_2, float4 rect_2, float4 radii_top_1, float4 radii_bottom_1)
+float rounded_rect_distance_0(float2 p_2, float4 rect_1, float4 radii_top_1, float4 radii_bottom_1)
 {
-    float2 half_size_2 = rect_2.zw * float2(0.5f) ;
-    float2 offset_2 = p_2 - (rect_2.xy + half_size_2);
+    float2 half_size_2 = rect_1.zw * float2(0.5f) ;
+    float2 offset_2 = p_2 - (rect_1.xy + half_size_2);
     float2 _S14 = min(corner_radii_0(offset_2, radii_top_1, radii_bottom_1), half_size_2);
     float2 edge_0 = abs(offset_2) - half_size_2;
     float2 q_0 = edge_0 + _S14;
@@ -179,15 +182,15 @@ float rounded_rect_distance_0(float2 p_2, float4 rect_2, float4 radii_top_1, flo
     return length(max(edge_0, float2(0.0f) )) + min(max(edge_0.x, edge_0.y), 0.0f);
 }
 
-float rounded_rect_coverage_0(float2 p_3, float4 rect_3, float4 radii_top_2, float4 radii_bottom_2)
+float rounded_rect_coverage_0(float2 p_3, float4 rect_2, float4 radii_top_2, float4 radii_bottom_2)
 {
     float size_1 = pixel_size_0(p_3);
     float _S16 = p_3.x;
     float _S17 = p_3.y;
     float2 _S18 = max(float2(length(float2(dfdx(_S16), dfdy(_S16))), length(float2(dfdx(_S17), dfdy(_S17)))), float2(9.99999997475242708e-07f) );
     float2 _S19 = float2(0.5f) ;
-    float2 half_size_3 = rect_3.zw * _S19;
-    float2 offset_3 = p_3 - (rect_3.xy + half_size_3);
+    float2 half_size_3 = rect_2.zw * _S19;
+    float2 offset_3 = p_3 - (rect_2.xy + half_size_3);
     float2 _S20 = min(corner_radii_0(offset_3, radii_top_2, radii_bottom_2), half_size_3);
     bool _S21;
     if((_S20.x) <= 0.0f)
@@ -203,7 +206,7 @@ float rounded_rect_coverage_0(float2 p_3, float4 rect_3, float4 radii_top_2, flo
         float2 inside_0 = saturate(_S19 - (abs(offset_3) - half_size_3) / _S18);
         return inside_0.x * inside_0.y;
     }
-    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_3, radii_top_2, radii_bottom_2) / size_1);
+    return saturate(0.5f - rounded_rect_distance_0(p_3, rect_2, radii_top_2, radii_bottom_2) / size_1);
 }
 
 float shape_coverage_0(float2 p_4, KernelContext_0 thread* kernelContext_1)

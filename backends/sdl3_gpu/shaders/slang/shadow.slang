@@ -33,9 +33,6 @@ float blurred_row(float x, float row, float sigma, float2 radius, float2 half_si
 float blurred_coverage(float2 p, float sigma) {
     float4 rect = material.shape_rect;
     float2 half_size = rect.zw * 0.5;
-    if (half_size.x <= 0.0 || half_size.y <= 0.0) {
-        return 0.0;
-    }
     float2 offset = p - (rect.xy + half_size);
     float2 radius =
         min(corner_radii(offset, material.shape_radii[0], material.shape_radii[1]), half_size);
@@ -52,7 +49,10 @@ float blurred_coverage(float2 p, float sigma) {
             exp(-(distance * distance) / (2.0 * sigma * sigma)) / (sqrt(2.0 * pi) * sigma);
         value += blurred_row(offset.x, row, sigma, radius, half_size) * weight * step_size;
     }
-    return saturate(value);
+    // An empty shape has no shadow. The check is here and not before the loop,
+    // because an OpenGL driver of Intel for Windows gives wrong values after an
+    // early return.
+    return half_size.x <= 0.0 || half_size.y <= 0.0 ? 0.0 : saturate(value);
 }
 
 [shader("fragment")]

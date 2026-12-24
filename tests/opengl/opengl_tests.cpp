@@ -464,6 +464,37 @@ TEST_CASE("the colors of boxes, borders, gradients and images keep their channel
 
 namespace {
 
+void check_full_inset_shadow(OpenGlContext& opengl, OpenGlApi /*api*/) {
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    // The spread leaves no hole: no width and no height, no width, no height.
+    const Page page(renderer,
+                    "div { position: absolute; background: #ffffff; }"
+                    "#all { width: 32px; height: 32px;"
+                    " box-shadow: inset 0 0 8px 20px #ff0000; }"
+                    "#high { left: 32px; width: 16px; height: 64px;"
+                    " box-shadow: inset 0 0 8px 8px #00ff00; }"
+                    "#wide { top: 32px; width: 32px; height: 16px;"
+                    " box-shadow: inset 0 0 8px 8px #0000ff; }",
+                    "<div id='all'></div><div id='high'></div><div id='wide'></div>");
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    const ColorImage image = opengl.read_target();
+    CHECK(same_color(image.at(4, 4), {255, 0, 0, 255}));
+    CHECK(same_color(image.at(16, 16), {255, 0, 0, 255}));
+    CHECK(same_color(image.at(40, 32), {0, 255, 0, 255}));
+    CHECK(same_color(image.at(16, 40), {0, 0, 255, 255}));
+}
+
+} // namespace
+
+TEST_CASE("an inset shadow with no hole fills the box") {
+    for_each_api(&check_full_inset_shadow);
+}
+
+namespace {
+
 // A page with each kind of content that needs its own OpenGL state: a glyph
 // texture, an image, uniform blocks, a clip and an opacity group.
 constexpr const char* mixed_css =
