@@ -411,6 +411,10 @@ static void destroy_texture(void* user_data, uint64_t texture) {
     rkui_backend_texture_updates_forget(&renderer->updates, target->texture);
     SDL_ReleaseGPUTexture(renderer->device, target->texture);
     SDL_free(target);
+    /* The commands of the last upload can use the texture: draw nothing until
+     * the next upload, which copies the draw list also with `changed` 0. */
+    renderer->uploaded = 0;
+    renderer->frame.command_count = 0;
 }
 
 rkui_result rkui_sdl3_gpu_renderer_get_texture_interface(rkui_sdl3_gpu_renderer* renderer,
