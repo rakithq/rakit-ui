@@ -39,6 +39,7 @@ extern "C" {
 #endif
 
 /** @brief An OpenGL function, before the cast to its type. */
+/* NOLINTNEXTLINE(modernize-redundant-void-arg): C needs the void. */
 typedef void (*rkui_opengl_function)(void);
 
 /**

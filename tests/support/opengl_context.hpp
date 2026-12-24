@@ -65,11 +65,11 @@ class OpenGlContext {
     [[nodiscard]] ColorImage read_target() const;
 
   private:
+    void delete_target() noexcept;
+
     void* display_ = nullptr;
     void* context_ = nullptr;
     bool ok_ = false;
-    void delete_target() noexcept;
-
     GLuint framebuffer_ = 0;
     // The color buffer, and the depth and stencil buffer.
     std::array<GLuint, 2> buffers_{};

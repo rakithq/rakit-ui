@@ -1,10 +1,18 @@
 #include "opengl_context.hpp"
 
+#include "draw_list_image.hpp"
+#include "rakit_ui_opengl.h"
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <EGL/eglplatform.h>
+#include <GL/glcorearb.h>
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <vector>
 
 namespace rakit::test {
 namespace {
@@ -46,15 +54,18 @@ OpenGlContext::OpenGlContext(OpenGlApi api) {
         eglBindAPI(core ? EGL_OPENGL_API : EGL_OPENGL_ES_API) != EGL_TRUE) {
         return;
     }
-    const std::array<EGLint, 7> core_attributes{EGL_CONTEXT_MAJOR_VERSION,
-                                                3,
-                                                EGL_CONTEXT_MINOR_VERSION,
-                                                3,
-                                                EGL_CONTEXT_OPENGL_PROFILE_MASK,
-                                                EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
-                                                EGL_NONE};
-    const std::array<EGLint, 5> es_attributes{EGL_CONTEXT_MAJOR_VERSION, 3,
-                                              EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE};
+    const std::array<EGLint, 7> core_attributes{
+        EGL_CONTEXT_MAJOR_VERSION,
+        3,
+        EGL_CONTEXT_MINOR_VERSION,
+        3,
+        EGL_CONTEXT_OPENGL_PROFILE_MASK,
+        EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+        EGL_NONE,
+    };
+    const std::array<EGLint, 5> es_attributes{
+        EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 0, EGL_NONE,
+    };
     context_ = eglCreateContext(display_, EGL_NO_CONFIG_KHR, EGL_NO_CONTEXT,
                                 core ? core_attributes.data() : es_attributes.data());
     ok_ = context_ != EGL_NO_CONTEXT &&
@@ -70,6 +81,11 @@ OpenGlContext::~OpenGlContext() {
     if (context_ != EGL_NO_CONTEXT) {
         eglDestroyContext(display_, context_);
     }
+    // Without this, the leak check of the address sanitizer finds the display.
+    if (display_ != EGL_NO_DISPLAY) {
+        eglTerminate(display_);
+    }
+    eglReleaseThread();
 }
 
 void OpenGlContext::make_current(bool current) noexcept {
