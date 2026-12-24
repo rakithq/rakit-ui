@@ -1103,6 +1103,18 @@ void lose_update(const rkui_texture_interface& textures, std::uint64_t texture) 
     textures.update(textures.user_data, texture, 0, 0, size, size, pixel.data(), pixel.size());
 }
 
+// The pixels of the mixed page with the group in red.
+ColorImage draw_red_group(OpenGlContext& opengl) {
+    const Renderer renderer;
+    CHECK(renderer.ok());
+    const Page page(renderer, std::string(mixed_css) + "#group { background: #c00000; }",
+                    mixed_body);
+    CHECK(page.ok());
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    return opengl.read_target();
+}
+
 void check_lost_update(OpenGlContext& opengl, OpenGlApi /*api*/) {
     const Renderer renderer;
     REQUIRE(renderer.ok());
@@ -1111,7 +1123,6 @@ void check_lost_update(OpenGlContext& opengl, OpenGlApi /*api*/) {
     opengl.bind_target(64, 64, white);
     const ColorImage empty = opengl.read_target();
     draw_page(renderer, page);
-    const ColorImage first = opengl.read_target();
 
     const rkui_texture_interface textures = renderer.textures();
     std::uint64_t texture = 0;
@@ -1129,7 +1140,8 @@ void check_lost_update(OpenGlContext& opengl, OpenGlApi /*api*/) {
     CHECK(page.draw_list().changed == 0);
     opengl.bind_target(64, 64, white);
     draw_page(renderer, page);
-    CHECK(opengl.read_target().bytes != first.bytes);
+    const ColorImage changed = opengl.read_target();
+    CHECK(changed.bytes == draw_red_group(opengl).bytes);
 
     // The textures of the last commands go with the update.
     CHECK(rkui_document_unload(page.context(), page.document()) == RKUI_OK);

@@ -181,6 +181,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/layout_tests.cpp
         unit/length_formulas_tests.cpp
         unit/math_operations_tests.cpp
+        unit/pictures_tests.cpp
         unit/scissor_tests.cpp
         unit/spatial_navigation_tests.cpp
         unit/track_lists_tests.cpp
