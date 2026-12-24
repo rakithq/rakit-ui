@@ -34,15 +34,17 @@ const { metafile } = await esbuild.build({
     loader: { ".html": "text", ".ttf": "file", ".wasm": "file" },
     alias: {
         "#program": program,
+        "#examples": join(web, "examples"),
         "#samples": join(root, "samples"),
         "#fonts": join(root, "tests/browser/fonts"),
     },
-    // An editor shows the style sheet of the sample, so it is a text there.
+    // An editor shows the style sheet of an example, so it is a text there.
     plugins: [
         {
-            name: "sample-css-as-text",
+            name: "example-css-as-text",
             setup(build) {
-                build.onLoad({ filter: /[\\/]samples[\\/].*\.css$/ }, async ({ path }) => ({
+                const filter = /[\\/](samples|examples)[\\/][^\\/]+[\\/][^\\/]+\.css$/;
+                build.onLoad({ filter }, async ({ path }) => ({
                     contents: await readFile(path, "utf8"),
                     loader: "text",
                 }));
@@ -101,7 +103,7 @@ async function licenses() {
     const parts = [
         ["Rakit UI", await read(root, "LICENSE")],
         ["Third-party code in Rakit UI", await read(root, "THIRD_PARTY_NOTICES.md")],
-        ["Noto Sans (the fonts of the menu)", await read(root, "tests/browser/fonts/OFL.txt")],
+        ["Noto Sans (the fonts of the examples)", await read(root, "tests/browser/fonts/OFL.txt")],
         ...packages,
         ["Emscripten (the WebAssembly program)", await read(program, "licenses/emscripten.txt")],
         ["musl, the C library of Emscripten", await read(program, "licenses/musl.txt")],

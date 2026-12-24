@@ -73,41 +73,62 @@ const colors = HighlightStyle.define([
     { tag: tags.comment, color: "#8b95a5" },
 ]);
 
+// It shows one of its files at a time. Each file keeps its text, its undo
+// history and its cursor while another one shows.
 export class Editor {
     #view;
+    #path;
+    #files = new Map();
     #isLoading = false;
 
-    // `text` is the start of the undo history. `language` is "html" or "css". `onChange` gets the text after each change
-    // of the visitor.
-    constructor(parent, { text, language, label, onChange }) {
-        this.#view = new EditorView({
-            parent,
-            state: EditorState.create({
-                doc: text,
-                extensions: [
-                    lineNumbers(),
-                    lintGutter(),
-                    history(),
-                    drawSelection(),
-                    highlightActiveLine(),
-                    languages[language],
-                    syntaxHighlighting(colors),
-                    theme,
-                    // Escape, then Tab, leaves the editor.
-                    keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
-                    EditorView.contentAttributes.of({ "aria-label": label }),
-                    EditorView.updateListener.of((update) => {
-                        if (update.docChanged && !this.#isLoading) {
-                            onChange(this.text);
-                        }
-                    }),
-                ],
+    // `files` is a list of [path, text]. The undo history of each file starts at its
+    // text. The first file shows. `language` is "html" or "css". `onChange` runs
+    // after each change of the visitor.
+    constructor(parent, { files, language, onChange }) {
+        const extensions = [
+            lineNumbers(),
+            lintGutter(),
+            history(),
+            drawSelection(),
+            highlightActiveLine(),
+            languages[language],
+            syntaxHighlighting(colors),
+            theme,
+            // Escape, then Tab, leaves the editor.
+            keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
+            EditorView.updateListener.of((update) => {
+                if (update.docChanged && !this.#isLoading) {
+                    onChange();
+                }
             }),
-        });
+        ];
+        for (const [path, text] of files) {
+            const label = EditorView.contentAttributes.of({ "aria-label": path });
+            const state = EditorState.create({ doc: text, extensions: [...extensions, label] });
+            this.#files.set(path, { state });
+        }
+        [this.#path] = this.#files.keys();
+        this.#view = new EditorView({ parent, state: this.#files.get(this.#path).state });
     }
 
     get text() {
         return this.#view.state.doc.toString();
+    }
+
+    // Shows another file, with no call of onChange.
+    show(path) {
+        this.#files.set(this.#path, {
+            state: this.#view.state,
+            scroll: this.#view.scrollSnapshot(),
+        });
+        const { state, scroll } = this.#files.get(path);
+        this.#path = path;
+        this.#view.setState(state);
+        if (scroll) {
+            this.#view.dispatch({ effects: scroll });
+        } else {
+            this.#view.scrollDOM.scrollTo(0, 0);
+        }
     }
 
     // Replaces the text with no call of onChange.

@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Iron Tide HUD</title>
+  <link rel="stylesheet" href="hud.css">
+</head>
+<body data-model="hud">
+  <div class="sun"></div>
+  <div class="sea"></div>
+
+  <div class="score">
+    <span class="small">SCORE</span>
+    <span class="number">{{score}}</span>
+  </div>
+
+  <div class="warning" data-if="health < 25">Hull is breaking</div>
+
+  <div class="status">
+    <div class="hull" data-class-low="health < 25">
+      <div class="line">
+        <span class="small">HULL</span>
+        <span class="value">{{health}}</span>
+      </div>
+      <div class="bar">
+        <div class="fill" style="width: {{percent(health, 100)}}"></div>
+      </div>
+    </div>
+
+    <div class="ammo" data-class-empty="ammo == 0">
+      <span class="number">{{ammo}}</span>
+      <span class="small">HARPOONS</span>
+    </div>
+  </div>
+</body>
+</html>

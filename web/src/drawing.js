@@ -79,9 +79,16 @@ export class Drawing {
         );
     }
 
-    // Starts a new game with the menu. Gives true when the page could load.
-    start() {
-        return this.#run(() => this.#program._demo_start() === RKUI_OK) ?? false;
+    // Starts a new game with the example of the HTML file `path`. Gives true when
+    // it could load.
+    start(path) {
+        const start = () => this.#program.ccall("demo_start", "number", ["string"], [path]);
+        return this.#run(() => start() === RKUI_OK) ?? false;
+    }
+
+    // Sets the values of the HUD, as the code of a game does.
+    setHud({ health, ammo, score }) {
+        this.#run(() => this.#program._demo_set_hud(health, ammo, score));
     }
 
     // Loads the changed files again. Gives false when one has an error: then the

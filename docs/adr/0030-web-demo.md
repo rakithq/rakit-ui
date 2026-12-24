@@ -17,7 +17,8 @@ of the library that it uses.
 
 1. The page is in the folder `web/` of this repository. Its program
    (`web/demo.c`) is a host with only the public C API and the OpenGL backend,
-   and it uses the game code and the files of the menu sample. So a change of
+   and it uses the game code and the files of the menu sample. Only an example
+   that has no sample, such as the HUD, is in `web/examples/`. So a change of
    the API, the backend or the sample that breaks the page fails in the pull
    request that makes it. A repository of its own would find it only later.
 

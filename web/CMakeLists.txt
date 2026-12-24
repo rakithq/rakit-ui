@@ -1,12 +1,17 @@
-# The WebAssembly program of the web demo: the game side of the menu sample,
-# with the OpenGL backend on a WebGL 2 canvas. web/build.mjs puts the page
-# around it (web/README.md).
+# The WebAssembly program of the web demo: the game sides of the menu sample and
+# of the HUD, with the OpenGL backend on a WebGL 2 canvas. web/build.mjs puts the
+# page around it (web/README.md).
 if(NOT EMSCRIPTEN)
     message(FATAL_ERROR "RAKIT_UI_BUILD_WEB_DEMO needs Emscripten (web/README.md)")
 endif()
 
-add_executable(rakit_ui_web_demo demo.c "${PROJECT_SOURCE_DIR}/samples/menu/menu_game.c")
-target_include_directories(rakit_ui_web_demo PRIVATE "${PROJECT_SOURCE_DIR}/samples/menu")
+add_executable(rakit_ui_web_demo
+    demo.c
+    examples/hud/hud_game.c
+    "${PROJECT_SOURCE_DIR}/samples/menu/menu_game.c")
+target_include_directories(rakit_ui_web_demo PRIVATE
+    examples/hud
+    "${PROJECT_SOURCE_DIR}/samples/menu")
 target_link_libraries(rakit_ui_web_demo PRIVATE rakit::ui rakit::ui_opengl)
 # The suffix .mjs makes a JavaScript module.
 set_target_properties(rakit_ui_web_demo PROPERTIES OUTPUT_NAME rakit_ui_demo SUFFIX .mjs)

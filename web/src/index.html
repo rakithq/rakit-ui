@@ -7,7 +7,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rakit UI: try it in your browser</title>
-<meta name="description" content="Change the HTML and the CSS of a game menu, and see how Rakit UI draws it.">
+<meta name="description" content="Change the HTML and the CSS of a game menu or a HUD, and see how Rakit UI draws it.">
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
 <!-- preloads -->
@@ -16,25 +16,38 @@
 <body>
 <header>
   <h1><img src="logo.svg" alt="Rakit UI" height="34"></h1>
+  <nav id="examples" aria-label="Examples">
+    <button type="button" data-example="menu">Game menu</button>
+    <button type="button" data-example="hud">HUD</button>
+  </nav>
   <button id="start-again" type="button" disabled>Start again</button>
   <a href="https://github.com/rakithq/rakit-ui">GitHub</a>
   <a class="next" href="https://github.com/rakithq/rakit-ui/blob/main/docs/getting-started.md">Getting started</a>
 </header>
 <main>
   <section id="files" aria-label="Files">
-    <h2>menu.html</h2>
+    <h2 id="html-name"></h2>
     <div class="editor" id="html-editor"></div>
-    <h2>menu.css</h2>
+    <h2 id="css-name"></h2>
     <div class="editor" id="css-editor"></div>
     <div id="problems" role="status" aria-label="Problems"></div>
   </section>
   <section id="picture" aria-label="Drawing">
     <p id="hint"><strong>Rakit UI draws this picture, not your browser.</strong> Change the HTML or the CSS.</p>
     <div id="stage">
-      <canvas id="canvas" tabindex="0" role="application" aria-label="A game menu, drawn by Rakit UI. Use the arrow keys and Enter."></canvas>
+      <canvas id="canvas" tabindex="0" role="application"></canvas>
       <p id="message" role="status">Loading</p>
       <p id="quit" role="status" hidden>The menu called <code>quit()</code>. A game stops here.</p>
     </div>
+    <section id="game-data" aria-labelledby="game-data-title" hidden>
+      <div>
+        <h2 id="game-data-title">Game data</h2>
+        <p>In a game, your code sets these values.</p>
+      </div>
+      <label>health <span id="health-value" aria-hidden="true"></span><input type="range" name="health" max="100" value="72" autocomplete="off" disabled></label>
+      <label>ammo <span id="ammo-value" aria-hidden="true"></span><input type="range" name="ammo" max="30" value="12" autocomplete="off" disabled></label>
+      <label>score <span id="score-value" aria-hidden="true"></span><input type="range" name="score" max="20000" step="50" value="4850" autocomplete="off" disabled></label>
+    </section>
     <footer>
       <span id="version"></span>
       <span>Last change: <span id="time">none</span></span>
