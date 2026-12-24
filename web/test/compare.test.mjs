@@ -33,6 +33,11 @@ beforeEach(async () => {
     await settle();
 });
 
+// The limit for difference(). On Linux, the drawings have 0.1%. On Windows, the
+// browser draws bolder letters with colored edges, which gives 0.8%. A drawing that
+// starts between two pixels has 2.7%.
+const mostDifferent = 0.015;
+
 // The part of the pixels that are clearly different in the two drawings.
 async function difference(width, height) {
     const rakit = await colors(0, 0, width, height);
@@ -46,7 +51,7 @@ test("both drawings show the same, also after a change", async () => {
     assert.equal(await problems(), "No problems");
     // The five rows of tiles with no animation, in two columns.
     const before = await difference(400, 640);
-    assert.ok(before < 0.005, `${100 * before}% of the pixels are different`);
+    assert.ok(before < mostDifferent, `${100 * before}% of the pixels are different`);
 
     await edit("styles.css", "#1e293b; border: 4px", "#00ff00; border: 4px");
     await edit("styles.html", "border, radius", "My own box");
@@ -58,7 +63,7 @@ test("both drawings show the same, also after a change", async () => {
     assert.ok(near(await color(100, 80), green), "Rakit UI draws the new color");
     assert.equal(await drawing().locator(".border").innerText(), "My own box");
     const after = await difference(400, 640);
-    assert.ok(after < 0.005, `${100 * after}% of the pixels are different`);
+    assert.ok(after < mostDifferent, `${100 * after}% of the pixels are different`);
 });
 
 test("both drawings scroll", async () => {
