@@ -126,12 +126,6 @@ add_library(rakit_ui_scaled_list STATIC "${PROJECT_SOURCE_DIR}/samples/text/scal
 target_include_directories(rakit_ui_scaled_list PUBLIC "${PROJECT_SOURCE_DIR}/samples/text")
 target_link_libraries(rakit_ui_scaled_list PUBLIC rakit::ui)
 
-# The scissor rule of the SDL3 GPU backend. It needs no SDL, so all builds test
-# it, also the ones without the backend.
-add_library(rakit_ui_scissor STATIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu/scissor.c")
-target_include_directories(rakit_ui_scissor PUBLIC "${PROJECT_SOURCE_DIR}/backends/sdl3_gpu")
-target_link_libraries(rakit_ui_scissor PUBLIC rakit::ui)
-
 # Main seam: the public C API, used the way a host uses it.
 rakit_add_test(rakit_ui_capi_tests
     SOURCES
@@ -191,7 +185,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/spatial_navigation_tests.cpp
         unit/track_lists_tests.cpp
     LIBRARIES rakit_ui_core rakit_ui_text rakit_ui_image rakit_ui_wuffs rakit_ui_test_host
-        rakit_ui_scissor)
+        rakit_ui_backend_common)
 # The bits that rkui_get_build_options() must give for the CMake options of
 # this build.
 if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "stb")

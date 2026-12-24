@@ -1,6 +1,7 @@
 /* Rakit UI SDL3 GPU backend. See rakit_ui_sdl3_gpu.h. */
 #include "rakit_ui_sdl3_gpu.h"
 
+#include "frame.h"
 #include "glyph_coverage_frag_msl.h"
 #include "glyph_coverage_frag_spv.h"
 #include "glyph_frag_msl.h"
@@ -19,23 +20,14 @@
 #include "solid_frag_spv.h"
 #include "solid_vert_msl.h"
 #include "solid_vert_spv.h"
+#include "texture_updates.h"
 #include "textured_frag_msl.h"
 #include "textured_frag_spv.h"
+#include "uniforms.h"
 
 #include <SDL3/SDL.h>
 #include <stddef.h>
 #include <stdint.h>
-
-/* A copy of pixels for a texture, which waits for the next upload. */
-typedef struct pending_update {
-    SDL_GPUTexture* texture;
-    Uint32 x;
-    Uint32 y;
-    Uint32 width;
-    Uint32 height;
-    /* The place of the pixels in the pending bytes. */
-    Uint32 offset;
-} pending_update;
 
 /* A texture of the library: the texture handle points to it. */
 typedef struct renderer_texture {
@@ -43,38 +35,6 @@ typedef struct renderer_texture {
     /* The bytes of each pixel: 1 for R8, 4 for RGBA8. */
     Uint32 pixel_size;
 } renderer_texture;
-
-/* The material data of a command, as the fragment shaders read it: the
- * material uniform block of shaders/slang/shapes.slang. */
-typedef struct material_uniform {
-    float shape_rect[4];
-    float shape_radii[8];
-    float clip_rect[4];
-    float clip_radii[8];
-    float border_widths[4];
-    float border_colors[16];
-    float geometry[4];
-    float slice[4];
-    float slice_widths[4];
-    /* The blur, the flags and the number of stops. */
-    float params[4];
-    float stop_colors[32];
-    float stop_offsets[8];
-} material_uniform;
-
-/* The clip of a command, as the fragment shaders read it: the clip uniform
- * block of shaders/slang/shapes.slang. */
-typedef struct clip_uniform {
-    float rect[4];
-    float radii[8];
-    /* The matrix to the space of the clip: a, b, c, d, then e, f, the kind
-     * and 0. */
-    float matrix[4];
-    float offset_kind[4];
-} clip_uniform;
-
-/* The most stops of a gradient that the shader reads. */
-#define MAX_SHADER_STOPS 8
 
 /* The pipelines of all materials for one format of the color target. */
 typedef struct pipeline_set {
@@ -104,11 +64,10 @@ struct rkui_sdl3_gpu_renderer {
     SDL_GPUTextureFormat picture_format;
     int shares_pipelines;
     pipeline_set picture_pipelines;
-    /* The opacity groups of the last upload, and their pictures. */
-    rkui_draw_group* groups;
+    /* The pictures of the opacity groups of the last upload. */
     group_picture* pictures;
-    Uint32 group_count;
-    Uint32 group_capacity;
+    Uint32 picture_count;
+    Uint32 picture_capacity;
     /* The pictures of the upload before, while an upload finds new ones. */
     group_picture* old_pictures;
     SDL_GPUSampler* sampler;
@@ -116,12 +75,7 @@ struct rkui_sdl3_gpu_renderer {
     SDL_GPUSampler* repeat_sampler;
     /* The texture updates from the library since the last upload. The
      * library makes them during rkui_update, outside of a command buffer. */
-    pending_update* updates;
-    Uint32 update_count;
-    Uint32 update_capacity;
-    unsigned char* pending_bytes;
-    Uint32 pending_size;
-    Uint32 pending_capacity;
+    rkui_backend_texture_updates updates;
     SDL_GPUTransferBuffer* texture_transfer;
     Uint32 texture_transfer_capacity;
     /* True when the host could not keep a texture update: the texture can
@@ -135,20 +89,8 @@ struct rkui_sdl3_gpu_renderer {
     Uint32 index_capacity;
     SDL_GPUTransferBuffer* transfer_buffer;
     Uint32 transfer_capacity;
-    /* A copy of the commands of the last upload. The draw list of the host
-     * can change before the draw, and an unchanged frame uploads nothing. */
-    rkui_draw_command* commands;
-    Uint32 command_count;
-    Uint32 command_capacity;
-    /* The material data of the commands and the gradient stops of the last
-     * upload, for the same reason. */
-    rkui_material_data* material_data;
-    /* The clips of the commands of the last upload. */
-    rkui_command_clip* clips;
-    rkui_gradient_stop* stops;
-    Uint32 stop_count;
-    Uint32 stop_capacity;
-    Uint32 index_size;
+    /* A copy of the commands of the last upload. */
+    rkui_backend_frame frame;
     int uploaded;
 };
 
@@ -389,72 +331,32 @@ rkui_result rkui_sdl3_gpu_renderer_destroy(rkui_sdl3_gpu_renderer* renderer) {
     SDL_ReleaseGPUTransferBuffer(renderer->device, renderer->texture_transfer);
     release_pipelines(renderer->device, &renderer->pipelines);
     release_pipelines(renderer->device, &renderer->picture_pipelines);
-    for (i = 0; i < renderer->group_count; ++i) {
+    for (i = 0; i < renderer->picture_count; ++i) {
         SDL_ReleaseGPUTexture(renderer->device, renderer->pictures[i].texture);
     }
-    SDL_free(renderer->groups);
     SDL_free(renderer->pictures);
     SDL_free(renderer->old_pictures);
     SDL_ReleaseGPUSampler(renderer->device, renderer->repeat_sampler);
-    SDL_free(renderer->material_data);
-    SDL_free(renderer->clips);
-    SDL_free(renderer->stops);
     SDL_ReleaseGPUSampler(renderer->device, renderer->sampler);
-    SDL_free(renderer->updates);
-    SDL_free(renderer->pending_bytes);
-    SDL_free(renderer->commands);
+    rkui_backend_texture_updates_release(&renderer->updates);
+    rkui_backend_frame_release(&renderer->frame);
     SDL_free(renderer);
     return RKUI_OK;
 }
 
 /* Keeps a copy of pixels for a texture until the next upload. `data` null
  * gives zero pixels. Gives 0 when there is no memory. */
-static int add_update(rkui_sdl3_gpu_renderer* renderer, SDL_GPUTexture* texture, Uint32 x, Uint32 y,
-                      Uint32 width, Uint32 height, const void* data, size_t row_pitch,
-                      Uint32 pixel_size) {
-    const Uint32 row_size = width * pixel_size;
-    const Uint32 size = row_size * height;
-    Uint32 row;
-    pending_update* update;
-    if (renderer->update_count == renderer->update_capacity) {
-        const Uint32 capacity = renderer->update_capacity == 0 ? 64 : renderer->update_capacity * 2;
-        void* larger = SDL_realloc(renderer->updates, capacity * sizeof(pending_update));
-        if (larger == NULL) {
-            return 0;
-        }
-        renderer->updates = (pending_update*)larger;
-        renderer->update_capacity = capacity;
-    }
-    if (renderer->pending_size + size > renderer->pending_capacity) {
-        Uint32 capacity = renderer->pending_capacity == 0 ? 65536 : renderer->pending_capacity;
-        void* larger;
-        while (capacity < renderer->pending_size + size) {
-            capacity *= 2;
-        }
-        larger = SDL_realloc(renderer->pending_bytes, capacity);
-        if (larger == NULL) {
-            return 0;
-        }
-        renderer->pending_bytes = (unsigned char*)larger;
-        renderer->pending_capacity = capacity;
-    }
-    for (row = 0; row < height; ++row) {
-        unsigned char* target = renderer->pending_bytes + renderer->pending_size + (row * row_size);
-        if (data == NULL) {
-            SDL_memset(target, 0, row_size);
-        } else {
-            SDL_memcpy(target, (const unsigned char*)data + (row * row_pitch), row_size);
-        }
-    }
-    update = &renderer->updates[renderer->update_count++];
-    update->texture = texture;
-    update->x = x;
-    update->y = y;
-    update->width = width;
-    update->height = height;
-    update->offset = renderer->pending_size;
-    renderer->pending_size += size;
-    return 1;
+static int add_update(rkui_sdl3_gpu_renderer* renderer, const renderer_texture* texture, Uint32 x,
+                      Uint32 y, Uint32 width, Uint32 height, const void* data, size_t row_pitch) {
+    rkui_backend_texture_update update;
+    SDL_zero(update);
+    update.texture = texture->texture;
+    update.x = x;
+    update.y = y;
+    update.width = width;
+    update.height = height;
+    return rkui_backend_texture_updates_add(&renderer->updates, &update, data, row_pitch,
+                                            texture->pixel_size);
 }
 
 static rkui_result create_texture(void* user_data, uint32_t width, uint32_t height,
@@ -485,8 +387,7 @@ static rkui_result create_texture(void* user_data, uint32_t width, uint32_t heig
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
     /* A new texture starts with all pixels 0. */
-    if (!add_update(renderer, texture->texture, 0, 0, width, height, NULL, 0,
-                    texture->pixel_size)) {
+    if (!add_update(renderer, texture, 0, 0, width, height, NULL, 0)) {
         SDL_ReleaseGPUTexture(renderer->device, texture->texture);
         SDL_free(texture);
         return RKUI_ERROR_OUT_OF_MEMORY;
@@ -499,8 +400,7 @@ static void update_texture(void* user_data, uint64_t texture, uint32_t x, uint32
                            uint32_t width, uint32_t height, const void* data, size_t row_pitch) {
     rkui_sdl3_gpu_renderer* renderer = (rkui_sdl3_gpu_renderer*)user_data;
     const renderer_texture* target = (const renderer_texture*)(uintptr_t)texture;
-    if (!add_update(renderer, target->texture, x, y, width, height, data, row_pitch,
-                    target->pixel_size)) {
+    if (!add_update(renderer, target, x, y, width, height, data, row_pitch)) {
         renderer->lost_update = 1;
     }
 }
@@ -508,13 +408,7 @@ static void update_texture(void* user_data, uint64_t texture, uint32_t x, uint32
 static void destroy_texture(void* user_data, uint64_t texture) {
     rkui_sdl3_gpu_renderer* renderer = (rkui_sdl3_gpu_renderer*)user_data;
     renderer_texture* target = (renderer_texture*)(uintptr_t)texture;
-    Uint32 i;
-    /* Updates of the texture that wait do nothing now. */
-    for (i = 0; i < renderer->update_count; ++i) {
-        if (renderer->updates[i].texture == target->texture) {
-            renderer->updates[i].texture = NULL;
-        }
-    }
+    rkui_backend_texture_updates_forget(&renderer->updates, target->texture);
     SDL_ReleaseGPUTexture(renderer->device, target->texture);
     SDL_free(target);
 }
@@ -537,36 +431,37 @@ rkui_result rkui_sdl3_gpu_renderer_get_texture_interface(rkui_sdl3_gpu_renderer*
 
 /* Copies the texture updates that wait to their textures. */
 static int upload_textures(rkui_sdl3_gpu_renderer* renderer, SDL_GPUCommandBuffer* command_buffer) {
+    const Uint32 size = (Uint32)renderer->updates.byte_count;
     SDL_GPUCopyPass* copy_pass;
     unsigned char* mapped;
     Uint32 i;
-    if (renderer->update_count == 0) {
+    if (renderer->updates.count == 0) {
         return 1;
     }
-    if (renderer->pending_size > renderer->texture_transfer_capacity) {
+    if (size > renderer->texture_transfer_capacity) {
         SDL_GPUTransferBufferCreateInfo info;
         SDL_GPUTransferBuffer* larger;
         SDL_zero(info);
         info.usage = SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD;
-        info.size = renderer->pending_size;
+        info.size = size;
         larger = SDL_CreateGPUTransferBuffer(renderer->device, &info);
         if (larger == NULL) {
             return 0;
         }
         SDL_ReleaseGPUTransferBuffer(renderer->device, renderer->texture_transfer);
         renderer->texture_transfer = larger;
-        renderer->texture_transfer_capacity = renderer->pending_size;
+        renderer->texture_transfer_capacity = size;
     }
     mapped = (unsigned char*)SDL_MapGPUTransferBuffer(renderer->device, renderer->texture_transfer,
                                                       true);
     if (mapped == NULL) {
         return 0;
     }
-    SDL_memcpy(mapped, renderer->pending_bytes, renderer->pending_size);
+    SDL_memcpy(mapped, renderer->updates.bytes, size);
     SDL_UnmapGPUTransferBuffer(renderer->device, renderer->texture_transfer);
     copy_pass = SDL_BeginGPUCopyPass(command_buffer);
-    for (i = 0; i < renderer->update_count; ++i) {
-        const pending_update* update = &renderer->updates[i];
+    for (i = 0; i < renderer->updates.count; ++i) {
+        const rkui_backend_texture_update* update = &renderer->updates.items[i];
         SDL_GPUTextureTransferInfo source;
         SDL_GPUTextureRegion destination;
         if (update->texture == NULL) {
@@ -574,11 +469,11 @@ static int upload_textures(rkui_sdl3_gpu_renderer* renderer, SDL_GPUCommandBuffe
         }
         SDL_zero(source);
         source.transfer_buffer = renderer->texture_transfer;
-        source.offset = update->offset;
+        source.offset = (Uint32)update->offset;
         source.pixels_per_row = update->width;
         source.rows_per_layer = update->height;
         SDL_zero(destination);
-        destination.texture = update->texture;
+        destination.texture = (SDL_GPUTexture*)update->texture;
         destination.x = update->x;
         destination.y = update->y;
         destination.w = update->width;
@@ -587,8 +482,7 @@ static int upload_textures(rkui_sdl3_gpu_renderer* renderer, SDL_GPUCommandBuffe
         SDL_UploadToGPUTexture(copy_pass, &source, &destination, false);
     }
     SDL_EndGPUCopyPass(copy_pass);
-    renderer->update_count = 0;
-    renderer->pending_size = 0;
+    rkui_backend_texture_updates_clear(&renderer->updates);
     return 1;
 }
 
@@ -633,78 +527,6 @@ static int reserve_transfer_buffer(rkui_sdl3_gpu_renderer* renderer, Uint32 size
     return 1;
 }
 
-static int copy_commands(rkui_sdl3_gpu_renderer* renderer, const rkui_draw_list* draw_list) {
-    const int has_data = draw_list->struct_size >= offsetof(rkui_draw_list, gradient_stop_count) +
-                                                       sizeof(draw_list->gradient_stop_count) &&
-                         draw_list->material_data != NULL;
-    const int has_clips =
-        draw_list->struct_size >= offsetof(rkui_draw_list, clips) + sizeof(draw_list->clips) &&
-        draw_list->clips != NULL;
-    if (draw_list->command_count > renderer->command_capacity) {
-        void* larger =
-            SDL_realloc(renderer->commands, draw_list->command_count * sizeof(rkui_draw_command));
-        void* data;
-        if (larger == NULL) {
-            return 0;
-        }
-        renderer->commands = (rkui_draw_command*)larger;
-        data = SDL_realloc(renderer->material_data,
-                           draw_list->command_count * sizeof(rkui_material_data));
-        if (data == NULL) {
-            return 0;
-        }
-        renderer->material_data = (rkui_material_data*)data;
-        data = SDL_realloc(renderer->clips, draw_list->command_count * sizeof(rkui_command_clip));
-        if (data == NULL) {
-            return 0;
-        }
-        renderer->clips = (rkui_command_clip*)data;
-        renderer->command_capacity = draw_list->command_count;
-    }
-    if (draw_list->command_count > 0) {
-        SDL_memcpy(renderer->commands, draw_list->commands,
-                   draw_list->command_count * sizeof(rkui_draw_command));
-        if (has_data) {
-            SDL_memcpy(renderer->material_data, draw_list->material_data,
-                       draw_list->command_count * sizeof(rkui_material_data));
-        } else {
-            SDL_memset(renderer->material_data, 0,
-                       draw_list->command_count * sizeof(rkui_material_data));
-        }
-        if (has_clips) {
-            SDL_memcpy(renderer->clips, draw_list->clips,
-                       draw_list->command_count * sizeof(rkui_command_clip));
-        } else {
-            SDL_memset(renderer->clips, 0, draw_list->command_count * sizeof(rkui_command_clip));
-        }
-    }
-    renderer->stop_count = 0;
-    if (has_data && draw_list->gradient_stop_count > 0) {
-        if (draw_list->gradient_stop_count > renderer->stop_capacity) {
-            void* larger = SDL_realloc(renderer->stops,
-                                       draw_list->gradient_stop_count * sizeof(rkui_gradient_stop));
-            if (larger == NULL) {
-                return 0;
-            }
-            renderer->stops = (rkui_gradient_stop*)larger;
-            renderer->stop_capacity = draw_list->gradient_stop_count;
-        }
-        SDL_memcpy(renderer->stops, draw_list->gradient_stops,
-                   draw_list->gradient_stop_count * sizeof(rkui_gradient_stop));
-        renderer->stop_count = draw_list->gradient_stop_count;
-    }
-    renderer->command_count = draw_list->command_count;
-    renderer->index_size = draw_list->index_size;
-    return 1;
-}
-
-/* True for the materials whose shaders read the material data. */
-static int uses_material_data(rkui_material material) {
-    return material == RKUI_MATERIAL_TEXTURED || material == RKUI_MATERIAL_ROUNDED_BOX ||
-           material == RKUI_MATERIAL_SHADOW || material == RKUI_MATERIAL_GRADIENT ||
-           material == RKUI_MATERIAL_NINE_SLICE || material == RKUI_MATERIAL_GROUP;
-}
-
 /* The pipeline of a command, or null for a material that the renderer does
  * not draw, or a textured material with no texture. */
 static SDL_GPUGraphicsPipeline* pipeline_of(const pipeline_set* pipelines,
@@ -734,69 +556,6 @@ static SDL_GPUGraphicsPipeline* pipeline_of(const pipeline_set* pipelines,
     }
 }
 
-static void copy_floats(float* target, const float* source, int count) {
-    int i;
-    for (i = 0; i < count; ++i) {
-        target[i] = source[i];
-    }
-}
-
-/* Fills the uniform block of the shaders from the material data of a
- * command. Colors go from bytes to the range from 0 to 1. */
-static void fill_uniform(const rkui_sdl3_gpu_renderer* renderer, const rkui_material_data* data,
-                         material_uniform* uniform) {
-    int side;
-    Uint32 stop;
-    SDL_zerop(uniform);
-    uniform->shape_rect[0] = data->shape.rect.x;
-    uniform->shape_rect[1] = data->shape.rect.y;
-    uniform->shape_rect[2] = data->shape.rect.width;
-    uniform->shape_rect[3] = data->shape.rect.height;
-    copy_floats(uniform->shape_radii, data->shape.radii, 8);
-    uniform->clip_rect[0] = data->clip.rect.x;
-    uniform->clip_rect[1] = data->clip.rect.y;
-    uniform->clip_rect[2] = data->clip.rect.width;
-    uniform->clip_rect[3] = data->clip.rect.height;
-    copy_floats(uniform->clip_radii, data->clip.radii, 8);
-    copy_floats(uniform->border_widths, data->border_widths, 4);
-    for (side = 0; side < 4; ++side) {
-        int channel;
-        for (channel = 0; channel < 4; ++channel) {
-            uniform->border_colors[(side * 4) + channel] =
-                (float)data->border_colors[side][channel] / 255.0F;
-        }
-    }
-    copy_floats(uniform->geometry, data->geometry, 4);
-    copy_floats(uniform->slice, data->slice, 4);
-    copy_floats(uniform->slice_widths, data->slice_widths, 4);
-    uniform->params[0] = data->blur;
-    uniform->params[1] = (float)data->flags;
-    for (stop = 0; stop < data->stop_count && stop < MAX_SHADER_STOPS; ++stop) {
-        const Uint32 index = data->first_stop + stop;
-        int channel;
-        if (index >= renderer->stop_count) {
-            break;
-        }
-        for (channel = 0; channel < 4; ++channel) {
-            uniform->stop_colors[(stop * 4) + (Uint32)channel] =
-                (float)renderer->stops[index].color[channel] / 255.0F;
-        }
-        uniform->stop_offsets[stop] = renderer->stops[index].offset;
-        uniform->params[2] = (float)(stop + 1);
-    }
-}
-
-/* The group of a command of RKUI_MATERIAL_GROUP, or null for another command
- * or a group that the draw list does not have. */
-static const rkui_draw_group* group_of(const rkui_sdl3_gpu_renderer* renderer,
-                                       const rkui_draw_command* command) {
-    if (command->material != RKUI_MATERIAL_GROUP || command->texture == 0 ||
-        command->texture > renderer->group_count) {
-        return NULL;
-    }
-    return &renderer->groups[command->texture - 1];
-}
-
 static void bind_texture(const rkui_sdl3_gpu_renderer* renderer, SDL_GPURenderPass* render_pass,
                          const rkui_draw_command* command) {
     SDL_GPUTextureSamplerBinding binding;
@@ -812,38 +571,30 @@ static void bind_texture(const rkui_sdl3_gpu_renderer* renderer, SDL_GPURenderPa
 
 static void push_uniforms(const rkui_sdl3_gpu_renderer* renderer,
                           SDL_GPUCommandBuffer* command_buffer, Uint32 index) {
-    const rkui_draw_command* command = &renderer->commands[index];
-    const rkui_command_clip* clip = &renderer->clips[index];
-    clip_uniform clip_block;
-    if (uses_material_data(command->material)) {
-        material_uniform uniform;
-        fill_uniform(renderer, &renderer->material_data[index], &uniform);
+    const rkui_backend_frame* frame = &renderer->frame;
+    const rkui_draw_command* command = &frame->commands[index];
+    rkui_backend_clip_uniform clip;
+    if (rkui_backend_uses_material_data(command->material)) {
+        rkui_backend_material_uniform material;
+        rkui_backend_fill_material(&frame->material_data[index], frame->stops, frame->stop_count,
+                                   &material);
         if (command->material == RKUI_MATERIAL_GROUP) {
             /* The texture can be larger than the group. */
             const group_picture* picture = &renderer->pictures[command->texture - 1];
-            uniform.geometry[2] = (float)picture->width;
-            uniform.geometry[3] = (float)picture->height;
+            material.geometry[2] = (float)picture->width;
+            material.geometry[3] = (float)picture->height;
         }
-        SDL_PushGPUFragmentUniformData(command_buffer, 0, &uniform, sizeof(uniform));
+        SDL_PushGPUFragmentUniformData(command_buffer, 0, &material, sizeof(material));
     }
-    SDL_zero(clip_block);
-    clip_block.rect[0] = clip->shape.rect.x;
-    clip_block.rect[1] = clip->shape.rect.y;
-    clip_block.rect[2] = clip->shape.rect.width;
-    clip_block.rect[3] = clip->shape.rect.height;
-    copy_floats(clip_block.radii, clip->shape.radii, 8);
-    copy_floats(clip_block.matrix, clip->to_shape, 4);
-    clip_block.offset_kind[0] = clip->to_shape[4];
-    clip_block.offset_kind[1] = clip->to_shape[5];
-    clip_block.offset_kind[2] = (float)clip->kind;
-    SDL_PushGPUFragmentUniformData(command_buffer, 1, &clip_block, sizeof(clip_block));
+    rkui_backend_fill_clip(&frame->clips[index], &clip);
+    SDL_PushGPUFragmentUniformData(command_buffer, 1, &clip, sizeof(clip));
 }
 
 /* Draws the commands from `first` to `last` (not included), but not the
  * content of the groups between them: their pictures have it. */
 static void draw_commands(const rkui_sdl3_gpu_renderer* renderer, const pipeline_set* pipelines,
                           SDL_GPUCommandBuffer* command_buffer, SDL_GPURenderPass* render_pass,
-                          const rkui_sdl3_gpu_area* area, Uint32 first, Uint32 last) {
+                          const rkui_backend_area* area, Uint32 first, Uint32 last) {
     target_uniform target;
     SDL_GPUBufferBinding binding;
     SDL_GPUGraphicsPipeline* bound = NULL;
@@ -856,19 +607,19 @@ static void draw_commands(const rkui_sdl3_gpu_renderer* renderer, const pipeline
     SDL_BindGPUVertexBuffers(render_pass, 0, &binding, 1);
     binding.buffer = renderer->index_buffer;
     SDL_BindGPUIndexBuffer(render_pass, &binding,
-                           renderer->index_size == 2 ? SDL_GPU_INDEXELEMENTSIZE_16BIT
-                                                     : SDL_GPU_INDEXELEMENTSIZE_32BIT);
+                           renderer->frame.index_size == 2 ? SDL_GPU_INDEXELEMENTSIZE_16BIT
+                                                           : SDL_GPU_INDEXELEMENTSIZE_32BIT);
     for (i = first; i < last; ++i) {
-        const rkui_draw_command* command = &renderer->commands[i];
-        const rkui_draw_group* group = group_of(renderer, command);
+        const rkui_draw_command* command = &renderer->frame.commands[i];
+        const rkui_draw_group* group = rkui_backend_frame_group(&renderer->frame, command);
         SDL_GPUGraphicsPipeline* pipeline = NULL;
-        rkui_sdl3_gpu_area scissor;
+        rkui_backend_area scissor;
         SDL_Rect rect;
         if (group != NULL || command->material != RKUI_MATERIAL_GROUP) {
             pipeline = pipeline_of(pipelines, command);
         }
         if (pipeline != NULL && command->index_count != 0 &&
-            rkui_sdl3_gpu_scissor(command, area, &scissor)) {
+            rkui_backend_scissor(command, area, &scissor)) {
             if (pipeline != bound) {
                 SDL_BindGPUGraphicsPipeline(render_pass, pipeline);
                 bound = pipeline;
@@ -891,24 +642,15 @@ static void draw_commands(const rkui_sdl3_gpu_renderer* renderer, const pipeline
     }
 }
 
-/* Copies the groups of the draw list. The pictures of the last upload go to
- * `old_pictures`, and the new groups have none. Gives 0 when there is no
+/* Makes room for the picture of each group. The pictures of the last upload go
+ * to `old_pictures`, and the new groups have none. Gives 0 when there is no
  * memory. */
-static int copy_groups(rkui_sdl3_gpu_renderer* renderer, const rkui_draw_list* draw_list,
-                       Uint32* out_old_count) {
-    const int has_groups =
-        draw_list->struct_size >= offsetof(rkui_draw_list, group_count) + sizeof(Uint32) &&
-        draw_list->groups != NULL;
-    const Uint32 count = has_groups ? draw_list->group_count : 0;
+static int reserve_pictures(rkui_sdl3_gpu_renderer* renderer, Uint32* out_old_count) {
+    const Uint32 count = renderer->frame.group_count;
     group_picture* swapped;
     *out_old_count = 0;
-    if (count > renderer->group_capacity) {
-        void* larger = SDL_realloc(renderer->groups, count * sizeof(rkui_draw_group));
-        if (larger == NULL) {
-            return 0;
-        }
-        renderer->groups = (rkui_draw_group*)larger;
-        larger = SDL_realloc(renderer->pictures, count * sizeof(group_picture));
+    if (count > renderer->picture_capacity) {
+        void* larger = SDL_realloc(renderer->pictures, count * sizeof(group_picture));
         if (larger == NULL) {
             return 0;
         }
@@ -918,15 +660,14 @@ static int copy_groups(rkui_sdl3_gpu_renderer* renderer, const rkui_draw_list* d
             return 0;
         }
         renderer->old_pictures = (group_picture*)larger;
-        renderer->group_capacity = count;
+        renderer->picture_capacity = count;
     }
     swapped = renderer->old_pictures;
     renderer->old_pictures = renderer->pictures;
     renderer->pictures = swapped;
-    *out_old_count = renderer->group_count;
-    renderer->group_count = count;
+    *out_old_count = renderer->picture_count;
+    renderer->picture_count = count;
     if (count > 0) {
-        SDL_memcpy(renderer->groups, draw_list->groups, count * sizeof(rkui_draw_group));
         SDL_memset(renderer->pictures, 0, count * sizeof(group_picture));
     }
     return 1;
@@ -939,10 +680,10 @@ static int find_pictures(rkui_sdl3_gpu_renderer* renderer, Uint32 old_count) {
     Uint32 i;
     Uint32 old;
     int found_all = 1;
-    for (i = 0; i < renderer->group_count; ++i) {
+    for (i = 0; i < renderer->picture_count; ++i) {
         group_picture* picture = &renderer->pictures[i];
-        picture->width = rkui_sdl3_gpu_picture_size(renderer->groups[i].bounds.width);
-        picture->height = rkui_sdl3_gpu_picture_size(renderer->groups[i].bounds.height);
+        picture->width = rkui_backend_picture_size(renderer->frame.groups[i].bounds.width);
+        picture->height = rkui_backend_picture_size(renderer->frame.groups[i].bounds.height);
         for (old = 0; old < old_count && picture->texture == NULL; ++old) {
             group_picture* candidate = &renderer->old_pictures[old];
             if (candidate->texture != NULL && candidate->width == picture->width &&
@@ -955,7 +696,7 @@ static int find_pictures(rkui_sdl3_gpu_renderer* renderer, Uint32 old_count) {
     for (old = 0; old < old_count; ++old) {
         SDL_ReleaseGPUTexture(renderer->device, renderer->old_pictures[old].texture);
     }
-    for (i = 0; i < renderer->group_count; ++i) {
+    for (i = 0; i < renderer->picture_count; ++i) {
         group_picture* picture = &renderer->pictures[i];
         if (picture->texture == NULL) {
             SDL_GPUTextureCreateInfo info;
@@ -980,12 +721,12 @@ static void draw_pictures(const rkui_sdl3_gpu_renderer* renderer,
     const pipeline_set* pipelines =
         renderer->shares_pipelines ? &renderer->pipelines : &renderer->picture_pipelines;
     Uint32 i;
-    for (i = 0; i < renderer->group_count; ++i) {
-        const rkui_draw_group* group = &renderer->groups[i];
+    for (i = 0; i < renderer->picture_count; ++i) {
+        const rkui_draw_group* group = &renderer->frame.groups[i];
         SDL_GPUColorTargetInfo target;
         SDL_GPUViewport viewport;
         SDL_GPURenderPass* render_pass;
-        rkui_sdl3_gpu_area area;
+        rkui_backend_area area;
         area.left = (Uint32)group->bounds.x;
         area.top = (Uint32)group->bounds.y;
         area.right = area.left + (Uint32)SDL_ceilf(group->bounds.width);
@@ -1034,10 +775,10 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
     /* Until this upload ends well, the next frame must upload again, also
      * with `changed` 0. */
     renderer->uploaded = 0;
-    if (!copy_commands(renderer, draw_list) ||
-        !copy_groups(renderer, draw_list, &old_picture_count) ||
+    if (!rkui_backend_frame_copy(&renderer->frame, draw_list) ||
+        !reserve_pictures(renderer, &old_picture_count) ||
         !find_pictures(renderer, old_picture_count)) {
-        renderer->command_count = 0;
+        renderer->frame.command_count = 0;
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
     vertex_bytes = draw_list->vertex_count * (Uint32)sizeof(rkui_vertex);
@@ -1051,7 +792,7 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
         !reserve_buffer(renderer->device, &renderer->index_buffer, &renderer->index_capacity,
                         index_bytes, SDL_GPU_BUFFERUSAGE_INDEX) ||
         !reserve_transfer_buffer(renderer, vertex_bytes + index_bytes)) {
-        renderer->command_count = 0;
+        renderer->frame.command_count = 0;
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
     /* Cycle the transfer buffer: the GPU can still read the data of the last
@@ -1059,7 +800,7 @@ rkui_result rkui_sdl3_gpu_renderer_upload(rkui_sdl3_gpu_renderer* renderer,
     mapped =
         (unsigned char*)SDL_MapGPUTransferBuffer(renderer->device, renderer->transfer_buffer, true);
     if (mapped == NULL) {
-        renderer->command_count = 0;
+        renderer->frame.command_count = 0;
         return RKUI_ERROR_OUT_OF_MEMORY;
     }
     SDL_memcpy(mapped, draw_list->vertices, vertex_bytes);
@@ -1088,12 +829,12 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
                                         SDL_GPUCommandBuffer* command_buffer,
                                         SDL_GPURenderPass* render_pass, uint32_t width,
                                         uint32_t height) {
-    rkui_sdl3_gpu_area area;
+    rkui_backend_area area;
     if (renderer == NULL || command_buffer == NULL || render_pass == NULL || width == 0 ||
         height == 0) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
-    if (renderer->command_count == 0 || renderer->vertex_buffer == NULL) {
+    if (renderer->frame.command_count == 0 || renderer->vertex_buffer == NULL) {
         return RKUI_OK;
     }
     area.left = 0;
@@ -1101,6 +842,6 @@ rkui_result rkui_sdl3_gpu_renderer_draw(rkui_sdl3_gpu_renderer* renderer,
     area.right = width;
     area.bottom = height;
     draw_commands(renderer, &renderer->pipelines, command_buffer, render_pass, &area, 0,
-                  renderer->command_count);
+                  renderer->frame.command_count);
     return RKUI_OK;
 }

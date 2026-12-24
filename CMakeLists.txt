@@ -153,6 +153,9 @@ rakit_configure_library(rakit_ui_desktop PREFIX RKUI_DESKTOP VERSION ${PROJECT_V
 # The watch tells the context about changes.
 target_link_libraries(rakit_ui_desktop PUBLIC rakit_ui)
 
+# Code that the backends share. Nothing builds it until a target links it.
+add_subdirectory(backends/common)
+
 if(RAKIT_UI_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
