@@ -505,6 +505,10 @@ rkui_opengl_renderer_draw(renderer, width, height);
 - In WebGL 2, set `index_size` in `rkui_context_desc` to 4: there, the index
   65535 always starts a new shape.
 - At the end, destroy the context of the library first, then the renderer.
+- On a Windows PC with two GPUs, a program can get the slower one. The drivers
+  of NVIDIA and AMD use the fast one when the program (not a library) exports
+  `NvOptimusEnablement` and `AmdPowerXpressRequestHighPerformance` with the
+  value 1, as the sample below does.
 - The project tests the backend with the Mesa drivers on Linux.
 
 The [OpenGL menu sample](../samples/opengl_menu/main.c) shows all of this: a 3D
