@@ -18,8 +18,8 @@ window library.
 1. A second backend, `backends/opengl`, for desktop OpenGL 3.3 core and later
    and for OpenGL ES 3.0 and later. It draws only with what both have, so
    there is one path in the code of the draws. Only the code that saves the
-   state of the engine looks at the version and the extensions. OpenGL ES brings the backend to devices that have no
-   desktop OpenGL. OpenGL on macOS stays out
+   state of the engine looks at the version and the extensions. OpenGL ES brings
+   the backend to devices that have no desktop OpenGL. OpenGL on macOS stays out
    ([ADR 0016](0016-macos-through-ci.md)).
 
 2. The host gives one function that finds OpenGL functions by name. Window
