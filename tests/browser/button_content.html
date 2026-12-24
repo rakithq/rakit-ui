@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="fonts.css">
+  <link rel="stylesheet" href="button_content.css">
+</head>
+<body id="body">
+  <div id="heights" class="row">
+    <button id="plain"><span id="plain-text">plain</span></button>
+    <button id="press"><span id="press-text">Press</span></button>
+    <button id="fixed"><span id="fixed-text">fixed</span></button>
+    <button id="odd"><span id="odd-text">odd</span></button>
+    <button id="min"><span id="min-text">min</span></button>
+    <button id="max"><span id="max-text">max max max</span></button>
+    <button id="content-box"><span id="content-box-text">box</span></button>
+    <button id="ratio"><span id="ratio-text">ratio</span></button>
+  </div>
+  <div id="edges" class="row">
+    <button id="padded"><span id="padded-text">padded</span></button>
+    <button id="bordered"><span id="bordered-text">border</span></button>
+    <button id="both"><span id="both-text">both</span></button>
+  </div>
+  <div id="lines" class="row">
+    <button id="two"><span id="two-text">two lines</span></button>
+    <button id="breaks">a<br id="break">b<br>c</button>
+    <button id="too-high"><span id="too-high-text">more lines than fit</span></button>
+    <button id="too-high-min"><span id="too-high-min-text">more lines than fit</span></button>
+  </div>
+  <div id="children" class="row">
+    <button id="image"><img id="image-img" src="images/wide.png"></button>
+    <button id="mixed"><img id="mixed-img" src="images/wide.png"> <span id="mixed-text">with <b id="mixed-bold">text</b></span></button>
+    <button id="blocks"><div id="blocks-1">title</div><div id="blocks-2">more</div></button>
+    <button id="margins"><div id="margins-1">a</div><div id="margins-2">b</div></button>
+    <button id="negative"><div id="negative-1">negative</div></button>
+    <button id="around">text<div id="around-block">block</div>text</button>
+    <button id="atomic"><span id="atomic-box">box</span></button>
+    <button id="moved"><span id="moved-text">moved</span></button>
+  </div>
+  <div id="percents" class="row">
+    <button id="full-child"><div id="full-child-1">full</div></button>
+    <button id="half-child"><div id="half-child-1">half</div></button>
+    <button id="auto-child"><div id="auto-child-1">auto</div></button>
+    <button id="full"><span id="full-text">full</span></button>
+  </div>
+  <div id="flex-row">
+    <button id="stretched"><span id="stretched-text">stretched</span></button>
+    <button id="centered"><span id="centered-text">centered</span></button>
+    <button id="grows"><div id="grows-1">grows</div></button>
+    <div id="tall">tall</div>
+  </div>
+  <div id="flex-column">
+    <button id="column-1"><span id="column-1-text">one</span></button>
+    <button id="column-2"><span id="column-2-text">two</span></button>
+  </div>
+  <div id="flex-baseline">
+    <button id="baseline-1"><span id="baseline-1-text">one</span></button>
+    <button id="baseline-2"><span id="baseline-2-text">two</span></button>
+    <div id="baseline-3">three</div>
+  </div>
+  <div id="grid">
+    <button id="cell"><span id="cell-text">cell</span></button>
+    <button id="cell-end"><span id="cell-end-text">end</span></button>
+    <button id="cell-lines"><span id="cell-lines-text">two lines</span></button>
+  </div>
+  <div id="displays">
+    <button id="as-block"><span id="as-block-text">block</span></button>
+    <button id="as-block-margins"><div id="as-block-margins-1">margins</div></button>
+    <button id="as-block-auto"><div id="as-block-auto-1">margins</div></button>
+    <button id="as-flex"><span id="as-flex-text">flex</span></button>
+    <button id="as-flex-center"><span id="as-flex-center-text">flex</span></button>
+    <button id="as-grid"><span id="as-grid-text">grid</span></button>
+    <button id="as-inline-flex"><span id="as-inline-flex-text">inline-flex</span></button>
+    <button id="as-inline-grid"><span id="as-inline-grid-text">inline-grid</span></button>
+  </div>
+  <div id="line">text <button id="on-line"><span id="on-line-text">tall</span></button> <span id="on-line-after">after</span></div>
+  <div id="line-lines">text <button id="on-line-lines"><span id="on-line-lines-text">two lines</span></button> <span id="on-line-lines-after">after</span></div>
+  <div id="line-empty">text <button id="on-line-empty"></button> <span id="on-line-empty-after">after</span></div>
+  <div id="line-hidden">text <button id="on-line-hidden"><span id="on-line-hidden-text">hidden</span></button> <span id="on-line-hidden-after">after</span></div>
+  <div id="line-hidden-high">text <button id="on-line-hidden-high"><span id="on-line-hidden-high-text">two lines</span></button> <span id="on-line-hidden-high-after">after</span></div>
+  <div id="line-hidden-top">text <button id="on-line-hidden-top"><div id="on-line-hidden-top-1">moved up</div></button> <span id="on-line-hidden-top-after">after</span></div>
+  <div id="absolutes" class="row">
+    <button id="static">in<div id="static-child"></div></button>
+    <button id="static-first"><div id="static-first-child"></div>in</button>
+    <button id="static-alone"><div id="static-alone-child"></div></button>
+    <button id="static-block"><div id="static-block-1">in<div id="static-block-child"></div></div></button>
+    <button id="insets"><span id="insets-text">in</span><div id="insets-child"></div></button>
+    <button id="itself"><span id="itself-text">absolute</span></button>
+  </div>
+  <div id="scrolls" class="row">
+    <button id="hidden-fits"><span id="hidden-fits-text">fits</span></button>
+    <button id="hidden-high"><span id="hidden-high-text">more lines than fit</span></button>
+    <button id="hidden-block"><div id="hidden-block-1">block</div></button>
+  </div>
+</body>
+</html>

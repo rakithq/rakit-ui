@@ -192,6 +192,25 @@ TEST_CASE("a text change in a scroll panel, under opacity and a transform gives 
     screen.check_update();
 }
 
+TEST_CASE("a text change in a button that is higher than its text gives the draw list of a full "
+          "build") {
+    // The text is in the middle of the button: alone, next to an absolute box
+    // and in a block. A longer text goes to a second line.
+    Screen screen(R"(<button>{{first}}</button>)"
+                  R"(<button>{{first}}<i class="mark"></i></button>)"
+                  R"(<button><div class="slot">{{second}}</div></button>)",
+                  "button { display: block; width: 120px; height: 70px }"
+                  " .mark { position: absolute; width: 5px; height: 5px;"
+                  " background-color: #f00 }");
+    REQUIRE(screen.ok);
+    for (const char* value : {"Gold 101", "", "Gold 5", "Gold and iron and copper", "Gold"}) {
+        Screen::set_text(screen.first, value);
+        screen.check_update();
+        Screen::set_text(screen.second, value);
+        screen.check_update();
+    }
+}
+
 TEST_CASE("a text change next to text with no box of its own gives the draw list of a full "
           "build") {
     // Runs of text with no background between them can share a command, so
