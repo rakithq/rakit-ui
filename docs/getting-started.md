@@ -52,7 +52,7 @@ include(FetchContent)
 set(RAKIT_UI_BUILD_SAMPLES ON)
 FetchContent_Declare(rakit_ui
     GIT_REPOSITORY https://github.com/rakithq/rakit-ui.git
-    GIT_TAG v0.4.0
+    GIT_TAG v0.5.0
     GIT_SHALLOW ON
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
