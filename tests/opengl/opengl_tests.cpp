@@ -603,11 +603,9 @@ std::vector<StateValue> read_state(const Features& features) {
             gl_function<PFNGLGETINTEGERI_VPROC>("glGetIntegeri_v")(GL_COLOR_WRITEMASK, buffer,
                                                                    mask.data());
             state.push_back({.name = prefix + "mask", .values = {mask.begin(), mask.end()}});
-            state.push_back({
-                .name = prefix + "blend",
-                .values = {gl_function<PFNGLISENABLEDIPROC>(
-                    features.mask_name("glIsEnabledi").c_str())(GL_BLEND, buffer)},
-            });
+            const GLboolean blending = gl_function<PFNGLISENABLEDIPROC>(
+                features.mask_name("glIsEnabledi").c_str())(GL_BLEND, buffer);
+            state.push_back({.name = prefix + "blend", .values = {blending}});
         }
         if (features.buffer_blend()) {
             for (const GLenum name : std::initializer_list<GLenum>{
