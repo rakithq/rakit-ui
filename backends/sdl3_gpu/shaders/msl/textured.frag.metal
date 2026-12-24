@@ -142,8 +142,8 @@ float shape_coverage_0(float2 p_3, KernelContext_0 thread* kernelContext_0)
 float2 image_size_0(KernelContext_0 thread* kernelContext_1)
 {
     texture2d<float, access::sample> _S10 = kernelContext_1->image_texture_0;
-    thread uint width_0;
-    thread uint height_0;
+    thread int width_0;
+    thread int height_0;
     (*((&width_0)) = (_S10).get_width(0)),(*((&height_0)) = (_S10).get_height(0));
     return float2(float(width_0), float(height_0));
 }

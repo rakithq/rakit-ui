@@ -176,6 +176,9 @@ class TestHost {
     MemoryFiles files;
     DiagnosticsRecorder diagnostics;
     FakeTextures textures;
+    // The textures of a renderer, for a test that draws with one. Null: the
+    // fake textures.
+    const rkui_texture_interface* renderer_textures = nullptr;
     // The lookup function for data-l10n text. All zero: none.
     rkui_localization localization{};
     // The function that plays the sounds of -rk-sound-*. All zero: none.

@@ -1,0 +1,27 @@
+/* The styles that need a gradient, a shadow, an image or an opacity group, for
+   the image test of the OpenGL backend (scripts/record-browser-images.py). All
+   colors are gray, so that one gray channel holds the image. */
+body { margin: 0; background-color: #ffffff; }
+.box { position: absolute; width: 80px; height: 48px; }
+#linear, #radial, #shadow, #inset { top: 12px; }
+#tiles, #sliced, #faded, #nested { top: 80px; }
+#linear, #tiles { left: 12px; }
+#radial, #sliced { left: 108px; }
+#shadow, #faded { left: 208px; }
+#inset, #nested { left: 308px; }
+.linear { background-image: linear-gradient(135deg, #000000, #ffffff 40%, #404040); }
+.radial { border-radius: 12px; background-image: radial-gradient(circle at 30% 30%, #ffffff, #808080 40%, #101010); }
+.shadow { border-radius: 10px; background-color: #c0c0c0; box-shadow: 3px 5px 8px #000000; }
+.inset { border-radius: 10px; background-color: #e0e0e0; box-shadow: inset 3px 5px 8px #000000; }
+.tiles { background-image: url(images/tile_gray.png); }
+/* The library reads -rk-nine-slice, and Chrome reads border-image. The colors
+   of the image change 1 px outside the slices, where the image has its own
+   size, because the two do not filter the stretched parts in the same way. */
+.sliced { border-image: url(images/frame_gray.png) 5 fill / 5px;
+          -rk-nine-slice: url(images/frame_gray.png) 5; }
+/* The parts overlap, so each panel is a group. They have no symmetry, so a
+   picture that is upside down shows. */
+.faded { background-color: #808080; opacity: 0.5; }
+.corner { width: 30px; height: 12px; background-color: #000000; }
+.floor { width: 80px; height: 6px; margin-top: 30px; background-color: #404040; }
+.inner { margin-left: 20px; width: 50px; height: 40px; background-color: #ffffff; opacity: 0.6; }

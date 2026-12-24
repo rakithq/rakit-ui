@@ -1,0 +1,10 @@
+viewport 800 513
+body 0 0 800 0
+linear 12 12 80 48
+radial 108 12 80 48
+shadow 208 12 80 48
+inset 308 12 80 48
+tiles 12 80 80 48
+sliced 108 80 80 48
+faded 208 80 80 48
+nested 308 80 80 48

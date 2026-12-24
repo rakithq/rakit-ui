@@ -8,7 +8,10 @@ the frame loop.
 
 The SDL3 GPU backend is a full working example of this page:
 [renderer.c](../backends/sdl3_gpu/renderer.c), with its
-[shaders](../backends/sdl3_gpu/shaders).
+[shaders](../backends/sdl3_gpu/shaders). When your engine draws with OpenGL,
+you do not need this page: use the
+[OpenGL backend](getting-started.md#draw-with-opengl), or start from its
+[code](../backends/opengl/renderer.c).
 
 ## What you write
 
@@ -253,7 +256,8 @@ All shaders come from the Slang sources in
 [shaders/slang](../backends/sdl3_gpu/shaders/slang). The repository also has
 them as [GLSL](../backends/sdl3_gpu/shaders) for Vulkan,
 [HLSL](../backends/sdl3_gpu/shaders/hlsl) and
-[MSL](../backends/sdl3_gpu/shaders/msl). Copy the ones that you need, or
+[MSL](../backends/sdl3_gpu/shaders/msl), and as
+[GLSL for OpenGL](../backends/opengl/shaders). Copy the ones that you need, or
 compile the Slang sources to your target with `slangc`.
 
 One vertex shader, `solid.vert`, serves all materials. The other inputs are:
@@ -548,12 +552,25 @@ text shadows keep `RKUI_MATERIAL_GLYPH_COVERAGE`.
 
 **OpenGL**
 
-- GLSL for OpenGL has no `set`. Remove it, and give the vertex uniform another
-  binding than the material: both have binding 0.
+The [OpenGL backend](../backends/opengl/renderer.c) does all of this.
+
+- GLSL for OpenGL has no `set`. The files in
+  [backends/opengl/shaders](../backends/opengl/shaders) are for OpenGL 3.3. For
+  OpenGL ES 3.0, put `#version 300 es` and the precision of `float`, `int` and
+  `sampler2D` in place of the first line.
+- The names of the uniform blocks are `block_Material_0` and `block_Clip_0`.
+  Give them their bindings with `glUniformBlockBinding`.
 - The origin of `glScissor` is the bottom left corner: give
   `height - bottom` as y.
 - Draw with `glDrawElementsBaseVertex`, and give the index offset in bytes:
-  `index_offset * index_size`.
+  `index_offset * index_size`. OpenGL ES 3.0 does not have this function: add
+  `vertex_offset * sizeof(rkui_vertex)` to the offsets of the vertex
+  attributes, and draw with `glDrawElements`.
+- With 16-bit indices, a command can use index 65535. WebGL 2 always takes it
+  as a primitive restart: set `index_size` to 4 there.
+- In a texture that you draw into, the first row is the lowest one. Draw the
+  picture of an opacity group upside down, so that it has its top row first as
+  the images have.
 - Before `glTexSubImage2D`, set `GL_UNPACK_ALIGNMENT` to 1, and
   `GL_UNPACK_ROW_LENGTH` to `row_pitch` divided by the bytes of a pixel.
 - The first row of the pixels goes to v = 0, so do not flip the images.

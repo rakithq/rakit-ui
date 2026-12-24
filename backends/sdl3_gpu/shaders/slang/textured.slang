@@ -10,21 +10,26 @@ Sampler2D image;
 
 // The size of the image in texels.
 float2 image_size() {
-    uint width;
-    uint height;
     __target_switch {
-    case hlsl:
+    case hlsl: {
         // HLSL has a texture and a sampler in place of a Sampler2D. The pinned
         // slangc gives both to GetDimensions, which takes no sampler, so the
         // call uses only the texture. The GLSL target does not know
         // __getTexture().
+        uint width;
+        uint height;
         image.__getTexture().GetDimensions(width, height);
-        break;
-    default:
-        image.GetDimensions(width, height);
-        break;
+        return float2(width, height);
     }
-    return float2(width, height);
+    default: {
+        // The numbers are int, because the GLSL of OpenGL 3.3 does not change
+        // the int of textureSize() to uint.
+        int width;
+        int height;
+        image.GetDimensions(width, height);
+        return float2(width, height);
+    }
+    }
 }
 
 // The coverage of the copies on one axis: on an axis with no repeat, only the

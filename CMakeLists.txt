@@ -153,6 +153,11 @@ rakit_configure_library(rakit_ui_desktop PREFIX RKUI_DESKTOP VERSION ${PROJECT_V
 # The watch tells the context about changes.
 target_link_libraries(rakit_ui_desktop PUBLIC rakit_ui)
 
+# The OpenGL backend, and the code that the backends share. Nothing builds them
+# until a target links them.
+add_subdirectory(backends/common)
+add_subdirectory(backends/opengl)
+
 if(RAKIT_UI_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)

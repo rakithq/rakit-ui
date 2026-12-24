@@ -5,8 +5,9 @@
  *
  * menu_game.c has the game side: the "game" model with the values that the
  * screens show and the settings that the inputs change, the functions that
- * the buttons call, and the texts in English, Indonesian and German. This
- * file has the window, the input and the frame loop.
+ * the buttons call, and the texts in English, Indonesian and German.
+ * menu_input.c gives the input of the window to the menu. This file has the
+ * window and the frame loop.
  *
  * The main menu has Play, Settings and Quit. Play shows a status text, Quit
  * stops the program. Settings shows the settings screen: three ranges, four
@@ -59,6 +60,7 @@
  * id or de. Put "--size W H" first to draw the screenshots at W x H.
  */
 #include "menu_game.h"
+#include "menu_input.h"
 #include "menu_sounds.h"
 #include "rakit_ui.h"
 #include "rakit_ui_desktop.h"
@@ -80,17 +82,6 @@ static int shot_height = WINDOW_HEIGHT;
 
 /* The first language of the texts, from --language. */
 static const char* start_language = "en";
-
-/* The left stick moves the focus when it is pushed this far, then again
- * after a delay, then at an interval while it is held, in seconds. It is
- * free again below the release distance, and it changes to the other axis
- * only when that axis is larger by the margin, so that noise near a
- * threshold or a diagonal does not move the focus. */
-#define STICK_THRESHOLD 16000
-#define STICK_RELEASE 12000
-#define STICK_MARGIN 4000
-#define REPEAT_DELAY 0.4f
-#define REPEAT_INTERVAL 0.12f
 
 static void* allocate(void* user_data, size_t size, size_t alignment, rkui_memory_tag tag) {
     (void)user_data;
@@ -261,18 +252,6 @@ static int draw_frame(rkui_context* context, rkui_sdl3_gpu_renderer* renderer,
     return 1;
 }
 
-/* The names of the directions, in the order of rkui_nav_direction. */
-static const char* const direction_names[] = {"up", "down", "left", "right", "next", "previous"};
-
-/* Moves the focus, and gives the event to the game when the UI does not use
- * it. */
-static void navigate(rkui_context* context, rkui_nav_direction direction) {
-    uint32_t used = 0;
-    if (rkui_navigate(context, direction, &used) == RKUI_OK && !used) {
-        SDL_Log("game: %s", direction_names[direction]);
-    }
-}
-
 /* Saves `surface` to `file`: PNG when the name ends in ".png", else BMP.
  * Gives 0 on failure. */
 static int save_image(SDL_Surface* surface, const char* file) {
@@ -359,9 +338,9 @@ static int read_number(const char* text, float* out) {
 /* Sends a key of a "key" step. Gives 0 for an unknown key. */
 static int send_key(menu_game* game, const char* key) {
     size_t index;
-    for (index = 0; index < SDL_arraysize(direction_names); ++index) {
-        if (SDL_strcmp(key, direction_names[index]) == 0) {
-            navigate(game->context, (rkui_nav_direction)index);
+    for (index = 0; index < SDL_arraysize(menu_input_directions); ++index) {
+        if (SDL_strcmp(key, menu_input_directions[index]) == 0) {
+            menu_input_navigate(game->context, (rkui_nav_direction)index);
             return 1;
         }
     }
@@ -507,220 +486,6 @@ done:
     return ok;
 }
 
-/* The direction of the left stick, for moves that repeat while it is held. */
-typedef struct stick_state {
-    int held;
-    /* The gamepad that holds the stick. */
-    SDL_JoystickID which;
-    rkui_nav_direction direction;
-    /* The time until the next move, in seconds. */
-    float wait;
-} stick_state;
-
-/* Moves the focus when the left stick of `gamepad` points in a new
- * direction. */
-static void handle_stick(rkui_context* context, SDL_JoystickID which, stick_state* stick) {
-    SDL_Gamepad* gamepad = SDL_GetGamepadFromID(which);
-    const int x = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTX);
-    const int y = SDL_GetGamepadAxis(gamepad, SDL_GAMEPAD_AXIS_LEFTY);
-    const int horizontal = SDL_abs(x) >= SDL_abs(y);
-    const int distance = horizontal ? SDL_abs(x) : SDL_abs(y);
-    rkui_nav_direction direction;
-    if (stick->held && stick->which != which) {
-        return;
-    }
-    if (distance < (stick->held ? STICK_RELEASE : STICK_THRESHOLD)) {
-        stick->held = 0;
-        return;
-    }
-    if (horizontal) {
-        direction = x < 0 ? RKUI_NAV_LEFT : RKUI_NAV_RIGHT;
-    } else {
-        direction = y < 0 ? RKUI_NAV_UP : RKUI_NAV_DOWN;
-    }
-    if (stick->held) {
-        /* How far the stick points in the held direction: 0 when it points
-         * to the other side, so a flip from one side to the other changes
-         * the direction. */
-        int held_distance = stick->direction == RKUI_NAV_LEFT    ? -x
-                            : stick->direction == RKUI_NAV_RIGHT ? x
-                            : stick->direction == RKUI_NAV_UP    ? -y
-                                                                 : y;
-        if (held_distance < 0) {
-            held_distance = 0;
-        }
-        if (stick->direction == direction || distance < held_distance + STICK_MARGIN) {
-            return;
-        }
-    }
-    stick->held = 1;
-    stick->which = which;
-    stick->direction = direction;
-    stick->wait = REPEAT_DELAY;
-    navigate(context, direction);
-}
-
-/* Moves the focus again while the left stick is held. */
-static void repeat_stick(rkui_context* context, stick_state* stick, float delta_time) {
-    if (!stick->held) {
-        return;
-    }
-    stick->wait -= delta_time;
-    if (stick->wait <= 0.0f) {
-        /* One move per frame at most, also after a long frame. */
-        stick->wait = REPEAT_INTERVAL;
-        navigate(context, stick->direction);
-    }
-}
-
-/* Gives a key that edits text to a focused text input first. Gives 1 when
- * the UI used it. */
-static int edit_text(rkui_context* context, SDL_Keycode key) {
-    static const struct {
-        SDL_Keycode key;
-        rkui_key_id id;
-    } keys[] = {
-        {SDLK_BACKSPACE, RKUI_KEY_BACKSPACE}, {SDLK_DELETE, RKUI_KEY_DELETE},
-        {SDLK_LEFT, RKUI_KEY_LEFT},           {SDLK_RIGHT, RKUI_KEY_RIGHT},
-        {SDLK_HOME, RKUI_KEY_HOME},           {SDLK_END, RKUI_KEY_END},
-        {SDLK_RETURN, RKUI_KEY_ENTER},
-    };
-    size_t index;
-    uint32_t used = 0;
-    for (index = 0; index < SDL_arraysize(keys); ++index) {
-        if (keys[index].key == key) {
-            rkui_key(context, keys[index].id, &used);
-        }
-    }
-    return used != 0;
-}
-
-/* Gives the keys and the buttons of a gamepad to the UI. */
-static void handle_buttons(menu_game* game, const SDL_Event* event) {
-    rkui_context* context = game->context;
-    switch (event->type) {
-    case SDL_EVENT_TEXT_INPUT:
-        rkui_text_input(context, event->text.text, SDL_strlen(event->text.text), NULL);
-        break;
-    case SDL_EVENT_KEY_DOWN:
-    case SDL_EVENT_KEY_UP: {
-        const SDL_Keycode key = event->key.key;
-        /* A focused text input takes the edit keys, also key repeats. */
-        if (event->key.down && edit_text(context, key)) {
-            break;
-        }
-        if (key == SDLK_RETURN || key == SDLK_SPACE) {
-            if (!event->key.repeat) {
-                rkui_accept(context, event->key.down ? 1 : 0, NULL);
-            }
-        } else if (!event->key.down) {
-            break;
-        } else if (key == SDLK_UP) {
-            navigate(context, RKUI_NAV_UP);
-        } else if (key == SDLK_DOWN) {
-            navigate(context, RKUI_NAV_DOWN);
-        } else if (key == SDLK_LEFT) {
-            navigate(context, RKUI_NAV_LEFT);
-        } else if (key == SDLK_RIGHT) {
-            navigate(context, RKUI_NAV_RIGHT);
-        } else if (key == SDLK_TAB) {
-            navigate(context,
-                     (event->key.mod & SDL_KMOD_SHIFT) != 0 ? RKUI_NAV_PREVIOUS : RKUI_NAV_NEXT);
-        } else if ((key == SDLK_ESCAPE || key == SDLK_BACKSPACE) && !event->key.repeat) {
-            menu_game_back(game);
-        }
-        break;
-    }
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-    case SDL_EVENT_GAMEPAD_BUTTON_UP: {
-        const Uint8 button = event->gbutton.button;
-        if (button == SDL_GAMEPAD_BUTTON_SOUTH) {
-            rkui_accept(context, event->gbutton.down ? 1 : 0, NULL);
-        } else if (!event->gbutton.down) {
-            break;
-        } else if (button == SDL_GAMEPAD_BUTTON_EAST) {
-            menu_game_back(game);
-        } else if (button == SDL_GAMEPAD_BUTTON_DPAD_UP) {
-            navigate(context, RKUI_NAV_UP);
-        } else if (button == SDL_GAMEPAD_BUTTON_DPAD_DOWN) {
-            navigate(context, RKUI_NAV_DOWN);
-        } else if (button == SDL_GAMEPAD_BUTTON_DPAD_LEFT) {
-            navigate(context, RKUI_NAV_LEFT);
-        } else if (button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) {
-            navigate(context, RKUI_NAV_RIGHT);
-        }
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-/* Gives the mouse, keyboard and gamepad events of the window to the UI. The
- * UI has CSS px, which are pixels of the swapchain, and SDL gives the mouse
- * in window points. */
-static void handle_event(menu_game* game, SDL_Window* window, const SDL_Event* event,
-                         stick_state* stick) {
-    rkui_context* context = game->context;
-    const float density = SDL_GetWindowPixelDensity(window);
-    handle_buttons(game, event);
-    switch (event->type) {
-    case SDL_EVENT_GAMEPAD_ADDED:
-        if (SDL_OpenGamepad(event->gdevice.which) == NULL) {
-            SDL_Log("cannot open the gamepad: %s", SDL_GetError());
-        }
-        break;
-    case SDL_EVENT_GAMEPAD_REMOVED:
-        SDL_CloseGamepad(SDL_GetGamepadFromID(event->gdevice.which));
-        if (stick->which == event->gdevice.which) {
-            stick->held = 0;
-        }
-        break;
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
-        if (event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTX ||
-            event->gaxis.axis == SDL_GAMEPAD_AXIS_LEFTY) {
-            handle_stick(context, event->gaxis.which, stick);
-        }
-        break;
-    case SDL_EVENT_MOUSE_MOTION:
-        rkui_pointer_move(context, event->motion.x * density, event->motion.y * density, NULL);
-        break;
-    case SDL_EVENT_MOUSE_BUTTON_DOWN:
-    case SDL_EVENT_MOUSE_BUTTON_UP: {
-        rkui_pointer_button_id button = RKUI_POINTER_BUTTON_PRIMARY;
-        if (event->button.button == SDL_BUTTON_RIGHT) {
-            button = RKUI_POINTER_BUTTON_SECONDARY;
-        } else if (event->button.button == SDL_BUTTON_MIDDLE) {
-            button = RKUI_POINTER_BUTTON_MIDDLE;
-        } else if (event->button.button != SDL_BUTTON_LEFT) {
-            break;
-        }
-        rkui_pointer_move(context, event->button.x * density, event->button.y * density, NULL);
-        rkui_pointer_button(context, button, event->button.down ? 1 : 0, NULL);
-        break;
-    }
-    case SDL_EVENT_WINDOW_ENTER_FULLSCREEN:
-    case SDL_EVENT_WINDOW_LEAVE_FULLSCREEN:
-        /* The window can change without the setting, for example with a key
-         * of the window manager: the checkbox follows the window. */
-        game->fullscreen = event->type == SDL_EVENT_WINDOW_ENTER_FULLSCREEN;
-        break;
-    case SDL_EVENT_WINDOW_MOUSE_LEAVE:
-        rkui_pointer_leave(context, NULL);
-        break;
-    case SDL_EVENT_MOUSE_WHEEL: {
-        /* SDL gives a positive y for a turn away from the player, which
-         * moves the content down. One notch scrolls 48 px. */
-        const float step = event->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -48.0f : 48.0f;
-        rkui_pointer_wheel(context, event->wheel.x * step * density,
-                           -event->wheel.y * step * density, NULL);
-        break;
-    }
-    default:
-        break;
-    }
-}
-
 /* Shows the UI in a window. It stops after `frames` frames, or with `frames`
  * 0 when the window closes or the player chooses Quit. */
 static int run_window(SDL_GPUDevice* device, int frames) {
@@ -730,14 +495,12 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     menu_game game;
     Uint64 start_ticks;
     Uint64 last_ticks;
-    stick_state stick;
+    menu_input input;
     menu_sounds sounds;
-    bool fullscreen = false;
     int running = 1;
     int drawn = 0;
     int ok = 1;
 
-    SDL_zero(stick);
     window = SDL_CreateWindow("Rakit UI: menu", WINDOW_WIDTH, WINDOW_HEIGHT, SDL_WINDOW_RESIZABLE);
     if (window == NULL || !SDL_ClaimWindowForGPUDevice(device, window) ||
         rkui_sdl3_gpu_renderer_create(device, SDL_GetGPUSwapchainTextureFormat(device, window),
@@ -749,8 +512,7 @@ static int run_window(SDL_GPUDevice* device, int frames) {
     SDL_zero(game);
     game.log = log_line;
     menu_game_reset(&game, start_language);
-    /* The text input of the settings gets the typed text. */
-    SDL_StartTextInput(window);
+    menu_input_open(&input, window);
     menu_sounds_open(&sounds, 1);
     context = create_ui(renderer, &sounds, &game, 0);
     if (context == NULL) {
@@ -772,20 +534,12 @@ static int run_window(SDL_GPUDevice* device, int frames) {
         const float delta_time = (float)(ticks - last_ticks) / (float)SDL_NS_PER_SECOND;
         last_ticks = ticks;
         while (SDL_PollEvent(&event)) {
-            handle_event(&game, window, &event, &stick);
+            menu_input_handle_event(&input, &game, &event);
             if (event.type == SDL_EVENT_QUIT) {
                 running = 0;
             }
         }
-        repeat_stick(context, &stick, delta_time);
-        if (game.fullscreen != fullscreen) {
-            if (SDL_SetWindowFullscreen(window, game.fullscreen)) {
-                fullscreen = game.fullscreen;
-            } else {
-                SDL_Log("cannot change the window: %s", SDL_GetError());
-                game.fullscreen = fullscreen;
-            }
-        }
+        menu_input_update(&input, &game, delta_time);
         command_buffer = SDL_AcquireGPUCommandBuffer(device);
         if (!SDL_WaitAndAcquireGPUSwapchainTexture(command_buffer, window, &swapchain, &width,
                                                    &height)) {
