@@ -115,6 +115,8 @@ function near(actual, expected) {
     return actual.every((value, index) => Math.abs(value - expected[index]) <= 6);
 }
 
+// The input of the drawing has its effect in the next frame, so a check after it
+// must wait.
 async function waitFor(check, text) {
     for (let tries = 0; tries < 50; ++tries) {
         if (await check()) {
@@ -281,8 +283,7 @@ test("a page that cannot load keeps the last good drawing", async () => {
 test("Start again puts the example and a new game back", async () => {
     await edit("menu.css", "#f97316", "#00ff00");
     await page.locator("#canvas").click({ position: { x: 100, y: 300 } });
-    const settings = await playButton();
-    assert.ok(!near(settings, green), "the settings screen shows");
+    await waitFor(async () => !near(await playButton(), green), "the settings screen shows");
     await page.getByRole("button", { name: "Start again" }).click();
     assert.ok(near(await playButton(), orange), `the Play button is ${await playButton()}`);
     assert.match(await page.locator("#css-editor").innerText(), /--orange: #f97316;/);
@@ -297,7 +298,7 @@ test("the mouse and the keyboard use the menu, and Tab leaves it", async () => {
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("Enter");
-    assert.ok(await backButton(), "Enter on Settings opens the settings screen");
+    await waitFor(backButton, "Enter on Settings opens the settings screen");
 
     const top = await canvas.screenshot();
     await canvas.hover({ position: { x: 300, y: 400 } });
@@ -314,7 +315,8 @@ test("the mouse and the keyboard use the menu, and Tab leaves it", async () => {
     await canvas.hover({ position: { x: 100, y: 370 } });
     await page.mouse.down();
     await page.mouse.up();
-    assert.ok(await page.locator("#quit").isVisible(), "a click on Quit tells what a game does");
+    // The message tells what a game does.
+    await page.locator("#quit").waitFor();
 });
 
 test("the links go to GitHub, Getting started and the licenses of all parts", async () => {
