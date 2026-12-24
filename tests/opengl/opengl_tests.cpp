@@ -11,6 +11,7 @@
 
 #include <GL/glcorearb.h>
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -98,6 +99,7 @@ struct Limit {
     double mean = 0.0;
     int worst = 255;
     float margin = 0.0F;
+    float scale = 1.0F;
 };
 
 void check_fixtures(const std::vector<Limit>& limits) {
@@ -108,9 +110,11 @@ void check_fixtures(const std::vector<Limit>& limits) {
         REQUIRE(renderer.ok());
         for (const Limit& limit : limits) {
             const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
-                limit.fixture, limit.element, {.margin = limit.margin, .renderer = &renderer});
-            std::fprintf(stderr, "%s%s %s.html %s: mean %.2f, worst %d\n", result.error.c_str(),
-                         name_of(api), limit.fixture, limit.element, result.score, result.worst);
+                limit.fixture, limit.element,
+                {.margin = limit.margin, .scale = limit.scale, .renderer = &renderer});
+            std::fprintf(stderr, "%s%s %s.html %s at %.2f: mean %.2f, worst %d\n",
+                         result.error.c_str(), name_of(api), limit.fixture, limit.element,
+                         static_cast<double>(limit.scale), result.score, result.worst);
             CHECK(result.error.empty());
             CHECK(result.score <= limit.mean);
             CHECK(result.worst <= limit.worst);
@@ -191,6 +195,11 @@ void draw_page(const Renderer& renderer, const Page& page, std::uint32_t width =
     CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_OK);
     CHECK(rkui_opengl_renderer_draw(renderer.get(), width, height) == RKUI_OK);
     CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+}
+
+void set_class(const Page& page, std::string_view element_id, std::string_view value) {
+    CHECK(rkui_element_set_attribute(page.context(), page.element(element_id), "class", 5,
+                                     value.data(), value.size()) == RKUI_OK);
 }
 
 bool same_color(const Pixel& actual, const Pixel& expected) {
@@ -329,12 +338,218 @@ TEST_CASE("boxes, borders, clips and controls have the pixels of Chrome") {
         {.fixture = "round_clip", .element = "round", .mean = 1.0},
         {.fixture = "round_clip", .element = "ellipse", .mean = 1.0},
         {.fixture = "shape_controls", .element = "checked", .mean = 2.0, .worst = 48, .margin = 2},
+        {.fixture = "shape_controls", .element = "empty", .mean = 2.0, .worst = 48, .margin = 2},
+        {.fixture = "shape_controls", .element = "slider", .mean = 3.0, .margin = 2},
+        {.fixture = "shape_controls", .element = "moved_slider", .mean = 3.0, .margin = 2},
         {.fixture = "shape_controls", .element = "big", .mean = 2.0, .worst = 48, .margin = 2},
         {.fixture = "shape_edges", .element = "mitered", .mean = 0.2, .worst = 12},
+        {.fixture = "shape_edges", .element = "joined", .mean = 1.0, .worst = 64},
+        {.fixture = "shape_edges", .element = "moved", .mean = 0.2, .worst = 4, .margin = 6},
         {.fixture = "shape_edges", .element = "half", .mean = 0.2, .worst = 4, .margin = 4},
         {.fixture = "shape_edges", .element = "shifted", .mean = 0.2, .worst = 4, .margin = 4},
         {.fixture = "shape_edges", .element = "scaled", .mean = 0.2, .worst = 4, .margin = 6},
         {.fixture = "shape_edges", .element = "turned", .mean = 0.4, .worst = 16, .margin = 6},
+    });
+}
+
+TEST_CASE("soft edges, clips in clips and pixel ratios have the pixels of Chrome") {
+    // The limits of the image tests of the C API.
+    check_fixtures({
+        {.fixture = "shape_details", .element = "half_moved", .mean = 0.2, .worst = 4, .margin = 4},
+        {.fixture = "shape_details", .element = "stretched", .mean = 0.5, .worst = 32, .margin = 4},
+        {.fixture = "shape_details", .element = "glass", .mean = 0.2, .worst = 4, .margin = 4},
+        {.fixture = "shape_details", .element = "faded", .mean = 0.3, .worst = 12, .margin = 4},
+        {.fixture = "shape_details", .element = "thin", .mean = 0.5, .worst = 8, .margin = 4},
+        {.fixture = "shape_details", .element = "clipper", .mean = 0.2, .worst = 8, .margin = 4},
+        {.fixture = "shape_details",
+         .element = "round_clipper",
+         .mean = 1.2,
+         .worst = 80,
+         .margin = 4},
+        {.fixture = "shape_details",
+         .element = "scaled_clipper",
+         .mean = 0.4,
+         .worst = 16,
+         .margin = 4},
+        {.fixture = "shape_details",
+         .element = "moved_clipper",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4},
+        {.fixture = "shape_details", .element = "tiny", .mean = 0.5, .worst = 96, .margin = 4},
+        {.fixture = "shape_details", .element = "inline_box", .mean = 0.2, .worst = 8, .margin = 4},
+        {.fixture = "shape_details",
+         .element = "half_moved",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "stretched",
+         .mean = 0.5,
+         .worst = 32,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "glass",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "faded",
+         .mean = 0.3,
+         .worst = 12,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "thin",
+         .mean = 0.5,
+         .worst = 8,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "clipper",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "round_clipper",
+         .mean = 1.2,
+         .worst = 80,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "scaled_clipper",
+         .mean = 0.4,
+         .worst = 16,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "moved_clipper",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "tiny",
+         .mean = 0.5,
+         .worst = 96,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_details",
+         .element = "inline_box",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4,
+         .scale = 2.0F},
+        {.fixture = "shape_nested",
+         .element = "nested_scaled",
+         .mean = 0.6,
+         .worst = 24,
+         .margin = 4},
+        {.fixture = "shape_nested",
+         .element = "nested_moved",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 4},
+        {.fixture = "shape_nested",
+         .element = "nested_plain",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4},
+        {.fixture = "shape_nested",
+         .element = "nested_offset",
+         .mean = 4.0,
+         .worst = 160,
+         .margin = 4},
+        {.fixture = "shape_nested",
+         .element = "nested_scaled",
+         .mean = 0.6,
+         .worst = 24,
+         .margin = 4,
+         .scale = 1.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_moved",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 4,
+         .scale = 1.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_plain",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4,
+         .scale = 1.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_offset",
+         .mean = 4.0,
+         .worst = 160,
+         .margin = 4,
+         .scale = 1.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_scaled",
+         .mean = 0.6,
+         .worst = 24,
+         .margin = 4,
+         .scale = 2.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_moved",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 4,
+         .scale = 2.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_plain",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 4,
+         .scale = 2.5F},
+        {.fixture = "shape_nested",
+         .element = "nested_offset",
+         .mean = 4.0,
+         .worst = 160,
+         .margin = 4,
+         .scale = 2.5F},
+        {.fixture = "shape_edges",
+         .element = "scaled",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 6,
+         .scale = 2.0F},
+        {.fixture = "shape_edges",
+         .element = "turned",
+         .mean = 0.4,
+         .worst = 32,
+         .margin = 6,
+         .scale = 2.0F},
+        {.fixture = "shape_edges",
+         .element = "joined",
+         .mean = 1.0,
+         .worst = 80,
+         .margin = 6,
+         .scale = 2.0F},
+        {.fixture = "shape_edges",
+         .element = "mitered",
+         .mean = 0.2,
+         .worst = 8,
+         .margin = 6,
+         .scale = 2.0F},
+        {.fixture = "shape_edges",
+         .element = "half",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 6,
+         .scale = 2.0F},
+        {.fixture = "shape_edges",
+         .element = "shifted",
+         .mean = 0.2,
+         .worst = 4,
+         .margin = 6,
+         .scale = 2.0F},
+        {.fixture = "round_clip", .element = "round", .mean = 0.5, .scale = 1.5F},
+        {.fixture = "round_clip", .element = "ellipse", .mean = 0.5, .scale = 1.5F},
     });
 }
 
@@ -405,7 +620,8 @@ constexpr const char* mixed_css =
     "#group { left: 4px; top: 44px; width: 40px; height: 16px; background: #00a000;"
     " opacity: 0.5; }"
     "#inner { left: 8px; top: 4px; width: 40px; height: 6px; background: #ffff00; }"
-    "#dot { left: 30px; top: 2px; width: 6px; height: 12px; background: #0000ff; }";
+    "#dot { left: 30px; top: 2px; width: 6px; height: 12px; background: #0000ff; }"
+    "#group.off { background: #c00000; }";
 constexpr const char* mixed_body = "<div id='text'>Menu</div><div id='gradient'></div>"
                                    "<div id='clip'><div id='image'></div></div><div "
                                    "id='group'><div id='inner'></div><div id='dot'></div></div>";
@@ -468,12 +684,16 @@ struct Features {
           clip_control((!es && version >= 45) ||
                        has_extension(es ? "GL_EXT_clip_control" : "GL_ARB_clip_control")),
           sample_shading(version >= (es ? 32 : 40) ||
-                         has_extension(es ? "GL_OES_sample_shading" : "GL_ARB_sample_shading")) {}
+                         has_extension(es ? "GL_OES_sample_shading" : "GL_ARB_sample_shading")),
+          fixed_restart_index(es || version >= 43 || has_extension("GL_ARB_ES3_compatibility")),
+          depth_bounds(has_extension("GL_EXT_depth_bounds_test")) {}
     bool es;
     int version;
     bool blend_extension;
     bool clip_control;
     bool sample_shading;
+    bool fixed_restart_index;
+    bool depth_bounds;
 
     [[nodiscard]] bool buffer_masks() const { return !es || version >= 32 || blend_extension; }
     [[nodiscard]] bool buffer_blend() const { return version >= (es ? 32 : 40) || blend_extension; }
@@ -485,6 +705,9 @@ struct Features {
         return !es && version < 40 ? name + "ARB" : mask_name(name);
     }
 };
+
+// GL_DEPTH_BOUNDS_TEST_EXT, which the header for core OpenGL does not have.
+constexpr GLenum depth_bounds_test = 0x8890;
 
 // The states that turn on and off.
 std::vector<GLenum> switches(const Features& features) {
@@ -499,7 +722,7 @@ std::vector<GLenum> switches(const Features& features) {
         GL_SAMPLE_COVERAGE,
         GL_RASTERIZER_DISCARD,
     };
-    if (features.es || features.version >= 43) {
+    if (features.fixed_restart_index) {
         names.push_back(GL_PRIMITIVE_RESTART_FIXED_INDEX);
     }
     if (!features.es || features.version >= 31) {
@@ -518,6 +741,9 @@ std::vector<GLenum> switches(const Features& features) {
     }
     if (features.sample_shading) {
         names.push_back(GL_SAMPLE_SHADING);
+    }
+    if (features.depth_bounds) {
+        names.push_back(depth_bounds_test);
     }
     return names;
 }
@@ -660,6 +886,13 @@ GLuint make_host_program(OpenGlApi api) {
 // Sets the state of a host that would spoil each draw and each copy of the
 // renderer.
 void set_hostile_state(OpenGlApi api, const Features& features) {
+    if (features.depth_bounds) {
+        // The depth of the target is not in these bounds.
+        constexpr GLfloat depth = 1.0F;
+        gl_function<PFNGLCLEARBUFFERFVPROC>("glClearBufferfv")(GL_DEPTH, 0, &depth);
+        using SetBounds = void(APIENTRY*)(GLdouble nearest, GLdouble farthest);
+        gl_function<SetBounds>("glDepthBoundsEXT")(0.0, 0.5);
+    }
     const auto enable = gl_function<PFNGLENABLEPROC>("glEnable");
     for (const GLenum name : switches(features)) {
         enable(name);
@@ -863,6 +1096,61 @@ TEST_CASE("the renderer does not draw textures that are gone") {
 
 namespace {
 
+// Gives a texture an update that is too large for the memory.
+void lose_update(const rkui_texture_interface& textures, std::uint64_t texture) {
+    constexpr std::uint32_t size = 1U << 22U;
+    constexpr Pixel pixel{};
+    textures.update(textures.user_data, texture, 0, 0, size, size, pixel.data(), pixel.size());
+}
+
+void check_lost_update(OpenGlContext& opengl, OpenGlApi /*api*/) {
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    const ColorImage empty = opengl.read_target();
+    draw_page(renderer, page);
+    const ColorImage first = opengl.read_target();
+
+    const rkui_texture_interface textures = renderer.textures();
+    std::uint64_t texture = 0;
+    REQUIRE(textures.create(textures.user_data, 1, 1, RKUI_TEXTURE_FORMAT_RGBA8, &texture) ==
+            RKUI_OK);
+    draw_page(renderer, page);
+
+    // A change comes with the update.
+    set_class(page, "group", "off");
+    lose_update(textures, texture);
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    rkui_draw_list list = page.draw_list();
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_ERROR_OUT_OF_MEMORY);
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    CHECK(page.draw_list().changed == 0);
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(opengl.read_target().bytes != first.bytes);
+
+    // The textures of the last commands go with the update.
+    CHECK(rkui_document_unload(page.context(), page.document()) == RKUI_OK);
+    lose_update(textures, texture);
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    list = page.draw_list();
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_ERROR_OUT_OF_MEMORY);
+    opengl.bind_target(64, 64, white);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+    CHECK(opengl.read_target().bytes == empty.bytes);
+    textures.destroy(textures.user_data, texture);
+}
+
+} // namespace
+
+TEST_CASE("after a lost texture update, the next frame has all changes") {
+    for_each_api(&check_lost_update);
+}
+
+namespace {
+
 void check_textures_without_context(OpenGlContext& opengl, OpenGlApi /*api*/) {
     const ColorImage expected = draw_mixed_page(opengl);
     const Renderer renderer;
@@ -942,11 +1230,6 @@ struct Step {
     const char* image_class;
     const char* group_class;
 };
-
-void set_class(const Page& page, std::string_view element_id, std::string_view value) {
-    CHECK(rkui_element_set_attribute(page.context(), page.element(element_id), "class", 5,
-                                     value.data(), value.size()) == RKUI_OK);
-}
 
 // The pixels of a new page in this state, with a new renderer.
 ColorImage draw_step(OpenGlContext& opengl, const std::string& css, const Step& step) {
@@ -1041,13 +1324,24 @@ constexpr GLint told_alignment = 256;
 bool blocks_are_aligned = true;
 int bound_blocks = 0;
 bool framebuffer_is_complete = true;
+GLint told_texture_size = 0;
+std::string_view missing_function;
 
 void APIENTRY tell_integer(GLenum name, GLint* values) {
     if (name == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) {
         *values = told_alignment;
         return;
     }
+    if (name == GL_MAX_TEXTURE_SIZE && told_texture_size != 0) {
+        *values = told_texture_size;
+        return;
+    }
     gl_function<PFNGLGETINTEGERVPROC>("glGetIntegerv")(name, values);
+}
+
+// A function that makes objects, of a driver with no memory.
+void APIENTRY make_nothing(GLsizei count, GLuint* names) {
+    std::fill_n(names, count, 0U);
 }
 
 void APIENTRY check_block(GLenum target, GLuint index, GLuint buffer, GLintptr offset,
@@ -1065,6 +1359,10 @@ GLenum APIENTRY tell_framebuffer_status(GLenum target) {
 
 rkui_opengl_function get_told_function(const char* name) {
     const std::string_view text(name);
+    if (text == missing_function) {
+        return text.starts_with("glGen") ? reinterpret_cast<rkui_opengl_function>(&make_nothing)
+                                         : nullptr;
+    }
     if (text == "glGetIntegerv") {
         return reinterpret_cast<rkui_opengl_function>(&tell_integer);
     }
@@ -1092,6 +1390,71 @@ TEST_CASE("each uniform block starts at a multiple of the alignment of the drive
     CHECK(bound_blocks > 0);
     CHECK(blocks_are_aligned);
     CHECK(opengl.read_target().bytes == expected.bytes);
+}
+
+TEST_CASE("create gives an error when the driver cannot make an object") {
+    OpenGlContext opengl(OpenGlApi::gl_33_core);
+    REQUIRE(opengl.ok());
+    for (const char* function :
+         {"glGenVertexArrays", "glGenBuffers", "glGenFramebuffers", "glGenSamplers"}) {
+        missing_function = function;
+        rkui_opengl_renderer* renderer = nullptr;
+        CHECK(rkui_opengl_renderer_create(&get_told_function, &renderer) ==
+              RKUI_ERROR_OUT_OF_MEMORY);
+        CHECK(renderer == nullptr);
+    }
+    missing_function = {};
+}
+
+namespace {
+
+// Some contexts name an extension but do not have all its functions, for
+// example WebGL 2.
+void check_missing_extension(OpenGlContext& opengl, OpenGlApi api) {
+    const ColorImage expected = draw_mixed_page(opengl);
+    const Features features(api);
+    if (!features.blend_extension || features.version >= (features.es ? 32 : 40)) {
+        return;
+    }
+    const std::string function = features.blend_name("glBlendFuncSeparatei");
+    missing_function = function;
+    const Renderer renderer(&get_told_function);
+    missing_function = {};
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(opengl.read_target().bytes == expected.bytes);
+}
+
+void check_large_image(OpenGlContext& opengl, OpenGlApi /*api*/) {
+    // The image has 2 x 2 pixels.
+    for (const GLint size : {1, 2}) {
+        told_texture_size = size;
+        const Renderer renderer(&get_told_function);
+        told_texture_size = 0;
+        REQUIRE(renderer.ok());
+        const Page page(renderer,
+                        "div { width: 64px; height: 64px;"
+                        " background: url(images/check.png) 0 0 / 64px 64px; }",
+                        "<div></div>");
+        REQUIRE(page.ok());
+        opengl.bind_target(64, 64, white);
+        draw_page(renderer, page);
+        const bool is_white = opengl.read_target().at(2, 2) == Pixel{255, 255, 255, 255};
+        CHECK(is_white == (size == 1));
+    }
+}
+
+} // namespace
+
+TEST_CASE("an extension with a missing function is as no extension") {
+    for_each_api(&check_missing_extension);
+}
+
+TEST_CASE("an image that is too large for the driver draws nothing") {
+    for_each_api(&check_large_image);
 }
 
 TEST_CASE("upload gives an error when the driver cannot draw the picture of a group") {
@@ -1154,7 +1517,7 @@ ColorImage draw_letters(OpenGlContext& opengl, std::uint32_t index_size) {
 
 void check_large_lists(OpenGlContext& opengl, OpenGlApi api) {
     const Features features(api);
-    if (features.es || features.version >= 43) {
+    if (features.fixed_restart_index) {
         gl_function<PFNGLENABLEPROC>("glEnable")(GL_PRIMITIVE_RESTART_FIXED_INDEX);
     }
     const ColorImage image = draw_letters(opengl, 2);

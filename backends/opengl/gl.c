@@ -75,6 +75,7 @@ static void find_features(gl_functions* gl, const char** blend_suffix, const cha
         *blend_suffix = *mask_suffix;
         *clip_suffix = has_extension(gl, "GL_EXT_clip_control") ? "EXT" : NULL;
         gl->has_sample_shading = gl->version >= 32 || has_extension(gl, "GL_OES_sample_shading");
+        gl->has_fixed_restart_index = 1;
     } else {
         *mask_suffix = "";
         *blend_suffix = NULL;
@@ -86,10 +87,10 @@ static void find_features(gl_functions* gl, const char** blend_suffix, const cha
         /* This extension has the names of OpenGL 4.5. */
         *clip_suffix = gl->version >= 45 || has_extension(gl, "GL_ARB_clip_control") ? "" : NULL;
         gl->has_sample_shading = gl->version >= 40 || has_extension(gl, "GL_ARB_sample_shading");
+        gl->has_fixed_restart_index =
+            gl->version >= 43 || has_extension(gl, "GL_ARB_ES3_compatibility");
     }
-    gl->has_buffer_blend = *blend_suffix != NULL;
-    gl->has_buffer_masks = *mask_suffix != NULL;
-    gl->has_clip_control = *clip_suffix != NULL;
+    gl->has_depth_bounds = has_extension(gl, "GL_EXT_depth_bounds_test");
 }
 
 rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions* gl) {
@@ -101,6 +102,7 @@ rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions
     const char* blend_suffix;
     const char* mask_suffix;
     const char* clip_suffix;
+    int has_all;
     memset(gl, 0, sizeof(*gl));
     version = get_string != NULL ? (const char*)get_string(GL_VERSION) : NULL;
     if (version == NULL) {
@@ -120,18 +122,31 @@ rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions
     if (!gl->is_es) {
         RKUI_GL_DESKTOP_FUNCTIONS(LOAD)
     }
+#undef LOAD
+
+/* Some contexts name an extension but do not have all its functions. That is
+ * as no extension. */
+#define LOAD(result, name, arguments)                                                              \
+    gl->name = (result(GL_CALL*) arguments)find_function(get_function, "gl" #name, suffix);        \
+    has_all = has_all && gl->name != NULL;
     find_features(gl, &blend_suffix, &mask_suffix, &clip_suffix);
-    if (gl->has_buffer_blend) {
+    if (blend_suffix != NULL) {
         suffix = blend_suffix;
+        has_all = 1;
         RKUI_GL_DRAW_BUFFER_FUNCTIONS(LOAD)
+        gl->has_buffer_blend = has_all;
     }
-    if (gl->has_buffer_masks) {
+    if (mask_suffix != NULL) {
         suffix = mask_suffix;
+        has_all = 1;
         RKUI_GL_DRAW_BUFFER_MASK_FUNCTIONS(LOAD)
+        gl->has_buffer_masks = has_all;
     }
-    if (gl->has_clip_control) {
+    if (clip_suffix != NULL) {
         suffix = clip_suffix;
+        has_all = 1;
         RKUI_GL_CLIP_CONTROL_FUNCTIONS(LOAD)
+        gl->has_clip_control = has_all;
     }
 #undef LOAD
     return RKUI_OK;

@@ -10,7 +10,7 @@
 /* The most states that turn on and off, and the most draw buffers that the
  * backend saves. OpenGL lets a driver have more draw buffers, but no driver
  * that we know has more than 8. */
-#define MAX_SWITCHES 24
+#define MAX_SWITCHES 32
 #define MAX_DRAW_BUFFERS 8
 /* The uniform buffer bindings of the backend: the material and the clip. */
 #define UNIFORM_BINDINGS 2

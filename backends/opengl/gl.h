@@ -97,10 +97,12 @@ typedef int64_t GLint64;
 #define GL_SAMPLE_ALPHA_TO_ONE 0x809F
 #define GL_FRAMEBUFFER_SRGB 0x8DB9
 #define GL_PRIMITIVE_RESTART 0x8F9D
+#define GL_DEPTH_BOUNDS_TEST 0x8890
 
 /* Values that a program asks for. */
 #define GL_POLYGON_MODE 0x0B40
 #define GL_VIEWPORT 0x0BA2
+#define GL_MAX_TEXTURE_SIZE 0x0D33
 #define GL_SCISSOR_BOX 0x0C10
 #define GL_COLOR_WRITEMASK 0x0C23
 #define GL_UNPACK_ROW_LENGTH 0x0CF2
@@ -239,10 +241,12 @@ typedef struct gl_functions {
      * when it can have a color mask and blending on or off of its own. */
     int has_buffer_blend;
     int has_buffer_masks;
-    /* True when the host can turn the y axis around, and when it can shade
-     * each sample. */
+    /* True when the host can turn the y axis around, and when it has each
+     * of these switches. */
     int has_clip_control;
     int has_sample_shading;
+    int has_fixed_restart_index;
+    int has_depth_bounds;
 } gl_functions;
 
 /* Finds the version and the functions of the current context. Gives the

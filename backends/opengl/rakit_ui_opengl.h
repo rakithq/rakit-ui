@@ -86,7 +86,8 @@ rkui_result rkui_opengl_renderer_destroy(rkui_opengl_renderer* renderer);
  *
  * Give it in rkui_context_desc.textures. The library calls it during
  * rkui_update. It calls no OpenGL function: the renderer keeps the changes
- * until the next rkui_opengl_renderer_upload.
+ * until the next rkui_opengl_renderer_upload. An image that is larger than
+ * GL_MAX_TEXTURE_SIZE gets no texture, so the library does not draw it.
  *
  * @param renderer The renderer.
  * @param out_textures Gets the texture interface, or all zero on failure.

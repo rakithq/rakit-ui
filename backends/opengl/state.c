@@ -23,7 +23,7 @@ static void set_switches(const gl_functions* gl, gl_state* state) {
     set_switch(gl, state, GL_SAMPLE_ALPHA_TO_COVERAGE, 0);
     set_switch(gl, state, GL_SAMPLE_COVERAGE, 0);
     set_switch(gl, state, GL_RASTERIZER_DISCARD, 0);
-    if (gl->is_es || gl->version >= 43) {
+    if (gl->has_fixed_restart_index) {
         set_switch(gl, state, GL_PRIMITIVE_RESTART_FIXED_INDEX, 0);
     }
     if (!gl->is_es || gl->version >= 31) {
@@ -31,6 +31,9 @@ static void set_switches(const gl_functions* gl, gl_state* state) {
     }
     if (gl->has_sample_shading) {
         set_switch(gl, state, GL_SAMPLE_SHADING, 0);
+    }
+    if (gl->has_depth_bounds) {
+        set_switch(gl, state, GL_DEPTH_BOUNDS_TEST, 0);
     }
     if (!gl->is_es) {
         GLenum plane;

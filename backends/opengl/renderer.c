@@ -7,6 +7,7 @@
 #include "glyph_frag_glsl.h"
 #include "gradient_frag_glsl.h"
 #include "nine_slice_frag_glsl.h"
+#include "pictures.h"
 #include "rakit_ui.h"
 #include "rounded_box_frag_glsl.h"
 #include "scissor.h"
@@ -57,13 +58,6 @@ enum {
     PROGRAM_COUNT
 };
 
-/* The texture of the picture of an opacity group. */
-typedef struct group_picture {
-    GLuint texture;
-    uint32_t width;
-    uint32_t height;
-} group_picture;
-
 /* The places of the uniform blocks of a command in the uniform buffer. */
 typedef struct command_blocks {
     size_t material;
@@ -83,11 +77,7 @@ struct rkui_opengl_renderer {
     /* The framebuffer for the pictures of the opacity groups. */
     GLuint framebuffer;
     /* The pictures of the opacity groups of the last upload. */
-    group_picture* pictures;
-    uint32_t picture_count;
-    uint32_t picture_capacity;
-    /* The pictures of the upload before, while an upload finds new ones. */
-    group_picture* old_pictures;
+    rkui_backend_pictures pictures;
     /* The texture updates from the library since the last upload, and the
      * textures to delete. The library makes them during rkui_update, when the
      * context may not be current. */
@@ -105,6 +95,8 @@ struct rkui_opengl_renderer {
     unsigned char* uniforms;
     size_t uniform_capacity;
     size_t uniform_alignment;
+    /* The largest width and height of a texture of the context. */
+    uint32_t max_texture_size;
     int uploaded;
 };
 
@@ -239,6 +231,7 @@ rkui_result rkui_opengl_renderer_create(rkui_opengl_get_function get_function,
     gl_state state;
     rkui_result result;
     GLint alignment = 0;
+    GLint max_texture_size = 0;
     if (out_renderer == NULL) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
@@ -269,6 +262,14 @@ rkui_result rkui_opengl_renderer_create(rkui_opengl_get_function get_function,
     renderer->repeat_sampler = create_sampler(&renderer->gl, GL_REPEAT);
     renderer->gl.GetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &alignment);
     renderer->uniform_alignment = alignment > 0 ? (size_t)alignment : 1;
+    renderer->gl.GetIntegerv(GL_MAX_TEXTURE_SIZE, &max_texture_size);
+    renderer->max_texture_size = max_texture_size > 0 ? (uint32_t)max_texture_size : 0;
+    if (renderer->vertex_array == 0 || renderer->vertex_buffer == 0 ||
+        renderer->index_buffer == 0 || renderer->uniform_buffer == 0 ||
+        renderer->framebuffer == 0 || renderer->sampler == 0 || renderer->repeat_sampler == 0) {
+        rkui_opengl_renderer_destroy(renderer);
+        return RKUI_ERROR_OUT_OF_MEMORY;
+    }
     *out_renderer = renderer;
     return RKUI_OK;
 }
@@ -283,6 +284,12 @@ static void delete_unused_textures(rkui_opengl_renderer* renderer) {
     }
 }
 
+/* Deletes the texture of a picture. */
+static void delete_picture(const gl_functions* gl, const rkui_backend_picture* picture) {
+    const GLuint name = (GLuint)picture->texture;
+    gl->DeleteTextures(1, &name);
+}
+
 rkui_result rkui_opengl_renderer_destroy(rkui_opengl_renderer* renderer) {
     const gl_functions* gl;
     uint32_t i;
@@ -295,8 +302,8 @@ rkui_result rkui_opengl_renderer_destroy(rkui_opengl_renderer* renderer) {
     for (i = 0; i < PROGRAM_COUNT; ++i) {
         gl->DeleteProgram(renderer->programs[i].name);
     }
-    for (i = 0; i < renderer->picture_count; ++i) {
-        gl->DeleteTextures(1, &renderer->pictures[i].texture);
+    for (i = 0; i < renderer->pictures.count; ++i) {
+        delete_picture(gl, &renderer->pictures.items[i]);
     }
     gl->DeleteSamplers(1, &renderer->sampler);
     gl->DeleteSamplers(1, &renderer->repeat_sampler);
@@ -307,8 +314,7 @@ rkui_result rkui_opengl_renderer_destroy(rkui_opengl_renderer* renderer) {
     gl->DeleteFramebuffers(1, &renderer->framebuffer);
     rkui_backend_texture_updates_release(&renderer->updates);
     rkui_backend_frame_release(&renderer->frame);
-    free(renderer->pictures);
-    free(renderer->old_pictures);
+    rkui_backend_pictures_release(&renderer->pictures);
     free(renderer->blocks);
     free(renderer->uniforms);
     free(renderer);
@@ -337,7 +343,8 @@ static rkui_result create_texture(void* user_data, uint32_t width, uint32_t heig
                                   rkui_texture_format format, uint64_t* out_texture) {
     rkui_opengl_renderer* renderer = (rkui_opengl_renderer*)user_data;
     renderer_texture* texture;
-    if (format != RKUI_TEXTURE_FORMAT_R8 && format != RKUI_TEXTURE_FORMAT_RGBA8) {
+    if ((format != RKUI_TEXTURE_FORMAT_R8 && format != RKUI_TEXTURE_FORMAT_RGBA8) ||
+        width > renderer->max_texture_size || height > renderer->max_texture_size) {
         return RKUI_ERROR_INVALID_ARGUMENT;
     }
     texture = (renderer_texture*)calloc(1, sizeof(*texture));
@@ -463,7 +470,8 @@ static const shader_program* program_of(const rkui_opengl_renderer* renderer,
 static void bind_texture(const rkui_opengl_renderer* renderer, const rkui_draw_command* command) {
     const gl_functions* gl = &renderer->gl;
     if (command->material == RKUI_MATERIAL_GROUP) {
-        gl->BindTexture(GL_TEXTURE_2D, renderer->pictures[command->texture - 1].texture);
+        gl->BindTexture(GL_TEXTURE_2D,
+                        (GLuint)renderer->pictures.items[command->texture - 1].texture);
     } else {
         gl->BindTexture(GL_TEXTURE_2D,
                         ((const renderer_texture*)(uintptr_t)command->texture)->name);
@@ -552,63 +560,18 @@ static void draw_commands(const rkui_opengl_renderer* renderer, const rkui_backe
 
 /* ---- The upload ---- */
 
-/* Makes room for the picture of each group. The pictures of the last upload go
- * to `old_pictures`, and the new groups have none. Gives 0 when there is no
- * memory. */
-static int reserve_pictures(rkui_opengl_renderer* renderer, uint32_t* out_old_count) {
-    const uint32_t count = renderer->frame.group_count;
-    group_picture* swapped;
-    *out_old_count = 0;
-    if (count > renderer->picture_capacity) {
-        void* larger = realloc(renderer->pictures, count * sizeof(group_picture));
-        if (larger == NULL) {
-            return 0;
-        }
-        renderer->pictures = (group_picture*)larger;
-        larger = realloc(renderer->old_pictures, count * sizeof(group_picture));
-        if (larger == NULL) {
-            return 0;
-        }
-        renderer->old_pictures = (group_picture*)larger;
-        renderer->picture_capacity = count;
-    }
-    swapped = renderer->old_pictures;
-    renderer->old_pictures = renderer->pictures;
-    renderer->pictures = swapped;
-    *out_old_count = renderer->picture_count;
-    renderer->picture_count = count;
-    if (count > 0) {
-        memset(renderer->pictures, 0, count * sizeof(group_picture));
-    }
-    return 1;
-}
-
-/* Gives each group a texture: one of the last upload with the same size, or a
- * new one. Deletes the old ones that no group uses before it makes new ones,
- * so that the textures never need more memory than the library counted. */
-static void find_pictures(rkui_opengl_renderer* renderer, uint32_t old_count) {
-    const gl_functions* gl = &renderer->gl;
+/* Deletes the pictures that no group uses, and makes the ones that a group
+ * needs. */
+static void update_pictures(rkui_opengl_renderer* renderer) {
+    rkui_backend_pictures* pictures = &renderer->pictures;
     uint32_t i;
-    uint32_t old;
-    for (i = 0; i < renderer->picture_count; ++i) {
-        group_picture* picture = &renderer->pictures[i];
-        picture->width = rkui_backend_picture_size(renderer->frame.groups[i].bounds.width);
-        picture->height = rkui_backend_picture_size(renderer->frame.groups[i].bounds.height);
-        for (old = 0; old < old_count && picture->texture == 0; ++old) {
-            group_picture* candidate = &renderer->old_pictures[old];
-            if (candidate->width == picture->width && candidate->height == picture->height) {
-                picture->texture = candidate->texture;
-                candidate->texture = 0;
-            }
-        }
+    for (i = 0; i < pictures->old_count; ++i) {
+        delete_picture(&renderer->gl, &pictures->old_items[i]);
     }
-    for (old = 0; old < old_count; ++old) {
-        gl->DeleteTextures(1, &renderer->old_pictures[old].texture);
-    }
-    for (i = 0; i < renderer->picture_count; ++i) {
-        group_picture* picture = &renderer->pictures[i];
+    for (i = 0; i < pictures->count; ++i) {
+        rkui_backend_picture* picture = &pictures->items[i];
         if (picture->texture == 0) {
-            picture->texture = make_texture(gl, picture->width, picture->height, 0);
+            picture->texture = make_texture(&renderer->gl, picture->width, picture->height, 0);
         }
     }
 }
@@ -619,20 +582,20 @@ static int draw_pictures(const rkui_opengl_renderer* renderer) {
     static const GLfloat transparent[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     const gl_functions* gl = &renderer->gl;
     uint32_t i;
-    if (renderer->picture_count == 0) {
+    if (renderer->pictures.count == 0) {
         return 1;
     }
     gl->BindFramebuffer(GL_DRAW_FRAMEBUFFER, renderer->framebuffer);
-    for (i = 0; i < renderer->picture_count; ++i) {
+    for (i = 0; i < renderer->pictures.count; ++i) {
         const rkui_draw_group* group = &renderer->frame.groups[i];
-        const group_picture* picture = &renderer->pictures[i];
+        const rkui_backend_picture* picture = &renderer->pictures.items[i];
         rkui_backend_area area;
         area.left = (uint32_t)group->bounds.x;
         area.top = (uint32_t)group->bounds.y;
         area.right = area.left + rkui_backend_whole_size(group->bounds.width);
         area.bottom = area.top + rkui_backend_whole_size(group->bounds.height);
         gl->FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
-                                 picture->texture, 0);
+                                 (GLuint)picture->texture, 0);
         if (gl->CheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
             return 0;
         }
@@ -699,7 +662,8 @@ static int upload_blocks(rkui_opengl_renderer* renderer) {
                                        &material);
             if (rkui_backend_frame_group(frame, command) != NULL) {
                 /* The texture can be larger than the group. */
-                const group_picture* picture = &renderer->pictures[command->texture - 1];
+                const rkui_backend_picture* picture =
+                    &renderer->pictures.items[command->texture - 1];
                 material.geometry[2] = (float)picture->width;
                 material.geometry[3] = (float)picture->height;
             }
@@ -721,12 +685,11 @@ static int upload_blocks(rkui_opengl_renderer* renderer) {
 /* Copies the draw list and draws the pictures of its groups. */
 static int upload_draw_list(rkui_opengl_renderer* renderer, const rkui_draw_list* draw_list) {
     const gl_functions* gl = &renderer->gl;
-    uint32_t old_picture_count;
     if (!rkui_backend_frame_copy(&renderer->frame, draw_list) ||
-        !reserve_pictures(renderer, &old_picture_count)) {
+        !rkui_backend_pictures_match(&renderer->pictures, &renderer->frame)) {
         return 0;
     }
-    find_pictures(renderer, old_picture_count);
+    update_pictures(renderer);
     if (draw_list->command_count == 0) {
         return 1;
     }
@@ -764,6 +727,8 @@ rkui_result rkui_opengl_renderer_upload(rkui_opengl_renderer* renderer,
     upload_textures(renderer);
     if (renderer->lost_update) {
         renderer->lost_update = 0;
+        renderer->uploaded = 0;
+        renderer->frame.command_count = 0;
         rkui_opengl_restore_state(&renderer->gl, &state);
         return RKUI_ERROR_OUT_OF_MEMORY;
     }

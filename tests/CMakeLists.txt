@@ -283,6 +283,15 @@ if(OpenGL_EGL_FOUND)
     # The newest versions of Mesa, which have more states.
     add_test(NAME rakit_ui_opengl_latest_tests COMMAND rakit_ui_opengl_tests)
     set_tests_properties(rakit_ui_opengl_latest_tests PROPERTIES ENVIRONMENT "${_mesa_software}")
+    # The oldest versions, with no extension that the backend uses.
+    set(_extensions -GL_ARB_draw_buffers_blend -GL_OES_draw_buffers_indexed
+        -GL_EXT_draw_buffers_indexed -GL_ARB_clip_control -GL_EXT_clip_control
+        -GL_ARB_sample_shading -GL_OES_sample_shading -GL_ARB_ES3_compatibility
+        -GL_EXT_depth_bounds_test)
+    list(JOIN _extensions " " _extensions)
+    add_test(NAME rakit_ui_opengl_plain_tests COMMAND rakit_ui_opengl_tests)
+    set_tests_properties(rakit_ui_opengl_plain_tests PROPERTIES ENVIRONMENT
+        "${_mesa_software};MESA_GL_VERSION_OVERRIDE=3.3;MESA_GLES_VERSION_OVERRIDE=3.0;MESA_EXTENSION_OVERRIDE=${_extensions}")
     if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
         target_compile_definitions(rakit_ui_opengl_tests PRIVATE RAKIT_UI_TEST_HINTING)
     endif()
