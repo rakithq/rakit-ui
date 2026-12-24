@@ -70,8 +70,10 @@ constexpr std::size_t max_atlas_pages = 8;
 // The SDF and coverage images of glyphs in R8 textures of the host. Each
 // glyph gets an image for each form once, at its first use, and keeps its
 // place until the atlas is destroyed, its font goes or the atlas is cleared.
-// A page is full when its rows of glyphs reach its bottom; then the atlas
-// makes a new page, up to its budget of pages. When an image does not fit in
+// A page has coverage images in rows from its top down, and SDF images in rows
+// from its bottom up, because an SDF image must be far from a coverage image
+// (see zone_gap in the .cpp file). A page is full when its rows meet; then the
+// atlas makes a new page, up to its budget of pages. When an image does not fit in
 // the budget, the atlas is full: the glyph gets no image this time, and the
 // owner clears the atlas before its next draw list.
 class GlyphAtlas {
@@ -115,20 +117,26 @@ class GlyphAtlas {
     [[nodiscard]] std::size_t page_count() const noexcept { return pages_.size(); }
 
   private:
-    struct Page {
-        std::uint64_t texture;
-        // The current row of glyphs: its top, its height and the left side
-        // of its free part.
-        std::uint32_t row_y;
-        std::uint32_t row_height;
-        std::uint32_t row_x;
+    // The rows of images of one kind in a page. All y values are distances
+    // from the edge of the page where the first row starts.
+    struct Zone {
+        // The current row: its start, its height and the left side of its
+        // free part.
+        std::uint32_t row_y = 0;
+        std::uint32_t row_height = 0;
+        std::uint32_t row_x = 0;
 
-        // Makes the page empty: the next image goes to its top left.
-        void clear() noexcept {
-            row_y = 0;
-            row_height = 0;
-            row_x = 0;
-        }
+        // The end of the last row, or 0 when the zone has no images.
+        [[nodiscard]] std::uint32_t end() const noexcept { return row_y + row_height; }
+    };
+
+    struct Page {
+        std::uint64_t texture = 0;
+        Zone coverage{};
+        Zone sdf{};
+        // True when the glyphs of the page are gone, but their pixels are
+        // still in the texture.
+        bool old_pixels = false;
     };
 
     struct Entry {
@@ -141,7 +149,7 @@ class GlyphAtlas {
 
     // The place of an image in a page.
     struct Spot {
-        // False when the host cannot make a page.
+        // False when there is no room for the image.
         bool found;
         std::uint64_t texture;
         std::uint32_t x;
@@ -153,7 +161,14 @@ class GlyphAtlas {
     std::expected<void, Error> grow() noexcept;
     // Finds room for an image in the current page or the pages after it, and
     // makes a new page when no page has room.
-    std::expected<Spot, Error> place(std::uint32_t width, std::uint32_t height) noexcept;
+    std::expected<Spot, Error> place(std::uint32_t width, std::uint32_t height, bool sdf) noexcept;
+    // Finds room for an image in `page`.
+    [[nodiscard]] Spot place_in(Page& page, std::uint32_t width, std::uint32_t height,
+                                bool sdf) const noexcept;
+    // Makes a page empty: all its pixels are 0 again.
+    void erase(Page& page) const noexcept;
+    // Sets `height` rows of a texture from row `top` to 0.
+    void erase_rows(std::uint64_t texture, std::uint32_t top, std::uint32_t height) const noexcept;
 
     HostAllocator allocator_;
     rkui_texture_interface textures_;

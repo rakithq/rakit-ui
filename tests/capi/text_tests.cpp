@@ -1,5 +1,6 @@
 // Tests of text through the C API: fonts, inline layout and glyphs.
 #include "browser_boxes.hpp"
+#include "draw_list_image.hpp"
 #include "draw_list_text.hpp"
 #include "rakit_test.hpp"
 #include "rakit_ui.h"
@@ -755,6 +756,104 @@ TEST_CASE("text sized in vw keeps the atlas in its budget while the viewport cha
     CHECK(quads_of(screen.draw(), RKUI_MATERIAL_GLYPH_COVERAGE) == 52);
     CHECK(quads <= 52);
     CHECK(screen.host.textures.errors() == 0);
+}
+
+namespace {
+
+// The large letters of the neighbor tests, and the size of the cell of each.
+constexpr std::string_view large_letters = "Setings12350";
+constexpr std::uint32_t cell_width = 60;
+constexpr std::uint32_t cell_height = 80;
+
+// The large letters in their cells. With `small_text`, each one has small
+// letters before and after it, and more small text follows. An atlas that puts
+// the images in this order has small letters around each large one.
+std::string letters_html(bool small_text) {
+    const auto small = [](int quarters, std::string_view text) {
+        return R"(<p class="small" style="font-size: )" + std::to_string(quarters * 0.25) +
+               "px\">" + std::string(text) + "</p>";
+    };
+    std::string html;
+    int quarters = 80;
+    for (std::size_t index = 0; index < large_letters.size(); ++index) {
+        html += small_text ? small(quarters++, "HE") : "";
+        html += R"(<p class="large" style="left: )" + std::to_string(index * cell_width) + "px\">" +
+                std::string(large_letters.substr(index, 1)) + "</p>";
+    }
+    for (int line = 0; small_text && line < 20; ++line) {
+        html += small(quarters++, "HMNEFBDILTU");
+    }
+    return html;
+}
+
+// Draws `html` with the style `large` for the large letters.
+rakit::test::GrayImage draw_letters(const std::string& html, const std::string& large,
+                                    float bitmap_text_limit) {
+    const TextScreen screen(html, "@font-face { font-family: Noto Bold;"
+                                  " src: url(fonts/NotoSans-Bold.ttf) }"
+                                  " p { margin: 0; position: absolute; white-space: nowrap;"
+                                  " font-family: Noto Bold }"
+                                  " .small { top: 80px; left: 0 }"
+                                  " .large { top: 10px; padding-left: 10px; " +
+                                      large + " }");
+    CHECK(screen.loaded == RKUI_OK);
+    constexpr auto columns = static_cast<std::uint32_t>(large_letters.size());
+    rkui_viewport viewport{};
+    viewport.struct_size = sizeof(viewport);
+    viewport.width = static_cast<float>(cell_width * columns);
+    viewport.height = static_cast<float>(cell_height);
+    viewport.bitmap_text_limit = bitmap_text_limit;
+    CHECK(rkui_set_viewport(screen.context.get(), &viewport) == RKUI_OK);
+    const rkui_draw_list list = screen.draw();
+    CHECK(quads_of(list, RKUI_MATERIAL_GLYPH) > 0);
+    CHECK(screen.host.textures.errors() == 0);
+    return rakit::test::draw_image(list, screen.host.textures, cell_width * columns, cell_height);
+}
+
+// Draws the large letters with small text on the page, and again without it.
+// Gives true when the large letters have the same pixels.
+bool small_text_changes_nothing(const std::string& large, float bitmap_text_limit = 0.0F) {
+    const rakit::test::GrayImage mixed = draw_letters(letters_html(true), large, bitmap_text_limit);
+    const rakit::test::GrayImage plain =
+        draw_letters(letters_html(false), large, bitmap_text_limit);
+    // The texture coordinates have other values, so the last bit of a pixel
+    // can change.
+    return rakit::test::largest_difference(mixed, plain, 0, 0, mixed.width, mixed.height) <= 1;
+}
+
+// Tries small_text_changes_nothing() at four places in a px, because a dot
+// shows only where the center of a pixel is near the edge of an image.
+bool small_text_changes_nothing_at_each_place(const std::string& large,
+                                              float bitmap_text_limit = 0.0F) {
+    bool same = true;
+    for (const char* place : {"10px", "10.25px", "10.5px", "10.75px"}) {
+        same = small_text_changes_nothing(large + "; padding-left: " + place, bitmap_text_limit) &&
+               same;
+    }
+    return same;
+}
+
+} // namespace
+
+TEST_CASE("large text shows no pixels of small text that is next to it in the atlas") {
+    // From just above the limit of coverage glyphs.
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 33px"));
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 36px"));
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 39px"));
+}
+
+TEST_CASE("text under a scale shows no pixels of small text that is next to it in the atlas") {
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 20px; transform: scale(0.8)"));
+    // 8 px on the screen.
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 16px; transform: scale(0.5)"));
+}
+
+TEST_CASE("text with no coverage glyphs shows no pixels of the letters next to it in the atlas") {
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 16px", -1.0F));
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 8px", -1.0F));
+    CHECK(small_text_changes_nothing_at_each_place("font-size: 4px", -1.0F));
+    CHECK(
+        small_text_changes_nothing_at_each_place("font-size: 16px; transform: scale(0.25)", -1.0F));
 }
 
 TEST_CASE("text with no texture interface gets its place but no glyph commands") {

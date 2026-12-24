@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
+#include <limits>
 #include <span>
 #include <string>
 #include <string_view>
@@ -510,8 +511,9 @@ TEST_CASE("the atlas uses its pages again when no glyph is left") {
         for (int load = 0; load < 3; ++load) {
             const std::expected<AtlasGlyph, Error> first = atlas.find(*fixture.font, 36);
             REQUIRE(first.has_value());
+            // The first SDF image is at the bottom left of the page.
             CHECK(first->x == 0);
-            CHECK(first->y == 0);
+            CHECK(first->y + first->height == small_page);
             CHECK(find_glyphs(atlas, *fixture.font, 120));
             pages = load == 0 ? atlas.page_count() : pages;
             CHECK(pages > 1);
@@ -603,6 +605,126 @@ TEST_CASE("a full atlas makes no page past its budget, and starts again after cl
         CHECK(textures.errors() == 0);
     }
     CHECK(textures.textures().empty());
+    CHECK(counting.live_allocations() == 0);
+}
+
+namespace {
+
+// Finds the SDF image and a coverage image of `count` glyphs of `font` from
+// glyph `first`, in turns. Gives their places.
+std::vector<AtlasGlyph> fill_with_both_forms(GlyphAtlas& atlas, const rakit::ui::Font& font,
+                                             std::uint32_t first, std::uint32_t count) {
+    std::vector<AtlasGlyph> places;
+    for (std::uint32_t glyph = first; glyph < first + count; ++glyph) {
+        for (const GlyphForm form : {GlyphForm(), GlyphForm{.size = 20 * 64, .step = 0}}) {
+            const std::expected<AtlasGlyph, Error> place = atlas.find(font, glyph, form);
+            CHECK(place.has_value());
+            if (place && place->texture != 0) {
+                places.push_back(*place);
+            }
+        }
+    }
+    return places;
+}
+
+// The number of pixels that are not 0 and are in no image of `places`, in
+// the textures with an image.
+std::size_t pixels_outside(const FakeTextures& textures, const std::vector<AtlasGlyph>& places) {
+    std::size_t count = 0;
+    for (const auto& [handle, texture] : textures.textures()) {
+        if (std::ranges::count(places, handle, &AtlasGlyph::texture) == 0) {
+            continue;
+        }
+        std::vector<unsigned char> pixels = texture.pixels;
+        for (const AtlasGlyph& place : places) {
+            if (place.texture != handle) {
+                continue;
+            }
+            for (std::size_t row = place.y; row < place.y + place.height; ++row) {
+                const std::size_t start = (row * texture.width) + place.x;
+                std::fill_n(pixels.begin() + static_cast<std::ptrdiff_t>(start), place.width,
+                            static_cast<unsigned char>(0));
+            }
+        }
+        count += pixels.size() - static_cast<std::size_t>(std::ranges::count(pixels, 0));
+    }
+    return count;
+}
+
+} // namespace
+
+TEST_CASE("a page that the atlas uses again has no old pixels between its images") {
+    CountingAllocator counting;
+    FakeTextures textures;
+    {
+        const FontFixture fixture(counting, "fonts/NotoSans-Regular.ttf");
+        REQUIRE(fixture.font != nullptr);
+        constexpr std::uint32_t small_page = 256;
+        GlyphAtlas atlas(fixture.allocator, textures.interface(), small_page);
+        const std::vector<AtlasGlyph> old = fill_with_both_forms(atlas, *fixture.font, 1, 120);
+        CHECK(atlas.page_count() > 1);
+        CHECK(pixels_outside(textures, old) == 0);
+
+        // The other glyphs have other sizes, so their gaps have other places.
+        atlas.clear();
+        const std::vector<AtlasGlyph> after_clear =
+            fill_with_both_forms(atlas, *fixture.font, 30, 120);
+        CHECK(pixels_outside(textures, after_clear) == 0);
+
+        atlas.forget(*fixture.font);
+        const std::vector<AtlasGlyph> after_forget =
+            fill_with_both_forms(atlas, *fixture.font, 60, 120);
+        CHECK(pixels_outside(textures, after_forget) == 0);
+        CHECK(textures.errors() == 0);
+    }
+    CHECK(counting.live_allocations() == 0);
+}
+
+namespace {
+
+// The fewest empty rows between a coverage image and an SDF image below it on
+// the same page. An SDF image that is not below gives 0.
+std::uint32_t fewest_rows_between(const std::vector<AtlasGlyph>& coverage,
+                                  const std::vector<AtlasGlyph>& sdf) {
+    std::uint32_t fewest = std::numeric_limits<std::uint32_t>::max();
+    for (const AtlasGlyph& large : sdf) {
+        for (const AtlasGlyph& small : coverage) {
+            if (large.texture != 0 && large.texture == small.texture) {
+                const std::uint32_t end = small.y + small.height;
+                fewest = std::min(fewest, large.y > end ? large.y - end : 0);
+            }
+        }
+    }
+    return fewest;
+}
+
+} // namespace
+
+TEST_CASE("a full page keeps its SDF images away from its coverage images") {
+    CountingAllocator counting;
+    FakeTextures textures;
+    {
+        const FontFixture fixture(counting, "fonts/NotoSans-Regular.ttf");
+        REQUIRE(fixture.font != nullptr);
+        constexpr std::uint32_t small_page = 256;
+        GlyphAtlas atlas(fixture.allocator, textures.interface(), small_page);
+        std::vector<AtlasGlyph> coverage;
+        std::vector<AtlasGlyph> sdf;
+        for (std::uint32_t glyph = 1; glyph < 200; ++glyph) {
+            const std::expected<AtlasGlyph, Error> large = atlas.find(*fixture.font, glyph);
+            const std::expected<AtlasGlyph, Error> small =
+                atlas.find(*fixture.font, glyph, GlyphForm{.size = 20 * 64, .step = 0});
+            REQUIRE((large && small));
+            sdf.push_back(*large);
+            coverage.push_back(*small);
+        }
+        REQUIRE(atlas.page_count() > 1);
+        const std::uint32_t rows = fewest_rows_between(coverage, sdf);
+        // For text of 4 device px, one screen pixel is 12 px of the page.
+        CHECK(rows > 12);
+        // The images do meet on a page.
+        CHECK(rows < 40);
+    }
     CHECK(counting.live_allocations() == 0);
 }
 

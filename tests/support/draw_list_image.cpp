@@ -83,14 +83,15 @@ float value_at(const FakeTextures::Texture& texture, const ScreenQuad& quad, std
 // backends/sdl3_gpu/shaders/glyph.frag gives it before the correction.
 float glyph_coverage(const FakeTextures::Texture& texture, const ScreenQuad& quad,
                      std::int64_t column, std::int64_t row) {
-    // fwidth() of a GPU: the differences in the 2 x 2 block of the pixel.
+    // fwidth() of a GPU: the differences along the first row and the first
+    // column of the 2 x 2 block, for all of its pixels. So a pixel in the quad
+    // can get the differences of a row or a column outside of it.
     const std::int64_t block_column = column - (column % 2);
     const std::int64_t block_row = row - (row % 2);
     const float distance = value_at(texture, quad, column, row);
-    const float change_x =
-        value_at(texture, quad, block_column + 1, row) - value_at(texture, quad, block_column, row);
-    const float change_y =
-        value_at(texture, quad, column, block_row + 1) - value_at(texture, quad, column, block_row);
+    const float corner = value_at(texture, quad, block_column, block_row);
+    const float change_x = value_at(texture, quad, block_column + 1, block_row) - corner;
+    const float change_y = value_at(texture, quad, block_column, block_row + 1) - corner;
     const float width = std::fabs(change_x) + std::fabs(change_y);
     if (width == 0.0F) {
         return distance >= 0.5F ? 1.0F : 0.0F;
