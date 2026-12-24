@@ -11,6 +11,8 @@ The tests and the samples also use cuts of the Noto Sans fonts, with the SIL Ope
 
 The pages in `tests/frameworks` use CSS files of Tailwind CSS, Bootstrap, Bulma and Pico CSS, with the MIT license (the license file is in each folder). The library does not contain them.
 
+The web demo in `web/` also contains CodeMirror and its packages (MIT license) and code of Emscripten. Its build collects the licenses in the file `licenses.txt` of the page. The library does not contain them.
+
 ## HarfBuzz
 
 ```text

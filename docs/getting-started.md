@@ -531,7 +531,8 @@ emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release \
 cmake --build build/web --target rakit_ui rakit_ui_opengl
 ```
 
-Make a WebGL 2 context, and give the function of Emscripten that finds the
+[web/demo.c](../web/demo.c) is a full host for a web page. The steps are:
+make a WebGL 2 context, and give the function of Emscripten that finds the
 OpenGL functions:
 
 ```c
@@ -553,6 +554,9 @@ desc.index_size = 4;
 
 - Link with `-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2` and
   `-sGL_ENABLE_GET_PROC_ADDRESS=1`.
+- Link with `-sSTACK_SIZE=1MB`. A page can have 256 levels of elements, and they
+  do not fit in the 64 KB stack that Emscripten gives. A stack that is too small
+  damages other memory with no error.
 - The library is C++. When your own files are all C, also link with
   `-sDEFAULT_TO_CXX`, so that the program gets the C++ library.
 - Set `index_size` in `rkui_context_desc` to 4. In WebGL 2, the index 65535
