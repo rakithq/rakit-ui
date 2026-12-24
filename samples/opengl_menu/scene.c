@@ -46,8 +46,8 @@
 /* The sea is a grid of this many squares on each side. */
 #define SEA_SQUARES 96
 /* The value of a macro as text, for the shaders. */
-#define TEXT_OF(value) TEXT(value)
-#define TEXT(value) #value
+#define SCENE_STRING(value) SCENE_STRING_OF(value)
+#define SCENE_STRING_OF(value) #value
 #define BOAT_COUNT 3
 #define MAX_BOAT_VERTICES 256
 
@@ -90,7 +90,7 @@ static const char wave_text[] =
     "}\n";
 
 /* Makes two triangles for each square of the grid. */
-static const char sea_text[] = "const int side = " TEXT_OF(
+static const char sea_text[] = "const int side = " SCENE_STRING(
     SEA_SQUARES) ";\n"
                  "const float squares = float(side);\n"
                  "void main() {\n"
