@@ -50,6 +50,9 @@ typedef int64_t GLint64;
 #define GL_R8 0x8229
 #define GL_RGBA8 0x8058
 #define GL_VERSION 0x1F02
+#define GL_EXTENSIONS 0x1F03
+#define GL_NUM_EXTENSIONS 0x821D
+#define GL_LOWER_LEFT 0x8CA1
 #define GL_LINEAR 0x2601
 #define GL_REPEAT 0x2901
 #define GL_CLAMP_TO_EDGE 0x812F
@@ -86,6 +89,7 @@ typedef int64_t GLint64;
 #define GL_RASTERIZER_DISCARD 0x8C89
 #define GL_PRIMITIVE_RESTART_FIXED_INDEX 0x8D69
 #define GL_SAMPLE_MASK 0x8E51
+#define GL_SAMPLE_SHADING 0x8C36
 /* Only desktop OpenGL has these. */
 #define GL_POLYGON_SMOOTH 0x0B41
 #define GL_COLOR_LOGIC_OP 0x0BF2
@@ -121,6 +125,8 @@ typedef int64_t GLint64;
 #define GL_UNIFORM_BUFFER_SIZE 0x8A2A
 #define GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT 0x8A34
 #define GL_CURRENT_PROGRAM 0x8B8D
+#define GL_CLIP_ORIGIN 0x935C
+#define GL_CLIP_DEPTH_MODE 0x935D
 #define GL_DRAW_FRAMEBUFFER_BINDING 0x8CA6
 
 /* The functions that each context has: FUNCTION(result, name, arguments). */
@@ -163,15 +169,16 @@ typedef int64_t GLint64;
     FUNCTION(void, GenSamplers, (GLsizei count, GLuint * samplers))                                \
     FUNCTION(void, GenTextures, (GLsizei count, GLuint * textures))                                \
     FUNCTION(void, GenVertexArrays, (GLsizei count, GLuint * arrays))                              \
-    FUNCTION(void, GetBooleanv, (GLenum name, GLboolean * values))                                 \
     FUNCTION(void, GetInteger64i_v, (GLenum name, GLuint index, GLint64 * values))                 \
     FUNCTION(void, GetIntegeri_v, (GLenum name, GLuint index, GLint * values))                     \
     FUNCTION(void, GetIntegerv, (GLenum name, GLint * values))                                     \
     FUNCTION(void, GetProgramiv, (GLuint program, GLenum name, GLint * values))                    \
     FUNCTION(void, GetShaderiv, (GLuint shader, GLenum name, GLint * values))                      \
+    FUNCTION(const GLubyte*, GetStringi, (GLenum name, GLuint index))                              \
     FUNCTION(GLuint, GetUniformBlockIndex, (GLuint program, const GLchar* name))                   \
     FUNCTION(GLint, GetUniformLocation, (GLuint program, const GLchar* name))                      \
     FUNCTION(GLboolean, IsEnabled, (GLenum state))                                                 \
+    FUNCTION(GLboolean, IsProgram, (GLuint program))                                               \
     FUNCTION(void, LinkProgram, (GLuint program))                                                  \
     FUNCTION(void, PixelStorei, (GLenum name, GLint value))                                        \
     FUNCTION(void, SamplerParameteri, (GLuint sampler, GLenum name, GLint value))                  \
@@ -195,21 +202,25 @@ typedef int64_t GLint64;
 /* The functions of desktop OpenGL only. */
 #define RKUI_GL_DESKTOP_FUNCTIONS(FUNCTION) FUNCTION(void, PolygonMode, (GLenum face, GLenum mode))
 
-/* The functions for one draw buffer: OpenGL 4.0 and OpenGL ES 3.2. */
+/* The functions for one draw buffer: OpenGL 4.0, OpenGL ES 3.2 or an
+ * extension. */
 #define RKUI_GL_DRAW_BUFFER_FUNCTIONS(FUNCTION)                                                    \
     FUNCTION(void, BlendEquationSeparatei, (GLuint buffer, GLenum rgb, GLenum alpha))              \
     FUNCTION(void, BlendFuncSeparatei,                                                             \
              (GLuint buffer, GLenum src_rgb, GLenum dst_rgb, GLenum src_alpha, GLenum dst_alpha))
 
-/* The functions for the masks of one draw buffer: OpenGL 3.0 and OpenGL ES
- * 3.2. */
+/* The functions for the masks of one draw buffer: OpenGL 3.0, OpenGL ES 3.2
+ * or an extension. */
 #define RKUI_GL_DRAW_BUFFER_MASK_FUNCTIONS(FUNCTION)                                               \
     FUNCTION(void, ColorMaski,                                                                     \
              (GLuint buffer, GLboolean r, GLboolean g, GLboolean b, GLboolean a))                  \
     FUNCTION(void, Disablei, (GLenum state, GLuint buffer))                                        \
     FUNCTION(void, Enablei, (GLenum state, GLuint buffer))                                         \
-    FUNCTION(void, GetBooleani_v, (GLenum name, GLuint index, GLboolean * values))                 \
     FUNCTION(GLboolean, IsEnabledi, (GLenum state, GLuint buffer))
+
+/* OpenGL 4.5 or an extension. */
+#define RKUI_GL_CLIP_CONTROL_FUNCTIONS(FUNCTION)                                                   \
+    FUNCTION(void, ClipControl, (GLenum origin, GLenum depth))
 
 #define RKUI_GL_FIELD(result, name, arguments) result(GL_CALL* name) arguments;
 
@@ -219,6 +230,7 @@ typedef struct gl_functions {
     RKUI_GL_DESKTOP_FUNCTIONS(RKUI_GL_FIELD)
     RKUI_GL_DRAW_BUFFER_FUNCTIONS(RKUI_GL_FIELD)
     RKUI_GL_DRAW_BUFFER_MASK_FUNCTIONS(RKUI_GL_FIELD)
+    RKUI_GL_CLIP_CONTROL_FUNCTIONS(RKUI_GL_FIELD)
     /* The version of the context, as 33 for 3.3. */
     int version;
     /* True for OpenGL ES. */
@@ -227,6 +239,10 @@ typedef struct gl_functions {
      * when it can have a color mask and blending on or off of its own. */
     int has_buffer_blend;
     int has_buffer_masks;
+    /* True when the host can turn the y axis around, and when it can shade
+     * each sample. */
+    int has_clip_control;
+    int has_sample_shading;
 } gl_functions;
 
 /* Finds the version and the functions of the current context. Gives the

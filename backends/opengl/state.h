@@ -35,8 +35,10 @@ typedef struct gl_state {
     blend_state blends[MAX_DRAW_BUFFERS];
     int mask_count;
     GLboolean blending[MAX_DRAW_BUFFERS];
-    GLboolean color_masks[MAX_DRAW_BUFFERS][4];
+    GLint color_masks[MAX_DRAW_BUFFERS][4];
     GLint polygon_mode[2];
+    GLint clip_origin;
+    GLint clip_depth;
     GLint viewport[4];
     GLint scissor[4];
     GLint program;

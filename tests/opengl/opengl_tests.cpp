@@ -118,11 +118,15 @@ void check_fixtures(const std::vector<Limit>& limits) {
     }
 }
 
+// Whether a page gets its first update.
+enum class PageStart : std::uint8_t { update, no_update };
+
 // A page of the library that the renderer draws.
 class Page {
   public:
     Page(const Renderer& renderer, const std::string& css, const std::string& body,
-         float width = 64.0F, float height = 64.0F, std::uint32_t index_size = 0)
+         float width = 64.0F, float height = 64.0F, std::uint32_t index_size = 0,
+         PageStart start = PageStart::update)
         : textures_(renderer.textures()) {
         host_.renderer_textures = &textures_;
         host_.group_memory_limit = std::size_t{16} * 1024 * 1024;
@@ -145,8 +149,10 @@ class Page {
         ok_ = rkui_context_create(&desc, &context_) == RKUI_OK &&
               rkui_set_viewport(context_, &viewport) == RKUI_OK &&
               rkui_document_load(context_, path.data(), path.size(), &document_) == RKUI_OK &&
-              rkui_update(context_, 0.0F) == RKUI_OK;
+              (start == PageStart::no_update || rkui_update(context_, 0.0F) == RKUI_OK);
     }
+    Page(const Renderer& renderer, const std::string& css, const std::string& body, PageStart start)
+        : Page(renderer, css, body, 64.0F, 64.0F, 0, start) {}
     ~Page() { rkui_context_destroy(context_); }
     Page(const Page&) = delete;
     Page& operator=(const Page&) = delete;
@@ -441,16 +447,43 @@ struct StateValue {
     std::vector<GLint64> values;
 };
 
+bool has_extension(std::string_view name) {
+    const GLint count = integer(GL_NUM_EXTENSIONS);
+    bool found = false;
+    for (GLint index = 0; index < count; ++index) {
+        const auto* const text = gl_function<PFNGLGETSTRINGIPROC>("glGetStringi")(
+            GL_EXTENSIONS, static_cast<GLuint>(index));
+        found = found || reinterpret_cast<const char*>(text) == name;
+    }
+    return found;
+}
+
 // What a context has besides OpenGL 3.3 or OpenGL ES 3.0.
 struct Features {
     explicit Features(OpenGlApi api)
         : es(api == OpenGlApi::gles_30),
-          version((integer(GL_MAJOR_VERSION) * 10) + integer(GL_MINOR_VERSION)) {}
+          version((integer(GL_MAJOR_VERSION) * 10) + integer(GL_MINOR_VERSION)),
+          blend_extension(
+              has_extension(es ? "GL_OES_draw_buffers_indexed" : "GL_ARB_draw_buffers_blend")),
+          clip_control((!es && version >= 45) ||
+                       has_extension(es ? "GL_EXT_clip_control" : "GL_ARB_clip_control")),
+          sample_shading(version >= (es ? 32 : 40) ||
+                         has_extension(es ? "GL_OES_sample_shading" : "GL_ARB_sample_shading")) {}
     bool es;
     int version;
+    bool blend_extension;
+    bool clip_control;
+    bool sample_shading;
 
-    [[nodiscard]] bool buffer_masks() const { return !es || version >= 32; }
-    [[nodiscard]] bool buffer_blend() const { return version >= (es ? 32 : 40); }
+    [[nodiscard]] bool buffer_masks() const { return !es || version >= 32 || blend_extension; }
+    [[nodiscard]] bool buffer_blend() const { return version >= (es ? 32 : 40) || blend_extension; }
+    // The name of a function for one draw buffer.
+    [[nodiscard]] std::string mask_name(const std::string& name) const {
+        return es && version < 32 ? name + "OES" : name;
+    }
+    [[nodiscard]] std::string blend_name(const std::string& name) const {
+        return !es && version < 40 ? name + "ARB" : mask_name(name);
+    }
 };
 
 // The states that turn on and off.
@@ -482,6 +515,9 @@ std::vector<GLenum> switches(const Features& features) {
                                       GL_CLIP_DISTANCE0,
                                       GL_CLIP_DISTANCE7,
                                   });
+    }
+    if (features.sample_shading) {
+        names.push_back(GL_SAMPLE_SHADING);
     }
     return names;
 }
@@ -533,6 +569,10 @@ std::vector<StateValue> read_state(const Features& features) {
     if (!features.es) {
         add(GL_POLYGON_MODE, 1);
     }
+    if (features.clip_control) {
+        add(GL_CLIP_ORIGIN, 1);
+        add(GL_CLIP_DEPTH_MODE, 1);
+    }
     // The texture and the sampler of units 0 and 1.
     const auto active_texture = gl_function<PFNGLACTIVETEXTUREPROC>("glActiveTexture");
     const auto active = static_cast<GLenum>(integer(GL_ACTIVE_TEXTURE));
@@ -559,13 +599,14 @@ std::vector<StateValue> read_state(const Features& features) {
     for (GLuint buffer = 0; buffer < 2; ++buffer) {
         const std::string prefix = "draw buffer " + std::to_string(buffer) + " ";
         if (features.buffer_masks()) {
-            std::array<GLboolean, 4> mask{};
-            gl_function<PFNGLGETBOOLEANI_VPROC>("glGetBooleani_v")(GL_COLOR_WRITEMASK, buffer,
+            std::array<GLint, 4> mask{};
+            gl_function<PFNGLGETINTEGERI_VPROC>("glGetIntegeri_v")(GL_COLOR_WRITEMASK, buffer,
                                                                    mask.data());
             state.push_back({.name = prefix + "mask", .values = {mask.begin(), mask.end()}});
             state.push_back({
                 .name = prefix + "blend",
-                .values = {gl_function<PFNGLISENABLEDIPROC>("glIsEnabledi")(GL_BLEND, buffer)},
+                .values = {gl_function<PFNGLISENABLEDIPROC>(
+                    features.mask_name("glIsEnabledi").c_str())(GL_BLEND, buffer)},
             });
         }
         if (features.buffer_blend()) {
@@ -634,13 +675,16 @@ void set_hostile_state(OpenGlApi api, const Features& features) {
                                                                            GL_MAX);
     gl_function<PFNGLCOLORMASKPROC>("glColorMask")(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
     if (features.buffer_masks()) {
-        gl_function<PFNGLCOLORMASKIPROC>("glColorMaski")(1, GL_TRUE, GL_FALSE, GL_FALSE, GL_TRUE);
-        gl_function<PFNGLDISABLEIPROC>("glDisablei")(GL_BLEND, 1);
+        gl_function<PFNGLCOLORMASKIPROC>(features.mask_name("glColorMaski").c_str())(
+            1, GL_TRUE, GL_FALSE, GL_FALSE, GL_TRUE);
+        gl_function<PFNGLDISABLEIPROC>(features.mask_name("glDisablei").c_str())(GL_BLEND, 1);
     }
     if (features.buffer_blend()) {
-        gl_function<PFNGLBLENDFUNCSEPARATEIPROC>("glBlendFuncSeparatei")(1, GL_ONE, GL_ONE, GL_ZERO,
-                                                                         GL_ONE);
-        gl_function<PFNGLBLENDEQUATIONSEPARATEIPROC>("glBlendEquationSeparatei")(1, GL_MIN, GL_MAX);
+        gl_function<PFNGLBLENDFUNCSEPARATEIPROC>(
+            features.blend_name("glBlendFuncSeparatei").c_str())(1, GL_ONE, GL_ONE, GL_ZERO,
+                                                                 GL_ONE);
+        gl_function<PFNGLBLENDEQUATIONSEPARATEIPROC>(
+            features.blend_name("glBlendEquationSeparatei").c_str())(1, GL_MIN, GL_MAX);
     }
     if (!features.es) {
         gl_function<PFNGLPOLYGONMODEPROC>("glPolygonMode")(GL_FRONT_AND_BACK, GL_LINE);
@@ -651,6 +695,15 @@ void set_hostile_state(OpenGlApi api, const Features& features) {
     gl_function<PFNGLSAMPLECOVERAGEPROC>("glSampleCoverage")(0.0F, GL_FALSE);
     if (!features.es || features.version >= 31) {
         gl_function<PFNGLSAMPLEMASKIPROC>("glSampleMaski")(0, 0);
+    }
+    if (features.sample_shading) {
+        gl_function<PFNGLMINSAMPLESHADINGPROC>(features.es && features.version < 32
+                                                   ? "glMinSampleShadingOES"
+                                                   : "glMinSampleShading")(1.0F);
+    }
+    if (features.clip_control) {
+        gl_function<PFNGLCLIPCONTROLPROC>(features.es ? "glClipControlEXT" : "glClipControl")(
+            GL_UPPER_LEFT, GL_ZERO_TO_ONE);
     }
     gl_function<PFNGLVIEWPORTPROC>("glViewport")(5, 6, 7, 8);
     gl_function<PFNGLSCISSORPROC>("glScissor")(1, 2, 3, 4);
@@ -735,6 +788,79 @@ TEST_CASE("the state of the host changes no pixel, and the renderer puts it back
         check_host_state(api, TargetKind::plain);
         check_host_state(api, TargetKind::multisample_srgb);
     }
+}
+
+namespace {
+
+// A program that the host deleted while it is current is gone after the
+// calls of the renderer.
+void check_deleted_program(OpenGlContext& opengl, OpenGlApi api) {
+    const ColorImage expected = draw_mixed_page(opengl);
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    const GLuint program = make_host_program(api);
+    gl_function<PFNGLUSEPROGRAMPROC>("glUseProgram")(program);
+    gl_function<PFNGLDELETEPROGRAMPROC>("glDeleteProgram")(program);
+    draw_page(renderer, page);
+    CHECK(integer(GL_CURRENT_PROGRAM) == 0);
+    CHECK(opengl.read_target().bytes == expected.bytes);
+}
+
+} // namespace
+
+TEST_CASE("a current program that the host deleted gives no error") {
+    for_each_api(&check_deleted_program);
+}
+
+namespace {
+
+// Draws the first list of a new page, which has no changes and no commands,
+// after the renderer drew another page.
+void check_new_page(OpenGlContext& opengl, OpenGlApi /*api*/) {
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    opengl.bind_target(64, 64, white);
+    const ColorImage empty = opengl.read_target();
+    {
+        const Page page(renderer, mixed_css, mixed_body);
+        REQUIRE(page.ok());
+        draw_page(renderer, page);
+    }
+    const Page page(renderer, mixed_css, mixed_body, PageStart::no_update);
+    REQUIRE(page.ok());
+    CHECK(page.draw_list().changed == 0);
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(opengl.read_target().bytes == empty.bytes);
+}
+
+// The host leaves out the upload of the frame in which the textures go.
+void check_skipped_upload(OpenGlContext& opengl, OpenGlApi /*api*/) {
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    const ColorImage empty = opengl.read_target();
+    draw_page(renderer, page);
+    CHECK(rkui_document_unload(page.context(), page.document()) == RKUI_OK);
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    CHECK(page.draw_list().changed != 0);
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    CHECK(page.draw_list().changed == 0);
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(opengl.read_target().bytes == empty.bytes);
+}
+
+} // namespace
+
+TEST_CASE("the renderer does not draw textures that are gone") {
+    for_each_api(&check_new_page);
+    for_each_api(&check_skipped_upload);
 }
 
 namespace {

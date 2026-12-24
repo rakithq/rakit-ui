@@ -29,6 +29,9 @@ static void set_switches(const gl_functions* gl, gl_state* state) {
     if (!gl->is_es || gl->version >= 31) {
         set_switch(gl, state, GL_SAMPLE_MASK, 0);
     }
+    if (gl->has_sample_shading) {
+        set_switch(gl, state, GL_SAMPLE_SHADING, 0);
+    }
     if (!gl->is_es) {
         GLenum plane;
         set_switch(gl, state, GL_POLYGON_SMOOTH, 0);
@@ -76,11 +79,11 @@ static void save_blending(const gl_functions* gl, gl_state* state) {
     if (gl->has_buffer_masks) {
         for (i = 0; i < state->mask_count; ++i) {
             state->blending[i] = gl->IsEnabledi(GL_BLEND, (GLuint)i);
-            gl->GetBooleani_v(GL_COLOR_WRITEMASK, (GLuint)i, state->color_masks[i]);
+            gl->GetIntegeri_v(GL_COLOR_WRITEMASK, (GLuint)i, state->color_masks[i]);
         }
     } else {
         state->blending[0] = gl->IsEnabled(GL_BLEND);
-        gl->GetBooleanv(GL_COLOR_WRITEMASK, state->color_masks[0]);
+        gl->GetIntegerv(GL_COLOR_WRITEMASK, state->color_masks[0]);
     }
 }
 
@@ -102,7 +105,11 @@ static void restore_blending(const gl_functions* gl, const gl_state* state) {
         gl->BlendEquationSeparate((GLenum)blend->equation_rgb, (GLenum)blend->equation_alpha);
     }
     for (i = 0; i < state->mask_count; ++i) {
-        const GLboolean* mask = state->color_masks[i];
+        GLboolean mask[4];
+        int channel;
+        for (channel = 0; channel < 4; ++channel) {
+            mask[channel] = state->color_masks[i][channel] != 0 ? GL_TRUE : GL_FALSE;
+        }
         if (gl->has_buffer_masks) {
             if (state->blending[i]) {
                 gl->Enablei(GL_BLEND, (GLuint)i);
@@ -156,6 +163,11 @@ void rkui_opengl_save_state(const gl_functions* gl, gl_state* state) {
         gl->GetIntegerv(GL_POLYGON_MODE, state->polygon_mode);
         gl->PolygonMode(GL_FRONT_AND_BACK, GL_FILL);
     }
+    if (gl->has_clip_control) {
+        gl->GetIntegerv(GL_CLIP_ORIGIN, &state->clip_origin);
+        gl->GetIntegerv(GL_CLIP_DEPTH_MODE, &state->clip_depth);
+        gl->ClipControl(GL_LOWER_LEFT, (GLenum)state->clip_depth);
+    }
     gl->BindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     gl->PixelStorei(GL_UNPACK_ALIGNMENT, 1);
     gl->PixelStorei(GL_UNPACK_ROW_LENGTH, 0);
@@ -177,9 +189,13 @@ void rkui_opengl_restore_state(const gl_functions* gl, const gl_state* state) {
     if (!gl->is_es) {
         gl->PolygonMode(GL_FRONT_AND_BACK, (GLenum)state->polygon_mode[0]);
     }
+    if (gl->has_clip_control) {
+        gl->ClipControl((GLenum)state->clip_origin, (GLenum)state->clip_depth);
+    }
     gl->Viewport(state->viewport[0], state->viewport[1], state->viewport[2], state->viewport[3]);
     gl->Scissor(state->scissor[0], state->scissor[1], state->scissor[2], state->scissor[3]);
-    gl->UseProgram((GLuint)state->program);
+    /* A program that the host deleted while it was current is gone now. */
+    gl->UseProgram(gl->IsProgram((GLuint)state->program) ? (GLuint)state->program : 0);
     gl->BindVertexArray((GLuint)state->vertex_array);
     gl->BindBuffer(GL_ARRAY_BUFFER, (GLuint)state->array_buffer);
     gl->BindTexture(GL_TEXTURE_2D, (GLuint)state->texture);

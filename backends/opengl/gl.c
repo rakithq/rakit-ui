@@ -26,11 +26,81 @@ static int read_version(const char* text, int* is_es) {
     return ((text[0] - '0') * 10) + (text[2] - '0');
 }
 
+static int has_extension(const gl_functions* gl, const char* name) {
+    GLint count = 0;
+    GLint i;
+    gl->GetIntegerv(GL_NUM_EXTENSIONS, &count);
+    for (i = 0; i < count; ++i) {
+        const GLubyte* text = gl->GetStringi(GL_EXTENSIONS, (GLuint)i);
+        if (text != NULL && strcmp((const char*)text, name) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* The end of the names of the functions that OpenGL ES has only with one of
+ * the extensions "GL_OES_`name`" and "GL_EXT_`name`", or null without them. */
+static const char* find_es_suffix(const gl_functions* gl, const char* oes_name,
+                                  const char* ext_name) {
+    if (has_extension(gl, oes_name)) {
+        return "OES";
+    }
+    return has_extension(gl, ext_name) ? "EXT" : NULL;
+}
+
+/* Finds a function whose name ends in `suffix`. */
+static rkui_opengl_function find_function(rkui_opengl_get_function get_function, const char* name,
+                                          const char* suffix) {
+    char text[64];
+    const size_t length = strlen(name);
+    const size_t suffix_size = strlen(suffix) + 1;
+    if (length + suffix_size > sizeof(text)) {
+        return NULL;
+    }
+    memcpy(text, name, length);
+    memcpy(text + length, suffix, suffix_size);
+    return get_function(text);
+}
+
+/* Finds what the context has by its version or by an extension. The
+ * suffixes are for the names of the functions, or null when the context does
+ * not have them. */
+static void find_features(gl_functions* gl, const char** blend_suffix, const char** mask_suffix,
+                          const char** clip_suffix) {
+    if (gl->is_es) {
+        *mask_suffix = gl->version >= 32 ? ""
+                                         : find_es_suffix(gl, "GL_OES_draw_buffers_indexed",
+                                                          "GL_EXT_draw_buffers_indexed");
+        *blend_suffix = *mask_suffix;
+        *clip_suffix = has_extension(gl, "GL_EXT_clip_control") ? "EXT" : NULL;
+        gl->has_sample_shading = gl->version >= 32 || has_extension(gl, "GL_OES_sample_shading");
+    } else {
+        *mask_suffix = "";
+        *blend_suffix = NULL;
+        if (gl->version >= 40) {
+            *blend_suffix = "";
+        } else if (has_extension(gl, "GL_ARB_draw_buffers_blend")) {
+            *blend_suffix = "ARB";
+        }
+        /* This extension has the names of OpenGL 4.5. */
+        *clip_suffix = gl->version >= 45 || has_extension(gl, "GL_ARB_clip_control") ? "" : NULL;
+        gl->has_sample_shading = gl->version >= 40 || has_extension(gl, "GL_ARB_sample_shading");
+    }
+    gl->has_buffer_blend = *blend_suffix != NULL;
+    gl->has_buffer_masks = *mask_suffix != NULL;
+    gl->has_clip_control = *clip_suffix != NULL;
+}
+
 rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions* gl) {
     /* A pointer to one kind of function goes to another kind only through
      * the general kind, void (*)(void). */
     const get_string_function get_string = (get_string_function)get_function("glGetString");
     const char* version;
+    const char* suffix = "";
+    const char* blend_suffix;
+    const char* mask_suffix;
+    const char* clip_suffix;
     memset(gl, 0, sizeof(*gl));
     version = get_string != NULL ? (const char*)get_string(GL_VERSION) : NULL;
     if (version == NULL) {
@@ -40,11 +110,9 @@ rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions
     if (gl->version < (gl->is_es ? 30 : 33)) {
         return RKUI_ERROR_VERSION_MISMATCH;
     }
-    gl->has_buffer_masks = !gl->is_es || gl->version >= 32;
-    gl->has_buffer_blend = gl->version >= (gl->is_es ? 32 : 40);
 
 #define LOAD(result, name, arguments)                                                              \
-    gl->name = (result(GL_CALL*) arguments)get_function("gl" #name);                               \
+    gl->name = (result(GL_CALL*) arguments)find_function(get_function, "gl" #name, suffix);        \
     if (gl->name == NULL) {                                                                        \
         return RKUI_ERROR_INVALID_ARGUMENT;                                                        \
     }
@@ -52,11 +120,18 @@ rkui_result rkui_opengl_load(rkui_opengl_get_function get_function, gl_functions
     if (!gl->is_es) {
         RKUI_GL_DESKTOP_FUNCTIONS(LOAD)
     }
+    find_features(gl, &blend_suffix, &mask_suffix, &clip_suffix);
     if (gl->has_buffer_blend) {
+        suffix = blend_suffix;
         RKUI_GL_DRAW_BUFFER_FUNCTIONS(LOAD)
     }
     if (gl->has_buffer_masks) {
+        suffix = mask_suffix;
         RKUI_GL_DRAW_BUFFER_MASK_FUNCTIONS(LOAD)
+    }
+    if (gl->has_clip_control) {
+        suffix = clip_suffix;
+        RKUI_GL_CLIP_CONTROL_FUNCTIONS(LOAD)
     }
 #undef LOAD
     return RKUI_OK;

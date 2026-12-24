@@ -23,9 +23,12 @@
  * call the texture interface with no current context, so rkui_update can run
  * on another thread, but not at the same time as a call of the renderer.
  *
- * The OpenGL state: _upload and _draw set each state that they need, and put
- * back each state that they change. With viewport arrays (OpenGL 4.1), all
- * viewports and scissor rectangles get the values of the first one.
+ * The OpenGL state: _create, _upload and _draw set each state that they need,
+ * and put back each state that they change. With viewport arrays (OpenGL 4.1),
+ * all viewports, scissor rectangles and scissor tests get the values of the
+ * first one, in whole pixels. A compatibility profile has more states: turn
+ * its alpha test and its polygon stipple off, and use one polygon mode for
+ * both sides.
  */
 #ifndef RAKIT_UI_OPENGL_H
 #define RAKIT_UI_OPENGL_H

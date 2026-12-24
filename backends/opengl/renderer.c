@@ -371,6 +371,9 @@ static void destroy_texture(void* user_data, uint64_t texture) {
     rkui_backend_texture_updates_forget(&renderer->updates, target);
     target->next = renderer->unused_textures;
     renderer->unused_textures = target;
+    /* The commands of the last upload can use the texture. The next upload
+     * deletes it, so that one copies the draw list, also with `changed` 0. */
+    renderer->uploaded = 0;
 }
 
 rkui_result rkui_opengl_renderer_get_texture_interface(rkui_opengl_renderer* renderer,
