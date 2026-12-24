@@ -266,3 +266,24 @@ _rakit_ui_build_option_test(rakit_ui_build_option_conflict user_config.h
     "-DRAKIT_EXTRA_DEFINES=RKUI_CMAKE_TEXT_RASTERIZER=RKUI_TEXT_RASTERIZER_FREETYPE")
 _rakit_ui_build_option_test(rakit_ui_build_option_bad_value user_config_bad_value.h
     "RKUI_TEXT_RASTERIZER must be RKUI_TEXT_RASTERIZER_FREETYPE or RKUI_TEXT_RASTERIZER_STB")
+
+# The OpenGL backend, drawn with no window: EGL and Mesa, which draws in
+# software. The tests need Linux and the EGL files.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(OpenGL COMPONENTS EGL)
+endif()
+if(OpenGL_EGL_FOUND)
+    rakit_add_test(rakit_ui_opengl_tests
+        SOURCES opengl/opengl_tests.cpp support/opengl_context.cpp
+        LIBRARIES rakit::ui_opengl rakit_ui_test_host OpenGL::EGL)
+    # The oldest versions that the backend supports.
+    set(_mesa_software LIBGL_ALWAYS_SOFTWARE=1)
+    set_tests_properties(rakit_ui_opengl_tests PROPERTIES ENVIRONMENT
+        "${_mesa_software};MESA_GL_VERSION_OVERRIDE=3.3;MESA_GLES_VERSION_OVERRIDE=3.0")
+    # The newest versions of Mesa, which have more states.
+    add_test(NAME rakit_ui_opengl_latest_tests COMMAND rakit_ui_opengl_tests)
+    set_tests_properties(rakit_ui_opengl_latest_tests PROPERTIES ENVIRONMENT "${_mesa_software}")
+    if(RAKIT_UI_TEXT_RASTERIZER STREQUAL "freetype")
+        target_compile_definitions(rakit_ui_opengl_tests PRIVATE RAKIT_UI_TEST_HINTING)
+    endif()
+endif()

@@ -37,9 +37,13 @@ int rkui_backend_scissor(const rkui_draw_command* command, const rkui_backend_ar
     return 1;
 }
 
-uint32_t rkui_backend_picture_size(float size) {
+uint32_t rkui_backend_whole_size(float size) {
     const uint32_t down = (uint32_t)size;
-    const uint32_t up = (float)down < size ? down + 1 : down;
-    const uint32_t whole = up > 0 ? up : 1;
-    return (whole + RKUI_GROUP_SIZE_STEP - 1) / RKUI_GROUP_SIZE_STEP * RKUI_GROUP_SIZE_STEP;
+    return (float)down < size ? down + 1 : down;
+}
+
+uint32_t rkui_backend_picture_size(float size) {
+    const uint32_t whole = rkui_backend_whole_size(size);
+    const uint32_t steps = (whole + RKUI_GROUP_SIZE_STEP - 1) / RKUI_GROUP_SIZE_STEP;
+    return (steps > 0 ? steps : 1) * RKUI_GROUP_SIZE_STEP;
 }

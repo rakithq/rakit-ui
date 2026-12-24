@@ -1,0 +1,973 @@
+// Tests of the OpenGL backend (backends/opengl) through its public header:
+// they draw with OpenGL 3.3 core and with OpenGL ES 3.0, with no window, and
+// read the pixels.
+#include "browser_boxes.hpp"
+#include "opengl_context.hpp"
+#include "rakit_test.hpp"
+#include "rakit_ui.h"
+#include "rakit_ui_opengl.h"
+#include "test_host.hpp"
+
+#include <GL/glcorearb.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <initializer_list>
+#include <string>
+#include <string_view>
+#include <vector>
+
+using rakit::test::ColorImage;
+using rakit::test::gl_function;
+using rakit::test::OpenGlApi;
+using rakit::test::OpenGlContext;
+using rakit::test::Pixel;
+using rakit::test::TargetKind;
+
+namespace {
+
+constexpr std::array<OpenGlApi, 2> both_apis{OpenGlApi::gl_33_core, OpenGlApi::gles_30};
+constexpr std::array<float, 4> white{1.0F, 1.0F, 1.0F, 1.0F};
+
+const char* name_of(OpenGlApi api) {
+    return api == OpenGlApi::gl_33_core ? "OpenGL" : "OpenGL ES";
+}
+
+// A renderer of the backend, destroyed at the end of the test.
+class Renderer {
+  public:
+    explicit Renderer(rkui_opengl_get_function get_function = &OpenGlContext::get_function) {
+        result_ = rkui_opengl_renderer_create(get_function, &renderer_);
+    }
+    ~Renderer() { rkui_opengl_renderer_destroy(renderer_); }
+    Renderer(const Renderer&) = delete;
+    Renderer& operator=(const Renderer&) = delete;
+    Renderer(Renderer&&) = delete;
+    Renderer& operator=(Renderer&&) = delete;
+
+    [[nodiscard]] bool ok() const { return result_ == RKUI_OK && renderer_ != nullptr; }
+    [[nodiscard]] rkui_opengl_renderer* get() const { return renderer_; }
+    [[nodiscard]] rkui_texture_interface textures() const {
+        rkui_texture_interface textures{};
+        rkui_opengl_renderer_get_texture_interface(renderer_, &textures);
+        return textures;
+    }
+
+  private:
+    rkui_opengl_renderer* renderer_ = nullptr;
+    rkui_result result_ = RKUI_OK;
+};
+
+// Draws the fixtures of the image tests with the backend.
+class FixtureRenderer final : public rakit::test::ImageRenderer {
+  public:
+    explicit FixtureRenderer(OpenGlContext& gl) : gl_(&gl) {}
+
+    [[nodiscard]] bool ok() const { return renderer_.ok(); }
+    rkui_texture_interface textures() override { return renderer_.textures(); }
+    rakit::test::GrayImage draw(const rkui_draw_list& draw_list, std::uint32_t width,
+                                std::uint32_t height) override {
+        gl_->bind_target(width, height, white);
+        CHECK(rkui_opengl_renderer_upload(renderer_.get(), &draw_list) == RKUI_OK);
+        CHECK(rkui_opengl_renderer_draw(renderer_.get(), width, height) == RKUI_OK);
+        CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+        return gl_->read_target().gray();
+    }
+
+  private:
+    OpenGlContext* gl_;
+    Renderer renderer_;
+};
+
+// The largest mean and the largest single difference of an element.
+struct Limit {
+    const char* fixture = "";
+    const char* element = "";
+    double mean = 0.0;
+    int worst = 255;
+    float margin = 0.0F;
+};
+
+void check_fixtures(const std::vector<Limit>& limits) {
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        FixtureRenderer renderer(gl);
+        REQUIRE(renderer.ok());
+        for (const Limit& limit : limits) {
+            const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
+                limit.fixture, limit.element, {.margin = limit.margin, .renderer = &renderer});
+            std::fprintf(stderr, "%s%s %s.html %s: mean %.2f, worst %d\n", result.error.c_str(),
+                         name_of(api), limit.fixture, limit.element, result.score, result.worst);
+            CHECK(result.error.empty());
+            CHECK(result.score <= limit.mean);
+            CHECK(result.worst <= limit.worst);
+        }
+    }
+}
+
+// A page of the library that the renderer draws.
+class Page {
+  public:
+    Page(const Renderer& renderer, const std::string& css, const std::string& body,
+         float width = 64.0F, float height = 64.0F, std::uint32_t index_size = 0)
+        : textures_(renderer.textures()) {
+        host_.renderer_textures = &textures_;
+        host_.group_memory_limit = std::size_t{16} * 1024 * 1024;
+        host_.index_size = index_size;
+        host_.files.add("page.css", "@font-face { font-family: 'Noto Sans'; src: "
+                                    "url(fonts/NotoSans-Regular.ttf); }"
+                                    "body { margin: 0; font-family: 'Noto Sans'; } " +
+                                        css);
+        host_.files.add("page.html", R"(<link rel="stylesheet" href="page.css">)" + body);
+        for (const char* file :
+             {"images/check.png", "images/frame_gray.png", "fonts/NotoSans-Regular.ttf"}) {
+            host_.files.add(file, rakit::test::read_browser_file(file));
+        }
+        const rkui_context_desc desc = host_.context_desc();
+        rkui_viewport viewport{};
+        viewport.struct_size = sizeof(viewport);
+        viewport.width = width;
+        viewport.height = height;
+        constexpr std::string_view path = "page.html";
+        ok_ = rkui_context_create(&desc, &context_) == RKUI_OK &&
+              rkui_set_viewport(context_, &viewport) == RKUI_OK &&
+              rkui_document_load(context_, path.data(), path.size(), &document_) == RKUI_OK &&
+              rkui_update(context_, 0.0F) == RKUI_OK;
+    }
+    ~Page() { rkui_context_destroy(context_); }
+    Page(const Page&) = delete;
+    Page& operator=(const Page&) = delete;
+    Page(Page&&) = delete;
+    Page& operator=(Page&&) = delete;
+
+    [[nodiscard]] bool ok() const { return ok_; }
+    [[nodiscard]] rkui_context* context() const { return context_; }
+    [[nodiscard]] rkui_document document() const { return document_; }
+    [[nodiscard]] rkui_draw_list draw_list() const {
+        rkui_draw_list list{};
+        list.struct_size = sizeof(list);
+        CHECK(rkui_render(context_, &list) == RKUI_OK);
+        return list;
+    }
+    [[nodiscard]] rkui_element element(std::string_view element_id) const {
+        rkui_element found = 0;
+        CHECK(rkui_document_find_element_by_id(context_, document_, element_id.data(),
+                                               element_id.size(), &found) == RKUI_OK);
+        return found;
+    }
+
+  private:
+    rakit::test::TestHost host_;
+    rkui_texture_interface textures_;
+    rkui_context* context_ = nullptr;
+    rkui_document document_ = 0;
+    bool ok_ = false;
+};
+
+// Uploads and draws the page into the target that is bound. It must get the
+// first draw list after an update: the next one has no changes.
+void draw_page(const Renderer& renderer, const Page& page, std::uint32_t width = 64,
+               std::uint32_t height = 64) {
+    const rkui_draw_list list = page.draw_list();
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_OK);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), width, height) == RKUI_OK);
+    CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+}
+
+bool same_color(const Pixel& actual, const Pixel& expected) {
+    for (std::size_t channel = 0; channel < actual.size(); ++channel) {
+        if (std::abs(static_cast<int>(actual.at(channel)) -
+                     static_cast<int>(expected.at(channel))) > 1) {
+            std::fprintf(stderr, "the pixel is %d %d %d %d\n", actual[0], actual[1], actual[2],
+                         actual[3]);
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+TEST_CASE("create needs a function, a place for the renderer and a current context") {
+    OpenGlContext gl(OpenGlApi::gl_33_core);
+    REQUIRE(gl.ok());
+    auto* const other = reinterpret_cast<rkui_opengl_renderer*>(&gl);
+    rkui_opengl_renderer* renderer = other;
+    CHECK(rkui_opengl_renderer_create(nullptr, &renderer) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(renderer == nullptr);
+    CHECK(rkui_opengl_renderer_create(&OpenGlContext::get_function, nullptr) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    gl.make_current(false);
+    renderer = other;
+    CHECK(rkui_opengl_renderer_create(&OpenGlContext::get_function, &renderer) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(renderer == nullptr);
+}
+
+TEST_CASE("create refuses a context with a missing function") {
+    OpenGlContext gl(OpenGlApi::gl_33_core);
+    REQUIRE(gl.ok());
+    rkui_opengl_renderer* renderer = nullptr;
+    const rkui_opengl_get_function get_function = [](const char* name) -> rkui_opengl_function {
+        return std::string_view(name) == "glBindSampler" ? nullptr
+                                                         : OpenGlContext::get_function(name);
+    };
+    CHECK(rkui_opengl_renderer_create(get_function, &renderer) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(renderer == nullptr);
+}
+
+namespace {
+
+// The version that the driver of the next tests tells.
+const char* told_version = "";
+
+rkui_result create_with_version(const char* version) {
+    told_version = version;
+    rkui_opengl_renderer* renderer = nullptr;
+    const rkui_opengl_get_function get_function = [](const char* name) -> rkui_opengl_function {
+        if (std::string_view(name) != "glGetString") {
+            return OpenGlContext::get_function(name);
+        }
+        const PFNGLGETSTRINGPROC get_string = [](GLenum) {
+            return reinterpret_cast<const GLubyte*>(told_version);
+        };
+        return reinterpret_cast<rkui_opengl_function>(get_string);
+    };
+    const rkui_result result = rkui_opengl_renderer_create(get_function, &renderer);
+    CHECK((renderer != nullptr) == (result == RKUI_OK));
+    rkui_opengl_renderer_destroy(renderer);
+    return result;
+}
+
+} // namespace
+
+TEST_CASE("create refuses a context below OpenGL 3.3 and OpenGL ES 3.0") {
+    {
+        OpenGlContext gl(OpenGlApi::gl_33_core);
+        REQUIRE(gl.ok());
+        for (const char* version : {"2.1 Mesa 10.0", "3.2.0 NVIDIA 340.0", "1.4", "no number"}) {
+            CHECK(create_with_version(version) == RKUI_ERROR_VERSION_MISMATCH);
+        }
+        CHECK(create_with_version("3.3.0 Some driver") == RKUI_OK);
+        CHECK(create_with_version("3.3 (Compatibility Profile)") == RKUI_OK);
+    }
+    OpenGlContext gl(OpenGlApi::gles_30);
+    REQUIRE(gl.ok());
+    for (const char* version : {"OpenGL ES 2.0 Mesa 26.0", "OpenGL ES-CM 1.1"}) {
+        CHECK(create_with_version(version) == RKUI_ERROR_VERSION_MISMATCH);
+    }
+    CHECK(create_with_version("OpenGL ES 3.0 (WebGL 2.0)") == RKUI_OK);
+}
+
+TEST_CASE("the functions refuse null and empty arguments") {
+    OpenGlContext gl(OpenGlApi::gl_33_core);
+    REQUIRE(gl.ok());
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    rkui_draw_list list{};
+    list.struct_size = sizeof(list);
+    list.index_size = 2;
+    rkui_texture_interface textures{};
+    textures.user_data = &list;
+    CHECK(rkui_opengl_renderer_get_texture_interface(nullptr, &textures) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(textures.user_data == nullptr);
+    CHECK(rkui_opengl_renderer_get_texture_interface(renderer.get(), nullptr) ==
+          RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_upload(nullptr, &list) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), nullptr) == RKUI_ERROR_INVALID_ARGUMENT);
+    list.index_size = 3;
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_draw(nullptr, 1, 1) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 0, 1) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 1, 0) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 1, 1) == RKUI_OK);
+    CHECK(rkui_opengl_renderer_destroy(nullptr) == RKUI_OK);
+}
+
+TEST_CASE("text has the pixels of Chrome") {
+    // The limits of the image tests of the C API.
+#ifdef RAKIT_UI_TEST_HINTING
+    check_fixtures({{.fixture = "text_sharp", .element = "dark-14", .mean = 6.5},
+                    {.fixture = "text_sharp", .element = "light-14", .mean = 5.12}});
+#endif
+    check_fixtures({{.fixture = "text_sharp", .element = "dark-14", .mean = 13.01},
+                    {.fixture = "text_sharp", .element = "light-14", .mean = 10.25},
+                    {.fixture = "text_sharp", .element = "dark-32", .mean = 7.71},
+                    {.fixture = "text_sharp", .element = "light-32", .mean = 5.98}});
+}
+
+TEST_CASE("boxes, borders, clips and controls have the pixels of Chrome") {
+    // The limits of the image tests of the C API.
+    check_fixtures({
+        {.fixture = "round_box", .element = "plain", .mean = 1.0, .worst = 12},
+        {.fixture = "round_box", .element = "framed", .mean = 1.0},
+        {.fixture = "round_box", .element = "side", .mean = 1.0},
+        {.fixture = "round_clip", .element = "round", .mean = 1.0},
+        {.fixture = "round_clip", .element = "ellipse", .mean = 1.0},
+        {.fixture = "shape_controls", .element = "checked", .mean = 2.0, .worst = 48, .margin = 2},
+        {.fixture = "shape_controls", .element = "big", .mean = 2.0, .worst = 48, .margin = 2},
+        {.fixture = "shape_edges", .element = "mitered", .mean = 0.2, .worst = 12},
+        {.fixture = "shape_edges", .element = "half", .mean = 0.2, .worst = 4, .margin = 4},
+        {.fixture = "shape_edges", .element = "shifted", .mean = 0.2, .worst = 4, .margin = 4},
+        {.fixture = "shape_edges", .element = "scaled", .mean = 0.2, .worst = 4, .margin = 6},
+        {.fixture = "shape_edges", .element = "turned", .mean = 0.4, .worst = 16, .margin = 6},
+    });
+}
+
+TEST_CASE("gradients, shadows, images and opacity groups have the pixels of Chrome") {
+    // The library has no shadow below the soft edge of a round corner, and
+    // Chrome has one there: these pixels are the largest differences of
+    // `shadow` and `inset`.
+    check_fixtures({
+        {.fixture = "materials", .element = "linear", .mean = 0.5, .worst = 2},
+        {.fixture = "materials", .element = "radial", .mean = 0.6, .worst = 32},
+        {.fixture = "materials", .element = "shadow", .mean = 1.2, .margin = 12},
+        {.fixture = "materials", .element = "inset", .mean = 2.8},
+        {.fixture = "materials", .element = "tiles", .worst = 0},
+        {.fixture = "materials", .element = "sliced", .worst = 0},
+        {.fixture = "materials", .element = "faded", .mean = 0.5, .worst = 1},
+        {.fixture = "materials", .element = "nested", .mean = 0.5, .worst = 1},
+    });
+}
+
+TEST_CASE("the colors of boxes, borders, gradients and images keep their channels") {
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        const Renderer renderer;
+        REQUIRE(renderer.ok());
+        const Page page(
+            renderer,
+            "div { position: absolute; width: 20px; height: 20px; } #solid { background: #ff8020; }"
+            "#border { left: 20px; box-sizing: border-box; border: 8px solid #2080ff; }"
+            "#gradient { left: 40px; background-image: linear-gradient(#10c040, #10c040); }"
+            "#image { top: 20px; width: 40px; height: 40px;"
+            " background: url(images/check.png) 0 0 / 40px 40px no-repeat; }"
+            "#half { top: 20px; left: 40px; background: rgba(255, 0, 0, 0.5); }",
+            "<div id='solid'></div><div id='border'></div><div id='gradient'></div>"
+            "<div id='image'></div><div id='half'></div>");
+        REQUIRE(page.ok());
+        gl.bind_target(64, 64, white);
+        draw_page(renderer, page);
+        const ColorImage image = gl.read_target();
+        CHECK(same_color(image.at(10, 10), {255, 128, 32, 255}));
+        CHECK(same_color(image.at(22, 10), {32, 128, 255, 255}));
+        CHECK(same_color(image.at(50, 10), {16, 192, 64, 255}));
+        // The four pixels of the image.
+        CHECK(same_color(image.at(2, 22), {255, 0, 0, 255}));
+        CHECK(same_color(image.at(37, 22), {0, 255, 0, 255}));
+        CHECK(same_color(image.at(2, 57), {0, 0, 255, 255}));
+        CHECK(same_color(image.at(50, 30), {255, 128, 128, 255}));
+        CHECK(same_color(image.at(63, 63), {255, 255, 255, 255}));
+    }
+}
+
+namespace {
+
+// A page with each kind of content that needs its own OpenGL state: a glyph
+// texture, an image, uniform blocks, a clip and an opacity group.
+constexpr const char* mixed_css =
+    "div { position: absolute; }"
+    "#text { left: 2px; top: 2px; font-size: 14px; color: #203040; }"
+    "#gradient { left: 0; top: 24px; width: 30px; height: 16px;"
+    " background-image: linear-gradient(90deg, #ff0000, #0000ff); }"
+    "#clip { left: 34px; top: 24px; width: 28px; height: 16px; border-radius: 6px;"
+    " overflow: hidden; }"
+    "#image { width: 28px; height: 16px; background: url(images/check.png) 0 0 / 8px 8px; }"
+    "#group { left: 4px; top: 44px; width: 40px; height: 16px; background: #00a000;"
+    " opacity: 0.5; }"
+    "#inner { left: 8px; top: 4px; width: 40px; height: 6px; background: #ffff00; }"
+    "#dot { left: 30px; top: 2px; width: 6px; height: 12px; background: #0000ff; }";
+constexpr const char* mixed_body = "<div id='text'>Menu</div><div id='gradient'></div>"
+                                   "<div id='clip'><div id='image'></div></div><div "
+                                   "id='group'><div id='inner'></div><div id='dot'></div></div>";
+
+// The pixels of that page with the state of a new context. Empty on failure.
+ColorImage draw_mixed_page(OpenGlContext& gl, TargetKind kind = TargetKind::plain) {
+    const Renderer renderer;
+    CHECK(renderer.ok());
+    if (!renderer.ok()) {
+        return {};
+    }
+    const Page page(renderer, mixed_css, mixed_body);
+    CHECK(page.ok());
+    if (!page.ok()) {
+        return {};
+    }
+    gl.bind_target(64, 64, white, kind);
+    draw_page(renderer, page);
+    return gl.read_target();
+}
+
+bool has_material(const rkui_draw_list& list, rkui_material material) {
+    bool found = false;
+    for (std::uint32_t index = 0; index < list.command_count; ++index) {
+        found = found || list.commands[index].material == material;
+    }
+    return found;
+}
+
+GLint integer(GLenum name) {
+    GLint value = 0;
+    gl_function<PFNGLGETINTEGERVPROC>("glGetIntegerv")(name, &value);
+    return value;
+}
+
+// A name and a value of the OpenGL state.
+struct StateValue {
+    std::string name;
+    std::vector<GLint64> values;
+};
+
+// What a context has besides OpenGL 3.3 or OpenGL ES 3.0.
+struct Features {
+    explicit Features(OpenGlApi api)
+        : es(api == OpenGlApi::gles_30),
+          version((integer(GL_MAJOR_VERSION) * 10) + integer(GL_MINOR_VERSION)) {}
+    bool es;
+    int version;
+
+    [[nodiscard]] bool buffer_masks() const { return !es || version >= 32; }
+    [[nodiscard]] bool buffer_blend() const { return version >= (es ? 32 : 40); }
+};
+
+// The states that turn on and off.
+std::vector<GLenum> switches(const Features& features) {
+    std::vector<GLenum> names{GL_BLEND,
+                              GL_CULL_FACE,
+                              GL_DEPTH_TEST,
+                              GL_STENCIL_TEST,
+                              GL_DITHER,
+                              GL_SCISSOR_TEST,
+                              GL_SAMPLE_ALPHA_TO_COVERAGE,
+                              GL_SAMPLE_COVERAGE,
+                              GL_RASTERIZER_DISCARD};
+    if (features.es || features.version >= 43) {
+        names.push_back(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+    }
+    if (!features.es || features.version >= 31) {
+        names.push_back(GL_SAMPLE_MASK);
+    }
+    if (!features.es) {
+        names.insert(names.end(), {GL_POLYGON_SMOOTH, GL_COLOR_LOGIC_OP, GL_SAMPLE_ALPHA_TO_ONE,
+                                   GL_FRAMEBUFFER_SRGB, GL_PRIMITIVE_RESTART, GL_CLIP_DISTANCE0,
+                                   GL_CLIP_DISTANCE7});
+    }
+    return names;
+}
+
+// All state that the renderer changes, and more that it must not change.
+std::vector<StateValue> read_state(const Features& features) {
+    std::vector<StateValue> state;
+    const auto is_enabled = gl_function<PFNGLISENABLEDPROC>("glIsEnabled");
+    for (const GLenum name : switches(features)) {
+        state.push_back({"switch " + std::to_string(name), {is_enabled(name)}});
+    }
+    const auto add = [&state](GLenum name, std::size_t count) {
+        std::array<GLint, 4> values{};
+        gl_function<PFNGLGETINTEGERVPROC>("glGetIntegerv")(name, values.data());
+        state.push_back({"value " + std::to_string(name),
+                         {values.begin(), values.begin() + static_cast<std::ptrdiff_t>(count)}});
+    };
+    for (const GLenum name : std::initializer_list<GLenum>{GL_CURRENT_PROGRAM,
+                                                           GL_VERTEX_ARRAY_BINDING,
+                                                           GL_ARRAY_BUFFER_BINDING,
+                                                           GL_ELEMENT_ARRAY_BUFFER_BINDING,
+                                                           GL_ACTIVE_TEXTURE,
+                                                           GL_UNIFORM_BUFFER_BINDING,
+                                                           GL_DRAW_FRAMEBUFFER_BINDING,
+                                                           GL_READ_FRAMEBUFFER_BINDING,
+                                                           GL_PIXEL_UNPACK_BUFFER_BINDING,
+                                                           GL_UNPACK_ALIGNMENT,
+                                                           GL_UNPACK_ROW_LENGTH,
+                                                           GL_UNPACK_SKIP_ROWS,
+                                                           GL_UNPACK_SKIP_PIXELS,
+                                                           GL_BLEND_SRC_RGB,
+                                                           GL_BLEND_DST_RGB,
+                                                           GL_BLEND_SRC_ALPHA,
+                                                           GL_BLEND_DST_ALPHA,
+                                                           GL_BLEND_EQUATION_RGB,
+                                                           GL_BLEND_EQUATION_ALPHA,
+                                                           GL_DEPTH_FUNC,
+                                                           GL_CULL_FACE_MODE}) {
+        add(name, 1);
+    }
+    for (const GLenum name :
+         std::initializer_list<GLenum>{GL_VIEWPORT, GL_SCISSOR_BOX, GL_COLOR_WRITEMASK}) {
+        add(name, 4);
+    }
+    if (!features.es) {
+        add(GL_POLYGON_MODE, 1);
+    }
+    // The texture and the sampler of units 0 and 1.
+    const auto active_texture = gl_function<PFNGLACTIVETEXTUREPROC>("glActiveTexture");
+    const auto active = static_cast<GLenum>(integer(GL_ACTIVE_TEXTURE));
+    for (const GLenum unit : std::initializer_list<GLenum>{GL_TEXTURE0, GL_TEXTURE1}) {
+        active_texture(unit);
+        add(GL_TEXTURE_BINDING_2D, 1);
+        add(GL_SAMPLER_BINDING, 1);
+    }
+    active_texture(active);
+    for (GLuint binding = 0; binding < 3; ++binding) {
+        for (const GLenum name : std::initializer_list<GLenum>{
+                 GL_UNIFORM_BUFFER_BINDING, GL_UNIFORM_BUFFER_START, GL_UNIFORM_BUFFER_SIZE}) {
+            GLint64 value = 0;
+            gl_function<PFNGLGETINTEGER64I_VPROC>("glGetInteger64i_v")(name, binding, &value);
+            state.push_back(
+                {"binding " + std::to_string(binding) + " " + std::to_string(name), {value}});
+        }
+    }
+    for (GLuint buffer = 0; buffer < 2; ++buffer) {
+        const std::string prefix = "draw buffer " + std::to_string(buffer) + " ";
+        if (features.buffer_masks()) {
+            std::array<GLboolean, 4> mask{};
+            gl_function<PFNGLGETBOOLEANI_VPROC>("glGetBooleani_v")(GL_COLOR_WRITEMASK, buffer,
+                                                                   mask.data());
+            state.push_back({prefix + "mask", {mask.begin(), mask.end()}});
+            state.push_back({prefix + "blend",
+                             {gl_function<PFNGLISENABLEDIPROC>("glIsEnabledi")(GL_BLEND, buffer)}});
+        }
+        if (features.buffer_blend()) {
+            for (const GLenum name : std::initializer_list<GLenum>{
+                     GL_BLEND_SRC_RGB, GL_BLEND_DST_RGB, GL_BLEND_SRC_ALPHA, GL_BLEND_DST_ALPHA,
+                     GL_BLEND_EQUATION_RGB, GL_BLEND_EQUATION_ALPHA}) {
+                GLint value = 0;
+                gl_function<PFNGLGETINTEGERI_VPROC>("glGetIntegeri_v")(name, buffer, &value);
+                state.push_back({prefix + std::to_string(name), {value}});
+            }
+        }
+    }
+    return state;
+}
+
+bool same_state(const std::vector<StateValue>& before, const std::vector<StateValue>& after) {
+    bool same = before.size() == after.size();
+    for (std::size_t index = 0; same && index < before.size(); ++index) {
+        if (before[index].values != after[index].values) {
+            std::fprintf(stderr, "the renderer changed the state %s\n", before[index].name.c_str());
+            same = false;
+        }
+    }
+    return same;
+}
+
+// The program of the host.
+GLuint make_host_program(OpenGlApi api) {
+    const auto make = [api](GLenum type, const std::string& text) {
+        const std::string source =
+            (api == OpenGlApi::gles_30 ? "#version 300 es\nprecision highp float;\n"
+                                       : "#version 330 core\n") +
+            text;
+        const char* start = source.c_str();
+        const GLuint shader = gl_function<PFNGLCREATESHADERPROC>("glCreateShader")(type);
+        gl_function<PFNGLSHADERSOURCEPROC>("glShaderSource")(shader, 1, &start, nullptr);
+        gl_function<PFNGLCOMPILESHADERPROC>("glCompileShader")(shader);
+        return shader;
+    };
+    const GLuint program = gl_function<PFNGLCREATEPROGRAMPROC>("glCreateProgram")();
+    const auto attach = gl_function<PFNGLATTACHSHADERPROC>("glAttachShader");
+    attach(program, make(GL_VERTEX_SHADER, "void main() { gl_Position = vec4(0.0); }"));
+    attach(program, make(GL_FRAGMENT_SHADER, "out vec4 color; void main() { color = vec4(1.0); }"));
+    gl_function<PFNGLLINKPROGRAMPROC>("glLinkProgram")(program);
+    return program;
+}
+
+// Sets the state of a host that would spoil each draw and each copy of the
+// renderer.
+void set_hostile_state(OpenGlApi api, const Features& features) {
+    const auto enable = gl_function<PFNGLENABLEPROC>("glEnable");
+    for (const GLenum name : switches(features)) {
+        enable(name);
+    }
+    gl_function<PFNGLDEPTHFUNCPROC>("glDepthFunc")(GL_NEVER);
+    gl_function<PFNGLCULLFACEPROC>("glCullFace")(GL_FRONT_AND_BACK);
+    gl_function<PFNGLSTENCILFUNCPROC>("glStencilFunc")(GL_NEVER, 1, 1);
+    gl_function<PFNGLBLENDFUNCSEPARATEPROC>("glBlendFuncSeparate")(GL_ZERO, GL_DST_COLOR,
+                                                                   GL_DST_ALPHA, GL_SRC_COLOR);
+    gl_function<PFNGLBLENDEQUATIONSEPARATEPROC>("glBlendEquationSeparate")(GL_FUNC_SUBTRACT,
+                                                                           GL_MAX);
+    gl_function<PFNGLCOLORMASKPROC>("glColorMask")(GL_FALSE, GL_TRUE, GL_FALSE, GL_TRUE);
+    if (features.buffer_masks()) {
+        gl_function<PFNGLCOLORMASKIPROC>("glColorMaski")(1, GL_TRUE, GL_FALSE, GL_FALSE, GL_TRUE);
+        gl_function<PFNGLDISABLEIPROC>("glDisablei")(GL_BLEND, 1);
+    }
+    if (features.buffer_blend()) {
+        gl_function<PFNGLBLENDFUNCSEPARATEIPROC>("glBlendFuncSeparatei")(1, GL_ONE, GL_ONE, GL_ZERO,
+                                                                         GL_ONE);
+        gl_function<PFNGLBLENDEQUATIONSEPARATEIPROC>("glBlendEquationSeparatei")(1, GL_MIN, GL_MAX);
+    }
+    if (!features.es) {
+        gl_function<PFNGLPOLYGONMODEPROC>("glPolygonMode")(GL_FRONT_AND_BACK, GL_LINE);
+        gl_function<PFNGLLOGICOPPROC>("glLogicOp")(GL_INVERT);
+        // The first index of most quads.
+        gl_function<PFNGLPRIMITIVERESTARTINDEXPROC>("glPrimitiveRestartIndex")(0);
+    }
+    gl_function<PFNGLSAMPLECOVERAGEPROC>("glSampleCoverage")(0.0F, GL_FALSE);
+    if (!features.es || features.version >= 31) {
+        gl_function<PFNGLSAMPLEMASKIPROC>("glSampleMaski")(0, 0);
+    }
+    gl_function<PFNGLVIEWPORTPROC>("glViewport")(5, 6, 7, 8);
+    gl_function<PFNGLSCISSORPROC>("glScissor")(1, 2, 3, 4);
+
+    std::array<GLuint, 5> buffers{};
+    gl_function<PFNGLGENBUFFERSPROC>("glGenBuffers")(5, buffers.data());
+    const auto bind_buffer = gl_function<PFNGLBINDBUFFERPROC>("glBindBuffer");
+    const auto buffer_data = gl_function<PFNGLBUFFERDATAPROC>("glBufferData");
+    GLuint vertex_array = 0;
+    gl_function<PFNGLGENVERTEXARRAYSPROC>("glGenVertexArrays")(1, &vertex_array);
+    gl_function<PFNGLBINDVERTEXARRAYPROC>("glBindVertexArray")(vertex_array);
+    bind_buffer(GL_ELEMENT_ARRAY_BUFFER, buffers[0]);
+    bind_buffer(GL_ARRAY_BUFFER, buffers[1]);
+    bind_buffer(GL_PIXEL_UNPACK_BUFFER, buffers[2]);
+    buffer_data(GL_PIXEL_UNPACK_BUFFER, 4, nullptr, GL_STATIC_DRAW);
+    bind_buffer(GL_UNIFORM_BUFFER, buffers[3]);
+    buffer_data(GL_UNIFORM_BUFFER, 1024, nullptr, GL_STATIC_DRAW);
+    // Binding 0 has a part of the buffer, and binding 1 all of it.
+    gl_function<PFNGLBINDBUFFERRANGEPROC>("glBindBufferRange")(GL_UNIFORM_BUFFER, 0, buffers[3],
+                                                               256, 128);
+    gl_function<PFNGLBINDBUFFERBASEPROC>("glBindBufferBase")(GL_UNIFORM_BUFFER, 1, buffers[3]);
+    bind_buffer(GL_UNIFORM_BUFFER, buffers[4]);
+
+    const auto pixel_store = gl_function<PFNGLPIXELSTOREIPROC>("glPixelStorei");
+    pixel_store(GL_UNPACK_ALIGNMENT, 8);
+    pixel_store(GL_UNPACK_ROW_LENGTH, 100);
+    pixel_store(GL_UNPACK_SKIP_ROWS, 3);
+    pixel_store(GL_UNPACK_SKIP_PIXELS, 2);
+
+    std::array<GLuint, 2> textures{};
+    std::array<GLuint, 2> samplers{};
+    gl_function<PFNGLGENTEXTURESPROC>("glGenTextures")(2, textures.data());
+    gl_function<PFNGLGENSAMPLERSPROC>("glGenSamplers")(2, samplers.data());
+    for (GLuint unit = 0; unit < 2; ++unit) {
+        gl_function<PFNGLACTIVETEXTUREPROC>("glActiveTexture")(GL_TEXTURE0 + unit);
+        gl_function<PFNGLBINDTEXTUREPROC>("glBindTexture")(GL_TEXTURE_2D, textures.at(unit));
+        gl_function<PFNGLBINDSAMPLERPROC>("glBindSampler")(unit, samplers.at(unit));
+    }
+    gl_function<PFNGLUSEPROGRAMPROC>("glUseProgram")(make_host_program(api));
+    CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+}
+
+} // namespace
+
+namespace {
+
+void check_host_state(OpenGlApi api, TargetKind kind) {
+    OpenGlContext gl(api);
+    REQUIRE(gl.ok());
+    const ColorImage expected = draw_mixed_page(gl, kind);
+
+    const Features features(api);
+    if (!features.es) {
+        // The samples and the sRGB format change no pixel. OpenGL ES always
+        // converts the colors for an sRGB framebuffer.
+        CHECK(expected.bytes == draw_mixed_page(gl).bytes);
+    }
+    gl.bind_target(64, 64, white, kind);
+    set_hostile_state(api, features);
+    const std::vector<StateValue> before = read_state(features);
+    const auto unchanged = [&] { return same_state(before, read_state(features)); };
+    {
+        const Renderer renderer;
+        REQUIRE(renderer.ok());
+        CHECK(unchanged());
+        const Page page(renderer, mixed_css, mixed_body);
+        REQUIRE(page.ok());
+        const rkui_draw_list list = page.draw_list();
+        CHECK(list.group_count == 1);
+        CHECK(has_material(list, RKUI_MATERIAL_GLYPH_COVERAGE));
+        CHECK(has_material(list, RKUI_MATERIAL_TEXTURED));
+        CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_OK);
+        CHECK(unchanged());
+        CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+        CHECK(unchanged());
+    }
+    CHECK(unchanged());
+    CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+    CHECK(gl.read_target().bytes == expected.bytes);
+}
+
+} // namespace
+
+TEST_CASE("the state of the host changes no pixel, and the renderer puts it back") {
+    for (const OpenGlApi api : both_apis) {
+        check_host_state(api, TargetKind::plain);
+        check_host_state(api, TargetKind::multisample_srgb);
+    }
+}
+
+TEST_CASE("the library can change textures while no context is current") {
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        const ColorImage expected = draw_mixed_page(gl);
+        const Renderer renderer;
+        REQUIRE(renderer.ok());
+        {
+            gl.make_current(false);
+            const Page page(renderer, mixed_css, mixed_body);
+            REQUIRE(page.ok());
+            gl.make_current(true);
+            gl.bind_target(64, 64, white);
+            draw_page(renderer, page);
+            CHECK(gl.read_target().bytes == expected.bytes);
+            gl.make_current(false);
+        }
+        {
+            // This page goes before the renderer copied its textures.
+            const Page page(renderer, mixed_css, mixed_body);
+            REQUIRE(page.ok());
+        }
+        // The pages are gone, with their textures. The next page can get
+        // handles that the old ones had.
+        const Page page(renderer, mixed_css, mixed_body);
+        REQUIRE(page.ok());
+        gl.make_current(true);
+        gl.bind_target(64, 64, white);
+        draw_page(renderer, page);
+        CHECK(gl.read_target().bytes == expected.bytes);
+    }
+}
+
+TEST_CASE("a frame with no changes draws the last upload, also into another framebuffer") {
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        const Renderer renderer;
+        REQUIRE(renderer.ok());
+        const Page page(renderer, mixed_css, mixed_body);
+        REQUIRE(page.ok());
+        gl.bind_target(64, 64, white);
+        draw_page(renderer, page);
+        const ColorImage first = gl.read_target();
+
+        CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+        CHECK(page.draw_list().changed == 0);
+        gl.bind_target(64, 64, white);
+        draw_page(renderer, page);
+        CHECK(gl.read_target().bytes == first.bytes);
+
+        // The top left corner of the draw list stays at the top left corner.
+        gl.bind_target(80, 100, white);
+        draw_page(renderer, page, 80, 100);
+        const ColorImage larger = gl.read_target();
+        bool same = true;
+        for (std::uint32_t row = 0; row < 64; ++row) {
+            for (std::uint32_t column = 0; column < 64; ++column) {
+                same = same && larger.at(column, row) == first.at(column, row);
+            }
+        }
+        CHECK(same);
+    }
+}
+
+TEST_CASE("changes of texts, images and groups show in the next frame") {
+    const std::string css = std::string(mixed_css) + "#image.off { background: #102030; }"
+                                                     "#group.empty { background: transparent; }"
+                                                     "#group.wide { width: 100px; opacity: 0.25; }"
+                                                     "#group.small { width: 20px; height: 12px; }"
+                                                     "#group.tall { height: 70px; }";
+    struct Step {
+        const char* text;
+        const char* image_class;
+        const char* group_class;
+    };
+    // The picture of the group keeps its texture in the second step, and
+    // gets a larger one in the third and in the last step.
+    constexpr std::array<Step, 5> steps{{{"Menu", "", ""},
+                                         {"Quit", "off", "empty"},
+                                         {"Quit now", "off", "empty wide"},
+                                         {"Menu", "", "empty small"},
+                                         {"Play", "off", "tall"}}};
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        const Renderer renderer;
+        REQUIRE(renderer.ok());
+        const Page page(renderer, css, mixed_body, 160.0F, 128.0F);
+        REQUIRE(page.ok());
+        const auto set_class = [&page](std::string_view element_id, std::string_view value) {
+            CHECK(rkui_element_set_attribute(page.context(), page.element(element_id), "class", 5,
+                                             value.data(), value.size()) == RKUI_OK);
+        };
+        for (const Step& step : steps) {
+            CHECK(rkui_element_set_text(page.context(), page.element("text"), step.text,
+                                        std::string_view(step.text).size()) == RKUI_OK);
+            set_class("image", step.image_class);
+            set_class("group", step.group_class);
+            CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+            gl.bind_target(160, 128, white);
+            draw_page(renderer, page, 160, 128);
+            CHECK(page.draw_list().group_count == 1);
+            const ColorImage changed = gl.read_target();
+
+            const Renderer fresh_renderer;
+            REQUIRE(fresh_renderer.ok());
+            const Page fresh(fresh_renderer, css,
+                             std::string("<div id='text'>") + step.text +
+                                 "</div><div id='gradient'></div><div id='clip'>"
+                                 "<div id='image' class='" +
+                                 step.image_class + "'></div></div><div id='group' class='" +
+                                 step.group_class +
+                                 "'><div id='inner'></div><div id='dot'></div></div>",
+                             160.0F, 128.0F);
+            REQUIRE(fresh.ok());
+            gl.bind_target(160, 128, white);
+            draw_page(fresh_renderer, fresh, 160, 128);
+            CHECK(gl.read_target().bytes == changed.bytes);
+        }
+    }
+}
+
+TEST_CASE("the edges of a sliced image do not mix with its other side") {
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        const Renderer renderer;
+        REQUIRE(renderer.ok());
+        // With a scale of 2, the filter reads past the edge of the image at
+        // the edge pixels.
+        const Page page(
+            renderer,
+            "div { width: 32px; height: 32px; transform: scale(2); transform-origin: 0 0;"
+            " -rk-nine-slice: url(images/frame_gray.png) 5; }",
+            "<div></div>");
+        REQUIRE(page.ok());
+        gl.bind_target(64, 64, white);
+        draw_page(renderer, page);
+        const ColorImage image = gl.read_target();
+        CHECK(same_color(image.at(0, 0), {20, 20, 20, 255}));
+        CHECK(same_color(image.at(0, 32), {120, 120, 120, 255}));
+        CHECK(same_color(image.at(63, 32), {160, 160, 160, 255}));
+        CHECK(same_color(image.at(63, 63), {0, 0, 0, 255}));
+    }
+}
+
+namespace {
+
+// What the driver of the next tests tells and gets.
+constexpr GLint told_alignment = 256;
+bool blocks_are_aligned = true;
+int bound_blocks = 0;
+bool framebuffer_is_complete = true;
+
+void APIENTRY tell_integer(GLenum name, GLint* values) {
+    if (name == GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT) {
+        *values = told_alignment;
+        return;
+    }
+    gl_function<PFNGLGETINTEGERVPROC>("glGetIntegerv")(name, values);
+}
+
+void APIENTRY check_block(GLenum target, GLuint index, GLuint buffer, GLintptr offset,
+                          GLsizeiptr size) {
+    blocks_are_aligned = blocks_are_aligned && offset % told_alignment == 0;
+    ++bound_blocks;
+    gl_function<PFNGLBINDBUFFERRANGEPROC>("glBindBufferRange")(target, index, buffer, offset, size);
+}
+
+GLenum APIENTRY tell_framebuffer_status(GLenum target) {
+    return framebuffer_is_complete
+               ? gl_function<PFNGLCHECKFRAMEBUFFERSTATUSPROC>("glCheckFramebufferStatus")(target)
+               : GL_FRAMEBUFFER_UNSUPPORTED;
+}
+
+rkui_opengl_function get_told_function(const char* name) {
+    const std::string_view text(name);
+    if (text == "glGetIntegerv") {
+        return reinterpret_cast<rkui_opengl_function>(&tell_integer);
+    }
+    if (text == "glBindBufferRange") {
+        return reinterpret_cast<rkui_opengl_function>(&check_block);
+    }
+    if (text == "glCheckFramebufferStatus") {
+        return reinterpret_cast<rkui_opengl_function>(&tell_framebuffer_status);
+    }
+    return OpenGlContext::get_function(name);
+}
+
+} // namespace
+
+TEST_CASE("each uniform block starts at a multiple of the alignment of the driver") {
+    OpenGlContext gl(OpenGlApi::gl_33_core);
+    REQUIRE(gl.ok());
+    const ColorImage expected = draw_mixed_page(gl);
+    const Renderer renderer(&get_told_function);
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    gl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(bound_blocks > 0);
+    CHECK(blocks_are_aligned);
+    CHECK(gl.read_target().bytes == expected.bytes);
+}
+
+TEST_CASE("upload gives an error when the driver cannot draw the picture of a group") {
+    OpenGlContext gl(OpenGlApi::gl_33_core);
+    REQUIRE(gl.ok());
+    const ColorImage expected = draw_mixed_page(gl);
+    const Renderer renderer(&get_told_function);
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    gl.bind_target(64, 64, white);
+    const ColorImage empty = gl.read_target();
+    rkui_draw_list list = page.draw_list();
+    framebuffer_is_complete = false;
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_ERROR_OUT_OF_MEMORY);
+    framebuffer_is_complete = true;
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+    CHECK(gl.read_target().bytes == empty.bytes);
+    // The next frame uploads the list again, also with no changes.
+    list = page.draw_list();
+    CHECK(list.changed == 0);
+    draw_page(renderer, page);
+    CHECK(gl.read_target().bytes == expected.bytes);
+}
+
+TEST_CASE("draws reach the vertices that 16-bit indices cannot, and index 65535") {
+    // A command with 16-bit indices has at most 16384 letters of 4 vertices.
+    // All letters but the last one of the first command are at one place,
+    // because the library leaves out the text outside the page.
+    constexpr std::size_t letters = 16384;
+    const std::string css = "#text, #more { font-size: 10px; line-height: 0; height: 20px; }"
+                            "#more { height: 0; }"
+                            "#last { font-size: 20px; height: 24px; }"
+                            "#box { width: 20px; height: 20px; background: #ff8020; }";
+    std::string body = "<div id='text'>";
+    for (std::size_t index = 0; index < letters - 1; ++index) {
+        body += index % 8 == 7 ? "x " : "x";
+    }
+    body += "</div><div id='last'>x</div><div id='more'>xxxx</div><div id='box'></div>";
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext gl(api);
+        REQUIRE(gl.ok());
+        const Features features(api);
+        if (features.es || features.version >= 43) {
+            gl_function<PFNGLENABLEPROC>("glEnable")(GL_PRIMITIVE_RESTART_FIXED_INDEX);
+        }
+        std::vector<ColorImage> images;
+        for (const std::uint32_t index_size : {2U, 4U}) {
+            const Renderer renderer;
+            REQUIRE(renderer.ok());
+            const Page page(renderer, css, body, 64.0F, 64.0F, index_size);
+            REQUIRE(page.ok());
+            const rkui_draw_list list = page.draw_list();
+            CHECK(list.vertex_count > letters * 4);
+            CHECK(list.index_size == index_size);
+            if (index_size == 2) {
+                CHECK(static_cast<const std::uint16_t*>(list.indices)[(letters * 6) - 1] == 65535);
+            }
+            gl.bind_target(64, 64, white);
+            draw_page(renderer, page);
+            images.push_back(gl.read_target());
+            CHECK(same_color(images.back().at(10, 50), {255, 128, 32, 255}));
+        }
+        CHECK(images[0].bytes == images[1].bytes);
+    }
+}

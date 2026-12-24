@@ -729,8 +729,8 @@ static void draw_pictures(const rkui_sdl3_gpu_renderer* renderer,
         rkui_backend_area area;
         area.left = (Uint32)group->bounds.x;
         area.top = (Uint32)group->bounds.y;
-        area.right = area.left + (Uint32)SDL_ceilf(group->bounds.width);
-        area.bottom = area.top + (Uint32)SDL_ceilf(group->bounds.height);
+        area.right = area.left + rkui_backend_whole_size(group->bounds.width);
+        area.bottom = area.top + rkui_backend_whole_size(group->bounds.height);
         SDL_zero(target);
         target.texture = renderer->pictures[i].texture;
         target.load_op = SDL_GPU_LOADOP_CLEAR;

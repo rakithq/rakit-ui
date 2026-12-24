@@ -37,6 +37,10 @@ typedef struct rkui_backend_area {
 int rkui_backend_scissor(const rkui_draw_command* command, const rkui_backend_area* area,
                          rkui_backend_area* out);
 
+/* Gives the width or the height of a group in whole pixels: `size` rounded
+ * up. */
+uint32_t rkui_backend_whole_size(float size);
+
 /* Gives the width or the height of the texture for the picture of a group:
  * `size` pixels, made larger to a multiple of RKUI_GROUP_SIZE_STEP. */
 uint32_t rkui_backend_picture_size(float size);
