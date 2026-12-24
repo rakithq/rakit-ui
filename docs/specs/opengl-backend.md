@@ -175,8 +175,8 @@ drawn with OpenGL and the game menu on top. ADR 0028 records the decision.
 - A Vulkan backend.
 - OpenGL on macOS ([ADR 0016](../adr/0016-macos-through-ci.md)). The OpenGL
   sample is not built there.
-- Tests on Android, on a Raspberry Pi and in a browser. The guide says that the
-  backend is only tested on Mesa. In WebGL 2, the index 65535 always starts a
+- Tests on Android, on a Raspberry Pi and in a browser. The guide names the
+  drivers of the tests. In WebGL 2, the index 65535 always starts a
   new shape, so the guide tells a host there to use 32-bit indices.
 - Depth in the 3D world: the UI has no depth. An engine draws it into a texture
   for that.
