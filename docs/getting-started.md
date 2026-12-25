@@ -577,8 +577,9 @@ desc.index_size = 4;
 - The library has no touch input. [web/src/touch.js](../web/src/touch.js) changes a
   finger into calls of `rkui_pointer_move`, `rkui_pointer_button` and
   `rkui_pointer_wheel`: a tap is a click, and a drag scrolls.
-- The backend was tested in Chrome 159 on Windows, with the two GPUs above, in
-  Firefox on Linux, and in Safari on an iPhone. Nobody tested it on Android yet.
+- The backend was tested on Windows in Chrome 159, with the two GPUs above, and
+  in Firefox 162, with only the Intel GPU. It was also tested in Safari on an
+  iPhone. Nobody tested it on Android yet.
 
 ## Give your own files and memory
 
