@@ -5,6 +5,10 @@ in two editors, and the drawing of the library next to them. Each change shows a
 once. The reasons for its design are in
 [ADR 0030](../docs/adr/0030-web-demo.md).
 
+The page is at <https://rakithq.github.io/rakit-ui/>. It always has the code of the
+newest release: the workflow `.github/workflows/web-demo-page.yml` publishes it on
+GitHub Pages with each release, never from a pull request or from `develop`.
+
 The page has three examples:
 
 - **Game menu:** the files of the menu sample (`samples/menu`).
