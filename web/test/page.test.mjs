@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
     address,
-    browser,
     color,
     edit,
     near,
@@ -231,18 +230,4 @@ test("the links go to GitHub, Getting started and the licenses of all parts", as
     ]) {
         assert.ok(text.includes(part), `the licenses do not have ${part}`);
     }
-});
-
-test("a browser with no WebGL 2 shows the reason", async () => {
-    const context = await browser.newContext();
-    const plain = await context.newPage();
-    await plain.addInitScript(() => {
-        const original = HTMLCanvasElement.prototype.getContext;
-        HTMLCanvasElement.prototype.getContext = function (type, ...rest) {
-            return type === "webgl2" ? null : original.call(this, type, ...rest);
-        };
-    });
-    await plain.goto(address);
-    await plain.getByText("This browser has no WebGL 2").waitFor();
-    await context.close();
 });

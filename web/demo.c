@@ -25,6 +25,7 @@
 #include <string.h>
 
 /* The page has one demo, so its state is global. */
+static EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl;
 static rkui_opengl_renderer* renderer;
 /* It also has the context and the document of the example that shows. */
 static menu_game game;
@@ -99,11 +100,10 @@ static rkui_opengl_function get_gl_function(const char* name) {
 
 /* ---- The functions for the page ---- */
 
-/* Makes the renderer and the context of the library on the canvas of the
- * page. Gives RKUI_ERROR_VERSION_MISMATCH when the browser has no WebGL 2. */
-EMSCRIPTEN_KEEPALIVE rkui_result demo_create(void) {
+/* Makes the WebGL context on the canvas of the page, its renderer, and a context
+ * of the library with the values of `game` and `hud`. */
+static rkui_result create_ui(void) {
     EmscriptenWebGLContextAttributes attributes;
-    EMSCRIPTEN_WEBGL_CONTEXT_HANDLE webgl;
     rkui_context* context = NULL;
     rkui_context_desc desc;
     rkui_result result;
@@ -142,15 +142,40 @@ EMSCRIPTEN_KEEPALIVE rkui_result demo_create(void) {
     if (result != RKUI_OK) {
         return result;
     }
-    menu_game_reset(&game, "en");
     return menu_game_attach(&game, context) && hud_game_attach(&hud, context)
                ? RKUI_OK
                : RKUI_ERROR_OUT_OF_MEMORY;
 }
 
-/* Starts a new game and loads the example with the HTML file `path` from the
- * files of the page. The values of the HUD stay. */
-EMSCRIPTEN_KEEPALIVE rkui_result demo_start(const char* path) {
+/* Makes the UI. Gives RKUI_ERROR_VERSION_MISMATCH when the browser has no
+ * WebGL 2. */
+EMSCRIPTEN_KEEPALIVE rkui_result demo_create(void) {
+    menu_game_reset(&game, "en");
+    return create_ui();
+}
+
+/* Call it when the browser took the WebGL context away. All textures are gone, and
+ * the library does not make a texture two times. So it needs a new context too.
+ * The game keeps its values, for example its screen. */
+EMSCRIPTEN_KEEPALIVE void demo_lose(void) {
+    /* Without a WebGL context, these OpenGL calls do nothing. After its return,
+     * each one would be an error, because the objects are from before. */
+    rkui_context_destroy(game.context);
+    rkui_opengl_renderer_destroy(renderer);
+    emscripten_webgl_destroy_context(webgl);
+    game.context = NULL;
+    game.document = 0;
+    renderer = NULL;
+}
+
+/* Call it when the WebGL context is back, then demo_open. */
+EMSCRIPTEN_KEEPALIVE rkui_result demo_restore(void) {
+    return create_ui();
+}
+
+/* Loads the example with the HTML file `path` from the files of the page. The
+ * game continues. */
+EMSCRIPTEN_KEEPALIVE rkui_result demo_open(const char* path) {
     rkui_context* context = game.context;
     const size_t length = strlen(path);
     rkui_result result;
@@ -162,13 +187,23 @@ EMSCRIPTEN_KEEPALIVE rkui_result demo_start(const char* path) {
     if (result != RKUI_OK) {
         return result;
     }
-    menu_game_reset(&game, "en");
-    game.context = context;
+    game.document = 0;
     result = rkui_set_language(context, game.language, strlen(game.language));
     if (result != RKUI_OK) {
         return result;
     }
     return rkui_document_load(context, html_path, length, &game.document);
+}
+
+/* Starts a new game and loads an example, as demo_open does. The values of the
+ * HUD stay. */
+EMSCRIPTEN_KEEPALIVE rkui_result demo_start(const char* path) {
+    rkui_context* context = game.context;
+    const rkui_document document = game.document;
+    menu_game_reset(&game, "en");
+    game.context = context;
+    game.document = document;
+    return demo_open(path);
 }
 
 /* Sets the values of the HUD, as the code of a game does. The next frame shows
@@ -272,6 +307,16 @@ EMSCRIPTEN_KEEPALIVE uint32_t demo_type(const char* text) {
     uint32_t used = 0;
     rkui_text_input(game.context, text, strlen(text), &used);
     return used;
+}
+
+/* Gives 1 when a text input has the focus, so that a phone must show its
+ * keyboard. */
+EMSCRIPTEN_KEEPALIVE int demo_takes_text(void) {
+    static const char selector[] = "input:focus:not([type=range], [type=checkbox])";
+    rkui_element element = 0;
+    rkui_document_query_selector(game.context, game.document, selector, sizeof(selector) - 1,
+                                 &element);
+    return element != 0;
 }
 
 EMSCRIPTEN_KEEPALIVE uint32_t demo_navigate(rkui_nav_direction direction) {

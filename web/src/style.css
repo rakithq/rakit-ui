@@ -6,6 +6,7 @@
     --text: #e6edf3;
     --dim: #98a2b3;
     --blue: #3b82f6;
+    --code-size: 13px;
     --mono: ui-monospace, "Cascadia Code", "SF Mono", Menlo, "DejaVu Sans Mono", monospace;
 }
 
@@ -53,17 +54,22 @@ header {
     gap: 6px;
     margin: 0 auto 0 12px;
 }
-#examples [aria-pressed="false"] {
+#examples [aria-pressed="false"],
+#tabs [aria-pressed="false"] {
     color: var(--dim);
 }
-#examples [aria-pressed="true"] {
+#examples [aria-pressed="true"],
+#tabs [aria-pressed="true"] {
     background: #ffffff1c;
 }
 header img {
     display: block;
 }
 header button,
-header a {
+header a,
+#tabs button,
+#no-webgl2 .next {
+    display: inline-block;
     padding: 7px 12px;
     border: 0;
     border-radius: 6px;
@@ -74,21 +80,51 @@ header a {
     white-space: nowrap;
     cursor: pointer;
 }
-header button:hover,
+:is(header, #tabs) button:hover,
 header a:hover {
     background: #ffffff12;
+}
+header .next,
+#no-webgl2 .next {
+    background: var(--blue);
+    color: #07101f;
+    font-weight: 600;
+}
+header .next:hover,
+#no-webgl2 .next:hover {
+    background: #60a5fa;
 }
 header button:disabled {
     opacity: 0.5;
     cursor: default;
 }
-header .next {
-    background: var(--blue);
-    color: #07101f;
-    font-weight: 600;
+
+/* Without WebGL 2, the parts of the page that need the drawing do not show. Most of
+   these browsers are old, so the rules use only old selectors. */
+#no-webgl2 {
+    max-width: 960px;
+    margin: 0 auto;
+    padding: 24px 18px;
 }
-header .next:hover {
-    background: #60a5fa;
+#no-webgl2 > * {
+    margin: 0 0 16px;
+}
+#no-webgl2 video {
+    display: block;
+    width: 100%;
+    height: auto;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+}
+.no-webgl2 main,
+.no-webgl2 #notice,
+.no-webgl2 #examples,
+.no-webgl2 #start-again,
+.no-webgl2 #copy-link {
+    display: none;
+}
+.no-webgl2 h1 {
+    margin-right: auto;
 }
 
 #notice {
@@ -98,6 +134,10 @@ header .next:hover {
     background: #f5d07a1c;
 }
 #notice:empty {
+    display: none;
+}
+
+#tabs {
     display: none;
 }
 
@@ -225,6 +265,24 @@ main {
     width: 100%;
     height: 100%;
     outline-offset: -2px;
+    /* A finger is input for the drawing (touch.js). A zoom with two fingers stays
+       with the browser. */
+    touch-action: pinch-zoom;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+}
+.screen-keyboard {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    border: 0;
+    opacity: 0;
+    pointer-events: none;
+    /* Safari zooms the page for an input with a smaller text. */
+    font-size: 16px;
 }
 #message {
     position: absolute;
@@ -310,54 +368,116 @@ footer .end {
     }
 }
 
-/* In a narrow window, the drawing is above the files. */
+/* Safari on a phone zooms the page for an editor with a smaller text. */
+@media (pointer: coarse) {
+    :root {
+        --code-size: 16px;
+    }
+}
+
+/* In a narrow window, the drawing is on top. Below it are tabs, with one part at a
+   time: a file or the game data. */
 @media (max-width: 860px) {
     body {
-        height: auto;
-        min-height: 100dvh;
-    }
-    main {
-        flex-direction: column-reverse;
-        min-height: auto;
-    }
-    #files {
-        flex: 1 0 300px;
-        border-right: 0;
-        border-top: 1px solid var(--line);
-    }
-    #picture {
-        flex: 1 0 auto;
-    }
-    #views {
-        flex: 1 0 200px;
+        /* In a lower window, the page scrolls. */
+        min-height: 560px;
+        /* So the drawing starts at a full pixel. */
+        line-height: 20px;
     }
     header {
         flex-wrap: wrap;
         height: auto;
-        padding: 8px;
-        gap: 0;
+        padding: 6px 8px;
+        gap: 2px 0;
     }
     header h1 {
         margin-right: auto;
+        padding-left: 8px;
     }
     #examples {
         order: 1;
-        flex: 1 0 100%;
-        margin: 0;
+        gap: 0;
+        margin: 0 auto 0 0;
     }
-    #game-data {
-        flex-wrap: wrap;
-        gap: 6px 16px;
+    #start-again {
+        order: 1;
+    }
+    body:not(.no-webgl2) #github {
+        display: none;
+    }
+    header button,
+    header a,
+    #tabs button {
+        padding: 10px 8px;
+    }
+
+    /* The parts of both sections are in one column. */
+    main {
+        flex-direction: column;
+    }
+    #picture,
+    #files {
+        display: contents;
+    }
+    #hint {
+        order: 1;
         padding: 8px 16px;
     }
-    #game-data div {
-        flex: 1 0 100%;
+    #hint span {
+        display: none;
+    }
+    #views {
+        order: 2;
+        flex: 2 0 200px;
+    }
+    #tabs {
+        order: 3;
+        flex: none;
+        display: flex;
+        padding: 4px 8px;
+        border-top: 1px solid var(--line);
+        background: var(--panel);
+    }
+    .editor,
+    #game-data {
+        order: 4;
+        flex: 1 0 150px;
+        background: var(--panel);
+    }
+    #problems {
+        order: 5;
+        max-height: 72px;
+        font-size: 13px;
+        background: var(--panel);
+    }
+    footer {
+        order: 6;
+    }
+    #files h2,
+    main:not([data-tab="html"]) #html-editor,
+    main:not([data-tab="css"]) #css-editor,
+    main:not([data-tab="data"]) #game-data,
+    footer .end {
+        display: none;
+    }
+
+    #game-data {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 10px;
+        padding: 0 16px 8px;
+        overflow: auto;
+        border-top: 0;
+        border-bottom: 1px solid var(--line);
     }
     #game-data h2 {
         display: none;
     }
-    header button,
-    header a {
-        padding: 7px 8px;
+    #game-data div,
+    #game-data label {
+        flex: none;
+    }
+    #game-data label {
+        font-size: 14px;
     }
 }

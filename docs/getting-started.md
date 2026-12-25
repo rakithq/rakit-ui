@@ -567,10 +567,18 @@ desc.index_size = 4;
   When you draw the UI into your own framebuffer, bind it between `upload` and
   `draw`. When you draw with a JavaScript library that remembers the state,
   tell it to forget it, or leave the state saving on.
-- The backend was tested by hand in Chrome 159 on Windows, with the two GPUs
-  above. Nobody tested it in Firefox, in Safari or on a phone yet.
 - The pixel ratio is `emscripten_get_device_pixel_ratio()`. Give the canvas its
   size in CSS px multiplied by the ratio.
+- A browser can take the WebGL context away, and phones do this more often. All
+  textures are then gone. In the event `webglcontextlost`, call
+  `preventDefault()`, and destroy the context of the library, the renderer and the
+  WebGL context. In `webglcontextrestored`, make them again and load your
+  documents. The values of your data models are in your program, so they stay.
+- The library has no touch input. [web/src/touch.js](../web/src/touch.js) changes a
+  finger into calls of `rkui_pointer_move`, `rkui_pointer_button` and
+  `rkui_pointer_wheel`: a tap is a click, and a drag scrolls.
+- The backend was tested in Chrome 159 on Windows, with the two GPUs above, in
+  Firefox on Linux, and in Safari on an iPhone. Nobody tested it on Android yet.
 
 ## Give your own files and memory
 

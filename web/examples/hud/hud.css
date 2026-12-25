@@ -44,7 +44,7 @@ body { margin: 0; height: 100vh; position: relative; overflow: hidden;
 
 @media (max-width: 600px) {
   .number { font-size: 30px; }
-  .small { font-size: 11px; letter-spacing: 1px; }
+  .small { font-size: 12px; letter-spacing: 1px; }
   .score { top: 14px; right: 16px; }
   .warning { top: 14px; left: 16px; right: auto; width: 180px; }
   .status { left: 16px; right: 16px; bottom: 16px; }
