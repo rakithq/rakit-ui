@@ -441,7 +441,9 @@ footer .end {
     .editor,
     #game-data {
         order: 4;
-        flex: 1 0 150px;
+        flex: 1 1 150px;
+        /* With a wide font, the header has three rows, and this part is lower. */
+        min-height: 120px;
         background: var(--panel);
     }
     #problems {

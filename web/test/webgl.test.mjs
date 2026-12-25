@@ -20,6 +20,48 @@ const green = [0, 255, 0];
 const message = () => page.locator("#message");
 const picture = () => page.locator("#canvas").screenshot();
 
+// Gives the picture when all transitions are at their end.
+async function stillPicture() {
+    let last = await picture();
+    await waitFor(async () => {
+        await page.waitForTimeout(200);
+        const next = await picture();
+        const isStill = next.equals(last);
+        last = next;
+        return isStill;
+    }, "the drawing does not stop to move");
+    return last;
+}
+
+// The glyphs can have other places in the new texture, and this changes some pixels
+// by one step of a color.
+async function comesBack(before) {
+    const difference = async () =>
+        page.evaluate(
+            async (pictures) => {
+                const [first, second] = await Promise.all(
+                    pictures.map(async (base64) => {
+                        const file = Uint8Array.from(atob(base64), (each) => each.charCodeAt(0));
+                        const image = await createImageBitmap(new Blob([file]));
+                        const context = new OffscreenCanvas(image.width, image.height).getContext(
+                            "2d",
+                        );
+                        context.drawImage(image, 0, 0);
+                        return context.getImageData(0, 0, image.width, image.height).data;
+                    }),
+                );
+                return first.length === second.length
+                    ? first.reduce(
+                          (most, value, i) => Math.max(most, Math.abs(value - second[i])),
+                          0,
+                      )
+                    : Infinity;
+            },
+            [before, await picture()].map((each) => each.toString("base64")),
+        );
+    await waitFor(async () => (await difference()) <= 1, "the drawing is not the same");
+}
+
 // Takes the context away, as a restart of the graphics driver does.
 async function lose() {
     await page.evaluate(() => {
@@ -47,24 +89,22 @@ async function restore() {
 
 test("a lost context comes back with the same drawing", async () => {
     await edit("menu.css", "#f97316", "#00ff00");
-    // The transition of the button is at its end.
-    await page.waitForTimeout(400);
-    const menu = await picture();
+    const menu = await stillPicture();
+    assert.ok(near(await color(68, 226), green), "the Play button has the new color");
     // It can also go away more than one time.
     for (let count = 0; count < 2; ++count) {
         await lose();
         await restore();
-        assert.deepEqual(await picture(), menu);
+        await comesBack(menu);
         assert.equal(await problems(), "No problems");
     }
 
     await showExample("HUD");
     await page.getByLabel("health").fill("50");
-    await page.waitForTimeout(400);
-    const hud = await picture();
+    const hud = await stillPicture();
     await lose();
     await restore();
-    assert.deepEqual(await picture(), hud);
+    await comesBack(hud);
 });
 
 test("the game continues after a lost context", async () => {
