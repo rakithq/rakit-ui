@@ -31,18 +31,27 @@ const { metafile } = await esbuild.build({
     target: ["es2022"],
     legalComments: "none",
     metafile: true,
-    loader: { ".html": "text", ".ttf": "file", ".wasm": "file" },
+    loader: { ".html": "text", ".png": "file", ".ttf": "file", ".wasm": "file" },
     alias: {
         "#program": program,
         "#examples": join(web, "examples"),
         "#samples": join(root, "samples"),
         "#fonts": join(root, "tests/browser/fonts"),
     },
-    // An editor shows the style sheet of an example, so it is a text there.
+    // An editor shows the files of an example, so also a style sheet is a text
+    // there.
     plugins: [
         {
-            name: "example-css-as-text",
+            name: "example-files-as-text",
             setup(build) {
+                // esbuild uses the first filter that fits.
+                build.onLoad(
+                    { filter: /[\\/]samples[\\/]styles[\\/]styles\.(html|css)$/ },
+                    async ({ path }) => ({
+                        contents: withoutGameOnlyTile(await readFile(path, "utf8")),
+                        loader: "text",
+                    }),
+                );
                 const filter = /[\\/](samples|examples)[\\/][^\\/]+[\\/][^\\/]+\.css$/;
                 build.onLoad({ filter }, async ({ path }) => ({
                     contents: await readFile(path, "utf8"),
@@ -72,6 +81,17 @@ const page = (await readFile(join(web, "src/index.html"), "utf8"))
     .replace("main.js", output(/^main-.*\.js$/)[0])
     .replace("style.css", output(/^style-.*\.css$/)[0]);
 await writeFile(join(out, "index.html"), page);
+
+// The page compares the styles sample with a browser. So it does not have the one
+// tile (class "frame") with a property that only Rakit UI has.
+function withoutGameOnlyTile(text) {
+    const lines = text.split("\n").filter((line) => !/\bframe\b/.test(line));
+    const rest = lines.join("\n");
+    if (rest.includes("-rk-")) {
+        throw new Error("the styles sample has a new game-only part (see web/build.mjs)");
+    }
+    return rest;
+}
 
 const logo = join(root, "docs/images/logo");
 await cp(join(logo, "rakit-ui-wordmark-dark.svg"), join(out, "logo.svg"));

@@ -38,7 +38,8 @@ beforeEach(async () => {
     await open();
 });
 
-export async function open(options = {}) {
+// `hash` is the part of a link that keeps a text.
+export async function open(options = {}, hash = "") {
     await page?.context().close();
     const context = await browser.newContext({
         viewport: { width: 1440, height: 860 },
@@ -51,7 +52,7 @@ export async function open(options = {}) {
             pageErrors.push(message.text());
         }
     });
-    await page.goto(address);
+    await page.goto(address + hash);
     await page.locator("#message").waitFor({ state: "hidden" });
 }
 
@@ -92,9 +93,13 @@ export async function edit(file, from, to) {
     }
 }
 
+// Shows the example with this name.
+export const showExample = (name) => page.getByRole("button", { name, exact: true }).click();
+
 // The colors of the picture in a rectangle (CSS px of the canvas), row by row.
-export async function colors(x, y, width, height) {
-    const picture = await page.locator("#canvas").screenshot({ scale: "css" });
+// `element` can be another one than the canvas.
+export async function colors(x, y, width, height, element = "#canvas") {
+    const picture = await page.locator(element).screenshot({ scale: "css" });
     const bytes = await page.evaluate(
         async ([base64, ...area]) => {
             const file = Uint8Array.from(atob(base64), (character) => character.charCodeAt(0));

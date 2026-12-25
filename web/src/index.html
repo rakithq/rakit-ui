@@ -3,11 +3,12 @@
 <head>
 <meta charset="utf-8">
 <!-- The page uses only its own files, and it sends nothing. CodeMirror makes
-     its styles and the images of its marks at run time. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+     its styles and the images of its marks at run time. The drawing of the
+     browser has its fonts and images as data (src/browser_drawing.js). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rakit UI: try it in your browser</title>
-<meta name="description" content="Change the HTML and the CSS of a game menu or a HUD, and see how Rakit UI draws it.">
+<meta name="description" content="Change the HTML and the CSS of a game menu, a HUD or visual styles, and see how Rakit UI draws it.">
 <link rel="icon" href="icon.svg">
 <link rel="stylesheet" href="style.css">
 <!-- preloads -->
@@ -19,11 +20,14 @@
   <nav id="examples" aria-label="Examples">
     <button type="button" data-example="menu">Game menu</button>
     <button type="button" data-example="hud">HUD</button>
+    <button type="button" data-example="styles">Visual styles</button>
   </nav>
   <button id="start-again" type="button" disabled>Start again</button>
+  <button id="copy-link" type="button" aria-live="polite">Copy link</button>
   <a href="https://github.com/rakithq/rakit-ui">GitHub</a>
   <a class="next" href="https://github.com/rakithq/rakit-ui/blob/main/docs/getting-started.md">Getting started</a>
 </header>
+<p id="notice" role="status"></p>
 <main>
   <section id="files" aria-label="Files">
     <h2 id="html-name"></h2>
@@ -33,11 +37,23 @@
     <div id="problems" role="status" aria-label="Problems"></div>
   </section>
   <section id="picture" aria-label="Drawing">
-    <p id="hint"><strong>Rakit UI draws this picture, not your browser.</strong> Change the HTML or the CSS.</p>
-    <div id="stage">
-      <canvas id="canvas" tabindex="0" role="application"></canvas>
-      <p id="message" role="status">Loading</p>
-      <p id="quit" role="status" hidden>The menu called <code>quit()</code>. A game stops here.</p>
+    <div id="hint">
+      <p><strong>Rakit UI draws this picture, not your browser.</strong> Change the HTML or the CSS.</p>
+      <label id="compare-switch" hidden><input id="compare" type="checkbox" autocomplete="off"> Compare with my browser</label>
+    </div>
+    <div id="views">
+      <section aria-labelledby="rakit-title">
+        <h2 id="rakit-title">Rakit UI</h2>
+        <div id="stage">
+          <canvas id="canvas" tabindex="0" role="application"></canvas>
+          <p id="message" role="status">Loading</p>
+          <p id="quit" role="status" hidden>The menu called <code>quit()</code>. A game stops here.</p>
+        </div>
+      </section>
+      <section id="browser" aria-labelledby="browser-title">
+        <h2 id="browser-title">Your browser</h2>
+        <div id="browser-stage"></div>
+      </section>
     </div>
     <section id="game-data" aria-labelledby="game-data-title" hidden>
       <div>

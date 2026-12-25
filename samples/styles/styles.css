@@ -2,8 +2,10 @@
 @font-face { font-family: Noto Sans; font-weight: bold; src: url(fonts/NotoSans-Bold.ttf) }
 
 html { background-color: #0f172a; }
-body { margin: 0; padding: 16px; font: 14px Noto Sans; color: #e2e8f0; }
-.grid { display: flex; flex-wrap: wrap; gap: 16px; width: 768px; }
+body { margin: 0; font: 14px Noto Sans; color: #e2e8f0; }
+/* In a small window, the grid scrolls. */
+.grid { box-sizing: border-box; height: 100vh; padding: 16px; overflow-y: auto;
+        display: flex; flex-wrap: wrap; align-content: flex-start; gap: 16px; }
 .tile { width: 170px; height: 112px; box-sizing: border-box; padding: 10px;
         transition: transform 0.3s ease-out, box-shadow 0.3s ease-out, opacity 0.3s; }
 /* Each tile lifts under the mouse. The shadow and the transform of a tile
