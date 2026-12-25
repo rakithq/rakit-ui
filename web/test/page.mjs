@@ -66,7 +66,7 @@ export const time = () => page.locator("#time").innerText();
 export async function edit(file, from, to) {
     const editor = page.getByLabel(file, { exact: true });
     const line = editor.locator(".cm-line", { hasText: from }).first();
-    await line.evaluate(async (element, text) => {
+    await line.evaluate((element, text) => {
         const nodes = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
         const range = document.createRange();
         const start = element.textContent.indexOf(text);
@@ -85,9 +85,10 @@ export async function edit(file, from, to) {
         element.closest(".cm-content").focus();
         getSelection().removeAllRanges();
         getSelection().addRange(range);
-        // The browser tells the editor about the selection a short time later. A text
-        // that comes before that goes to the old place of the cursor.
-        await new Promise((resolve) => setTimeout(() => requestAnimationFrame(resolve), 50));
+        // The browser tells the editor about the selection later, on a busy computer
+        // much later. A text that comes before that goes to the old place of the
+        // cursor, so tell the editor now.
+        document.dispatchEvent(new Event("selectionchange"));
     }, from);
     if (to === "") {
         await page.keyboard.press("Delete");
