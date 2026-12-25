@@ -5,7 +5,7 @@
 <!-- The page uses only its own files, and it sends nothing. CodeMirror makes
      its styles and the images of its marks at run time. The drawing of the
      browser has its fonts and images as data (src/browser_drawing.js). -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src data:; media-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rakit UI: try it in your browser</title>
 <meta name="description" content="Change the HTML and the CSS of a game menu, a HUD or visual styles, and see how Rakit UI draws it.">
@@ -24,11 +24,24 @@
   </nav>
   <button id="start-again" type="button" disabled>Start again</button>
   <button id="copy-link" type="button" aria-live="polite">Copy link</button>
-  <a href="https://github.com/rakithq/rakit-ui">GitHub</a>
+  <a id="github" href="https://github.com/rakithq/rakit-ui">GitHub</a>
   <a class="next" href="https://github.com/rakithq/rakit-ui/blob/main/docs/getting-started.md">Getting started</a>
 </header>
 <p id="notice" role="status"></p>
-<main>
+<!-- For a browser that cannot draw (src/no_webgl2.js). -->
+<section id="no-webgl2" hidden>
+  <h2>This browser cannot run the demo</h2>
+  <p id="reason">The demo needs WebGL 2, which this browser does not have or has turned off. A game with Rakit UI does not need a browser. The video shows the demo in another browser.</p>
+  <video data-src="demo.mp4" width="1200" height="720" controls muted loop playsinline aria-label="The demo: a menu, a HUD, and changes of the CSS that show at once"></video>
+  <p><a class="next" href="https://github.com/rakithq/rakit-ui/blob/main/docs/getting-started.md">Getting started</a></p>
+</section>
+<main data-tab="html">
+  <!-- In a narrow window, one of these parts shows at a time. -->
+  <nav id="tabs" aria-label="Parts of the example">
+    <button type="button" data-tab="html" aria-pressed="true">HTML</button>
+    <button type="button" data-tab="css" aria-pressed="false">CSS</button>
+    <button type="button" data-tab="data" aria-pressed="false" hidden>Game data</button>
+  </nav>
   <section id="files" aria-label="Files">
     <h2 id="html-name"></h2>
     <div class="editor" id="html-editor"></div>
@@ -38,7 +51,7 @@
   </section>
   <section id="picture" aria-label="Drawing">
     <div id="hint">
-      <p><strong>Rakit UI draws this picture, not your browser.</strong> Change the HTML or the CSS.</p>
+      <p><strong>Rakit UI draws this picture, not your browser.</strong> <span>Change the HTML or the CSS.</span></p>
       <label id="compare-switch" hidden><input id="compare" type="checkbox" autocomplete="off"> Compare with my browser</label>
     </div>
     <div id="views">
@@ -72,6 +85,7 @@
     </footer>
   </section>
 </main>
+<script src="no_webgl2.js"></script>
 <noscript><p>This demo needs JavaScript in your browser. A game with Rakit UI does not.</p></noscript>
 </body>
 </html>

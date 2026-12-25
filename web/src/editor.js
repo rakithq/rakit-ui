@@ -44,7 +44,12 @@ const languages = { html, css: css() };
 
 const theme = EditorView.theme(
     {
-        "&": { height: "100%", fontSize: "13px", color: "#d6dbe4", backgroundColor: "transparent" },
+        "&": {
+            height: "100%",
+            fontSize: "var(--code-size)",
+            color: "#d6dbe4",
+            backgroundColor: "transparent",
+        },
         "&.cm-focused": { outline: "none" },
         ".cm-scroller": { fontFamily: "var(--mono)", lineHeight: "1.6" },
         ".cm-gutters": { background: "var(--panel)", color: "#7d8796", border: "none" },
@@ -59,6 +64,16 @@ const theme = EditorView.theme(
     },
     { dark: true },
 );
+
+// The cursor at the end of a long line scrolls the editor to the side. A phone shows
+// only some 30 characters of a line, so without the keyboard it shows the starts.
+const showLineStarts = EditorView.domEventHandlers({
+    blur(event, view) {
+        if (matchMedia("(pointer: coarse)").matches) {
+            view.scrollDOM.scrollLeft = 0;
+        }
+    },
+});
 
 const colors = HighlightStyle.define([
     { tag: [tags.tagName, tags.keyword], color: "#7cb7ff" },
@@ -94,6 +109,7 @@ export class Editor {
             languages[language],
             syntaxHighlighting(colors),
             theme,
+            showLineStarts,
             // Escape, then Tab, leaves the editor.
             keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
             EditorView.updateListener.of((update) => {

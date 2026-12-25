@@ -20,6 +20,10 @@ after `#`, which a browser does not send to a server. The reasons for the format
 and for the limits of the browser drawing are in
 [ADR 0031](../docs/adr/0031-web-demo-links-and-browser-drawing.md).
 
+The page also works on a phone and with a gamepad, and it continues after the
+browser took the WebGL context away. A browser with no WebGL 2 shows a video. The
+reasons are in [ADR 0032](../docs/adr/0032-web-demo-on-all-devices.md).
+
 ## Build
 
 It needs CMake, Ninja, Node.js 22 or later, and
@@ -36,6 +40,10 @@ npm run build    # makes the page in web/dist
 npm start        # shows it at http://localhost:8000
 ```
 
+`npm run film` makes the video `src/demo.mp4` from the page in `web/dist`. It needs
+ffmpeg and the browser of the tests. Run it after a change that a visitor can see,
+then build the page again.
+
 ## Test
 
 ```sh
@@ -43,11 +51,11 @@ npx playwright-core install --only-shell chromium
 npm test
 ```
 
-The tests open the page in Chromium. They change the files, use the mouse and the
-keyboard, move the sliders, compare the two drawings of the visual styles, open
-copied and damaged links, and count the bytes of the full download, which must
-be at most 1,000 KB compressed. To use a browser that you have already, set
-`CHROMIUM` to its path.
+The tests open the page in Chromium. They change the files, use the mouse, the
+keyboard, a finger and a gamepad, move the sliders, compare the two drawings of
+the visual styles, open copied and damaged links, lose the WebGL context, and
+count the bytes of the full download, which must be at most 1,000 KB compressed.
+To use a browser that you have already, set `CHROMIUM` to its path.
 
 ## Files
 
@@ -57,7 +65,12 @@ be at most 1,000 KB compressed. To use a browser that you have already, set
 - `examples/hud/`: the files of the HUD, and its game side (`hud_game.c`): the
   data model and the function `percent()`.
 - `demo_library.js`: the functions of the page that `demo.c` calls.
-- `src/drawing.js`: the canvas, the input and the frames.
+- `src/drawing.js`: the canvas, the input, the frames and a lost WebGL context.
+- `src/touch.js`: changes a finger into the pointer and the wheel.
+- `src/screen_keyboard.js`: the keyboard of a phone for a text input in the
+  drawing.
+- `src/gamepad.js`: changes a gamepad into the input of the UI.
+- `src/no_webgl2.js`: shows the video in a browser with no WebGL 2.
 - `src/editor.js`: an editor that shows one file at a time (CodeMirror).
 - `src/browser_drawing.js`: the drawing of the visitor's browser, in a closed
   iframe.
@@ -65,4 +78,5 @@ be at most 1,000 KB compressed. To use a browser that you have already, set
 - `src/problems.js`: the warnings and the errors of the files.
 - `src/main.js`, `src/index.html`, `src/style.css`: the page.
 - `build.mjs`: makes `dist/`, also the file with the licenses of all parts.
+- `film.mjs`: makes the video `src/demo.mp4`.
 - `serve.mjs`: a small web server for the tests and for development.

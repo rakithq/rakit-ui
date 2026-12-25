@@ -129,6 +129,7 @@ test("the parts of the HUD do not overlap in a drawing that is 390 px wide", asy
     await moveSlider("health", 20);
     // A plain scene, so that each other color is a part of the HUD.
     const css = await readFile(new URL("../examples/hud/hud.css", import.meta.url), "utf8");
+    await page.locator("#tabs").getByRole("button", { name: "CSS" }).click();
     await write("hud.css", `${css}body { background: #00ff00; } .sun, .sea { display: none; }`);
     assert.equal(await problems(), "No problems");
 

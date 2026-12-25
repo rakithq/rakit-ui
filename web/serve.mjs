@@ -14,22 +14,26 @@ const types = {
     ".txt": "text/plain; charset=utf-8",
     ".svg": "image/svg+xml",
     ".png": "image/png",
+    ".mp4": "video/mp4",
     ".ttf": "font/ttf",
     ".wasm": "application/wasm",
 };
 
-// Starts the server. `onSend` gets the path and the compressed size of each
-// file that it sends.
+// Starts the server. `onSend` gets the path and the size of each file that it
+// sends, compressed when the browser permits it.
 export async function serve(port, onSend = () => {}) {
     const server = createServer(async (request, response) => {
         try {
             const { pathname } = new URL(request.url, "http://localhost");
             const path = normalize(pathname === "/" ? "/index.html" : pathname);
-            const body = gzipSync(await readFile(join(dist, path)));
+            const file = await readFile(join(dist, path));
+            // A browser asks for a video with no compression.
+            const isCompressed = /\bgzip\b/.test(request.headers["accept-encoding"]);
+            const body = isCompressed ? gzipSync(file) : file;
             response.writeHead(200, {
                 "Content-Type": types[extname(path)] ?? "application/octet-stream",
-                "Content-Encoding": "gzip",
                 "Content-Length": body.length,
+                ...(isCompressed && { "Content-Encoding": "gzip" }),
             });
             response.end(body);
             onSend(path, body.length);

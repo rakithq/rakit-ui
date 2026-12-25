@@ -21,7 +21,7 @@ await mkdir(out);
 // an old file from its cache together with a new one.
 const { metafile } = await esbuild.build({
     absWorkingDir: web,
-    entryPoints: ["src/main.js", "src/style.css"],
+    entryPoints: ["src/main.js", "src/style.css", "src/demo.mp4"],
     outdir: out,
     entryNames: "[name]-[hash]",
     assetNames: "[name]-[hash]",
@@ -31,7 +31,7 @@ const { metafile } = await esbuild.build({
     target: ["es2022"],
     legalComments: "none",
     metafile: true,
-    loader: { ".html": "text", ".png": "file", ".ttf": "file", ".wasm": "file" },
+    loader: { ".mp4": "copy", ".html": "text", ".png": "file", ".ttf": "file", ".wasm": "file" },
     alias: {
         "#program": program,
         "#examples": join(web, "examples"),
@@ -63,7 +63,21 @@ const { metafile } = await esbuild.build({
     logLevel: "warning",
 });
 
-const outputs = Object.keys(metafile.outputs).map((path) => basename(path));
+// This file is for old browsers, so the build must not write it in new JavaScript.
+const { metafile: scriptMetafile } = await esbuild.build({
+    absWorkingDir: web,
+    entryPoints: ["src/no_webgl2.js"],
+    outdir: out,
+    entryNames: "[name]-[hash]",
+    minify: true,
+    target: ["es5"],
+    metafile: true,
+    logLevel: "warning",
+});
+
+const outputs = [metafile, scriptMetafile].flatMap((each) =>
+    Object.keys(each.outputs).map((path) => basename(path)),
+);
 const output = (pattern) => {
     const found = outputs.filter((name) => pattern.test(name));
     if (found.length === 0) {
@@ -79,7 +93,9 @@ const preloads = output(/\.(wasm|ttf)$/)
 const page = (await readFile(join(web, "src/index.html"), "utf8"))
     .replace("<!-- preloads -->", preloads)
     .replace("main.js", output(/^main-.*\.js$/)[0])
-    .replace("style.css", output(/^style-.*\.css$/)[0]);
+    .replace("style.css", output(/^style-.*\.css$/)[0])
+    .replace('no_webgl2.js"', `${output(/^no_webgl2-.*\.js$/)[0]}"`)
+    .replace("demo.mp4", output(/^demo-.*\.mp4$/)[0]);
 await writeFile(join(out, "index.html"), page);
 
 // The page compares the styles sample with a browser. So it does not have the one

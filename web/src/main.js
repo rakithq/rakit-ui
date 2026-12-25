@@ -20,7 +20,7 @@ const examples = {
     menu: {
         html: { path: "menu.html", text: menuHtml },
         css: { path: "menu.css", text: menuCss },
-        label: "A game menu, drawn by Rakit UI. Use the arrow keys and Enter.",
+        label: "A game menu, drawn by Rakit UI. Use the arrow keys and Enter, or a gamepad.",
     },
     hud: {
         html: { path: "hud.html", text: hudHtml },
@@ -58,6 +58,7 @@ let drawing;
 let browserDrawing;
 
 let example = examples.menu;
+const tabs = [...find("tabs").children];
 
 const editors = {};
 for (const language of languages) {
@@ -66,6 +67,12 @@ for (const language of languages) {
         language,
         onChange: change,
     });
+}
+
+// When the browser took the graphics away, the editors keep the text until the
+// drawing is back.
+function canDraw() {
+    return drawing !== undefined && !drawing.isLost;
 }
 
 function firstTexts({ html, css }) {
@@ -80,7 +87,7 @@ function setFiles(texts) {
 
 // Draws the text of the visitor.
 function change() {
-    if (!drawing) {
+    if (!canDraw()) {
         return;
     }
     measure(() => {
@@ -134,19 +141,33 @@ function showExample(name, texts) {
         find(`${language}-name`).textContent = path;
     }
     find("canvas").setAttribute("aria-label", example.label);
-    find("game-data").hidden = example !== examples.hud;
+    const hasData = example === examples.hud;
+    find("game-data").hidden = !hasData;
+    tabs.find(({ dataset }) => dataset.tab === "data").hidden = !hasData;
+    // The sliders are the first thing to try in the HUD.
+    showTab(hasData ? "data" : "html");
     find("quit").hidden = true;
     find("notice").textContent = "";
-    if (drawing) {
-        loadExample();
+    loadExample();
+}
+
+// In a narrow window, only the part of this tab shows.
+function showTab(name) {
+    document.querySelector("main").dataset.tab = name;
+    for (const button of tabs) {
+        button.setAttribute("aria-pressed", button.dataset.tab === name);
     }
 }
 
 // Loads the last good texts of the example, so there is always a good drawing.
-// Then it loads the text of the visitor, which can have an error.
-function loadExample() {
+// Then it loads the text of the visitor, which can have an error. `open` loads
+// the HTML file: it starts a new game, or the game continues.
+function loadExample(open = (path) => drawing.start(path)) {
+    if (!canDraw()) {
+        return;
+    }
     setFiles(example.good);
-    load(() => drawing.start(example.html.path));
+    load(() => open(example.html.path));
     find("time").textContent = "none";
     if (languages.some((language) => editors[language].text !== example.good[language])) {
         change();
@@ -310,6 +331,23 @@ function showMessage(text) {
     find("message").hidden = false;
 }
 
+// The browser takes the graphics away, for example after a restart of the graphics
+// driver, or on a phone when the page was in the background.
+function showLost() {
+    showMessage(
+        "The browser stopped the graphics of this page. The drawing comes back " +
+            "when the browser permits it. Your text stays in the editors.",
+    );
+}
+
+function showRestored() {
+    // Before the end of start(), there is no example to load.
+    if (canDraw()) {
+        loadExample((path) => drawing.open(path));
+        find("message").hidden = true;
+    }
+}
+
 let quitTimer = 0;
 
 function showQuit() {
@@ -324,6 +362,10 @@ for (const button of find("examples").children) {
             showExample(button.dataset.example);
         }
     });
+}
+
+for (const button of tabs) {
+    button.addEventListener("click", () => showTab(button.dataset.tab));
 }
 
 showExample("menu");
@@ -352,6 +394,8 @@ async function start() {
             }
         },
         onQuit: showQuit,
+        onLost: showLost,
+        onRestored: showRestored,
         onStop: (error) => {
             console.error(error);
             showMessage(
@@ -382,14 +426,14 @@ async function start() {
     }
     find("start-again").disabled = false;
     find("start-again").addEventListener("click", startAgain);
-    find("message").hidden = true;
+    find("message").hidden = !drawing.isLost;
 }
 
 start().catch((error) => {
+    if (error instanceof NoWebGL2Error) {
+        window.showNoWebGL2();
+        return;
+    }
     console.error(error);
-    showMessage(
-        error instanceof NoWebGL2Error
-            ? "This browser has no WebGL 2, so the demo cannot draw here."
-            : "The demo could not load. Load this page again.",
-    );
+    showMessage("The demo could not load. Load this page again.");
 });
