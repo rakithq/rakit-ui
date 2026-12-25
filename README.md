@@ -12,12 +12,16 @@ stable C API. A UI author writes menus and HUDs in HTML and CSS. The engine
 loads the files, binds game data and functions by name, sends input, and
 draws the draw list that the library returns, with its own renderer.
 
+**[Try it in your browser](https://rakithq.github.io/rakit-ui/)**: change the
+HTML and the CSS of a game menu, a HUD or visual styles, and see how Rakit UI
+draws it.
+
 ![The same HTML and CSS in Chrome (left) and in Rakit UI on the GPU (right)](docs/images/text-chrome-vs-rakit.png)
 
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.6.0.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.7.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.

@@ -31,6 +31,9 @@ each part of the version promises is in
    `RKUI_VERSION_PATCH` in `include/rakit_ui.h` give the version of the
    release. A pull request with a planned break sets them already (ADR 0013,
    point 6). If not, change them on the release branch.
+   The video of the web demo (`web/src/demo.mp4`) also shows a version. Make it
+   again when the page looks different from the video
+   ([web/README.md](../web/README.md#build)).
 3. Add the section of the release to `CHANGELOG.md`, then read it and edit
    the text if necessary:
 
@@ -51,8 +54,14 @@ each part of the version promises is in
    ```
 
 6. Make a GitHub release from the tag, with the section of `CHANGELOG.md` as
-   its text.
-7. Merge `main` back into `develop` with a pull request and a merge commit.
+   its text. This also starts the workflow "Web demo page", which publishes the
+   [web demo](../web/README.md) with the code of the tag. If the workflow fails,
+   run it again, or start it by hand from `main`.
+7. Open <https://rakithq.github.io/rakit-ui/> after the workflow. Make sure that
+   the page shows the new version, that the three examples draw, and that a
+   change of the CSS shows in the drawing. A browser can keep the old page for 10
+   minutes.
+8. Merge `main` back into `develop` with a pull request and a merge commit.
    GitHub deletes the release branch after the merge into `main`, so push it
    again at the merge commit first:
 
@@ -67,5 +76,5 @@ each part of the version promises is in
 ## Fix releases
 
 A fix for a release that cannot wait for `develop` goes on a branch
-`hotfix/0.2.1` from `main`. Do steps 2 to 7 with that branch in place of the
+`hotfix/0.2.1` from `main`. Do steps 2 to 8 with that branch in place of the
 release branch.
