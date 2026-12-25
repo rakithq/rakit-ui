@@ -75,6 +75,11 @@ pixel x places 11.32, no hinting 7.29, full hinting 12.04, and linear
   shader `glyph_coverage.frag`.
 - The atlas holds an image for each size and subpixel step of a glyph, so
   text in many sizes uses more atlas pages than one SDF image for each glyph.
+- The SDF shader reads the atlas one screen pixel outside of an image, and a
+  coverage image can have its full value at its edge. So a page keeps the two
+  kinds apart: coverage images fill it from the top and SDF images from the
+  bottom, with an empty strip between them. The library sets the pixels of a
+  page to 0 before it uses the page again.
 - Text that the host scales by other amounts than the pixel ratio needs a
   limit below 0. Else its coverage glyphs get soft. SDF glyphs get thin below
   about 12 device px, so a host that scales text down gives a smaller pixel

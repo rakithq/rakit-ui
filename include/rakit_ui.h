@@ -263,7 +263,8 @@ typedef struct rkui_texture_interface {
     /**
      * @brief Copies pixels into a rectangle of a texture. `data` has `height`
      * rows of `width` pixels, from the top. Each row starts `row_pitch` bytes
-     * after the row before it. The data is valid only during the call.
+     * after the row before it. The data is valid only during the call. The
+     * rectangles can overlap: copy the pixels in the order of the calls.
      */
     void (*update)(void* user_data, uint64_t texture, uint32_t x, uint32_t y, uint32_t width,
                    uint32_t height, const void* data, size_t row_pitch);
