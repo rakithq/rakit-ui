@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <initializer_list>
+#include <limits>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -79,7 +81,8 @@ class FixtureRenderer final : public rakit::test::ImageRenderer {
     [[nodiscard]] bool ok() const { return renderer_.ok(); }
     rkui_texture_interface textures() override { return renderer_.textures(); }
     rakit::test::GrayImage draw(const rkui_draw_list& draw_list, std::uint32_t width,
-                                std::uint32_t height) override {
+                                std::uint32_t height, float pixel_ratio) override {
+        CHECK(rkui_opengl_renderer_set_pixel_ratio(renderer_.get(), pixel_ratio) == RKUI_OK);
         gl_->bind_target(width, height, white);
         CHECK(rkui_opengl_renderer_upload(renderer_.get(), &draw_list) == RKUI_OK);
         CHECK(rkui_opengl_renderer_draw(renderer_.get(), width, height) == RKUI_OK);
@@ -102,6 +105,26 @@ struct Limit {
     float scale = 1.0F;
 };
 
+// Compares one element with Chrome. At a pixel ratio that is not 1, the
+// renderer or the host scales the draw list.
+void check_fixture(FixtureRenderer& renderer, OpenGlApi api, const Limit& limit,
+                   bool renderer_scales) {
+    const rakit::test::ImageOptions options{
+        .margin = limit.margin,
+        .scale = limit.scale,
+        .renderer = &renderer,
+        .renderer_scales = renderer_scales,
+    };
+    const rakit::test::ImageScore result =
+        rakit::test::compare_image_with_browser(limit.fixture, limit.element, options);
+    std::fprintf(stderr, "%s%s %s.html %s at %.2f%s: mean %.2f, worst %d\n", result.error.c_str(),
+                 name_of(api), limit.fixture, limit.element, static_cast<double>(limit.scale),
+                 renderer_scales ? " by the renderer" : "", result.score, result.worst);
+    CHECK(result.error.empty());
+    CHECK(result.score <= limit.mean);
+    CHECK(result.worst <= limit.worst);
+}
+
 void check_fixtures(const std::vector<Limit>& limits) {
     for (const OpenGlApi api : both_apis) {
         OpenGlContext opengl(api);
@@ -109,15 +132,10 @@ void check_fixtures(const std::vector<Limit>& limits) {
         FixtureRenderer renderer(opengl);
         REQUIRE(renderer.ok());
         for (const Limit& limit : limits) {
-            const rakit::test::ImageScore result = rakit::test::compare_image_with_browser(
-                limit.fixture, limit.element,
-                {.margin = limit.margin, .scale = limit.scale, .renderer = &renderer});
-            std::fprintf(stderr, "%s%s %s.html %s at %.2f: mean %.2f, worst %d\n",
-                         result.error.c_str(), name_of(api), limit.fixture, limit.element,
-                         static_cast<double>(limit.scale), result.score, result.worst);
-            CHECK(result.error.empty());
-            CHECK(result.score <= limit.mean);
-            CHECK(result.worst <= limit.worst);
+            check_fixture(renderer, api, limit, false);
+            if (limit.scale != 1.0F) {
+                check_fixture(renderer, api, limit, true);
+            }
         }
     }
 }
@@ -310,6 +328,13 @@ TEST_CASE("the functions refuse null and empty arguments") {
     CHECK(rkui_opengl_renderer_draw(renderer.get(), 0, 1) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_opengl_renderer_draw(renderer.get(), 1, 0) == RKUI_ERROR_INVALID_ARGUMENT);
     CHECK(rkui_opengl_renderer_draw(renderer.get(), 1, 1) == RKUI_OK);
+    CHECK(rkui_opengl_renderer_set_state_saving(nullptr, 0) == RKUI_ERROR_INVALID_ARGUMENT);
+    CHECK(rkui_opengl_renderer_set_pixel_ratio(nullptr, 1.0F) == RKUI_ERROR_INVALID_ARGUMENT);
+    for (const float ratio :
+         {-1.0F, std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+        CHECK(rkui_opengl_renderer_set_pixel_ratio(renderer.get(), ratio) ==
+              RKUI_ERROR_INVALID_ARGUMENT);
+    }
     CHECK(rkui_opengl_renderer_destroy(nullptr) == RKUI_OK);
 }
 
@@ -424,6 +449,40 @@ TEST_CASE("gradients, shadows, images and opacity groups have the pixels of Chro
         {.fixture = "materials", .element = "faded", .mean = 0.5, .worst = 1},
         {.fixture = "materials", .element = "nested", .mean = 0.5, .worst = 1},
     });
+}
+
+TEST_CASE("the renderer draws text, styles and opacity groups for a dense screen") {
+    // The dark text comes first on its page: the library and Chrome round the
+    // heights of the lines above the light text in different ways.
+    std::vector<Limit> limits{
+        {.fixture = "text_sharp", .element = "dark-14", .mean = 3.0, .scale = 2.0F},
+        {.fixture = "text_sharp", .element = "dark-32", .mean = 2.0, .scale = 2.0F},
+    };
+    // The largest differences are where they are at a pixel ratio of 1.
+    for (const float scale : {1.5F, 2.0F}) {
+        for (Limit limit : std::initializer_list<Limit>{
+                 {.element = "linear", .mean = 0.5, .worst = 2},
+                 {.element = "radial", .mean = 0.6, .worst = 48},
+                 {.element = "shadow", .mean = 1.8, .margin = 12},
+                 {.element = "inset", .mean = 2.8},
+                 {.element = "tiles", .mean = 1.5, .worst = 12},
+                 {.element = "faded", .mean = 0.5, .worst = 1},
+                 {.element = "nested", .mean = 0.5, .worst = 1},
+             }) {
+            limit.fixture = "materials";
+            limit.scale = scale;
+            limits.push_back(limit);
+        }
+    }
+    for (const OpenGlApi api : both_apis) {
+        OpenGlContext opengl(api);
+        REQUIRE(opengl.ok());
+        FixtureRenderer renderer(opengl);
+        REQUIRE(renderer.ok());
+        for (const Limit& limit : limits) {
+            check_fixture(renderer, api, limit, true);
+        }
+    }
 }
 
 namespace {
@@ -907,6 +966,328 @@ TEST_CASE("the state of the host changes no pixel, and the renderer puts it back
         check_host_state(api, TargetKind::plain);
         check_host_state(api, TargetKind::multisample_srgb);
     }
+}
+
+namespace {
+
+// The calls of the next renderer that ask OpenGL for a value, and its calls
+// that name a switch that WebGL does not have.
+std::map<std::string, int> questions;
+int unknown_switches = 0;
+
+// Two unpack settings that only WebGL has: UNPACK_FLIP_Y_WEBGL and
+// UNPACK_PREMULTIPLY_ALPHA_WEBGL. They change the pixels of each copy.
+constexpr GLenum unpack_flip_y = 0x9240;
+constexpr GLenum unpack_premultiply_alpha = 0x9241;
+std::map<GLenum, GLint> webgl_unpack;
+int changed_copies = 0;
+
+void APIENTRY count_integer(GLenum name, GLint* values) {
+    ++questions["glGetIntegerv"];
+    if (const auto setting = webgl_unpack.find(name); setting != webgl_unpack.end()) {
+        *values = setting->second;
+        return;
+    }
+    const auto get = gl_function<PFNGLGETINTEGERVPROC>("glGetIntegerv");
+    get(name, values);
+}
+
+void APIENTRY count_indexed_integer(GLenum name, GLuint index, GLint* values) {
+    ++questions["glGetIntegeri_v"];
+    const auto get = gl_function<PFNGLGETINTEGERI_VPROC>("glGetIntegeri_v");
+    get(name, index, values);
+}
+
+void APIENTRY count_large_integer(GLenum name, GLuint index, GLint64* values) {
+    ++questions["glGetInteger64i_v"];
+    const auto get = gl_function<PFNGLGETINTEGER64I_VPROC>("glGetInteger64i_v");
+    get(name, index, values);
+}
+
+GLboolean APIENTRY count_is_enabled(GLenum name) {
+    ++questions["glIsEnabled"];
+    unknown_switches += name == GL_PRIMITIVE_RESTART_FIXED_INDEX ? 1 : 0;
+    return gl_function<PFNGLISENABLEDPROC>("glIsEnabled")(name);
+}
+
+GLboolean APIENTRY count_is_program(GLuint program) {
+    ++questions["glIsProgram"];
+    return gl_function<PFNGLISPROGRAMPROC>("glIsProgram")(program);
+}
+
+GLenum APIENTRY count_status(GLenum target) {
+    ++questions["glCheckFramebufferStatus"];
+    return gl_function<PFNGLCHECKFRAMEBUFFERSTATUSPROC>("glCheckFramebufferStatus")(target);
+}
+
+void APIENTRY count_enable(GLenum name) {
+    unknown_switches += name == GL_PRIMITIVE_RESTART_FIXED_INDEX ? 1 : 0;
+    gl_function<PFNGLENABLEPROC>("glEnable")(name);
+}
+
+void APIENTRY count_disable(GLenum name) {
+    unknown_switches += name == GL_PRIMITIVE_RESTART_FIXED_INDEX ? 1 : 0;
+    gl_function<PFNGLDISABLEPROC>("glDisable")(name);
+}
+
+const GLubyte* APIENTRY tell_webgl(GLenum name) {
+    return name == GL_VERSION
+               ? reinterpret_cast<const GLubyte*>("OpenGL ES 3.0 (WebGL 2.0 (Some browser))")
+               : gl_function<PFNGLGETSTRINGPROC>("glGetString")(name);
+}
+
+void APIENTRY store_webgl_unpack(GLenum name, GLint value) {
+    if (const auto setting = webgl_unpack.find(name); setting != webgl_unpack.end()) {
+        setting->second = value;
+        return;
+    }
+    gl_function<PFNGLPIXELSTOREIPROC>("glPixelStorei")(name, value);
+}
+
+void APIENTRY count_changed_copy(GLenum target, GLint level, GLint left, GLint top, GLsizei width,
+                                 GLsizei height, GLenum format, GLenum type, const void* pixels) {
+    const bool changes =
+        std::ranges::any_of(webgl_unpack, [](const auto& setting) { return setting.second != 0; });
+    changed_copies += changes ? 1 : 0;
+    gl_function<PFNGLTEXSUBIMAGE2DPROC>("glTexSubImage2D")(target, level, left, top, width, height,
+                                                           format, type, pixels);
+}
+
+// The name of glIsEnabledi in the context: some contexts have it from an
+// extension.
+std::string is_enabled_i;
+
+GLboolean APIENTRY count_is_enabled_i(GLenum name, GLuint index) {
+    ++questions[is_enabled_i];
+    return gl_function<PFNGLISENABLEDIPROC>(is_enabled_i.c_str())(name, index);
+}
+
+rkui_opengl_function get_counted_function(const char* name) {
+    const std::string_view text(name);
+    if (text.starts_with("glIsEnabledi") && OpenGlContext::get_function(name) != nullptr) {
+        is_enabled_i = name;
+        return reinterpret_cast<rkui_opengl_function>(&count_is_enabled_i);
+    }
+    if (text == "glGetIntegerv") {
+        return reinterpret_cast<rkui_opengl_function>(&count_integer);
+    }
+    if (text == "glGetIntegeri_v") {
+        return reinterpret_cast<rkui_opengl_function>(&count_indexed_integer);
+    }
+    if (text == "glGetInteger64i_v") {
+        return reinterpret_cast<rkui_opengl_function>(&count_large_integer);
+    }
+    if (text == "glIsEnabled") {
+        return reinterpret_cast<rkui_opengl_function>(&count_is_enabled);
+    }
+    if (text == "glIsProgram") {
+        return reinterpret_cast<rkui_opengl_function>(&count_is_program);
+    }
+    if (text == "glCheckFramebufferStatus") {
+        return reinterpret_cast<rkui_opengl_function>(&count_status);
+    }
+    if (text == "glEnable") {
+        return reinterpret_cast<rkui_opengl_function>(&count_enable);
+    }
+    if (text == "glDisable") {
+        return reinterpret_cast<rkui_opengl_function>(&count_disable);
+    }
+    return OpenGlContext::get_function(name);
+}
+
+rkui_opengl_function get_webgl_function(const char* name) {
+    const std::string_view text(name);
+    if (text == "glGetString") {
+        return reinterpret_cast<rkui_opengl_function>(&tell_webgl);
+    }
+    if (text == "glPixelStorei") {
+        return reinterpret_cast<rkui_opengl_function>(&store_webgl_unpack);
+    }
+    if (text == "glTexSubImage2D") {
+        return reinterpret_cast<rkui_opengl_function>(&count_changed_copy);
+    }
+    return get_counted_function(name);
+}
+
+int asked() {
+    int count = 0;
+    for (const auto& [name, calls] : questions) {
+        std::fprintf(stderr, "%s: %d calls\n", name.c_str(), calls);
+        count += calls;
+    }
+    return count;
+}
+
+// Draws frames for a host that does not need its state back.
+void check_no_state_saving(OpenGlContext& opengl, OpenGlApi api) {
+    const ColorImage expected = draw_mixed_page(opengl);
+    opengl.bind_target(64, 64, white);
+    const GLint target = integer(GL_DRAW_FRAMEBUFFER_BINDING);
+    const Features features(api);
+    set_hostile_state(api, features);
+    const Renderer renderer(&get_counted_function);
+    REQUIRE(renderer.ok());
+    CHECK(rkui_opengl_renderer_set_state_saving(renderer.get(), 0) == RKUI_OK);
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    const auto draw = [&] {
+        const rkui_draw_list list = page.draw_list();
+        CHECK(list.changed != 0);
+        CHECK(list.group_count == 1);
+        CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_OK);
+        gl_function<PFNGLBINDFRAMEBUFFERPROC>("glBindFramebuffer")(GL_DRAW_FRAMEBUFFER,
+                                                                   static_cast<GLuint>(target));
+        CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+        CHECK(integer(GL_DRAW_FRAMEBUFFER_BINDING) == target);
+    };
+    draw();
+    CHECK(opengl.read_target().bytes == expected.bytes);
+
+    // The first frame asks if OpenGL can draw in the new picture of the
+    // group. The next one asks nothing.
+    set_class(page, "group", "off");
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    questions.clear();
+    draw();
+    CHECK(asked() == 0);
+
+    // With the state saving on again, the questions come back.
+    CHECK(rkui_opengl_renderer_set_state_saving(renderer.get(), 1) == RKUI_OK);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+    CHECK(asked() > 0);
+    questions.clear();
+    CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+}
+
+// The state of a new context, but for the viewport and the scissor rectangle,
+// which the host sets.
+std::vector<StateValue> read_new_state(const Features& features) {
+    std::vector<StateValue> state = read_state(features);
+    std::erase_if(state, [](const StateValue& value) {
+        return value.name == "value " + std::to_string(GL_VIEWPORT) ||
+               value.name == "value " + std::to_string(GL_SCISSOR_BOX);
+    });
+    return state;
+}
+
+// After a call with no state saving, the context has the state of a new one.
+void check_state_after_draw(OpenGlApi api) {
+    OpenGlContext opengl(api);
+    REQUIRE(opengl.ok());
+    const Features features(api);
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    CHECK(rkui_opengl_renderer_set_state_saving(renderer.get(), 0) == RKUI_OK);
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    const auto bind = gl_function<PFNGLBINDFRAMEBUFFERPROC>("glBindFramebuffer");
+    const auto target = static_cast<GLuint>(integer(GL_DRAW_FRAMEBUFFER_BINDING));
+    bind(GL_DRAW_FRAMEBUFFER, 0);
+    const std::vector<StateValue> before = read_new_state(features);
+    const rkui_draw_list list = page.draw_list();
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_OK);
+    CHECK(same_state(before, read_new_state(features)));
+    bind(GL_DRAW_FRAMEBUFFER, target);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+    bind(GL_DRAW_FRAMEBUFFER, 0);
+    CHECK(same_state(before, read_new_state(features)));
+    CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+}
+
+} // namespace
+
+TEST_CASE("with no state saving, a frame asks OpenGL for nothing and has the same pixels") {
+    for_each_api(&check_no_state_saving);
+}
+
+TEST_CASE("with no state saving, the renderer leaves the state of a new context") {
+    for (const OpenGlApi api : both_apis) {
+        check_state_after_draw(api);
+    }
+}
+
+namespace {
+
+// Draws a frame in a context that says that it is WebGL, and that belongs to a
+// page that turns its own images around.
+void check_webgl(OpenGlContext& opengl, const ColorImage& expected, std::uint32_t save) {
+    unknown_switches = 0;
+    changed_copies = 0;
+    webgl_unpack = {{unpack_flip_y, 1}, {unpack_premultiply_alpha, 1}};
+    const Renderer renderer(&get_webgl_function);
+    REQUIRE(renderer.ok());
+    CHECK(rkui_opengl_renderer_set_state_saving(renderer.get(), save) == RKUI_OK);
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    const auto target = static_cast<GLuint>(integer(GL_DRAW_FRAMEBUFFER_BINDING));
+    const rkui_draw_list list = page.draw_list();
+    CHECK(rkui_opengl_renderer_upload(renderer.get(), &list) == RKUI_OK);
+    gl_function<PFNGLBINDFRAMEBUFFERPROC>("glBindFramebuffer")(GL_DRAW_FRAMEBUFFER, target);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+    CHECK(opengl.read_target().bytes == expected.bytes);
+    CHECK(unknown_switches == 0);
+    CHECK(changed_copies == 0);
+    // The settings of the page, or those of a new context.
+    const GLint left = save != 0 ? 1 : 0;
+    CHECK(webgl_unpack.at(unpack_flip_y) == left);
+    CHECK(webgl_unpack.at(unpack_premultiply_alpha) == left);
+    webgl_unpack.clear();
+    questions.clear();
+}
+
+} // namespace
+
+TEST_CASE("the renderer uses the switches and the unpack settings of WebGL 2") {
+    OpenGlContext opengl(OpenGlApi::gles_30);
+    REQUIRE(opengl.ok());
+    const ColorImage expected = draw_mixed_page(opengl);
+    check_webgl(opengl, expected, 1);
+    check_webgl(opengl, expected, 0);
+    CHECK(gl_function<PFNGLGETERRORPROC>("glGetError")() == GL_NO_ERROR);
+}
+
+namespace {
+
+// Moves a window to a screen with twice the pixels and back, with no new draw
+// list from the library.
+void check_new_ratio(OpenGlContext& opengl, OpenGlApi /*api*/) {
+    const ColorImage expected = draw_mixed_page(opengl);
+    const Renderer renderer;
+    REQUIRE(renderer.ok());
+    const Page page(renderer, mixed_css, mixed_body);
+    REQUIRE(page.ok());
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(rkui_opengl_renderer_set_pixel_ratio(renderer.get(), 2.0F) == RKUI_OK);
+    // Until the next upload, the draws have the old ratio.
+    opengl.bind_target(64, 64, white);
+    CHECK(rkui_opengl_renderer_draw(renderer.get(), 64, 64) == RKUI_OK);
+    CHECK(opengl.read_target().bytes == expected.bytes);
+
+    opengl.bind_target(128, 128, white);
+    CHECK(rkui_update(page.context(), 0.016F) == RKUI_OK);
+    CHECK(page.draw_list().changed == 0);
+    draw_page(renderer, page, 128, 128);
+    const ColorImage large = opengl.read_target();
+    // Both sides of the edges of the blue box in the yellow one, in the group:
+    // the picture has no blur.
+    CHECK(same_color(large.at(67, 100), {255, 255, 128, 255}));
+    CHECK(same_color(large.at(68, 100), {128, 128, 255, 255}));
+    CHECK(same_color(large.at(79, 100), {128, 128, 255, 255}));
+    CHECK(same_color(large.at(80, 100), {255, 255, 128, 255}));
+
+    CHECK(rkui_opengl_renderer_set_pixel_ratio(renderer.get(), 0.0F) == RKUI_OK);
+    opengl.bind_target(64, 64, white);
+    draw_page(renderer, page);
+    CHECK(opengl.read_target().bytes == expected.bytes);
+}
+
+} // namespace
+
+TEST_CASE("a new pixel ratio applies from the next upload") {
+    for_each_api(&check_new_ratio);
 }
 
 namespace {

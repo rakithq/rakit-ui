@@ -82,6 +82,24 @@ input[type=range] { width: 220px; }
 .language.selected { color: var(--orange-light); font-weight: bold; }
 .language:focus-visible { background-color: var(--ink); color: var(--dark); }
 
+/* A phone, or a very small window. The keys of the footer are not for a finger. */
+@media (max-width: 600px) {
+  .content { padding: 0 24px 16px 24px; }
+  .side { width: 100%; padding-top: 16px; }
+  .title { font-size: 36px; line-height: 1.2; }
+  .subtitle { font-size: 16px; margin-bottom: 14px; }
+  .item { font-size: 18px; padding: 10px 20px; }
+  .status { margin-top: 14px; }
+  .footer { display: none; }
+  .header { height: 56px; padding: 0 16px; }
+  .header h1 { font-size: 26px; }
+  .panel { margin: 0 8px 8px 8px; padding: 0 8px 8px 8px; }
+  .row { height: auto; min-height: 48px; padding: 0 8px; gap: 12px; }
+  input[type=range] { width: 130px; }
+  .text { width: 150px; }
+  .languages { flex-wrap: wrap; justify-content: flex-end; padding: 6px 0; }
+}
+
 /* Sounds: the game plays the file sounds/NAME.wav for each name. */
 button { -rk-sound-hover: "ui_hover"; -rk-sound-focus: "ui_move"; -rk-sound-press: "ui_press"; }
 .primary { -rk-sound-click: "ui_confirm"; }

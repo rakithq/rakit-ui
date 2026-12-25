@@ -380,6 +380,46 @@ jobs:
           retention-days: 30
           if-no-files-found: error
 
+  # A web page draws with the OpenGL backend. The target has 32-bit addresses,
+  # so this job also finds a 64-bit value that goes into a size. It does not
+  # draw.
+  web:
+    name: Emscripten (WebAssembly, build only)
+    runs-on: ubuntu-24.04
+    env:
+      EMSDK_TAG: 7.0.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Ninja
+        timeout-minutes: 10
+        run: command -v ninja || sh scripts/install-packages.sh ninja-build
+
+      - name: Install Emscripten
+        timeout-minutes: 10
+        run: |
+          git clone --depth 1 --branch "$EMSDK_TAG" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_TAG"
+          "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_TAG"
+
+      - name: Configure and build
+        run: |
+          . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+          emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DRAKIT_UI_BUILD_TESTS=OFF -DRAKIT_WARNINGS_AS_ERRORS=ON
+          cmake --build build/web --target rakit_ui rakit_ui_opengl
+
+  # The page of the web demo in Chromium. The job publishes nothing:
+  # web-demo-page.yml does that for each release.
+  web-demo:
+    name: Web demo (Chromium)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/web-demo
+
   format:
     name: Format (clang-format)
     runs-on: ubuntu-24.04

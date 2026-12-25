@@ -12,12 +12,16 @@ stable C API. A UI author writes menus and HUDs in HTML and CSS. The engine
 loads the files, binds game data and functions by name, sends input, and
 draws the draw list that the library returns, with its own renderer.
 
+**[Try it in your browser](https://rakithq.github.io/rakit-ui/)**: change the
+HTML and the CSS of a game menu, a HUD or visual styles, and see how Rakit UI
+draws it.
+
 ![The same HTML and CSS in Chrome (left) and in Rakit UI on the GPU (right)](docs/images/text-chrome-vs-rakit.png)
 
 *The same HTML and CSS file in Chrome (left) and in the Rakit UI SDL3
 sample (right).*
 
-> **Status: 0.6.0.** Milestone 1 (a main menu and a settings screen) is
+> **Status: 0.7.0.** Milestone 1 (a main menu and a settings screen) is
 > done. Before 1.0, each minor version can break the API. See
 > [CHANGELOG.md](CHANGELOG.md) for the changes in each release and
 > [docs/specs/m1-main-menu.md](docs/specs/m1-main-menu.md) for milestone 1.
@@ -47,8 +51,8 @@ sample (right).*
   allocator, all files through your file interface, and no OS calls in the
   core.
 - **Your renderer.** The library gives flat vertex, index and command
-  arrays. Optional backends draw them for you: one for OpenGL 3.3 and
-  OpenGL ES 3.0, and one for the GPU API of SDL3.
+  arrays. Optional backends draw them for you: one for OpenGL 3.3,
+  OpenGL ES 3.0 and WebGL 2, and one for the GPU API of SDL3.
 - **C API.** Other languages can bind it. Structs tell their size, so a
   new field does not break an old program, and CI checks the ABI.
 
@@ -294,6 +298,9 @@ this recording, because Rakit UI has no built-in focus ring for buttons.*
 - `backends/sdl3_gpu/`: the SDL3 GPU backend, with the reference shaders.
 - `backends/common/`: the code of the backends that calls no graphics API.
 - `samples/`: sample programs.
+- `web/`: a web page that draws the menu sample, a HUD and the styles sample with
+  WebAssembly and WebGL 2, with an editor for their HTML and CSS
+  ([web/README.md](web/README.md)).
 - The C++ code follows [docs/coding-conventions.md](docs/coding-conventions.md).
 - `src/core/`: the core, in C++ (no exceptions, no RTTI, no OS calls).
 - `src/text/`: fonts, shaping, and coverage and SDF glyph images, over

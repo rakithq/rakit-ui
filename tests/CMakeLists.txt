@@ -175,6 +175,7 @@ rakit_add_test(rakit_ui_unit_tests
         unit/expression_tests.cpp
         unit/context_tests.cpp
         unit/font_tests.cpp
+        unit/frame_tests.cpp
         unit/grid_tests.cpp
         unit/host_allocator_tests.cpp
         unit/html_parser_tests.cpp

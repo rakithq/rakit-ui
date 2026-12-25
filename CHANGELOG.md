@@ -3,6 +3,62 @@
 The changes in each release. The rules for the version numbers are in
 docs/adr/0013-semantic-versioning.md.
 
+## 0.7.0 (2026-12-25)
+
+Rakit UI now runs in a web page: try it at
+<https://rakithq.github.io/rakit-ui/>. The text of a high button is now in its
+middle, as in a browser, so some screens can look different. Read "Breaking
+changes" before you update.
+
+The source of a game needs no change, because the C API only has additions.
+Before 1.0, a program works only with the minor version that it was compiled
+with, so compile the game again with the new header.
+
+### Breaking changes
+
+- **ui:** a `<button>` that is higher than its content shows the content in the
+  middle of its height, as a browser does. Before, the content was at the top
+  ([#91](https://github.com/rakithq/rakit-ui/pull/91))
+  - When you moved the text down by hand, for example with a larger
+    `padding-top`, remove that space. It now adds to the centering.
+  - Text next to a high button on the same line can move, because it follows the
+    text of the button.
+  - A button with `display: flex` or `display: grid` does not change. To keep
+    the content at the top, put it in one element, and give the button
+    `display: flex; justify-content: center; align-items: flex-start`.
+
+### Features
+
+- **web:** a [demo page](https://rakithq.github.io/rakit-ui/) where you change the
+  HTML and the CSS of a game menu, a HUD or visual styles, and the library draws
+  the result at once. It compares the visual styles with the drawing of your
+  browser, and makes links that keep your changes. It also works on a phone and
+  with a gamepad, but nobody tested it on Android or with a real gamepad yet.
+  The code is in
+  [web/](https://github.com/rakithq/rakit-ui/tree/v0.7.0/web)
+  ([#93](https://github.com/rakithq/rakit-ui/pull/93),
+  [#94](https://github.com/rakithq/rakit-ui/pull/94),
+  [#95](https://github.com/rakithq/rakit-ui/pull/95),
+  [#97](https://github.com/rakithq/rakit-ui/pull/97))
+- **ui:** draw sharp and fast in WebGL 2 with the OpenGL backend
+  ([#92](https://github.com/rakithq/rakit-ui/pull/92))
+  - `rkui_opengl_renderer_set_pixel_ratio` makes a sharp picture on a screen
+    with more than one device pixel for each CSS px.
+  - `rkui_opengl_renderer_set_state_saving` turns off the save of the OpenGL
+    state, which is slow in a browser. The default is on, as before.
+  - See
+    [In a web page](https://github.com/rakithq/rakit-ui/blob/v0.7.0/docs/getting-started.md#in-a-web-page).
+  - It was tested in Chrome and Firefox on Windows, and in Safari on an iPhone.
+    Nobody tested it on Android yet.
+
+### Fixes
+
+- **ui:** draw large text with no small light dots or thin lines next to its
+  letters. When you have your own renderer, make sure that it copies the texture
+  updates of a frame in the order of the calls, because they can now overlap.
+  See [Draw with your own renderer](https://github.com/rakithq/rakit-ui/blob/v0.7.0/docs/custom-renderer.md)
+  ([#96](https://github.com/rakithq/rakit-ui/pull/96))
+
 ## 0.6.0 (2026-12-24)
 
 An engine that draws with OpenGL can use Rakit UI without writing a renderer.

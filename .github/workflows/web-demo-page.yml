@@ -1,0 +1,55 @@
+# Publishes the web demo (web/) at https://rakithq.github.io/rakit-ui/ with the
+# code of the newest release. A pull request never publishes: CI builds and tests
+# the page there.
+name: Web demo page
+
+on:
+  release:
+    types: [published]
+  # From main, which always has the code of the newest release. Use this when the
+  # run of a release failed.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A page that is on its way to the visitors must arrive completely.
+concurrency:
+  group: web-demo-page
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build and test the page
+    if: >-
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/web-demo
+
+      - name: Keep the page for the next job
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: web/dist
+
+  # Only this job can change the public page. The environment accepts only main
+  # and the tags of releases (a setting of the repository).
+  publish:
+    name: Publish the page
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - name: Publish on GitHub Pages
+        id: publish
+        uses: actions/deploy-pages@v5

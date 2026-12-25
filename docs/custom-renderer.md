@@ -99,7 +99,10 @@ this interface, the UI has no text and no images.
   this number in `rkui_draw_command.texture`.
 - `update` copies pixels into a rectangle of a texture. The pixels are valid
   only during the call, so copy them when your upload comes later. An atlas
-  page gets many small updates over time, one for each new glyph.
+  page gets many small updates over time, one for each new glyph. When the
+  library uses a page again, it first sets the old pixels to 0 in blocks of up
+  to 64 x 64 px, so a page can get a few hundred updates in one frame. Updates
+  can overlap: copy them in the order of the calls.
 - `destroy` tells that no later draw command uses the texture. The GPU can
   still draw an older frame with it, so wait for that frame before you free
   it.

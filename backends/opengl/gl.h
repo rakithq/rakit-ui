@@ -34,6 +34,7 @@ typedef int64_t GLint64;
 #define GL_FALSE 0
 #define GL_TRUE 1
 #define GL_TRIANGLES 0x0004
+#define GL_ZERO 0
 #define GL_ONE 1
 #define GL_SRC_ALPHA 0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
@@ -53,6 +54,7 @@ typedef int64_t GLint64;
 #define GL_EXTENSIONS 0x1F03
 #define GL_NUM_EXTENSIONS 0x821D
 #define GL_LOWER_LEFT 0x8CA1
+#define GL_NEGATIVE_ONE_TO_ONE 0x935E
 #define GL_LINEAR 0x2601
 #define GL_REPEAT 0x2901
 #define GL_CLAMP_TO_EDGE 0x812F
@@ -109,6 +111,9 @@ typedef int64_t GLint64;
 #define GL_UNPACK_SKIP_ROWS 0x0CF3
 #define GL_UNPACK_SKIP_PIXELS 0x0CF4
 #define GL_UNPACK_ALIGNMENT 0x0CF5
+/* Only WebGL has these two. */
+#define GL_UNPACK_FLIP_Y_WEBGL 0x9240
+#define GL_UNPACK_PREMULTIPLY_ALPHA_WEBGL 0x9241
 #define GL_BLEND_EQUATION_RGB 0x8009
 #define GL_TEXTURE_BINDING_2D 0x8069
 #define GL_BLEND_DST_RGB 0x80C8
@@ -235,8 +240,9 @@ typedef struct gl_functions {
     RKUI_GL_CLIP_CONTROL_FUNCTIONS(RKUI_GL_FIELD)
     /* The version of the context, as 33 for 3.3. */
     int version;
-    /* True for OpenGL ES. */
+    /* True for OpenGL ES, and so for WebGL. */
     int is_es;
+    int is_webgl;
     /* True when each draw buffer can have a blend function of its own, and
      * when it can have a color mask and blending on or off of its own. */
     int has_buffer_blend;

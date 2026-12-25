@@ -55,7 +55,7 @@ include(FetchContent)
 set(RAKIT_UI_BUILD_SAMPLES ON)
 FetchContent_Declare(rakit_ui
     GIT_REPOSITORY https://github.com/rakithq/rakit-ui.git
-    GIT_TAG v0.6.0
+    GIT_TAG v0.7.0
     GIT_SHALLOW ON
     EXCLUDE_FROM_ALL)
 FetchContent_MakeAvailable(rakit_ui)
@@ -480,17 +480,22 @@ In each frame, after the scene:
 ```c
 rkui_viewport viewport = {.struct_size = sizeof(viewport)};
 rkui_draw_list draw_list = {.struct_size = sizeof(draw_list)};
-viewport.width = (float)width; /* Of the framebuffer, in pixels. */
-viewport.height = (float)height;
+viewport.width = (float)width / pixel_ratio; /* The framebuffer has width x height pixels. */
+viewport.height = (float)height / pixel_ratio;
+viewport.pixel_ratio = pixel_ratio; /* For example 2 on a dense screen, or 1. */
 rkui_set_viewport(ui, &viewport);
 rkui_update(ui, delta_time);
 rkui_render(ui, &draw_list);
+rkui_opengl_renderer_set_pixel_ratio(renderer, pixel_ratio);
 rkui_opengl_renderer_upload(renderer, &draw_list);
 rkui_opengl_renderer_draw(renderer, width, height);
 ```
 
 - The UI goes to the framebuffer that is bound for drawing. Bind your own one
   to put the UI on a screen in the 3D world.
+- With a pixel ratio, the page is as large as with a ratio of 1, and its text,
+  its edges and its faded panels have all the pixels of the screen. Pointer
+  positions are in CSS px: divide pixels by the ratio.
 - The renderer sets the OpenGL state that it needs and puts yours back. You do
   not have to turn off your depth test or your culling. In a compatibility
   profile, turn off the alpha test and the polygon stipple, and use one polygon
@@ -502,8 +507,6 @@ rkui_opengl_renderer_draw(renderer, width, height);
   framebuffer there that is not sRGB.
 - Your OpenGL context must be current only for `create`, `upload`, `draw` and
   `destroy`. `rkui_update` calls no OpenGL function.
-- In WebGL 2, set `index_size` in `rkui_context_desc` to 4: there, the index
-  65535 always starts a new shape.
 - At the end, destroy the context of the library first, then the renderer.
 - On a Windows PC with two GPUs, a program can get the slower one. The drivers
   of NVIDIA and AMD use the fast one when the program (not a library) exports
@@ -513,8 +516,70 @@ rkui_opengl_renderer_draw(renderer, width, height);
   hand on Windows, with an NVIDIA RTX 2060 (driver 617.14) and an Intel HD
   Graphics 4600 (driver 20.19.15.4624). Nobody tested it on AMD yet.
 
-The [OpenGL menu sample](../samples/opengl_menu/main.c) shows all of this: a 3D
+The [OpenGL menu sample](../samples/opengl_menu/main.c) shows most of this: a 3D
 scene in plain OpenGL with a menu on top.
+
+### In a web page
+
+With [Emscripten](https://emscripten.org), the library and the OpenGL backend
+also run in a web page, as WebAssembly with WebGL 2. CI builds them with
+Emscripten 7.0.5:
+
+```sh
+emcmake cmake -S . -B build/web -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DRAKIT_UI_BUILD_TESTS=OFF
+cmake --build build/web --target rakit_ui rakit_ui_opengl
+```
+
+[web/demo.c](../web/demo.c) is a full host for a web page. The steps are:
+make a WebGL 2 context, and give the function of Emscripten that finds the
+OpenGL functions:
+
+```c
+#include <emscripten/html5.h>
+
+static rkui_opengl_function get_gl_function(const char* name) {
+    return (rkui_opengl_function)emscripten_webgl_get_proc_address(name);
+}
+
+EmscriptenWebGLContextAttributes attributes;
+emscripten_webgl_init_context_attributes(&attributes);
+attributes.majorVersion = 2;
+emscripten_webgl_make_context_current(emscripten_webgl_create_context("#canvas", &attributes));
+
+rkui_opengl_renderer_create(get_gl_function, &renderer);
+rkui_opengl_renderer_set_state_saving(renderer, 0);
+desc.index_size = 4;
+```
+
+- Link with `-sMIN_WEBGL_VERSION=2 -sMAX_WEBGL_VERSION=2` and
+  `-sGL_ENABLE_GET_PROC_ADDRESS=1`.
+- Link with `-sSTACK_SIZE=1MB`. A page can have 256 levels of elements, and they
+  do not fit in the 64 KB stack that Emscripten gives. A stack that is too small
+  damages other memory with no error.
+- The library is C++. When your own files are all C, also link with
+  `-sDEFAULT_TO_CXX`, so that the program gets the C++ library.
+- Set `index_size` in `rkui_context_desc` to 4. In WebGL 2, the index 65535
+  always starts a new shape, and the draw list can use it with 16-bit indices.
+- `rkui_opengl_renderer_set_state_saving(renderer, 0)` makes each frame faster:
+  a question about the OpenGL state is slow in a browser. The renderer then does
+  not put your state back, so set the state that your own draws need after it.
+  When you draw the UI into your own framebuffer, bind it between `upload` and
+  `draw`. When you draw with a JavaScript library that remembers the state,
+  tell it to forget it, or leave the state saving on.
+- The pixel ratio is `emscripten_get_device_pixel_ratio()`. Give the canvas its
+  size in CSS px multiplied by the ratio.
+- A browser can take the WebGL context away, and phones do this more often. All
+  textures are then gone. In the event `webglcontextlost`, call
+  `preventDefault()`, and destroy the context of the library, the renderer and the
+  WebGL context. In `webglcontextrestored`, make them again and load your
+  documents. The values of your data models are in your program, so they stay.
+- The library has no touch input. [web/src/touch.js](../web/src/touch.js) changes a
+  finger into calls of `rkui_pointer_move`, `rkui_pointer_button` and
+  `rkui_pointer_wheel`: a tap is a click, and a drag scrolls.
+- The backend was tested on Windows in Chrome 159, with the two GPUs above, and
+  in Firefox 162, with only the Intel GPU. It was also tested in Safari on an
+  iPhone. Nobody tested it on Android yet.
 
 ## Give your own files and memory
 

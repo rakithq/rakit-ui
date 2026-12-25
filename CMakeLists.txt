@@ -20,6 +20,7 @@ include(RakitBuild)
 option(RAKIT_UI_BUILD_TESTS "Build the tests of Rakit UI" ${PROJECT_IS_TOP_LEVEL})
 option(RAKIT_UI_BUILD_SAMPLES
     "Build the SDL3 GPU backend and the sample programs (needs SDL3; downloads slangc)" OFF)
+option(RAKIT_UI_BUILD_WEB_DEMO "Build the WebAssembly program of the web demo (needs Emscripten)" OFF)
 option(RAKIT_UI_BUILD_BENCHMARKS "Build the benchmarks of the C API (for development only)" OFF)
 option(RAKIT_UI_BUILD_COMPARISON
     "Build the benchmark that compares Rakit UI with other UI libraries (for development only; needs SDL3; downloads the other libraries)"
@@ -172,6 +173,10 @@ if(RAKIT_UI_BUILD_SAMPLES)
         message(WARNING "RAKIT_UI_BUILD_SAMPLES is ON, but SDL3 3.2 or later was not found: "
             "the SDL3 GPU backend and the samples are not built. Set SDL3_DIR or SDL3_ROOT.")
     endif()
+endif()
+
+if(RAKIT_UI_BUILD_WEB_DEMO)
+    add_subdirectory(web)
 endif()
 
 if(RAKIT_UI_BUILD_BENCHMARKS OR RAKIT_UI_BUILD_COMPARISON)

@@ -1,0 +1,50 @@
+# Builds the page of the web demo in web/dist, and tests it in Chromium. CI and
+# the workflow that publishes the page use the same steps, so a page that
+# visitors get passed the same tests as a pull request.
+#
+# Chromium draws in software, because the runner has no GPU. A composite action
+# has no time limit for a step, so give the job one.
+name: Web demo
+description: Build the page of the web demo in web/dist and test it
+
+runs:
+  using: composite
+  steps:
+    - name: Install Ninja
+      shell: bash
+      run: command -v ninja || sh scripts/install-packages.sh ninja-build
+
+    - name: Install Emscripten
+      shell: bash
+      env:
+        EMSDK_TAG: 7.0.5
+      run: |
+        git clone --depth 1 --branch "$EMSDK_TAG" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+        "$RUNNER_TEMP/emsdk/emsdk" install "$EMSDK_TAG"
+        "$RUNNER_TEMP/emsdk/emsdk" activate "$EMSDK_TAG"
+
+    - name: Build the WebAssembly program
+      shell: bash
+      run: |
+        . "$RUNNER_TEMP/emsdk/emsdk_env.sh"
+        cmake --preset web-demo
+        cmake --build --preset web-demo
+
+    - name: Build the page
+      shell: bash
+      working-directory: web
+      run: |
+        npm ci
+        npm run build
+
+    # The version of playwright-core gives the version of the browser.
+    - name: Install Chromium
+      shell: bash
+      working-directory: web
+      run: npx playwright-core install --only-shell chromium
+
+    # One of the tests fails when the full download is above the size limit.
+    - name: Test the page
+      shell: bash
+      working-directory: web
+      run: npm test

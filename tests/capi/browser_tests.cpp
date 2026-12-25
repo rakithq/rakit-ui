@@ -218,6 +218,14 @@ TEST_CASE("buttons with the default style give the boxes of Chrome") {
     CHECK(matches_browser("buttons"));
 }
 
+TEST_CASE("the content of a button is in the middle of its height, as in Chrome") {
+    CHECK(matches_browser_text("button_content"));
+}
+
+TEST_CASE("changes of the text and the height of a button move its content as in Chrome") {
+    CHECK(matches_browser_text("button_changes"));
+}
+
 namespace {
 
 bool focus_matches_browser(const char* name) {
